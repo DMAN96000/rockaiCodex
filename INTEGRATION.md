@@ -1,0 +1,107 @@
+# Integrating RockFlow into a host project
+
+The supplied engine and sample are generic Python. Keep the existing
+RockAI request entry points, model SDK, authentication, model selection,
+project configuration, job infrastructure, and Azure Repos conventions.
+Use the approved way to bring this package into the work environment.
+Repository conventions discovered there should guide the integration.
+
+| Boundary | Portable implementation | Host responsibility |
+| --- | --- | --- |
+| Model and auth | `rockflow.model.Model`, JSON contracts, four stateless roles, bounded source discovery | Adapt the existing approved SDK, authenticate and select a model through existing code, set call timeouts, and map service errors |
+| Repo and Git | `rockflow.git.GitRepo`, `Explorer`, scoped text edits, local task worktrees, tree export, and ref CAS | Supply the intended existing local clone and base ref; reuse the host's Git identity, fetch, branch policy, and authorized publishing/PR code |
+| Commands | `rockflow.core.Check`, `CommandRunner`, `Result`, and a local trusted-code runner | Provide executable checks and isolation, choose dependencies and credentials, and establish precise markers for weekly reproductions |
+| Configuration and records | `Settings.parse`, `run.json`, `events.jsonl`, and the last candidate diff | Map existing project config and access-controlled log storage; set code scope, retention, and run identity |
+| Scheduling and input | `Engine.change`, `Engine.weekly`, `Engine.resume`, and `Engine.retry` | Connect those methods to existing request, clarification, and scheduler entry points |
+
+## Model adapter
+
+Provide `complete(role, system, context)` on an object with a nonempty `label`.
+Pass the instructions in `system` through the provider's instruction channel and
+serialize `context` as input data. Return a JSON string or a decoded dictionary.
+Use a fresh request context per call and no model-side tools. The engine supplies
+the observations from earlier steps within the current role when it calls the role
+again. The review call receives the actual candidate diff and executed results.
+It can inspect the candidate tree independently of the implementer's rationale.
+Use the same approved model for several roles if that is how the host is
+configured. The roles are separate requests.
+
+For the CLI, put a trusted adapter module on the Python import path and set
+`adapter` to its `module:factory`. The factory takes the `model_options` dict and
+returns the object above. The library entry point is equally direct.
+
+```python
+from pathlib import Path
+from rockflow.core import Settings
+from rockflow.engine import Engine
+
+settings = Settings.parse(validated_project_config, Path(config_directory))
+engine = Engine(settings, approved_model_adapter, runner=approved_command_runner)
+run = engine.change(request_text)
+```
+
+The variables are supplied by the host. Authentication stays with the existing
+model client. The optional Codex CLI bridge is an example for environments that
+already approve and authenticate that CLI. It uses the installed CLI's configured
+model and tools policy. Prefer a text-only SDK adapter for production isolation.
+
+## Repository and checkout
+
+Supply an approved clone with the configured base branch already available.
+`GitRepo` is the default local adapter. `Engine(repository=...)` accepts a
+compatible factory produced from the repo root and optional run record. Reuse
+`GitRepo` for ordinary Git checkouts. If the host has an existing task checkout
+or ref service, adapt the GitRepo operations while preserving pinned reads,
+candidate-tree checks, throwaway check exports, and conditional task-ref updates.
+
+The source checkout can contain unrelated developer changes. The workflow reads
+the chosen committed base, stages only its own planned paths inside the task
+worktree, and commits the checked candidate tree. The local adapter disables Git
+hooks and commit signing on engine-owned operations. If host policy requires a
+signed commit or a specific branch prefix, implement that rule in the host
+adapter and verify the final tree still matches the reviewed tree. Use storage
+owned by the workflow's account. Apply host retention to records and archived
+worktrees according to the project's conventions.
+
+The current editor covers existing UTF-8 text replacements and new text files.
+It preserves uniform CRLF, UTF-8 BOMs, and existing modes. Plan any file deletion,
+rename, binary changes, or multi-repo edits through an authorized host path.
+The local snapshot adapter expects portable regular Git files and an available
+local Git object store. Repositories that require symlinks, submodules, or
+history-aware checks need a compatible export or check adapter.
+
+## Command runner and reproducible findings
+
+Implement `run(check, cwd) -> Result` and return the real exit code plus captured
+output. Use `code=None` with an error for missing tools, timeout, or infrastructure
+failure. Commands are configured as exact argv arrays by the host. Launch them
+with execution scope limited to the supplied export, attached test dependencies,
+and host-provisioned scratch space. For production or untrusted inputs, use the
+approved sandbox or CI execution service with read, write, process, and network
+boundaries. The local runner provides per-command workspace exports, environment
+filtering, and best-effort process cleanup, with filesystem access inherited from
+the invoking account. Bless only actual behavioral checks as `behavioral`.
+
+For weekly routing, bind a check to relevant paths and reserve the exact marker
+and exit code for a known application behavior. Make the check's assertions and
+setup immutable to the repair by supplying an external harness or configuring
+its in-repo `protected_paths`. Keep paths, marker and exit semantics, and access
+to test data under host control. Fixes are checked against the same reproduction.
+Findings outside these checks stay in the weekly reviewer summary.
+
+Schedule the weekly entry point with the existing job infrastructure, including
+the host's model and Git auth, the intended local base ref, and trusted
+project-specific configuration. It can run manually first to confirm the wiring.
+Configured `corrections` permits zero to five corrections after the first
+candidate. A ref/config pair deduplicates recurring invocations. When a run
+needs clarification, surface its question, pass the answer through `resume`,
+and keep the associated run ID.
+
+## What to validate at work
+
+Exercise one small application change with the real SDK against a disposable
+checkout and one behavior-specific weekly reproduction. Check the scope of the
+exported data, SDK model calls, check environment, redaction and retention,
+task-ref handling, and branch naming. Then verify the scheduler trigger and any
+authorized push or PR interaction through the actual work systems. Keep
+verification statuses and logs available for human review.
