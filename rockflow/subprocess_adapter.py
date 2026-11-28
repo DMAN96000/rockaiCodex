@@ -9,18 +9,18 @@ import stat
 import tempfile
 import time
 
-from .core import Stop, capture, number, object_keys, text
-from .model import ROLES, json_object
+from .core import Stop, TemporaryFailure, capture, number, object_keys, text
+from .model import JSON_FENCE, ROLES, json_object
 
 
 REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens")
 RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code")
-JSON_FENCE = re.compile(r"\A[ \t\r\n]*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t\r\n]*\Z", re.IGNORECASE | re.DOTALL)
 RATE_LIMIT = re.compile(r"\b(?:429|RockAIRateLimitError|rate[ _-]?limit(?:ed|ing)?)\b", re.IGNORECASE)
 
 
 class SubprocessModel:
     label = "subprocess model runner"
+    normalizes_json_fence = True
 
     def __init__(self, options):
         object_keys(options, ("interpreter", "runner", "config_path", "models"), (
@@ -122,7 +122,9 @@ class SubprocessModel:
         def fail(kind, message):
             nonlocal category
             category = kind
-            raise Stop(message)
+            if kind == "timeout":
+                raise TemporaryFailure(message)
+            raise Stop(message, category=kind)
 
         try:
             if model is None:

@@ -19,6 +19,17 @@ import uuid
 class Stop(Exception):
     """An actionable workflow or configuration error."""
 
+    def __init__(self, message, *, category="configuration_or_state"):
+        super().__init__(message)
+        self.category = category
+
+
+class TemporaryFailure(Stop):
+    """Only explicitly identified transient failures are eligible for retry."""
+
+    def __init__(self, message):
+        super().__init__(message, category="temporary_failure")
+
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -192,6 +203,26 @@ class Check:
 
 
 @dataclass(frozen=True)
+class Budgets:
+    calls_per_role: int = 16
+    inspections_per_role: int = 12
+    invalid_responses: int = 2
+    calls_per_run: int = 96
+    context_bytes: int = 300000
+    temporary_retries: int = 1
+
+    @classmethod
+    def parse(cls, raw):
+        limits = {
+            "calls_per_role": (2, 30), "inspections_per_role": (1, 24),
+            "invalid_responses": (1, 5), "calls_per_run": (2, 256),
+            "context_bytes": (4096, 340000), "temporary_retries": (0, 2),
+        }
+        object_keys(raw, (), limits)
+        return cls(**{name: number(value, *limits[name], name) for name, value in raw.items()})
+
+
+@dataclass(frozen=True)
 class Settings:
     repo: Path
     storage: Path
@@ -204,12 +235,13 @@ class Settings:
     max_weekly_repairs: int
     adapter: str
     model_options: dict
+    budgets: Budgets = Budgets()
 
     @classmethod
     def parse(cls, raw, directory):
         object_keys(
             raw, ("repo", "storage", "base", "write", "checks"),
-            ("read", "corrections", "lookback_days", "max_weekly_repairs", "adapter", "model_options"),
+            ("read", "corrections", "lookback_days", "max_weekly_repairs", "adapter", "model_options", "budgets"),
         )
         repo = (directory / text(raw["repo"], "repo")).resolve()
         storage = (directory / text(raw["storage"], "storage")).resolve()
@@ -234,6 +266,7 @@ class Settings:
             number(raw.get("lookback_days", 7), 1, 90, "lookback_days"),
             number(raw.get("max_weekly_repairs", 2), 1, 10, "max_weekly_repairs"),
             text(raw.get("adapter", ""), "adapter") if "adapter" in raw else "", options,
+            Budgets.parse(raw.get("budgets", {})),
         )
 
 
@@ -243,6 +276,72 @@ class Result:
     output: str
     error: str = ""
     executed_argv: tuple[str, ...] = ()
+
+
+_UNITTEST_SUMMARY = re.compile(
+    r"^Ran ([0-9]{1,9}) tests? in [^\r\n]+\r?\n"
+    r"(?:\r?\n)*"
+    r"(OK|FAILED|NO TESTS RAN)(?: \(([^\r\n]*)\))?\r?$",
+    re.MULTILINE,
+)
+
+
+def _unittest_command(argv):
+    """Identify the Python interpreter's module, ignoring script arguments."""
+    if not isinstance(argv, (list, tuple)) or not argv or not isinstance(argv[0], str):
+        return False
+    executable = Path(argv[0]).name.lower()
+    if not re.fullmatch(r"\{python\}|(?:pythonw?|pypy|py)(?:[0-9.]+)?(?:\.exe)?", executable):
+        return False
+    arguments = iter(argv[1:])
+    for arg in arguments:
+        if not isinstance(arg, str):
+            return False
+        if arg == "-m":
+            return next(arguments, None) == "unittest"
+        if arg.startswith("-m"):
+            return arg[2:] == "unittest"
+        if arg in ("-c", "-", "--") or not arg.startswith("-"):
+            break
+        if arg in ("-X", "-W", "--check-hash-based-pycs"):
+            next(arguments, None)
+    return False
+
+
+def check_evidence(check, result):
+    """Summarize known runner evidence without altering its actual exit code."""
+    evidence = {
+        "verification_evidence": "configured_exit_status" if check.kind == "behavioral" else "static",
+        "tests_run": None,
+        "tests_skipped": None,
+        "evidence_error": "",
+    }
+    if check.kind != "behavioral":
+        return evidence
+    summary = None
+    for summary in _UNITTEST_SUMMARY.finditer(result.output):
+        pass
+    successful = result.code == 0 and not result.error
+    if summary is None:
+        if _unittest_command(check.argv) or _unittest_command(result.executed_argv):
+            evidence["verification_evidence"] = "unittest"
+            if successful:
+                evidence["evidence_error"] = "unittest exited 0 without a test summary. Check its discovery arguments or output."
+        return evidence
+    total = int(summary[1])
+    skipped = re.search(r"(?:^|, )skipped=([0-9]{1,9})(?:,|$)", summary[3] or "")
+    expected = re.search(r"(?:^|, )expected failures=([0-9]{1,9})(?:,|$)", summary[3] or "")
+    skipped = int(skipped[1]) if skipped else 0
+    expected = int(expected[1]) if expected else 0
+    evidence.update(verification_evidence="unittest", tests_run=total, tests_skipped=skipped)
+    if total == 0 or summary[2] == "NO TESTS RAN":
+        evidence["evidence_error"] = "unittest ran zero tests. Check the discovery start directory and filename pattern."
+    elif successful:
+        if summary[2] != "OK":
+            evidence["evidence_error"] = "unittest reported failures despite exit 0. Check the test command's exit handling."
+        elif total <= skipped + expected:
+            evidence["evidence_error"] = "unittest produced no passing tests. Check skipped and expected-failure cases."
+    return evidence
 
 
 class CommandRunner(Protocol):

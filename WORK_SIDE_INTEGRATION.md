@@ -11,11 +11,10 @@ using approved tools inside the work environment.
    output limits, completion semantics, and error fields. The reported file
    arguments are `--request` and `--response`. Confirm that the runner puts
    the main-file contents into model input and retains the prompt instructions.
-2. Confirm the reported labels in the registry. The proposed labels are
-   `claude-opus-5.5 | Messages` for plan, implement, and weekly, and
-   `gpt-6.1-sol | Responses` for review. The workflow sends the actual diff
-   and check results to a fresh reviewer call. Review quality remains an
-   acceptance criterion.
+2. Confirm the available labels in the approved registry and configure all
+   four roles. The reviewer receives a separate call with the actual diff
+   and check results, including when it uses the implementation model.
+   Same-model review can share implementation blind spots.
 3. Point the adapter at the approved interpreter, runner, and config. Use an
    approved `module:callable` environment provider that returns the complete
    child environment. Implement that callable on the work side using the
@@ -76,7 +75,7 @@ Transfer the changed source through approved channels. Start from the
 RockFlow source root. Verify the runtime and portable baseline first.
 
 ```bash
-export ROCKFLOW_PYTHON="$HOME/rockai-env-v15/bin/python"
+export ROCKFLOW_PYTHON="$approved_python"
 "$ROCKFLOW_PYTHON" --version
 git --version
 "$ROCKFLOW_PYTHON" -B -m rockflow --help
@@ -94,7 +93,7 @@ run the live smoke test.
 
 ```bash
 ./live_smoke.sh --check --model-options "$approved_options" \
-  --worktree "$HOME/rockai" --worktree "$HOME/rockai_agent"
+  --worktree "$approved_source_worktree" --worktree "$approved_agent_worktree"
 ```
 
 The prerequisite command checks local files, the environment hook's return
@@ -109,3 +108,35 @@ nonzero if acceptance fails. Read the blocked run's `run.json` and its
 sanitized `model_transport` and `inspection_failed` events. Remove only
 the exact retained disposable directory when finished. Live RockAI
 inference remains pending until this acceptance is observed at work.
+
+## Transfer and evaluate the reliability branch
+
+Use an approved checkout on the work machine. From the portable repository
+root, fetch the new branch and open a separate worktree:
+
+```bash
+git fetch origin refs/heads/reliability:refs/remotes/origin/reliability
+git worktree add --detach ../rockflow-reliability origin/reliability
+cd ../rockflow-reliability
+```
+
+Set `approved_python` to the work-side Python entry point and
+`approved_options` to the existing approved runner options JSON. Use the
+work-side Git from `PATH`. Run the portable checks above. To evaluate the
+fictional Parcel Dispatch challenge through the approved runner:
+
+```bash
+challenge="$(mktemp -d)/dispatch"
+"$approved_python" -B -m example.reliability_demo \
+  --destination "$challenge" \
+  --adapter rockflow.subprocess_adapter:SubprocessModel \
+  --model-options "$approved_options"
+"$approved_python" -B -m rockflow --config "$challenge/project.json" \
+  change "$(cat "$challenge/request.txt")"
+```
+
+Open the reported run record and inspect its discovery, candidate diff,
+check evidence, and separate review. Require both configured suites to
+pass and the task commit to match the verified tree. Use the disposable
+app for this trial. Keep work credentials and runtime configuration
+in their approved environment.

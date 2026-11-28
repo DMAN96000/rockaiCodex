@@ -7,11 +7,11 @@ import json
 import re
 
 from .core import (
-    LocalRunner, Record, Result, Stop, load, lock, matches, now, object_keys, run_id, scoped,
+    Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, scoped,
     strings, text,
 )
 from .git import Explorer, GitRepo, edit
-from .model import COMMON, ROLES, json_object
+from .model import COMMON, ROLES, model_object
 
 
 class Engine:
@@ -23,59 +23,153 @@ class Engine:
         self.checks = {check.name: check for check in settings.checks}
         self.cfg.storage.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Bind resumable state to the checked-out project and its configured policy.
-        identity = json.dumps(asdict(settings), default=str, sort_keys=True)
+        policy = asdict(settings)
+        if settings.budgets == Budgets():
+            policy.pop("budgets")
+        identity = json.dumps(policy, default=str, sort_keys=True)
         self.policy = sha256(identity.encode()).hexdigest()
 
     def _ask(self, role, context, explorer, record, validate, *, inspect=False):
+        budgets = self.cfg.budgets
         observations = []
+        requests = set()
+        advertised = set()
+        continuation = {}
+        omitted = 0
+        delivered_source = False
         error = ""
         invalid = 0
-        for _ in range(7):
-            payload = {**context, "observations": observations}
+        temporary_left = budgets.temporary_retries
+        for call in range(1, budgets.calls_per_role + 1):
+            run_calls = record.state.get("model_calls", 0)
+            if run_calls >= budgets.calls_per_run:
+                raise Stop(f"{role} reached the run model call limit", category="budget")
+            progress = {
+                "calls_remaining": min(budgets.calls_per_role - call, budgets.calls_per_run - run_calls - 1),
+                "inspections_remaining": budgets.inspections_per_role - len(requests),
+                "omitted_observations": omitted,
+            }
+            payload = {**context, "observations": observations, "inspection_progress": progress}
             if error:
                 payload["response_error"] = error
-            if len(json.dumps(payload, ensure_ascii=True)) > 340000:
-                raise Stop(f"{role} exceeded the source context limit")
+            if continuation:
+                payload["inspection_continuation"] = continuation
+            prior_omitted = omitted
+            while len(observations) > 1 and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                observations.pop(0)
+                omitted += 1
+            if observations and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                observations.clear()
+                omitted += 1
+                payload["response_error"] = (
+                    "The latest inspection page exceeded the context budget. Request fewer items or a smaller read window."
+                )
+            progress["omitted_observations"] = omitted
+            if omitted != prior_omitted:
+                record.note("context_compacted", role=role, omitted_observations=omitted)
+            if len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                raise Stop(
+                    f"{role} exceeded the source context limit with required evidence. "
+                    "Split the task or adjust the configured context budget within the model's limits.",
+                    category="budget",
+                )
+            record.state["model_calls"] = run_calls + 1
+            delivered_source = delivered_source or any(
+                any("text" in item for item in page["reads"]) or any(page["matches"].values())
+                for page in observations
+            )
             record.note("model_call", role=role, adapter=self.model.label)
             try:
                 reply = self.model.complete(role, COMMON + "\n\n" + ROLES[role], payload)
-            except Stop:
+            except TemporaryFailure as exc:
+                record.note("temporary_failure", role=role, operation="model", error=str(exc),
+                            will_retry=bool(temporary_left and progress["calls_remaining"]))
+                if not temporary_left or not progress["calls_remaining"]:
+                    raise
+                temporary_left -= 1
+                continue
+            except Stop as exc:
+                record.note("model_failed", role=role, category=exc.category, error=str(exc))
                 raise
             except Exception as exc:
-                raise Stop(f"{role} model adapter failed ({type(exc).__name__})") from exc
+                raise Stop(f"{role} model adapter failed ({type(exc).__name__})", category="model") from exc
             finally:
                 metadata = getattr(self.model, "last_call", None)
                 if metadata is not None:
                     record.note("model_transport", **metadata)
+            continuation = {}
             try:
-                value = json_object(reply)
+                value = model_object(reply, allow_fence=not getattr(self.model, "normalizes_json_fence", False))
                 if "inspect" in value:
                     object_keys(value, ("inspect",))
-                    if len(observations) >= 5:
-                        raise Stop("Inspection budget spent. Return your final response.")
                     inspection = explorer.validate_request(value["inspect"])
+                    if len(requests) >= budgets.inspections_per_role:
+                        raise Stop("Inspection budget spent. Return your final response.", category="budget")
+                    if not progress["calls_remaining"]:
+                        raise Stop("No model call remains to use another inspection result.", category="budget")
+                    key = json.dumps(
+                        {
+                            "reads": inspection["reads"],
+                            "queries": inspection["queries"],
+                            "path_filters": inspection["path_filters"],
+                            "search_paths": inspection["search_paths"] if inspection["queries"] else [],
+                            "path_offset": inspection["path_offset"] if inspection["path_filters"] else 0,
+                        },
+                        sort_keys=True,
+                    )
+                    if key in requests:
+                        record.note("inspection_repeated", role=role)
+                        deferred = dict(inspection.get("continuation", {}))
+                        if inspection.get("deferred_search_paths"):
+                            deferred.setdefault("queries", inspection["queries"])
+                            deferred.setdefault("search_paths", inspection["deferred_search_paths"])
+                        signature = json.dumps(deferred, sort_keys=True)
+                        if deferred and signature not in advertised:
+                            advertised.add(signature)
+                            continuation = deferred
+                            error = "This page already ran. Submit inspection_continuation to inspect the newly deferred items."
+                            continue
+                        raise Stop("This inspection already ran. Use its continuation, request different evidence, or finish.")
                 else:
-                    if inspect and not explorer.seen:
+                    if inspect and not delivered_source:
                         raise Stop("Inspect relevant source before completing this role")
                     validated = validate(value)
             except Stop as exc:
                 invalid += 1
                 error = str(exc)
-                record.note("invalid_response", role=role, error=error)
-                if invalid >= 2:
-                    raise Stop(f"{role} returned invalid responses: {error}") from exc
+                if exc.category == "budget":
+                    record.note("inspection_budget", role=role, error=error)
+                else:
+                    record.note("invalid_response", role=role, error=error, category=exc.category)
+                if invalid >= budgets.invalid_responses:
+                    if exc.category == "budget":
+                        raise Stop(f"{role} exhausted its inspection budget", category="budget") from exc
+                    raise Stop(f"{role} returned invalid responses: {error}", category=(
+                        "policy" if exc.category == "policy" else "invalid_response"
+                    )) from exc
                 continue
             if "inspect" in value:
-                try:
-                    observations.append(explorer.inspect(value["inspect"], inspection))
-                except (Stop, OSError) as exc:
-                    record.note("inspection_failed", role=role, error=str(exc))
-                    raise Stop(f"{role} inspection failed: {exc}") from exc
+                while True:
+                    try:
+                        observation = explorer.inspect(value["inspect"], inspection)
+                        break
+                    except (Stop, OSError) as exc:
+                        if isinstance(exc, TemporaryFailure) and temporary_left:
+                            temporary_left -= 1
+                            record.note("temporary_failure", role=role, operation="inspection", error=str(exc),
+                                        will_retry=True)
+                            continue
+                        record.note("inspection_failed", role=role, error=str(exc))
+                        category = "temporary_failure" if isinstance(exc, TemporaryFailure) else "inspection_tool"
+                        raise Stop(f"{role} inspection failed: {exc}", category=category) from exc
+                requests.add(key)
+                observations.append(observation)
                 error = ""
+                invalid = 0
                 continue
             record.note("model_result", role=role, files=sorted(explorer.seen))
             return validated
-        raise Stop(f"{role} exhausted its model call budget")
+        raise Stop(f"{role} exhausted its model call budget", category="budget")
 
     def _plan(self, value):
         if "question" in value or "no_change" in value:
@@ -90,16 +184,27 @@ class Engine:
         if not steps or not paths or len(set(paths)) != len(paths):
             raise Stop("The plan needs concrete steps and unique edit paths")
         if any(not scoped(path, self.cfg.write) or not scoped(path, self.cfg.read) for path in paths):
-            raise Stop("Planned path outside the configured read or write scope")
+            raise Stop("Planned path outside the configured read or write scope", category="policy")
         if not set(checks) <= self.checks.keys():
-            raise Stop("The plan named an unconfigured check")
+            raise Stop("The plan named an unconfigured check", category="policy")
+        self._ensure_unprotected(paths)
         return {"summary": summary, "steps": steps, "paths": paths, "checks": checks}
 
+    def _ensure_unprotected(self, paths):
+        for check in self.checks.values():
+            if any(matches(path, check.protected_paths) for path in paths):
+                raise Stop(f"The plan touches files protected by check {check.name}", category="policy")
+
     @staticmethod
-    def _implementation(value):
+    def _implementation(value, *, allow_replan=False):
         if "question" in value:
             object_keys(value, ("question",))
             return {"question": text(value["question"], "Product question")}
+        if "replan" in value:
+            object_keys(value, ("replan",))
+            if not allow_replan:
+                raise Stop("Plan revision already used. Proceed within the current approved plan.")
+            return {"replan": text(value["replan"], "Plan revision reason", 1200)}
         object_keys(value, ("summary", "edits"))
         text(value["summary"], "Implementation summary")
         if not isinstance(value["edits"], list):
@@ -134,16 +239,27 @@ class Engine:
             result = Result(None, "", str(exc))
         except Exception as exc:
             result = Result(None, "", f"Command adapter failed ({type(exc).__name__})")
+        evidence = check_evidence(check, result)
         output = result.output
         if len(output) > 14000:
             output = "[earlier output omitted]\n" + output[-14000:].partition("\n")[2]
         outcome = {
             "name": check.name, "kind": check.kind, "argv": check.argv, "tree": tree,
-            "code": result.code, "output": output, "error": result.error[:2000],
+            "code": result.code, "output": output, "error": (result.error or evidence["evidence_error"])[:2000],
             "executed_argv": result.executed_argv,
+            **evidence,
         }
         record.note("check_result", **outcome)
         return outcome
+
+    @staticmethod
+    def _check_context(results):
+        # Keep all outcomes and the most relevant output while budgeting for the full diff.
+        return [
+            {**row, "output": ("[earlier output omitted from model context]\n" + row["output"][-2500:])
+             if len(row["output"]) > 2500 else row["output"]}
+            for row in results
+        ]
 
     def _run_directory(self, key):
         if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{10}|weekly-[0-9a-f]{24}", key):
@@ -200,7 +316,7 @@ class Engine:
     @staticmethod
     def _failure(record, exc):
         status = "finalizing" if record.state.get("pending_commit") else "blocked"
-        return record.finish(status, error=str(exc)[:4000])
+        return record.finish(status, error=str(exc)[:4000], failure_category=getattr(exc, "category", "tool"))
 
     @staticmethod
     def _question(record, question):
@@ -273,30 +389,36 @@ class Engine:
                 return record.finish("no_change", summary=plan["no_change"], verification="not_run")
             state["plan"] = plan
             record.note("planned", plan=plan)
-        required = set(plan["checks"]) | set(state["forced_checks"])
-        selected = [check for check in self.checks.values() if check.always or check.name in required]
-        for check in selected:
-            if any(matches(path, check.protected_paths) for path in plan["paths"]):
-                raise Stop(f"The plan touches files protected by check {check.name}")
+        self._ensure_unprotected(plan["paths"])
 
         while len(state["attempts"]) <= self.cfg.corrections:
             _, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             explorer = Explorer(repo, record, self.cfg.read, request, cwd=checkout)
+            allow_replan = not state.get("plan_revised")
             reply = self._ask("implement", {
                 **shared, "plan": plan, "repository": explorer.overview(),
                 "staged_paths": previous_paths, "feedback": state.get("feedback"),
-            }, explorer, record, self._implementation, inspect=True)
+                "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths else "",
+                "replan_available": allow_replan,
+            }, explorer, record, lambda value: self._implementation(value, allow_replan=allow_replan), inspect=True)
             if "question" in reply:
                 return self._question(record, reply["question"])
+            if "replan" in reply:
+                plan = self._revise_plan(repo, checkout, previous_paths, record, shared, check_catalog, reply["replan"])
+                if "question" in plan:
+                    return self._question(record, plan["question"])
+                continue
             attempt = {"number": len(state["attempts"]) + 1, "summary": reply["summary"]}
             state["attempts"].append(attempt)
             record.note("edit_start", attempt=attempt["number"], summary=reply["summary"])
             try:
                 attempt["edited"] = edit(repo, checkout, reply["edits"], plan["paths"], self.cfg.write)
             except Stop as exc:
+                if exc.category in ("git_tool", "temporary_failure"):
+                    raise
                 attempt["edits_rejected"] = str(exc)
-                state["feedback"] = {"edit_error": str(exc)}
-                record.note("edits_rejected", error=str(exc))
+                state["feedback"] = {"edit_error": str(exc), "category": exc.category}
+                record.note("edits_rejected", error=str(exc), category=exc.category)
                 continue
             tree, paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             attempt.update(tree=tree, paths=paths)
@@ -310,6 +432,8 @@ class Engine:
             record.note("candidate", tree=tree, paths=paths)
             results = []
             attempt["checks"] = results
+            required = set(plan["checks"]) | set(state["forced_checks"])
+            selected = [check for check in self.checks.values() if check.always or check.name in required]
             for check in selected:
                 result = self._run_check(repo, record, tree, check)
                 if check.name in state["forced_checks"] and check.failure_line in result["output"].splitlines():
@@ -324,12 +448,12 @@ class Engine:
                 if result["code"] != 0 or result["error"] or result.get("failure_marker_present")
             ]
             if failures:
-                state["feedback"] = {"failed_checks": failures}
+                state["feedback"] = {"failed_checks": self._check_context(failures)}
                 record.note("verification_failed", names=[check["name"] for check in failures])
                 continue
             explorer = Explorer(repo, record, self.cfg.read, request, tree=tree)
             review = self._ask("review", {
-                **shared, "diff": diff, "checks": results, "repository": explorer.overview(),
+                **shared, "diff": diff, "checks": self._check_context(results), "repository": explorer.overview(),
             }, explorer, record, self._review)
             attempt["review"] = review
             record.note("reviewed", **review)
@@ -348,7 +472,32 @@ class Engine:
             state.update(pending_commit=commit, candidate_tree=tree, files_modified=paths, verification=evidence)
             record.finish("finalizing")
             return self._finalize(record, repo)
-        raise Stop("Correction limit reached. See the last verification or review in the run record.")
+        raise Stop("Correction limit reached. See the last verification or review in the run record.", category="budget")
+
+    def _revise_plan(self, repo, checkout, staged, record, shared, catalog, reason):
+        state = record.state
+        previous = state["plan"]
+
+        def validate(value):
+            plan = self._plan(value)
+            if "question" in plan:
+                return plan
+            if ("paths" not in plan or not set(staged) <= set(plan["paths"])
+                    or not set(previous["checks"]) <= set(plan["checks"])):
+                raise Stop("A revised plan must retain staged paths and previously selected checks.", category="policy")
+            return plan
+
+        explorer = Explorer(repo, record, self.cfg.read, state["request"], cwd=checkout)
+        plan = self._ask("plan", {
+            **shared, "repository": explorer.overview(), "write_scope": self.cfg.write,
+            "checks": catalog, "required_checks": state["forced_checks"],
+            "previous_plan": previous, "revision_reason": reason, "staged_paths": staged,
+            "feedback": state.get("feedback"),
+        }, explorer, record, validate, inspect=True)
+        if "question" not in plan:
+            state.update(plan=plan, plan_revised=True)
+            record.note("plan_revised", plan=plan, reason=reason)
+        return plan
 
     def _finalize(self, record, repo):
         state = record.state
@@ -366,6 +515,7 @@ class Engine:
             raise Stop("Commit differs from the reviewed tree")
         state.pop("pending_commit")
         state.pop("feedback", None)
+        state.pop("failure_category", None)
         return record.finish("ready", commit=commit, error="")
 
     def weekly(self):
@@ -391,7 +541,7 @@ class Engine:
             except KeyboardInterrupt:
                 return record.finish("interrupted", error="Interrupted; rerun weekly to recover.")
             except (Stop, OSError, UnicodeError) as exc:
-                return record.finish("blocked", error=str(exc)[:4000])
+                return record.finish("blocked", error=str(exc)[:4000], failure_category=getattr(exc, "category", "tool"))
 
     def _weekly(self, record, repo, head):
         state = record.state

@@ -174,8 +174,6 @@ def main():
             adapter = load_model("rockflow.subprocess_adapter:SubprocessModel", options)
             require(adapter.runner != FAKE and adapter.environment_provider is not None,
                     "Configure the real approved runner and an approved environment_provider.")
-            require(adapter.models["review"] not in {adapter.models["plan"], adapter.models["implement"]},
-                    "Configure a separate reviewer model label for the live smoke test.")
         else:
             require(not worktrees and args.model_options is None and FAKE.is_file(),
                     "Offline mode uses the bundled fake runner and disposable fixtures.")

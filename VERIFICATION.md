@@ -1,5 +1,64 @@
 # Verification record
 
+## Agent workflow reliability
+
+The observed planning failures both came from treating an otherwise usable
+inspection as an invalid model response. A large read or too many literal
+queries consumed the same two-strike budget as malformed JSON. Successful
+inspection evidence also accumulated without a way to make room for the next
+page. The revised protocol normalizes safe shorthand, pages large requests,
+reports deferred work, and avoids re-running an identical page. The model
+receives explicit continuation and budget feedback. Git timeout retries
+operate at the inspection layer, with a separate allowance for known
+temporary failures. A permanent inspection failure retains its underlying
+cause and stops. Invalid response, policy, infrastructure, and budget
+outcomes remain distinguishable in the run record.
+
+The engine retains the current staged diff and bounded check feedback
+across corrections. One replan is allowed for an essential dependency.
+It must retain staged files and previously selected checks, and stay within
+configured scopes and all protected paths. Review receives a separate
+request with the actual candidate diff and recorded check outcomes before
+the existing Git finalization checks.
+
+| Executed in personal Codex | Python 3.9.23 / Git 2.25.1 | Python 3.12.14 / Git 2.56.1 |
+| --- | --- | --- |
+| `python -m rockflow --help` | Passed | Passed |
+| `python -m unittest discover -s tests -v` | 57 passed, including all 38 prior cases | 57 passed |
+| `python -m rockflow demo` and `python -m rockflow demo --weekly` | Passed | Passed |
+| `./offline_smoke.sh --check` and `./offline_smoke.sh` | Passed | Passed |
+| Parcel Dispatch baseline and new acceptance suite on the initial fixture | Four baseline tests passed. Five acceptance tests failed as expected. | Four baseline tests passed. Five acceptance tests failed as expected. |
+
+The new unit tests exercise oversized reads and query lists, malformed and
+fenced replies, repeated and deferred inspections, context compaction and
+exhaustion, transient tool failures, protected files, zero or skipped tests,
+and correction after failed checks and review. They use real Git and test
+commands with scripted model replies. The original CLI demos and offline
+smoke retain their scripted and fake-runner evidence.
+
+Created the Parcel Dispatch repository with
+`python -m example.reliability_demo --destination <new-directory> --adapter rockflow.model:CodexModel`.
+Inside the generated app, ran `python -m unittest discover -v -s tests -t .`
+and `python -m unittest -v tests.acceptance_hold`. The checkout remained clean.
+An independently implemented reference candidate in a separate disposable
+checkout passed all nine tests under Python 3.9.23 and Git 2.25.1. The
+reference exercised five application modules without changing the checks.
+That establishes that the challenge is solvable.
+
+Attempted the actual `rockflow change` command against the fictional fixture
+with the local Codex CLI adapter. CLI startup failed with a read-only
+filesystem error before returning an inference response. RockFlow reported
+the blocked run, and the source and task refs still pointed to the fixture
+base. Live completion of this multi-module challenge remains unverified.
+Use an approved model adapter and the commands in
+[WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md) for that evaluation.
+
+Generic behavioral checks expose their configured exit status and available
+test counts. These results and a model review provide evidence about the
+checked behavior, with coverage limited to the supplied assertions. Very
+large edits may still need to be split if their required review evidence
+exceeds the context budget.
+
 ## Compatibility and subprocess refinement
 
 This round started from the published RockFlow source. Offline verification

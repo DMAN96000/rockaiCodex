@@ -160,8 +160,47 @@ runner in work when the checked code needs stronger containment.
 See [INTEGRATION.md](INTEGRATION.md) for the adapter contract and
 [WORK_COPILOT_PROMPT.md](WORK_COPILOT_PROMPT.md) for the work handoff.
 
+## Explore and verify larger changes
+
+Give `change` an application objective and explicit project scopes and
+checks. Inspection supports bounded read, search, and path pages. Use
+`next_start` and `next_column` for an excerpt, `next_path_offset` for path
+filters, and `continuation` for deferred request items. Repeated pages are
+detected before Git runs. When check or review feedback exposes an essential
+missing dependency, one fresh planning call sequence can revise the approved
+paths while retaining staged files, configured scope, and selected checks.
+
+The optional `budgets` object in the project JSON supports:
+
+| Field | Default | Accepted range |
+| --- | ---: | --- |
+| `calls_per_role` | 16 | 2–30 per role invocation |
+| `inspections_per_role` | 12 | 1–24 per role invocation |
+| `invalid_responses` | 2 | 1–5 consecutive invalid replies |
+| `calls_per_run` | 96 | 2–256 total model calls for the run |
+| `context_bytes` | 300,000 | 4,096–340,000 serialized payload bytes |
+| `temporary_retries` | 1 | 0–2 per role invocation, shared by model and inspection timeouts |
+
+Older inspection observations are dropped first under context pressure.
+The actual candidate diff is kept for review. Use narrower inspection pages
+or a smaller task if required evidence exceeds the configured context.
+Rate limits are reported for operator retry according to provider guidance.
+
+For `unittest` behavioral checks, the run record includes measured counts
+and blocks verification for zero tests, an all-skipped or expected-failure
+suite, or a missing summary from a direct `unittest` command. Other trusted
+behavioral check commands provide configured exit-status evidence, with an
+unknown test count unless a recognized summary is present. Protect baseline
+regressions with `protected_paths`. Review the relevance of new assertions
+against the request and actual code diff.
+
 Run the portable subprocess smoke test with `./offline_smoke.sh --check` and
 `./offline_smoke.sh`. The smoke test prints the generated CLI config location
 and records its run under a fresh disposable directory. See
 [WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md) for the runner mapping and
 work-side live validation template.
+
+For a substantial fictional application change, use the
+[Parcel Dispatch challenge](example/reliability/README.md) and the commands
+in [WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md). The original frozen
+transfer material belongs to the `refinement` branch.

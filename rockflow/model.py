@@ -5,10 +5,14 @@ from pathlib import Path
 from typing import Protocol
 import importlib
 import json
+import re
 import shutil
 import tempfile
 
-from .core import Stop, capture, number, text
+from .core import Stop, TemporaryFailure, capture, number, text
+
+
+JSON_FENCE = re.compile(r"\A[ \t\r\n]*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t\r\n]*\Z", re.IGNORECASE | re.DOTALL)
 
 
 class Model(Protocol):
@@ -26,10 +30,19 @@ To inspect source before your final answer, return exactly:
 {"inspect":{"reads":[{"path":"repo/relative","start":1,"lines":100}],
 "queries":["literal source text"],"path_filters":["src/*"]}}
 Any of reads, queries, and path_filters may be omitted. File lines are 1-based.
-Subsequent calls include the results under observations. Use bounded excerpts."""
+Start with path filters or literal searches to locate entry points, dependencies, and
+callers. Read relevant parts of the files before finalizing. Use small pages: up to
+eight reads, five queries, and five path filters. Each read returns up to 240 lines.
+Use next_start/next_column for large file excerpts and a returned continuation for
+remaining items. Narrow large searches with search_paths and page path filters
+with path_offset. The observations include the resulting evidence and any notices.
+Do not repeat an identical inspection. Use inspection_progress to decide when to
+finish. Earlier observations may be omitted to preserve the available context."""
 
 ROLES = {
-    "plan": """Trace the request through the app's actual entry points and inspect local conventions.
+    "plan": """Trace the request through the app's actual entry points, callers and persistence.
+Inspect local conventions and existing regression tests. State concrete steps and identify
+the relevant configured checks and the behavior they should establish.
 Return {"summary":"proposed behavior","steps":["specific implementation step"],
 "paths":["exact existing or new paths that may change"],"checks":["configured check name"]}.
 List all likely editable source and test paths. Paths must match write_scope. Include
@@ -43,10 +56,16 @@ Return {"summary":"what the edits do","edits":[{"path":"one of the plan paths",
 Create a new nonempty text file with an empty old value. For an existing file, supply a
 unique exact match and a different replacement. Do not edit to weaken a check. Do not
 invoke tools or list commands; the engine runs configured checks. If a material product
-decision emerges, return {"question":"specific question"} only.""",
+decision emerges, return {"question":"specific question"} only. If an essential path
+is missing from the approved plan and replanning is available, return
+{"replan":"name the missing dependency and explain why the task needs it"} only.
+Use the current plan for changes already within its scope.""",
     "review": """Independently review the actual Git diff against the request and actual checks.
 Inspect affected callers, accepted inputs, persistence, regressions, and the scope of the
-verification. Block concrete defects or material gaps in the proposed change. Return
+verification. For new or changed tests, check whether the assertions would fail on a
+plausible incorrect implementation and whether existing coverage has been weakened.
+Configured exit-status evidence alone does not establish test count or relevance.
+Block concrete defects or material gaps in the proposed change. Return
 {"verdict":"pass","summary":"concise assessment","findings":[]} or
 {"verdict":"block","summary":"why the change needs correction",
 "findings":[{"path":"repo/relative or check name","issue":"specific defect and consequence"}]}.
@@ -84,6 +103,14 @@ def json_object(value, *, max_chars=200000):
     if not isinstance(value, dict):
         raise Stop("Model response must be a JSON object")
     return value
+
+
+def model_object(value, *, allow_fence=True):
+    if allow_fence and isinstance(value, str) and len(value) <= 200000:
+        match = JSON_FENCE.fullmatch(value)
+        if match:
+            value = match[1]
+    return json_object(value)
 
 
 def load_model(reference, options):
@@ -128,7 +155,7 @@ class CodexModel:
             prompt = system + "\n\nRole: " + role + "\nData (JSON):\n" + json.dumps(context, ensure_ascii=True)
             result = capture([*argv, "-"], directory, self.timeout, None, input_text=prompt)
             if result.error:
-                raise Stop(result.error)
+                raise TemporaryFailure(result.error)
             if result.code or not result_file.is_file():
                 details = result.output.splitlines()
                 # Avoid writing CLI transcript or supplied source to the run record.

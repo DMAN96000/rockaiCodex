@@ -24,7 +24,11 @@ the observations from earlier steps within the current role when it calls the ro
 again. The review call receives the actual candidate diff and executed results.
 It can inspect the candidate tree independently of the implementer's rationale.
 Use the same approved model for several roles if that is how the host is
-configured. The roles are separate requests.
+configured. The reviewer still receives a separate request, with the staged
+diff and check outcomes. Same-model review can share implementation blind spots.
+An adapter may raise `TemporaryFailure` for a confirmed safe-to-retry
+transport failure. Keep rate limits and authorization failures actionable
+for the operator. Ordinary adapter errors stop the model call sequence.
 
 For the CLI, put a trusted adapter module on the Python import path and set
 `adapter` to its `module:factory`. The factory takes the `model_options` dict and
@@ -81,6 +85,10 @@ approved sandbox or CI execution service with read, write, process, and network
 boundaries. The local runner provides per-command workspace exports, environment
 filtering, and best-effort process cleanup, with filesystem access inherited from
 the invoking account. Bless only actual behavioral checks as `behavioral`.
+Record a recognizable `unittest` summary when using that test runner. The
+engine checks the count separately from the exit status and gives the reviewer
+both fields. Configure `protected_paths` for existing tests whose assertions
+must remain fixed across planning, correction, and review.
 
 For weekly routing, bind a check to relevant paths and reserve the exact marker
 and exit code for a known application behavior. Make the check's assertions and

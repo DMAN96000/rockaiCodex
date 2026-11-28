@@ -32,6 +32,11 @@ def show_change(engine, state):
         )
         review = attempt.get("review", {}).get("verdict", "")
         print(f"Attempt {attempt['number']}: " + (outcomes or "no check result") + (f"  review={review}" if review else ""))
+        for result in attempt.get("checks", []):
+            if result.get("tests_run") is not None:
+                print(f"  {result['name']} ran {result['tests_run']} tests ({result['tests_skipped']} skipped)")
+            if result.get("evidence_error"):
+                print(f"  {result['name']}: {result['evidence_error']}")
     if state.get("question"):
         print(f"Product question: {state['question']}")
     if state.get("error"):
