@@ -83,7 +83,8 @@ class Engine:
                 delivered_paths.update(item["path"] for item in page["reads"] if "text" in item)
                 for matches in page["matches"].values():
                     delivered_paths.update(item["path"] for item in matches)
-            explorer.delivered_paths = delivered_paths
+            if explorer is not None:
+                explorer.delivered_paths = delivered_paths
             record.note("model_call", role=role, adapter=self.model.label)
             try:
                 reply = self.model.complete(role, COMMON + "\n\n" + ROLES[role], payload)
@@ -107,6 +108,8 @@ class Engine:
             try:
                 value = model_object(reply, allow_fence=not getattr(self.model, "normalizes_json_fence", False))
                 if "inspect" in value:
+                    if explorer is None:
+                        raise Stop("This role has no inspection tools")
                     object_keys(value, ("inspect",))
                     inspection = explorer.validate_request(value["inspect"])
                     if len(requests) >= budgets.inspections_per_role:
@@ -173,7 +176,7 @@ class Engine:
                 error = ""
                 invalid = 0
                 continue
-            record.note("model_result", role=role, files=sorted(explorer.seen))
+            record.note("model_result", role=role, files=sorted(explorer.seen) if explorer else [])
             return validated
         raise Stop(f"{role} exhausted its model call budget", category="budget")
 
@@ -277,7 +280,8 @@ class Engine:
         if "question" in value:
             object_keys(value, ("question",))
             return {"question": text(value["question"], "Analysis question")}
-        object_keys(value, ("summary", "findings", "recommendation", "tradeoffs", "open_questions", "verification"))
+        object_keys(value, ("summary", "findings", "recommendation", "tradeoffs", "open_questions", "verification"), ("alternatives",))
+        strings(value.get("alternatives", []), "Alternative recommendation", 8)
         text(value["summary"], "Analysis summary", 4000)
         text(value["recommendation"], "Recommendation", 4000)
         text(value["verification"], "Verification", 4000)
@@ -294,17 +298,21 @@ class Engine:
                 raise Stop("Each finding must cite a source path inspected during this analysis")
         return value
 
-    def analyze(self, request):
+    def analyze(self, request, *, key=None, answers=()):
         request = text(request, "Analysis request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
-        key = run_id()
+        return self._start_analysis(request, base, key or run_id(), answers)
+
+    def _start_analysis(self, request, base, key, answers=(), retry_of=None):
         directory = self._run_directory(key)
-        directory.mkdir(mode=0o700, parents=True)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
+            if (directory / "run.json").exists():
+                raise Stop(f"Artifacts already exist for run {key}")
             state = {
                 "id": key, "policy": self.policy, "model": self.model.label, "request": request,
                 "status": "running", "base": base, "repo": str(self.cfg.repo), "kind": "analysis",
-                "created": now(), "answers": [], "attempts": [],
+                "created": now(), "answers": list(answers), "attempts": [], "retry_of": retry_of,
             }
             record = Record(directory, state)
             record.note("started", base=base, model=self.model.label, kind="analysis")
@@ -342,7 +350,8 @@ class Engine:
             raise Stop("Run belongs to a different project or configuration")
         return state
 
-    def change(self, request, *, from_analysis=None, source_settings=None):
+    def change(self, request, *, from_analysis=None, source_settings=None, key=None, recommendation=None,
+               require_current=False, answers=()):
         request = text(request, "Change request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
         trigger = None
@@ -362,12 +371,28 @@ class Engine:
                 "findings": findings,
                 "note": "Prior model analysis based on source inspection. Reinspect and verify applicability.",
             }
+            if recommendation is not None:
+                options = [findings["recommendation"], *findings.get("alternatives", [])]
+                if type(recommendation) is not int or not 1 <= recommendation <= len(options):
+                    raise Stop("That recommendation number is unavailable")
+                context["selected_recommendation"] = options[recommendation - 1]
+            current = base if source.cfg.repo == self.cfg.repo and source.cfg.base == self.cfg.base else (
+                source.repository(source.cfg.repo).resolve(source.cfg.base)
+            )
+            context["source_current_commit"] = current
+            if current != analysis["base"]:
+                context["note"] += " The source revision changed since the assessment."
+            if require_current:
+                if current != analysis["base"]:
+                    raise Stop("The source revision changed. Use talk refresh to reassess the source, then review the updated findings.")
+                if not findings["findings"]:
+                    raise Stop("The assessment recorded no supported findings to implement.")
             if source.cfg.repo == self.cfg.repo and analysis["base"] != base:
                 context["note"] += " The target repository has changed since the analysis."
             if len(json.dumps(context, ensure_ascii=True)) > 60000:
                 raise Stop("Analysis is too large to include in the implementation context")
             trigger = {"prior_analysis": context}
-        return self._start(request, base, trigger=trigger)
+        return self._start(request, base, trigger=trigger, key=key, answers=answers)
 
     def _start(self, request, base, *, key=None, forced=(), answers=(), trigger=None):
         fixed_id = key is not None
@@ -435,7 +460,7 @@ class Engine:
                     return self._failure(record, exc)
                 raise
 
-    def retry(self, key):
+    def retry(self, key, *, new_key=None):
         directory = self._run_directory(key)
         if not directory.is_dir():
             raise Stop(f"Unknown run {key}")
@@ -444,9 +469,9 @@ class Engine:
             if state["status"] not in ("running", "interrupted", "blocked"):
                 raise Stop("Retry is available for blocked or interrupted runs")
             if state.get("kind") == "analysis":
-                raise Stop("Start a new analysis for an interrupted or blocked analysis run")
+                return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key)
             return self._start(
-                state["request"], state["base"], forced=state["forced_checks"], answers=state["answers"],
+                state["request"], state["base"], key=new_key, forced=state["forced_checks"], answers=state["answers"],
                 trigger={**(state["trigger"] or {}), "retry_of": key},
             )
 

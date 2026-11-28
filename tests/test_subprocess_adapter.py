@@ -61,6 +61,12 @@ class SubprocessAdapterTests(unittest.TestCase):
         model.complete("analysis", "inspect", {})
         self.assertEqual(self.assert_clean()["label"], "analyst")
 
+    def test_intake_defaults_to_plan_model_and_can_be_overridden(self):
+        for overrides, expected in (({}, "planner"), ({"intake": "router"}, "router")):
+            model = self.model("ok", models={**self.options["models"], **overrides})
+            model.complete("intake", "route", {"message": "Assess my project"})
+            self.assertEqual(self.assert_clean()["label"], expected)
+
     def test_configurable_flags_and_field_mapping(self):
         model = self.model(
             "ok", {"response_text_key": "answer"},

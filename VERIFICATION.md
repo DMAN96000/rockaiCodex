@@ -1,5 +1,57 @@
 # Verification record
 
+## Project conversations
+
+The starting revision was `1197ef2414c9078b524ebd535b2fc502c3d6266d`
+on `analysis-workflow`, a child of `reliability` at `948417d`.
+On that checkout the CLI rejected the follow-up sentence as an invalid
+subcommand. Replacing an assessed source file before an explicit cross-project
+handoff still produced a ready target change with the original assessment.
+Retrying a blocked analysis returned “Start a new analysis for an interrupted
+or blocked analysis run.” Conversation tests now cover each case.
+
+| Public CLI journey | Observed result with scripted model decisions |
+| --- | --- |
+| Tracker assessment and implementation in separate processes | Cited `tracker.py` and `items.json`, gave two options and the ambiguity of a blank field. The follow-up selected the first option, committed the reviewed change and passed two behavioral tests. The resulting CLI view showed `Harbor rollout \| open \| Waiting on: Client sign-off` and `North rollout \| open \| Waiting on: Not recorded`. |
+| Direct reopen objective | One message and one change attempt. Two tests covered legacy and newly created items, original creation date, persisted reopen date and rendered text. |
+| Rule history to tranche review | The fixture oracle calculated 202, 14 and 216 days for R17, R23 and R31. R17 documented a missing feed at intake, R23 had the feed and R31 recorded no cause. The destination received the original qualifications and revision. Three behavioral tests exercised the actual one-sheet workbook, CSV source rows 2, 4, 5 and 6, and the internal-check, client-question and ready dispositions. |
+| Unknown cause | A separate R31 question produced an insufficient-evidence assessment. A regression test confirmed an empty finding set could not initiate a follow-up change. |
+
+Running the fixture acceptance checks against the original apps produced two
+waiting-view failures, two reopen errors and one tranche disposition failure.
+All seven checks passed on their respective task commits. Only the three
+fixture apps and generated run directories were involved. The demo launched a
+fresh CLI process for each turn and checked all three original base refs.
+
+The conversation regressions exercise the second recommendation, an invalid
+intake reply, explicit analysis-only requests, rerouting to a selected project,
+resuming clarification, refresh after source drift, insufficient evidence,
+configuration drift, a blocked analysis retry and a fresh retry after the edit
+had already passed verification but review failed. The suite also covers
+exit-zero checks that discover zero tests. A conversation that has only static
+checks or no checks reports that behavior remains unverified and exits 2.
+
+The complete 77-test suite passed in a clean export on both Python 3.9.23 with
+Git 2.25.1 and Python 3.12.14 with Git 2.56.1. Both environments completed the
+three-journey replay, the original direct and weekly demos, and the offline
+subprocess smoke. Replaying with an external model config was also exercised
+using the scripted adapter.
+
+The live Codex run stopped on the very first `intake` call with
+`Error: failed to initialize in-process app-server client: Read-only file system (os error 30)`.
+It produced no model reply, findings, application edits or verification. The
+scripted replay executes real Git operations, file changes, conversion and
+behavior checks. The larger SQLite fixture's earlier manual reference pass
+remains separate from the three journeys here.
+
+At work, run the fictional demo with `--model-config` and the approved SDK
+config first. Check whether the live model selects an appropriate destination,
+retains R31's uncertainty and chooses tests that fail on the unfixed behavior.
+Then compare original row numbers and cell values with the real template's
+CSV export, and inspect one resulting task diff under the local Azure Repos
+workflow. Review model claims against dated records before applying them to
+business decisions.
+
 ## Source analysis and implementation handoff
 
 The source-analysis workflow creates a durable assessment from scoped,

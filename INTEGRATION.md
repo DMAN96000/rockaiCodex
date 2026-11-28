@@ -8,7 +8,7 @@ Repository conventions discovered there should guide the integration.
 
 | Boundary | Portable implementation | Host responsibility |
 | --- | --- | --- |
-| Model and auth | `rockflow.model.Model`, JSON contracts, five stateless roles, bounded source discovery | Adapt the existing approved SDK, authenticate and select a model through existing code, set call timeouts, and map service errors |
+| Model and auth | `rockflow.model.Model`, JSON contracts, stateless workflow roles, bounded source discovery | Adapt the existing approved SDK, authenticate and select a model through existing code, set call timeouts, and map service errors |
 | Repo and Git | `rockflow.git.GitRepo`, `Explorer`, scoped text edits, local task worktrees, tree export, and ref CAS | Supply the intended existing local clone and base ref; reuse the host's Git identity, fetch, branch policy, and authorized publishing/PR code |
 | Commands | `rockflow.core.Check`, `CommandRunner`, `Result`, and a local trusted-code runner | Provide executable checks and isolation, choose dependencies and credentials, and establish precise markers for weekly reproductions |
 | Configuration and records | `Settings.parse`, `run.json`, `events.jsonl`, and the last candidate diff | Map existing project config and access-controlled log storage; set code scope, retention, and run identity |
@@ -30,6 +30,28 @@ historical data conclusions. The host needs an approved data interface,
 reproducible query execution and provenance, and visualization/preview
 integration to support those workflows. Review questions may require
 more than the currently available source evidence.
+
+## Conversation entry point
+
+`Conversation(session_directory).send(message, config_path)` returns the
+selected engine and the current result. A host project picker supplies the
+trusted config path. Later turns can omit it. A new OS process can reopen
+the same directory and call `send(None)` to display the latest result without
+inference. Use one private directory per conversation and operator. The
+session stores messages, config paths and pointers to project run records.
+Keep the session and project run stores together for recovery and retention.
+
+Route the `intake` role through the approved SDK. It receives the operator's
+message, selected project name/path, clarification answers, and available
+recommendation text for the same project. Cross-project intake receives just
+the number of available recommendations from the assessment. A follow-up supplies the full source
+assessment to the target planner, implementer and reviewer. Bind project
+selection and cross-project read access to the signed-in operator in the host.
+The intake contract accepts an analysis, change, numbered follow-up, or one
+product question. Paths and executable commands still come from host controls.
+For an analysis that advances to another source revision, the operator reviews
+the refreshed result before implementation. Workflows that query databases or
+generate previews still need their own approved data and execution interfaces.
 
 ## Model adapter
 

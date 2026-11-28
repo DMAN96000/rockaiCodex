@@ -41,6 +41,68 @@ Codex CLI. It starts a fresh CLI session per model call. Use `--model` with
 python -m rockflow demo --live-codex
 ```
 
+## Talk to a project
+
+Select a trusted project config on the first turn. RockFlow remembers the project
+and the current assessment across CLI processes. Run the second command when you
+have reviewed the findings, even in a new terminal the next day.
+
+```sh
+python -m rockflow --config tracker.json talk "Look at how the tracker shows blockers and recommend an improvement"
+python -m rockflow talk "Implement that recommendation and show me it works"
+python -m rockflow talk
+```
+
+An assessment ends with cited findings, numbered recommendations, tradeoffs and
+suggested verification. You can say “implement the second recommendation.”
+A clear direct objective can go straight from intake to the change engine.
+A product question pauses the turn. Your next message answers it.
+`talk` without a message shows the current result without a model call.
+Changes run in the foreground and produce a local task commit and reviewable diff.
+
+To apply the active assessment in another project, select the destination:
+
+```sh
+python -m rockflow --config tranche.json talk "Use the supported finding to update my tranche reviewer"
+```
+
+RockFlow supplies the selected recommendation, all findings and qualifications,
+answers, inspected-path citations and source commit to the change engine. If the
+assessed ref advanced, use `python -m rockflow talk refresh` to repeat the
+question against the current source. Review that result before requesting a
+change again. An assessment with zero findings cannot seed an implementation.
+
+Use `talk --new "objective"` for a separate request. Each change starts from the
+configured base. A reviewed task commit becomes part of that base through your
+normal integration process. To keep two conversations active across unrelated
+requests, pass a distinct `--session /trusted/directory` before `talk` each time.
+The default is `~/.rockflow/conversation`. Keep session directories outside
+project checkouts and give them the same access controls as project run storage.
+Use `talk continue` after a blocked or interrupted run. Retry keeps the original
+run, checkout, pinned revision and product answers. Inspect the displayed
+error before retrying a provider failure.
+
+The intake adapter interprets natural language, including the intended target.
+Only the operator's config can select a repository. If intake identifies a
+different named project, select its config and say `talk continue`. The default
+subprocess mapping uses the planning model for intake; set `models.intake` to
+override it. Intake has no repository inspection or command tools.
+
+**Replay the three fictional journeys** with Python 3.9+ and Git 2.25+:
+
+```sh
+python -m example.conversations.demo
+```
+
+This runs the real CLI in a fresh process for every message, prints the tracker
+view from the reviewed checkout, checks dates in the rule history and tests a
+fixed one-sheet Excel-to-CSV handoff. The default adapter scripts all model
+decisions. Use `--destination /fresh/directory` to retain a known location.
+At work, supply `--model-config /path/to/approved-project.json` to repeat the
+exercise with that config's adapter and model options on the fictional repos.
+The workbook reader in the fixture handles its fixed inline-text template. Use
+the actual work template and approved Excel reader to validate work integration.
+
 ## Run against a project
 
 For a source-grounded assessment, use `analyze`. It records findings,
