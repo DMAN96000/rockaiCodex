@@ -1,0 +1,246 @@
+# rockflow/core.py
+
+- File lines: 305
+- File SHA-256: 87a3b839aaadf3b7b4b76df5a7f55c599aed6cf4b6a1dfc14162fe433befc005
+- File part: 1 of 2
+- Source lines: 1–234
+- Part SHA-256: 25a6a75a7a30ff5cd0d531a577fa5b0e6aefc05535d5184e69257417d8dbb93e
+
+Copy only the contents of the code block. Preserve its closing newline.
+
+```
+"""Configuration, subprocess execution, and durable run records."""
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+import fnmatch
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from typing import Optional, Protocol
+import uuid
+
+
+class Stop(Exception):
+    """An actionable workflow or configuration error."""
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def run_id():
+    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:10]
+
+
+def load(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save(path, value):
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".record-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+@contextmanager
+def lock(path):
+    """Keep the lock file in place so all callers lock the same inode."""
+    with path.open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+            if not path.stat().st_size:
+                stream.write(b"\0")
+                stream.flush()
+            stream.seek(0)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise Stop(f"Already active in {path.parent}") from exc
+        else:
+            import fcntl
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise Stop(f"Already active in {path.parent}") from exc
+        yield
+
+
+class Record:
+    def __init__(self, directory, state):
+        self.directory = directory
+        self.state = state
+
+    @property
+    def path(self):
+        return self.directory / "run.json"
+
+    def note(self, stage, **details):
+        self.state.update(updated=now(), stage=stage)
+        save(self.path, self.state)
+        event = {"time": self.state["updated"], "stage": stage, **details}
+        with (self.directory / "events.jsonl").open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(event, ensure_ascii=True) + "\n")
+
+    def finish(self, status, **details):
+        self.state.update(status=status, **details)
+        self.note(status, **details)
+        return self.state
+
+
+def object_keys(value, required, optional=()):
+    if not isinstance(value, dict) or not set(required) <= value.keys() or value.keys() - set(required) - set(optional):
+        raise Stop(f"Expected fields {', '.join(required)} with optional fields {', '.join(optional) or '(none)'}")
+    return value
+
+
+def text(value, label, limit=4000):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or "\0" in value:
+        raise Stop(f"{label} must be nonempty text of at most {limit} characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeError as exc:
+        raise Stop(f"{label} must be valid UTF-8 text") from exc
+    return value
+
+
+def strings(value, label, maximum=200):
+    if not isinstance(value, list) or len(value) > maximum:
+        raise Stop(f"{label} must be a list of at most {maximum} strings")
+    return tuple(text(item, label) for item in value)
+
+
+def number(value, low, high, label):
+    if type(value) is not int or not low <= value <= high:
+        raise Stop(f"{label} must be an integer from {low} to {high}")
+    return value
+
+
+def matches(name, patterns):
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def portable_path(name):
+    parts = PurePosixPath(name).parts
+    return (
+        bool(parts) and name == "/".join(parts)
+        and len(name) <= 400
+        and not any(c in '<>:"\\|?*' or ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name)
+        and all(
+            part not in {".", "..", "/"} and not part.endswith((" ", "."))
+            and not re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])", part.split(".")[0])
+            for part in parts
+        )
+    )
+
+
+def scoped(name, patterns):
+    if not portable_path(name):
+        return False
+    excluded = {"node_modules", "vendor", "__pycache__", "secrets", "credentials", "dist"}
+    parts = name.lower().split("/")
+    return (
+        all(not part.startswith(".") and part not in excluded for part in parts)
+        and not any(word in parts[-1] for word in ("credential", "secret", "private_key"))
+        and not parts[-1].endswith((".pem", ".key", ".p12", ".pfx"))
+        and matches(name, patterns)
+    )
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    argv: tuple[str, ...]
+    kind: str
+    timeout: int = 120
+    always: bool = True
+    weekly_paths: tuple[str, ...] = ()
+    failure_line: str = ""
+    failure_code: int = 1
+    protected_paths: tuple[str, ...] = ()
+
+    @classmethod
+    def parse(cls, raw):
+        object_keys(
+            raw, ("name", "argv", "kind"),
+            ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths"),
+        )
+        name = text(raw["name"], "Check name", 80)
+        raw_argv = raw["argv"]
+        if not isinstance(raw_argv, list) or not 1 <= len(raw_argv) <= 200:
+            raise Stop(f"{name} needs an executable and an argument array")
+        if any(not isinstance(arg, str) or "\0" in arg or len(arg) > 8000 for arg in raw_argv):
+            raise Stop(f"{name} arguments must be bounded strings")
+        text(raw_argv[0], "Check executable")
+        argv = tuple(raw_argv)
+        kind = raw["kind"]
+        always = raw.get("always", True)
+        paths = strings(raw.get("weekly_paths", []), "weekly_paths")
+        line = raw.get("failure_line", "")
+        if kind not in ("behavioral", "static") or type(always) is not bool:
+            raise Stop(f"Invalid check configuration for {name}")
+        if paths or line:
+            if kind != "behavioral" or not paths or "\n" in text(line, "failure_line", 300) or "\r" in line:
+                raise Stop(f"Weekly check {name} needs paths and a single behavioral failure line")
+        return cls(
+            name, argv, kind, number(raw.get("timeout", 120), 1, 1800, "timeout"), always,
+            paths, line, number(raw.get("failure_code", 1), 1, 125, "failure_code"),
+            strings(raw.get("protected_paths", []), "protected_paths"),
+        )
+
+
+@dataclass(frozen=True)
+class Settings:
+    repo: Path
+    storage: Path
+    base: str
+    read: tuple[str, ...]
+    write: tuple[str, ...]
+    checks: tuple[Check, ...]
+    corrections: int
+    lookback_days: int
+    max_weekly_repairs: int
+    adapter: str
+    model_options: dict
+
+    @classmethod
+    def parse(cls, raw, directory):
+        object_keys(
+            raw, ("repo", "storage", "base", "write", "checks"),
+            ("read", "corrections", "lookback_days", "max_weekly_repairs", "adapter", "model_options"),
+        )
+        repo = (directory / text(raw["repo"], "repo")).resolve()
+        storage = (directory / text(raw["storage"], "storage")).resolve()
+        if repo == storage or repo in storage.parents or storage in repo.parents:
+            raise Stop("Use a dedicated run directory beside the source repository")
+        base = text(raw["base"], "base")
+        if not isinstance(raw["checks"], list) or len(raw["checks"]) > 30:
+            raise Stop("Configure at most 30 checks")
+        checks = tuple(Check.parse(check) for check in raw["checks"])
+        if len(set(check.name for check in checks)) != len(checks):
+            raise Stop("Check names must be unique")
+        read = strings(raw.get("read", ["*"]), "read patterns")
+        write = strings(raw["write"], "write patterns")
+        if not read or not write:
+            raise Stop("Configure nonempty read and write scopes")
+        options = raw.get("model_options", {})
+        if not isinstance(options, dict):
+            raise Stop("model_options must be an object")
+        return cls(
+            repo, storage, base, read, write, checks,
+            number(raw.get("corrections", 2), 0, 5, "corrections"),
+            number(raw.get("lookback_days", 7), 1, 90, "lookback_days"),
+```

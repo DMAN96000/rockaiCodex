@@ -12,7 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from typing import Protocol
+from typing import Optional, Protocol
 import uuid
 
 
@@ -239,7 +239,7 @@ class Settings:
 
 @dataclass(frozen=True)
 class Result:
-    code: int | None
+    code: Optional[int]
     output: str
     error: str = ""
     executed_argv: tuple[str, ...] = ()

@@ -1,6 +1,7 @@
 """Local Git adapter and the scoped read/edit operations used by the engine."""
 from contextlib import contextmanager
-from hashlib import file_digest
+from datetime import datetime
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import os
 import re
@@ -10,6 +11,13 @@ import subprocess
 import tempfile
 
 from .core import Stop, matches, number, object_keys, portable_path, scoped, strings, text
+
+
+def stream_digest(stream):
+    digest = sha256()
+    for chunk in iter(lambda: stream.read(128 * 1024), b""):
+        digest.update(chunk)
+    return digest.digest()
 
 
 class GitRepo:
@@ -47,6 +55,12 @@ class GitRepo:
 
     def output(self, *args, **kwargs):
         return self.git(*args, **kwargs).decode("utf-8", "surrogateescape").rstrip("\n")
+
+    def init(self, branch):
+        ref = "refs/heads/" + branch
+        self.git("check-ref-format", ref)
+        self.git("init")
+        self.git("symbolic-ref", "HEAD", ref)
 
     def resolve(self, branch):
         if Path(self.output("rev-parse", "--show-toplevel")).resolve() != self.root:
@@ -117,9 +131,10 @@ class GitRepo:
             checkout = folder / "checkout"
             checkout.mkdir()
             env = {"GIT_INDEX_FILE": str(folder / "index")}
-            self.git("read-tree", tree, env=env)
+            # A fresh index loaded without sparse checkout has no skip-worktree bits.
+            self.git("read-tree", "--no-sparse-checkout", tree, env=env)
             self.git(
-                "checkout-index", "--all", "--ignore-skip-worktree-bits",
+                "checkout-index", "--all",
                 "--prefix=" + checkout.as_posix() + "/", env=env,
             )
             original = self._snapshot_signature(checkout, tracked)
@@ -137,19 +152,32 @@ class GitRepo:
                 if not stat.S_ISREG(mode):
                     raise Stop("A check replaced a tracked file with a special entry")
                 with path.open("rb") as stream:
-                    signature[name] = (file_digest(stream, "sha256").digest(), mode)
+                    signature[name] = (stream_digest(stream), mode)
             except FileNotFoundError as exc:
                 raise Stop(f"A tracked file is missing from the check snapshot: {name}") from exc
         return signature
 
     def recent(self, head, since):
-        recent = self.output(
-            "rev-list", "--first-parent", "--since-as-filter=" + since, "--max-count=1000", head,
-        ).splitlines()
-        if not recent:
+        cutoff = int(datetime.fromisoformat(since).timestamp())
+        cursor, count, parent = head, 0, None
+        # Advance by the first parent at the batch boundary. Date order is not
+        # guaranteed, so an older commit cannot terminate the search.
+        while cursor and count < 1000:
+            history = self.output(
+                "rev-list", "--first-parent", "--timestamp", "--parents", "--max-count=1000", cursor, "--",
+            )
+            cursor = None
+            for entry in history.splitlines():
+                timestamp, _, *parents = entry.split()
+                cursor = parents[0] if parents else None
+                if int(timestamp) >= cutoff:
+                    parent = cursor
+                    count += 1
+                    if count == 1000:
+                        break
+        if not count:
             return None, []
-        parents = self.output("rev-list", "--parents", "-n", "1", recent[-1]).split()
-        start = parents[1] if len(parents) > 1 else self.output("mktree", data=b"")
+        start = parent or self.output("mktree", data=b"")
         names = self.names("diff", "--name-only", "--no-renames", "-z", start, head)
         return start, [name for name in names if name]
 
@@ -269,17 +297,30 @@ class Explorer:
     def overview(self):
         return {"count": len(self.files), "paths": self.collection[:160]}
 
-    def inspect(self, request):
+    @staticmethod
+    def validate_request(request):
         object_keys(request, (), ("reads", "queries", "path_filters"))
         reads = request.get("reads", [])
         if not isinstance(reads, list) or len(reads) > 8:
             raise Stop("Request up to eight source excerpts")
-        reply = {"reads": [], "matches": {}, "paths": {}}
+        excerpts = []
         for item in reads:
             object_keys(item, ("path",), ("start", "lines"))
             name = text(item["path"], "Read path", 400)
             start = number(item.get("start", 1), 1, 1000000, "First line")
             lines = number(item.get("lines", 120), 1, 240, "Lines")
+            excerpts.append((name, start, lines))
+        queries = strings(request.get("queries", []), "Search query", 5)
+        for query in queries:
+            if len(query) > 160 or "\n" in query or "\r" in query:
+                raise Stop("Search requires a short, single-line literal")
+        filters = strings(request.get("path_filters", []), "Path filter", 5)
+        return excerpts, queries, filters
+
+    def inspect(self, request, validated):
+        excerpts, queries, filters = validated
+        reply = {"reads": [], "matches": {}, "paths": {}}
+        for name, start, lines in excerpts:
             if name not in self.files:
                 reply["reads"].append({"path": name, "error": "Outside the approved tracked text scope"})
                 continue
@@ -288,8 +329,9 @@ class Explorer:
             if size > 500000:
                 reply["reads"].append({"path": name, "error": "File exceeds the source read limit"})
                 continue
+            raw = self.repo.git("cat-file", "blob", ref, cwd=self.cwd)
             try:
-                contents = decode(self.repo.git("cat-file", "blob", ref, cwd=self.cwd))
+                contents = decode(raw)
             except (UnicodeError, Stop) as exc:
                 reply["reads"].append({"path": name, "error": str(exc)})
                 continue
@@ -300,28 +342,28 @@ class Explorer:
                 "path": name, "start": start, "total_lines": len(all_lines),
                 "text": excerpt[:14000], "excerpt_truncated": len(excerpt) > 14000,
             })
-        for query in strings(request.get("queries", []), "Search query", 5):
-            if len(query) > 160 or "\n" in query or "\r" in query:
-                raise Stop("Search requires a short, single-line literal")
-            args = ["grep", "-I", "-n", "-z", "-m", "3", "-F", "-e", query]
+        for query in queries:
+            args = ["grep", "-I", "-n", "-z", "--no-color", "-F", "-e", query]
             if self.tree:
                 args.extend([self.tree, "--"])
             else:
                 args.insert(1, "--cached")
             raw = self.repo.output(*args, cwd=self.cwd, ok=(0, 1))
             found = []
+            per_file = {}
             for match in re.finditer(r"([^\0]+)\0([0-9]+)\0([^\n]*)(?:\n|$)", raw):
                 name, line, snippet = match.groups()
                 if self.tree:
                     name = name.removeprefix(self.tree + ":")
-                if name in self.files:
+                if name in self.files and per_file.get(name, 0) < 3:
+                    per_file[name] = per_file.get(name, 0) + 1
                     self.seen.add(name)
                     snippet = snippet.encode("utf-8", errors="replace").decode()
                     found.append({"path": name, "line": int(line), "text": snippet[:350]})
                     if len(found) == 35:
                         break
             reply["matches"][query] = found
-        for pattern in strings(request.get("path_filters", []), "Path filter", 5):
+        for pattern in filters:
             reply["paths"][pattern] = [name for name in self.collection if matches(name, (pattern,))][:100]
         self.record.note("inspection", files=sorted(self.seen), requests=request)
         return reply

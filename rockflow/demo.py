@@ -67,7 +67,7 @@ def create_demo(directory, adapter, model=None):
     root = directory / "sample-app"
     root.mkdir(parents=True, exist_ok=False)
     repo = GitRepo(root)
-    repo.git("init", "-b", "main")
+    repo.init("main")
     repo.git("config", "--local", "user.name", "Gatekeeper Demo")
     repo.git("config", "--local", "user.email", "demo@example.invalid")
     for name in ("gatekeeper.py", "records.py", "README.md"):

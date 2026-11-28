@@ -1,0 +1,62 @@
+RockFlow final source integrity manifest
+Baseline GitHub commit: 8d2ff19eb2f2e6e58ff6866860fbcc80a33cf4d2
+Paths are relative to the frozen RockFlow/ source root.
+Line counts count LF characters. Preserve UTF-8 bytes and final newlines.
+Use SHA256SUMS with sha256sum -c from the RockFlow/ source root.
+Shell scripts offline_smoke.sh and live_smoke.sh should be executable.
+Status | Lines | SHA-256 | Path | Purpose for changed or new files
+UNCHANGED | 18 | 941db5eed575ee7502b255945a49c61cdcd2d4e671902c0f36e5faad6b0519f7 | AGENTS.md
+UNCHANGED | 107 | 11be6c92e1258bbba3aab9f2ddffcc12aae9ad7f3fb3c6b839dc8998ddb49a81 | INTEGRATION.md
+MODIFIED | 167 | c47513dbce2fbb8c266ab3a7bb71b6b84474f0e91f6dd807d913ed79ae47746e | README.md | Supported Python and Git versions and smoke commands
+MODIFIED | 115 | 295b711cb561b8b6ff00dc3fde43fc351b6a1a6023f5e40756d4f1ff4c7734d3 | VERIFICATION.md | Offline evidence, host validation gap, and focused follow-up review
+UNCHANGED | 58 | 4d5bbfa87d532f253cfa0b5514edf5f12121f5aad112eee51707ea9e7ea5ac18 | WORK_COPILOT_PROMPT.md
+NEW | 111 | 8530a90cf38c7efe390f33f51ecbc342ffe57467e0c127ffdb30b6da05472aa2 | WORK_SIDE_INTEGRATION.md | Portable contract and approved work-side integration
+UNCHANGED | 10 | 997d42ebbdaf6032398ac46caf857b2fe4c964630ae2e8ef879afc55913408b9 | example/README.md
+UNCHANGED | 70 | 3b0a3494d70e245928a7576b7c282bf2763b762d196924aef753e4eef82b2f78 | example/acceptance.py
+UNCHANGED | 18 | 34250537334a92ca11bc5009522e90222b81ca408aa440ad857d730e8dbeae35 | example/gatekeeper.py
+UNCHANGED | 9 | 0498b8b8ac5c7e6d1340cd34964b943a691f92cf21f0625cfb66e4e6825b078b | example/records.py
+NEW | 19 | 3a1432c7e879891002d0c1fba381b512fcedb7fc62967bb1509dc8f71b1388ad | example/smoke-project.json | CLI project configuration used by the smoke harness
+NEW | 6 | ef3022f359ce1ca249f8e6eaacf54f6f57d923964b312e2f05084ea8da98cb8d | live_smoke.sh | Work-side live smoke template and prerequisite entry point
+NEW | 5 | 49a183da7c70ef4eeea38358162a2c58333004e4b36ef5cbf74a04bf5b456534 | offline_smoke.sh | Offline smoke and prerequisite entry point
+UNCHANGED | 1 | fe67f7046a98857ca2c91b1046e07b89de94216c4deb20cbe3c4f9ae15b672d4 | rockflow/__init__.py
+UNCHANGED | 108 | 52646a7705f12c30facefb203158f38da322fef91823a32cb22669b8c17a8bd5 | rockflow/__main__.py
+MODIFIED | 305 | 87a3b839aaadf3b7b4b76df5a7f55c599aed6cf4b6a1dfc14162fe433befc005 | rockflow/core.py | Python 3.9-compatible result annotation
+MODIFIED | 91 | 73015aeabe5bfd4782ba0fff0878e7e66c3ed8305bf8647cbae329e68f40536b | rockflow/demo.py | Git 2.25-compatible sample initialization
+MODIFIED | 487 | eca725accb3d05242f4a989b2c50757800f4ca986bbaa154d5a44dc250468154 | rockflow/engine.py | Separate inspection failures, record safe call metadata, and write diffs on Python 3.9
+MODIFIED | 369 | 4542628551890935ec852375548fbe5c8b69a587b0e103e5c26dae9dbcaa128d | rockflow/git.py | Compatible initialization, hashing, snapshot export, history, and scoped inspection
+MODIFIED | 139 | 8085cec44d79b42cbdaf05cb82dd1394d973a2bd25910170e6b6ac8dc8a6ec94 | rockflow/model.py | Python 3.9-compatible protocol and strict model JSON parsing
+NEW | 222 | 60ee59939c6b3342297d3525f281b9efefe179bf5901b7b15dbfc0bdf1aa1579 | rockflow/subprocess_adapter.py | Host-neutral model runner with configurable schemas and bounded I/O
+NEW | 216 | f538c26893def6088fd885be239630b22d52eb74c3c8cf13a14cffa583c98fd0 | scripts/smoke.py | Shared disposable CLI smoke harness and acceptance checks
+NEW | 104 | e67b14132230d25619a5ed3c843e5a604bbbf792764067a128d84f2730716e5e | tests/fixtures/fake_runner.py | Deterministic subprocess fixture
+NEW | 143 | 82bb43b2080fd97299050b653a0c6dbc3cea7014a9ebdf64ffd77150bd7e6db5 | tests/test_subprocess_adapter.py | Adapter contract, size, timeout, cleanup, and redaction regressions
+MODIFIED | 472 | 2f8a27a31ad7a1b8e1a040bd9d6720421935195de5201779dd863b084e3761fd | tests/test_workflow.py | Compatibility and inspection-failure regressions
+
+Totals: 25 files, 8 new, 8 modified, 9 unchanged.
+
+Ordered source parts:
+SOURCE-PARTS/README.md.part-01-of-01.md
+SOURCE-PARTS/VERIFICATION.md.part-01-of-01.md
+SOURCE-PARTS/WORK_SIDE_INTEGRATION.md.part-01-of-01.md
+SOURCE-PARTS/example__smoke-project.json.part-01-of-01.md
+SOURCE-PARTS/live_smoke.sh.part-01-of-01.md
+SOURCE-PARTS/offline_smoke.sh.part-01-of-01.md
+SOURCE-PARTS/rockflow__core.py.part-01-of-02.md
+SOURCE-PARTS/rockflow__core.py.part-02-of-02.md
+SOURCE-PARTS/rockflow__demo.py.part-01-of-01.md
+SOURCE-PARTS/rockflow__engine.py.part-01-of-04.md
+SOURCE-PARTS/rockflow__engine.py.part-02-of-04.md
+SOURCE-PARTS/rockflow__engine.py.part-03-of-04.md
+SOURCE-PARTS/rockflow__engine.py.part-04-of-04.md
+SOURCE-PARTS/rockflow__git.py.part-01-of-03.md
+SOURCE-PARTS/rockflow__git.py.part-02-of-03.md
+SOURCE-PARTS/rockflow__git.py.part-03-of-03.md
+SOURCE-PARTS/rockflow__model.py.part-01-of-01.md
+SOURCE-PARTS/rockflow__subprocess_adapter.py.part-01-of-02.md
+SOURCE-PARTS/rockflow__subprocess_adapter.py.part-02-of-02.md
+SOURCE-PARTS/scripts__smoke.py.part-01-of-02.md
+SOURCE-PARTS/scripts__smoke.py.part-02-of-02.md
+SOURCE-PARTS/tests__fixtures__fake_runner.py.part-01-of-01.md
+SOURCE-PARTS/tests__test_subprocess_adapter.py.part-01-of-01.md
+SOURCE-PARTS/tests__test_workflow.py.part-01-of-03.md
+SOURCE-PARTS/tests__test_workflow.py.part-02-of-03.md
+SOURCE-PARTS/tests__test_workflow.py.part-03-of-03.md

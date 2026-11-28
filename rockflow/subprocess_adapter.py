@@ -1,0 +1,222 @@
+"""Host-neutral request/response adapter for an approved model runner."""
+from collections.abc import Mapping
+from pathlib import Path
+import importlib
+import json
+import os
+import re
+import stat
+import tempfile
+import time
+
+from .core import Stop, capture, number, object_keys, text
+from .model import ROLES, json_object
+
+
+REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens")
+RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code")
+JSON_FENCE = re.compile(r"\A[ \t\r\n]*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t\r\n]*\Z", re.IGNORECASE | re.DOTALL)
+RATE_LIMIT = re.compile(r"\b(?:429|RockAIRateLimitError|rate[ _-]?limit(?:ed|ing)?)\b", re.IGNORECASE)
+
+
+class SubprocessModel:
+    label = "subprocess model runner"
+
+    def __init__(self, options):
+        object_keys(options, ("interpreter", "runner", "config_path", "models"), (
+            "request_argument", "response_argument", "timeout", "max_output_tokens", "max_context_bytes",
+            "max_request_bytes", "max_response_bytes", "request_fields", "response_fields", "environment_provider",
+        ))
+        self.interpreter = self._path(options, "interpreter")
+        if not os.access(self.interpreter, os.X_OK):
+            raise Stop("Runner interpreter must be executable")
+        self.runner = self._path(options, "runner")
+        self.config = self._path(options, "config_path")
+        self.request_argument = self._argument(options.get("request_argument", "--request"))
+        self.response_argument = self._argument(options.get("response_argument", "--response"))
+        if self.request_argument == self.response_argument:
+            raise Stop("Request and response arguments must be distinct")
+        models = object_keys(options["models"], tuple(ROLES))
+        self.models = {role: text(label, "Model label", 120) for role, label in models.items()}
+        if any(not label.isprintable() for label in self.models.values()):
+            raise Stop("Model labels must contain only printable characters")
+        self.timeout = number(options.get("timeout", 240), 1, 900, "Runner timeout")
+        self.tokens = number(options.get("max_output_tokens", 16000), 1, 2000000, "Runner output tokens")
+        self.context_limit = number(options.get("max_context_bytes", 340000), 1, 10000000, "Context byte limit")
+        self.request_limit = number(options.get("max_request_bytes", 384000), 1, 10000000, "Combined request byte limit")
+        self.response_limit = number(options.get("max_response_bytes", 1000000), 1, 10000000, "Response byte limit")
+        self.request_fields = self._fields(options.get("request_fields", {}), REQUEST_FIELDS)
+        self.response_fields = self._fields(options.get("response_fields", {}), RESPONSE_FIELDS)
+        self.environment_provider = None
+        if "environment_provider" in options:
+            self.environment_provider = self._provider(options["environment_provider"])
+        self.call_count = 0
+        self.last_call = None
+
+    @staticmethod
+    def _path(options, key):
+        value = text(options[key], "Runner " + key, 4096)
+        try:
+            path = Path(value).expanduser()
+            if path.is_absolute():
+                target = path.resolve(strict=True)
+                if target.is_file() and os.access(target, os.R_OK):
+                    # Executing the venv entry point preserves its Python environment.
+                    return path.parent.resolve(strict=True) / path.name if key == "interpreter" else target
+        except (OSError, RuntimeError, ValueError):
+            pass
+        raise Stop(f"Runner {key} must resolve to a readable absolute file")
+
+    @staticmethod
+    def _argument(value):
+        if not isinstance(value, str) or not re.fullmatch(r"--[A-Za-z][A-Za-z0-9-]{0,63}", value):
+            raise Stop("Runner file arguments must be long option names")
+        return value
+
+    @staticmethod
+    def _fields(overrides, keys):
+        object_keys(overrides, (), keys)
+        result = {key: text(overrides.get(key, key), "Runner field name", 80) for key in keys}
+        if len(set(result.values())) != len(keys):
+            raise Stop("Runner field names must be distinct")
+        return result
+
+    @staticmethod
+    def _provider(reference):
+        module, separator, name = text(reference, "Environment provider", 200).partition(":")
+        if not separator or not name.isidentifier() or not all(part.isidentifier() for part in module.split(".")):
+            raise Stop("Environment provider must use module:callable")
+        try:
+            provider = getattr(importlib.import_module(module), name)
+        except Exception:
+            raise Stop("Could not load runner environment provider") from None
+        if not callable(provider):
+            raise Stop("Runner environment provider must be callable")
+        return provider
+
+    def _environment(self):
+        """The approved provider returns a complete child environment."""
+        if self.environment_provider is None:
+            return None
+        try:
+            values = self.environment_provider()
+            if not isinstance(values, Mapping):
+                raise ValueError()
+            result = dict(values)
+            if any(
+                not isinstance(k, str) or not k or "=" in k or "\0" in k
+                or not isinstance(v, str) or "\0" in v
+                for k, v in result.items()
+            ):
+                raise ValueError()
+            return result
+        except Exception:
+            raise Stop("Runner environment provider failed") from None
+
+    def complete(self, role, system, context):
+        self.call_count += 1
+        started = time.monotonic()
+        model = self.models.get(role)
+        category = "process"
+
+        def fail(kind, message):
+            nonlocal category
+            category = kind
+            raise Stop(message)
+
+        try:
+            if model is None:
+                fail("routing", "No runner model is mapped for this role")
+            category = "request"
+            body = json.dumps({"role": role, "context": context}, ensure_ascii=True, allow_nan=False).encode("utf-8")
+            if len(body) > self.context_limit:
+                fail("request_size", "Runner context exceeds its configured byte limit")
+            with tempfile.TemporaryDirectory(prefix="rockflow-runner-") as temp:
+                directory = Path(temp).resolve()
+                main_file, request, response = (directory / name for name in ("context.json", "request.json", "response.json"))
+                fields = dict(
+                    model_label=model, prompt=system + f"\n\nRole: {role}\nRead the JSON context in the main file.",
+                    main_file=str(main_file), config_path=str(self.config), attachments=[], max_output_tokens=self.tokens,
+                )
+                payload = json.dumps({self.request_fields[key]: value for key, value in fields.items()},
+                                     ensure_ascii=True).encode("utf-8")
+                if len(body) + len(payload) > self.request_limit:
+                    fail("request_size", "Runner request and context exceed the combined byte limit")
+                for path, data in ((main_file, body), (request, payload), (response, b"")):
+                    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(data)
+                category = "environment"
+                env = self._environment()
+                category = "process"
+                result = capture(
+                    [str(self.interpreter), str(self.runner), self.request_argument, str(request),
+                     self.response_argument, str(response)],
+                    directory, self.timeout, env,
+                )
+                if result.error:
+                    fail("timeout", f"Model runner timed out after {self.timeout} seconds")
+                category = "response"
+                try:
+                    data = self._response(response, fail) if result.code == 0 else self._failed_response(response)
+                except Stop:
+                    if RATE_LIMIT.search(result.output):
+                        fail("rate_limit", "Model runner reported a rate limit (429). Retry after the provider permits it.")
+                    raise
+                error = data.get(self.response_fields["error"])
+                code = data.get(self.response_fields["status_code"])
+                success = data.get(self.response_fields["success"]) is True
+                if code in (429, "429") or (not success and (
+                    (isinstance(error, str) and RATE_LIMIT.search(error)) or RATE_LIMIT.search(result.output)
+                )):
+                    fail("rate_limit", "Model runner reported a rate limit (429). Retry after the provider permits it.")
+                if result.code != 0:
+                    fail("process", f"Model runner exited with code {result.code}")
+                if not success:
+                    fail("runner_failure", "Model runner reported failure")
+                if data.get(self.response_fields["complete"]) is not True:
+                    fail("incomplete", "Model runner did not report complete output")
+                reply = data.get(self.response_fields["text"])
+                if not isinstance(reply, str) or not reply.strip():
+                    fail("response", "Model runner returned empty or non-text output")
+                if len(reply) > 200000:
+                    fail("response_size", "Model output exceeds the RockFlow reply limit")
+                fence = JSON_FENCE.fullmatch(reply)
+                category = "ok"
+                return fence[1] if fence else reply
+        except (OSError, ValueError, RecursionError):
+            fail(category, "Model runner request, process, or response could not be handled")
+        finally:
+            self.last_call = {
+                "role": role if role in ROLES else "unknown", "model_label": model,
+                "call_count": self.call_count, "elapsed_seconds": round(time.monotonic() - started, 3),
+                "category": category,
+            }
+
+    def _response(self, path, fail):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            fail("response", "Model runner response file is missing")
+        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+            fail("response", "Model runner response file is empty or nonregular")
+        if info.st_size > self.response_limit:
+            fail("response_size", "Model runner response exceeds its configured byte limit")
+        with path.open("rb") as stream:
+            raw = stream.read(self.response_limit + 1)
+        if len(raw) > self.response_limit:
+            fail("response_size", "Model runner response exceeds its configured byte limit")
+        try:
+            # Reuse the duplicate-key rules without imposing the model text limit on the envelope.
+            return json_object(raw.decode("utf-8"), max_chars=self.response_limit)
+        except (Stop, UnicodeError):
+            fail("response", "Model runner response file is malformed")
+
+    def _failed_response(self, path):
+        def reject(kind, message):
+            raise Stop(message)
+
+        try:
+            return self._response(path, reject)
+        except (Stop, OSError):
+            return {}

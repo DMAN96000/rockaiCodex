@@ -43,24 +43,35 @@ class Engine:
                 raise
             except Exception as exc:
                 raise Stop(f"{role} model adapter failed ({type(exc).__name__})") from exc
+            finally:
+                metadata = getattr(self.model, "last_call", None)
+                if metadata is not None:
+                    record.note("model_transport", **metadata)
             try:
                 value = json_object(reply)
                 if "inspect" in value:
                     object_keys(value, ("inspect",))
                     if len(observations) >= 5:
                         raise Stop("Inspection budget spent. Return your final response.")
-                    observations.append(explorer.inspect(value["inspect"]))
-                    error = ""
-                    continue
-                if inspect and not explorer.seen:
-                    raise Stop("Inspect relevant source before completing this role")
-                validated = validate(value)
+                    inspection = explorer.validate_request(value["inspect"])
+                else:
+                    if inspect and not explorer.seen:
+                        raise Stop("Inspect relevant source before completing this role")
+                    validated = validate(value)
             except Stop as exc:
                 invalid += 1
                 error = str(exc)
                 record.note("invalid_response", role=role, error=error)
                 if invalid >= 2:
                     raise Stop(f"{role} returned invalid responses: {error}") from exc
+                continue
+            if "inspect" in value:
+                try:
+                    observations.append(explorer.inspect(value["inspect"], inspection))
+                except (Stop, OSError) as exc:
+                    record.note("inspection_failed", role=role, error=str(exc))
+                    raise Stop(f"{role} inspection failed: {exc}") from exc
+                error = ""
                 continue
             record.note("model_result", role=role, files=sorted(explorer.seen))
             return validated
@@ -294,7 +305,8 @@ class Engine:
                 record.note("empty_candidate")
                 continue
             diff = repo.diff("--cached", cwd=checkout)
-            (record.directory / "candidate.diff").write_text(diff, encoding="utf-8", newline="")
+            with (record.directory / "candidate.diff").open("w", encoding="utf-8", newline="") as stream:
+                stream.write(diff)
             record.note("candidate", tree=tree, paths=paths)
             results = []
             attempt["checks"] = results

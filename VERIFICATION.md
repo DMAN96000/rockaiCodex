@@ -1,5 +1,54 @@
 # Verification record
 
+## Compatibility and subprocess refinement
+
+This round started from the published RockFlow source. Offline verification
+used Linux in personal Codex with both Python 3.9.23 / Git 2.25.1 and
+Python 3.12.14 / Git 2.56.1. The older CPython was installed into an
+isolated workspace directory and Git 2.25.1 was built from its upstream
+release source. These versions match the reported target, and the runtime
+checks here do not establish Test Studio host or SDK access.
+
+| Command | Both version pairs |
+| --- | --- |
+| `python -m rockflow --help` | Passed |
+| `python -m unittest discover -s tests -v` | 38 passed, including all 25 original tests |
+| `python -m rockflow demo` | Passed after the intended initial behavioral failure and scripted correction |
+| `python -m rockflow demo --weekly` | Reproduced twice, repaired through the shared engine, and verified the local task commit |
+| `bash -n offline_smoke.sh` and `bash -n live_smoke.sh` | Passed |
+| `./offline_smoke.sh --check` and `./offline_smoke.sh` | Passed prerequisites and the full disposable CLI workflow |
+| `./live_smoke.sh --check` without work-side options | Exited 1 with missing-configuration guidance |
+
+Here `python` denotes the interpreter from the specified pair, and
+`ROCKFLOW_PYTHON` selected the same interpreter in the smoke scripts.
+All Git operations, file edits, and behavioral checks were real. The
+offline smoke used five fake-runner subprocess calls across plan,
+implement, and independent scripted review. The old Git executable
+rejected the original `git grep -m 3` invocation with exit 129 and
+`error: unknown switch` for `m`. The unfamiliar-repository regression
+passed on that same Git version after the fix.
+
+Issue 8 regressions verified that injected grep and blob-read failures
+preserve their cause and make no redundant model call. Invalid JSON and
+invalid inspection shape still use the bounded model-feedback path.
+Added checks also cover non-monotonic Git dates, full exports from sparse
+checkouts, streaming SHA-256, and adapter contract, cleanup, and redaction.
+
+Actual work-side runner semantics, configured model labels, approved
+authentication, and live inference are pending. No work-side repository
+or credentials were accessed in this session. No remote publication
+was performed for this refinement.
+
+## Focused follow-up review
+
+| Source | Evidence and scenario | Regression to expose it |
+| --- | --- | --- |
+| `rockflow/git.py` `Explorer.inspect` | Inferred from `GitRepo.git` buffering grep output. A common literal repeated throughout a large tracked tree can allocate far more than the 35 results allowed in the model reply. | Create many tracked files with a repeated marker and assert bounded peak grep capture while preserving per-file and total results. |
+| `rockflow/git.py` `GitRepo.snapshot` | The code compares tracked signatures before and after each check. A check can temporarily rewrite a tracked file, exercise the changed behavior, then restore the original before exit. | Execute a test command that temporarily patches the application and restores it before returning 0, then assert candidate verification does not accept that result under the intended runner isolation. |
+| `rockflow/engine.py` `Engine._advance` | Inferred from the fixed plan scope and edit validation. A later check can expose a necessary caller change outside the original plan and consume correction rounds on rejected edits. | Simulate a correct initial edit with a regression that also requires a second file outside the plan, then inspect the blocked result and correction feedback. |
+
+## Original package verification
+
 Executed on Linux with Python 3.12.14 and Git 2.56.1. All repositories and
 test data in these runs were fictional and local.
 

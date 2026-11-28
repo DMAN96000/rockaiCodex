@@ -10,7 +10,7 @@ reproduces a specific application defect.
 ## Run the sample
 
 Extract the archive and open a terminal in the `RockFlow` directory. Use
-Python 3.11 or later and Git 2.40 or later on PATH. There are no Python packages
+Python 3.9 or later and Git 2.25 or later on PATH. There are no Python packages
 to install. Use `py -3` on Windows if that is how you start Python.
 
 ```sh
@@ -159,3 +159,9 @@ runner in work when the checked code needs stronger containment.
 
 See [INTEGRATION.md](INTEGRATION.md) for the adapter contract and
 [WORK_COPILOT_PROMPT.md](WORK_COPILOT_PROMPT.md) for the work handoff.
+
+Run the portable subprocess smoke test with `./offline_smoke.sh --check` and
+`./offline_smoke.sh`. The smoke test prints the generated CLI config location
+and records its run under a fresh disposable directory. See
+[WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md) for the runner mapping and
+work-side live validation template.

@@ -1,4 +1,6 @@
 """Stateless model roles. The engine validates every reply before acting."""
+from __future__ import annotations
+
 from pathlib import Path
 from typing import Protocol
 import importlib
@@ -60,7 +62,7 @@ Return an empty findings list where there is no actionable confirmed defect.""",
 }
 
 
-def json_object(value):
+def json_object(value, *, max_chars=200000):
     def unique(pairs):
         result = {}
         for key, item in pairs:
@@ -69,11 +71,14 @@ def json_object(value):
             result[key] = item
         return result
 
+    def reject_constant(_):
+        raise ValueError("Non-JSON constant")
+
     if isinstance(value, str):
-        if len(value) > 200000:
+        if len(value) > max_chars:
             raise Stop("Model response exceeds the size limit")
         try:
-            value = json.loads(value, object_pairs_hook=unique)
+            value = json.loads(value, object_pairs_hook=unique, parse_constant=reject_constant)
         except (ValueError, RecursionError) as exc:
             raise Stop("Model response was not valid JSON") from exc
     if not isinstance(value, dict):

@@ -1,0 +1,179 @@
+# README.md
+
+- File lines: 167
+- File SHA-256: c47513dbce2fbb8c266ab3a7bb71b6b84474f0e91f6dd807d913ed79ae47746e
+- File part: 1 of 1
+- Source lines: 1–167
+- Part SHA-256: c47513dbce2fbb8c266ab3a7bb71b6b84474f0e91f6dd807d913ed79ae47746e
+
+Copy only the contents of the code block. Preserve its closing newline.
+
+````
+# RockFlow
+
+RockFlow turns an application change request into a local Git task commit. It
+discovers relevant code, plans the change, applies scoped edits, runs configured
+checks, and gives the actual diff to a fresh reviewer call. Failing checks or
+blocking review findings can trigger a bounded correction. A weekly review
+opens repairs through the same change engine when a configured check
+reproduces a specific application defect.
+
+## Run the sample
+
+Extract the archive and open a terminal in the `RockFlow` directory. Use
+Python 3.9 or later and Git 2.25 or later on PATH. There are no Python packages
+to install. Use `py -3` on Windows if that is how you start Python.
+
+```sh
+python -m rockflow demo
+python -m rockflow demo --weekly
+python -m unittest discover -s tests -v
+```
+
+The demo uses scripted model replies. Its discovery calls, scoped file writes,
+Git worktree and commit, application subprocesses, and test assertions run
+locally. The sample CLI writes a JSON register. The repair rejects empty and
+whitespace-only usernames before writing while preserving existing rows, the
+optional name, and the original text of accepted fields.
+
+The direct demo prints `save-flow=1` on attempt one and
+`save-flow=0  review=pass` on attempt two, then reports a ready task branch and
+its commit. Weekly first reports `[1, 1]  confirmed=True` for the same persisted
+defect and then reports both checks passing on the repair. Both demos leave
+`main` at the original sample commit. To retain the example under a known
+location, use `--destination ./my-demo` with a fresh sample directory.
+
+The optional live bridge uses an already installed, authenticated, approved
+Codex CLI. It starts a fresh CLI session per model call. Use `--model` with
+`--live-codex` to select a model recognized by that CLI. See
+[VERIFICATION.md](VERIFICATION.md) for the live attempt in this environment.
+
+```sh
+python -m rockflow demo --live-codex
+```
+
+## Run against a project
+
+Start RockFlow from the extracted directory. Keep configuration and run storage
+in trusted locations, with the storage outside the target Git checkout. Paths
+in the JSON are relative to that JSON file. The trusted adapter module must be
+importable using the Python environment that starts RockFlow. Set the normal
+Git committer identity for the intended repository.
+
+```json
+{
+  "repo": "./app",
+  "storage": "./app-workflow-runs",
+  "base": "main",
+  "read": ["*"],
+  "write": ["src/*.py", "tests/*.py"],
+  "adapter": "rockflow.model:CodexModel",
+  "checks": [
+    {
+      "name": "unit",
+      "kind": "behavioral",
+      "argv": ["{python}", "-m", "unittest", "discover", "-s", "tests"],
+      "timeout": 120
+    }
+  ]
+}
+```
+
+Use an approved work SDK adapter for work source. The bridge in the config above
+uses the local Codex CLI's existing setup. The optional `model_options` object
+is passed directly to the adapter factory. Use the existing auth and secret
+store at work.
+
+```sh
+python -m rockflow --config project.json change "Require username when saving."
+python -m rockflow --config project.json weekly
+python -m rockflow --config project.json status RUN_ID
+python -m rockflow --config project.json resume RUN_ID --answer "Reject whitespace-only input."
+python -m rockflow --config project.json retry RUN_ID
+```
+
+For a run in `finalizing`, use `resume RUN_ID` without an answer. It checks the
+task ref and completes a pending update when safe. For an interrupted or blocked
+run, `retry` starts a fresh task branch from its pinned base. The earlier checkout
+and records stay available. For routine inspection, open the location printed by
+the CLI. The run directory contains these files.
+
+| File | Contents |
+| --- | --- |
+| `run.json` | Current state, plan, answers, per-attempt command results, review, and branch or blocker |
+| `events.jsonl` | Timestamped Git calls, source paths, candidate edits, model roles, checks, and state transitions |
+| `candidate.diff` | Most recent candidate diff, where available |
+
+Exit `0` indicates a completed CLI operation. Change commands return `2` for
+clarification, blocked, interrupted, or pending finalization. Weekly returns
+`2` if the review stopped, a routed repair needs attention, or findings were
+deferred by the cap. Setup and argument errors return a nonzero code. A ready
+run reports its verification as `behavioral`, `static_only`, or `no_checks`.
+Each check's scope and actual output remain in the record. An already-satisfied
+request can end as `no_change` with `not_run` verification.
+
+## Configure weekly review
+
+Weekly examines the pinned base ref's first-parent history for the last
+`lookback_days` (default seven, up to 1,000 commits). It reviews in-scope paths
+from the resulting Git range and runs configured reproductions when their
+`weekly_paths` intersect that range. It routes a finding when two fresh
+snapshots yield the same configured exit code and exact evidence line and the
+weekly reviewer links them to a changed path. The repair must make the
+reproduction pass without the original marker.
+
+Each weekly reproduction is host-owned. Put its harness outside the editable
+repo or include all repo-owned harness and setup paths in `protected_paths`.
+Reserve the marker and exit code combination for the intended behavior failure.
+Keep setup, timeout, import, and infrastructure failures distinguishable. For
+example, a fictional config entry might look like this.
+
+```json
+{
+  "name": "empty-username",
+  "kind": "behavioral",
+  "argv": ["{python}", "/approved/harnesses/check_save.py"],
+  "always": false,
+  "weekly_paths": ["src/save.py"],
+  "failure_line": "MISSING_USERNAME_WAS_PERSISTED",
+  "failure_code": 1
+}
+```
+
+Set `always` to `false` for checks that should run only when selected by the
+plan or forced by an observed finding. The remaining checks run by default.
+Scopes use case-sensitive shell-style glob matching on slash-separated Git
+paths. `*` can span directory separators. Hidden paths and common key or
+credential filenames are excluded from model reads and writes.
+
+The default `max_weekly_repairs` is two. The same base revision and configuration
+reuse a weekly report and its task IDs. A new base revision gets its own review.
+Use the environment's scheduler to invoke `weekly` with the config and Python
+paths. Refresh remote-tracking refs through the environment's usual workflow
+before invoking it if your configured base uses one. Scheduling is an
+integration surface in this package.
+
+## Execution boundaries
+
+The model can request bounded tracked-file reads, literal searches, path
+filters, and edits constrained by the plan and the project write scope. It
+selects check IDs from the approved catalog. The Git adapter creates a worktree
+and advances only the task ref. Git and check evidence is local. Publishing and
+merging remain with the host's Git workflow.
+
+Local checks run from fresh exports of the pinned Git tree with temporary home
+and scratch directories, an environment allowlist, and a timeout. The runner
+detects tracked-file changes that persist at exit. It is intended for trusted
+repositories and operator-approved executable commands. The process still
+inherits the account's filesystem and network access. Supply a sandboxed
+runner in work when the checked code needs stronger containment.
+
+See [INTEGRATION.md](INTEGRATION.md) for the adapter contract and
+[WORK_COPILOT_PROMPT.md](WORK_COPILOT_PROMPT.md) for the work handoff.
+
+Run the portable subprocess smoke test with `./offline_smoke.sh --check` and
+`./offline_smoke.sh`. The smoke test prints the generated CLI config location
+and records its run under a fresh disposable directory. See
+[WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md) for the runner mapping and
+work-side live validation template.
+````
