@@ -37,6 +37,7 @@ class Engine:
         continuation = {}
         omitted = 0
         delivered_source = False
+        delivered_paths = set()
         error = ""
         invalid = 0
         temporary_left = budgets.temporary_retries
@@ -78,6 +79,11 @@ class Engine:
                 any("text" in item for item in page["reads"]) or any(page["matches"].values())
                 for page in observations
             )
+            for page in observations:
+                delivered_paths.update(item["path"] for item in page["reads"] if "text" in item)
+                for matches in page["matches"].values():
+                    delivered_paths.update(item["path"] for item in matches)
+            explorer.delivered_paths = delivered_paths
             record.note("model_call", role=role, adapter=self.model.label)
             try:
                 reply = self.model.complete(role, COMMON + "\n\n" + ROLES[role], payload)
@@ -266,6 +272,64 @@ class Engine:
             raise Stop("Invalid run ID")
         return self.cfg.storage / "runs" / key
 
+    @staticmethod
+    def _analysis(value, inspected):
+        if "question" in value:
+            object_keys(value, ("question",))
+            return {"question": text(value["question"], "Analysis question")}
+        object_keys(value, ("summary", "findings", "recommendation", "tradeoffs", "open_questions", "verification"))
+        text(value["summary"], "Analysis summary", 4000)
+        text(value["recommendation"], "Recommendation", 4000)
+        text(value["verification"], "Verification", 4000)
+        strings(value["tradeoffs"], "Tradeoff", 12)
+        strings(value["open_questions"], "Open question", 12)
+        if not isinstance(value["findings"], list) or len(value["findings"]) > 20:
+            raise Stop("Analysis findings must be a list of at most 20 entries")
+        for finding in value["findings"]:
+            object_keys(finding, ("claim", "evidence", "qualification"))
+            text(finding["claim"], "Finding", 2000)
+            text(finding["qualification"], "Qualification", 2000)
+            evidence = strings(finding["evidence"], "Evidence path", 12)
+            if not evidence or not set(evidence) <= inspected:
+                raise Stop("Each finding must cite a source path inspected during this analysis")
+        return value
+
+    def analyze(self, request):
+        request = text(request, "Analysis request", 8000)
+        base = self.repository(self.cfg.repo).resolve(self.cfg.base)
+        key = run_id()
+        directory = self._run_directory(key)
+        directory.mkdir(mode=0o700, parents=True)
+        with lock(directory / "run.lock"):
+            state = {
+                "id": key, "policy": self.policy, "model": self.model.label, "request": request,
+                "status": "running", "base": base, "repo": str(self.cfg.repo), "kind": "analysis",
+                "created": now(), "answers": [], "attempts": [],
+            }
+            record = Record(directory, state)
+            record.note("started", base=base, model=self.model.label, kind="analysis")
+            try:
+                return self._analyze(record, self.repository(self.cfg.repo, record))
+            except KeyboardInterrupt:
+                return self._interrupt(record)
+            except (Stop, OSError, UnicodeError) as exc:
+                return self._failure(record, exc)
+
+    def _analyze(self, record, repo):
+        state = record.state
+        explorer = Explorer(repo, record, self.cfg.read, state["request"], tree=state["base"])
+        result = self._ask(
+            "analysis",
+            {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
+             "source_commit": state["base"]},
+            explorer, record, lambda value: self._analysis(value, explorer.delivered_paths), inspect=True,
+        )
+        if "question" in result:
+            return self._question(record, result["question"])
+        state["inspected_files"] = sorted(explorer.delivered_paths)
+        return record.finish("analyzed", analysis=result, verification="source_inspection",
+                             assessment="model_generated", behavioral_checks="not_run")
+
     def status_path(self, key):
         return self._run_directory(key) / "run.json"
 
@@ -278,10 +342,32 @@ class Engine:
             raise Stop("Run belongs to a different project or configuration")
         return state
 
-    def change(self, request):
+    def change(self, request, *, from_analysis=None, source_settings=None):
         request = text(request, "Change request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
-        return self._start(request, base)
+        trigger = None
+        if from_analysis:
+            if source_settings is not None and not source_settings.storage.is_dir():
+                raise Stop("Source analysis storage does not exist")
+            source = self if source_settings is None else Engine(source_settings, None, repository=self.repository)
+            analysis = source.status(from_analysis)
+            if analysis.get("kind") != "analysis" or analysis.get("status") != "analyzed":
+                raise Stop("The supplied run is not a completed analysis")
+            findings = analysis.get("analysis")
+            self._analysis(findings, set(analysis.get("inspected_files", [])))
+            context = {
+                "run_id": analysis["id"], "source_repo": str(source.cfg.repo),
+                "source_commit": analysis["base"], "request": analysis["request"],
+                "answers": analysis.get("answers", []),
+                "findings": findings,
+                "note": "Prior model analysis based on source inspection. Reinspect and verify applicability.",
+            }
+            if source.cfg.repo == self.cfg.repo and analysis["base"] != base:
+                context["note"] += " The target repository has changed since the analysis."
+            if len(json.dumps(context, ensure_ascii=True)) > 60000:
+                raise Stop("Analysis is too large to include in the implementation context")
+            trigger = {"prior_analysis": context}
+        return self._start(request, base, trigger=trigger)
 
     def _start(self, request, base, *, key=None, forced=(), answers=(), trigger=None):
         fixed_id = key is not None
@@ -341,7 +427,7 @@ class Engine:
                 reply = text(answer, "Product answer")
                 state["answers"].append({"question": state.pop("question"), "answer": reply})
                 record.finish("running", error="")
-                return self._advance(record, repo)
+                return self._analyze(record, repo) if state.get("kind") == "analysis" else self._advance(record, repo)
             except KeyboardInterrupt:
                 return self._interrupt(record)
             except (Stop, OSError, UnicodeError) as exc:
@@ -357,6 +443,8 @@ class Engine:
             state = self.status(key)
             if state["status"] not in ("running", "interrupted", "blocked"):
                 raise Stop("Retry is available for blocked or interrupted runs")
+            if state.get("kind") == "analysis":
+                raise Stop("Start a new analysis for an interrupted or blocked analysis run")
             return self._start(
                 state["request"], state["base"], forced=state["forced_checks"], answers=state["answers"],
                 trigger={**(state["trigger"] or {}), "retry_of": key},
@@ -371,6 +459,9 @@ class Engine:
             "request": request, "answers": state["answers"],
             "observed_failure": {key: trigger[key] for key in ("check", "path", "failure_line", "evidence") if key in trigger},
         }
+        if "prior_analysis" in trigger:
+            shared["prior_analysis"] = trigger["prior_analysis"]
+            shared["target_base"] = state["base"]
         # A model sees the check catalog and work policy, never arbitrary shell execution.
         check_catalog = [{"name": check.name, "kind": check.kind, "always": check.always} for check in self.checks.values()]
         plan = state.get("plan")

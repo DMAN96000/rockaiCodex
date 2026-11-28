@@ -43,6 +43,34 @@ python -m rockflow demo --live-codex
 
 ## Run against a project
 
+For a source-grounded assessment, use `analyze`. It records findings,
+recommendations, tradeoffs, unanswered questions, the source revision, and
+inspected paths without creating a task checkout or changing application files.
+The result is a model assessment based on source inspection.
+
+```sh
+python -m rockflow --config project.json analyze "Assess how to clarify blockers for reviewers"
+python -m rockflow --config project.json status ANALYSIS_RUN_ID
+python -m rockflow --config project.json change "Implement the recommended change" --from-analysis ANALYSIS_RUN_ID
+```
+
+The follow-up supplies the recorded assessment and its source provenance to
+the change workflow. For an analysis from another configured project, add
+`--from-config /path/to/source-project.json` alongside `--from-analysis`.
+The target config remains the selected project. The target planner must
+reinspect and verify applicability of prior findings. Explicitly referencing
+an analysis starts a new change request and leaves the assessment available
+for human review. Use `resume RUN_ID --answer "your answer"` when an analysis
+needs a product decision.
+
+The current analysis reads scoped, tracked text at a pinned Git revision. It
+does not execute ad hoc data queries, import spreadsheets, render previews,
+or verify historical business hypotheses. Those capabilities require approved
+host data and execution integrations and their own validation. A work-side
+host can supply the resulting evidence through an approved, bounded interface.
+Source citations identify inspected files, while model claims and their
+interpretation still need human review.
+
 Start RockFlow from the extracted directory. Keep configuration and run storage
 in trusted locations, with the storage outside the target Git checkout. Paths
 in the JSON are relative to that JSON file. The trusted adapter module must be

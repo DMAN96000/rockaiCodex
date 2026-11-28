@@ -40,6 +40,15 @@ Do not repeat an identical inspection. Use inspection_progress to decide when to
 finish. Earlier observations may be omitted to preserve the available context."""
 
 ROLES = {
+    "analysis": """Investigate the user's question using repository evidence. Distinguish
+observed facts, inference, and uncertainties. Do not claim tests, commands, or analyses
+were executed. Cite only repository paths you actually inspected. If a consequential
+product decision requires the user, return {"question":"specific question"}.
+Otherwise return {"summary":"assessment","findings":[{"claim":"specific finding",
+"evidence":["inspected repository path"],"qualification":"limitation or uncertainty"}],
+"recommendation":"recommended next step and why","tradeoffs":["meaningful downside"],
+"open_questions":["unresolved question"],"verification":"what additional verification is needed"}.
+Use an empty findings array when no supported finding is available.""",
     "plan": """Trace the request through the app's actual entry points, callers and persistence.
 Inspect local conventions and existing regression tests. State concrete steps and identify
 the relevant configured checks and the behavior they should establish.

@@ -8,11 +8,28 @@ Repository conventions discovered there should guide the integration.
 
 | Boundary | Portable implementation | Host responsibility |
 | --- | --- | --- |
-| Model and auth | `rockflow.model.Model`, JSON contracts, four stateless roles, bounded source discovery | Adapt the existing approved SDK, authenticate and select a model through existing code, set call timeouts, and map service errors |
+| Model and auth | `rockflow.model.Model`, JSON contracts, five stateless roles, bounded source discovery | Adapt the existing approved SDK, authenticate and select a model through existing code, set call timeouts, and map service errors |
 | Repo and Git | `rockflow.git.GitRepo`, `Explorer`, scoped text edits, local task worktrees, tree export, and ref CAS | Supply the intended existing local clone and base ref; reuse the host's Git identity, fetch, branch policy, and authorized publishing/PR code |
 | Commands | `rockflow.core.Check`, `CommandRunner`, `Result`, and a local trusted-code runner | Provide executable checks and isolation, choose dependencies and credentials, and establish precise markers for weekly reproductions |
 | Configuration and records | `Settings.parse`, `run.json`, `events.jsonl`, and the last candidate diff | Map existing project config and access-controlled log storage; set code scope, retention, and run identity |
 | Scheduling and input | `Engine.change`, `Engine.weekly`, `Engine.resume`, and `Engine.retry` | Connect those methods to existing request, clarification, and scheduler entry points |
+
+`Engine.analyze(request)` produces a read-only source assessment and a
+durable run ID. After human review, `Engine.change(request, from_analysis=id)`
+passes that result into the same implementation workflow. An explicit
+`source_settings` selects a different project's stored analysis. The
+caller owns project selection and authorization for both project scopes.
+Treat earlier findings as context with a pinned source revision and
+revalidate them against the current target, including when the two projects
+differ. Run records can contain source-derived findings and should use the
+host's existing access control and retention settings.
+
+Analysis inspects tracked repository text. It does not expose arbitrary
+database or spreadsheet tools, and source inspection does not establish
+historical data conclusions. The host needs an approved data interface,
+reproducible query execution and provenance, and visualization/preview
+integration to support those workflows. Review questions may require
+more than the currently available source evidence.
 
 ## Model adapter
 
@@ -29,6 +46,8 @@ diff and check outcomes. Same-model review can share implementation blind spots.
 An adapter may raise `TemporaryFailure` for a confirmed safe-to-retry
 transport failure. Keep rate limits and authorization failures actionable
 for the operator. Ordinary adapter errors stop the model call sequence.
+The subprocess adapter accepts an optional `analysis` model label and
+defaults it to the configured `plan` label for existing configurations.
 
 For the CLI, put a trusted adapter module on the Python import path and set
 `adapter` to its `module:factory`. The factory takes the `model_options` dict and

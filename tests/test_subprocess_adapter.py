@@ -52,6 +52,15 @@ class SubprocessAdapterTests(unittest.TestCase):
         self.assertEqual(model.last_call["call_count"], 2)
         self.assertGreaterEqual(model.last_call["elapsed_seconds"], 0)
 
+    def test_analysis_defaults_to_plan_model_and_can_be_overridden(self):
+        model = self.model("ok")
+        model.complete("analysis", "inspect", {})
+        self.assertEqual(self.assert_clean()["label"], "planner")
+        options = {**self.options["models"], "analysis": "analyst"}
+        model = self.model("ok", models=options)
+        model.complete("analysis", "inspect", {})
+        self.assertEqual(self.assert_clean()["label"], "analyst")
+
     def test_configurable_flags_and_field_mapping(self):
         model = self.model(
             "ok", {"response_text_key": "answer"},

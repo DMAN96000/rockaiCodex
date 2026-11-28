@@ -36,8 +36,9 @@ class SubprocessModel:
         self.response_argument = self._argument(options.get("response_argument", "--response"))
         if self.request_argument == self.response_argument:
             raise Stop("Request and response arguments must be distinct")
-        models = object_keys(options["models"], tuple(ROLES))
+        models = object_keys(options["models"], tuple(role for role in ROLES if role != "analysis"), ("analysis",))
         self.models = {role: text(label, "Model label", 120) for role, label in models.items()}
+        self.models.setdefault("analysis", self.models["plan"])
         if any(not label.isprintable() for label in self.models.values()):
             raise Stop("Model labels must contain only printable characters")
         self.timeout = number(options.get("timeout", 240), 1, 900, "Runner timeout")

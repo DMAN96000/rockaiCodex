@@ -1,5 +1,20 @@
 # Verification record
 
+## Source analysis and implementation handoff
+
+The source-analysis workflow creates a durable assessment from scoped,
+tracked text at a pinned commit. Its path citations identify files delivered
+to the model. It performs no behavioral tests or historical data analysis.
+An explicit follow-up passes the assessment and its provenance to the
+existing change engine, including across separately configured projects.
+
+On Python 3.9.23 and Git 2.25.1, the full suite and both offline demos were
+run. Tests cover read-only analysis, source citations, clarification and
+resume, cross-project handoff, prior findings reaching the planner, and
+rejection of unfinished analyses. Scripted model outputs are used in these
+tests, with real Git and behavioral subprocess checks. A live analysis and
+handoff through the work-side SDK remains to be exercised there.
+
 ## Agent workflow reliability
 
 The observed planning failures both came from treating an otherwise usable

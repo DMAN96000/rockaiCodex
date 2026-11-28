@@ -25,6 +25,9 @@ def show_change(engine, state):
     if state["status"] == "ready":
         print(f"Branch: {state['branch']}  Commit: {state['commit']}")
         print(f"Verification: {state['verification']}")
+    if state["status"] == "analyzed":
+        print(json.dumps(state["analysis"], ensure_ascii=True, indent=2))
+        print("Evidence is model-generated from source inspection. No behavioral checks were run.")
     for attempt in state.get("attempts", []):
         outcomes = ", ".join(
             f"{result['name']}={result['code'] if not result['error'] else 'error'}"
@@ -41,7 +44,7 @@ def show_change(engine, state):
         print(f"Product question: {state['question']}")
     if state.get("error"):
         print(state["error"])
-    return 0 if state["status"] in ("ready", "no_change") else 2
+    return 0 if state["status"] in ("ready", "no_change", "analyzed") else 2
 
 
 def show_weekly(engine, state):
@@ -70,6 +73,10 @@ def main(argv=None):
     demo.add_argument("--model")
     change = commands.add_parser("change")
     change.add_argument("request")
+    change.add_argument("--from-analysis", metavar="RUN_ID")
+    change.add_argument("--from-config", type=Path, help="Source project config for a cross-project analysis")
+    analysis = commands.add_parser("analyze")
+    analysis.add_argument("request")
     commands.add_parser("weekly")
     status = commands.add_parser("status")
     status.add_argument("id")
@@ -93,7 +100,15 @@ def main(argv=None):
             return show_weekly(engine, engine.weekly()) if args.weekly else show_change(engine, engine.change(REQUEST))
         engine = setup(args.config, require_model=args.command != "status")
         if args.command == "change":
-            return show_change(engine, engine.change(args.request))
+            if args.from_config and not args.from_analysis:
+                raise Stop("--from-config requires --from-analysis")
+            source = None
+            if args.from_config:
+                path = args.from_config.resolve()
+                source = Settings.parse(load(path), path.parent)
+            return show_change(engine, engine.change(args.request, from_analysis=args.from_analysis, source_settings=source))
+        if args.command == "analyze":
+            return show_change(engine, engine.analyze(args.request))
         if args.command == "weekly":
             return show_weekly(engine, engine.weekly())
         if args.command == "resume":
