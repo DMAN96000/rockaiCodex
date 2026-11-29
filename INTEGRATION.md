@@ -249,16 +249,28 @@ correction or explicitly reply `keep characterization` for that candidate tree.
 The classifications are model judgments; an inaccurate classification is still possible.
 
 For direct unittest discovery, RockFlow builds a private Git index with the
-candidate test modules on the original source tree, then runs verbose discovery
-in separate exports of that tree and the candidate. `talk show` names changed
-test methods observed to fail on the original and pass on the candidate, and
-those passing on both. The per-attempt `proof.comparisons` entries in `run.json`
-retain the commands, trees, exits and output. Import errors, missing identities,
-skips and unsupported runners yield no proof for the affected test. The engine
-does not overlay application code or test helpers to force an old version to
-run. Empty new package markers may be needed for discovery. Relevance to the
-reported behavior still needs independent review. Use trusted offline checks,
-temporary data and mocked services; production isolation is a host responsibility.
+candidate test modules on the original source tree. For each changed module
+the check's own discovery would run, it then runs that check narrowed to the
+module (`-p <file> -v`, same interpreter, directories and options) in
+separate exports of that tree and the candidate. The check's
+`protected_paths` (shown as `source_patterns`) do not limit which new tests are
+compared. Results come from verbose status lines and from unittest's failure
+listing, which names every failing test and subtest, so a method with several
+failing `subTest` blocks counts once with its failure total. A baseline result
+counts only as an assertion failure: any error in the same method, an import
+error, a fixture error, a skip, or a run that is not a normal unittest exit
+yields no proof. A failure also needs the output to attribute every error the
+summary reports, so truncated output cannot hide an error.
+`talk show` names changed test methods observed to fail on the original and
+pass on the candidate, with failure counts, and the paired run counts. The
+`proof_of_fix` summary keeps per-case statuses under `runs`, incomplete runs
+under `incomplete`, and modules the selected discovery does not run under
+`not_discovered`. The per-attempt `proof.comparisons` entries in `run.json`
+retain the commands, trees, exits and output. The engine does not overlay
+application code or test helpers to force an old version to run. Empty new
+package markers may be needed for discovery. Relevance to the reported behavior
+still needs independent review. Use trusted offline checks, temporary data and
+mocked services; production isolation is a host responsibility.
 
 **Model diagnostics and usage.** The subprocess adapter accepts either an
 integer or a partial role map such as `"max_output_tokens": {"implement": 24000}`

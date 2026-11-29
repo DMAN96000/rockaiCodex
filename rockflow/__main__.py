@@ -21,10 +21,20 @@ def show_proof(state):
     proof = state.get("proof_of_fix")
     if proof:
         print("Proof of fix: " + proof["status"])
+        failures = {name: case["baseline_failures"] for run in proof.get("runs", [])
+                    for name, case in run.get("cases", {}).items() if case.get("baseline_failures")}
         for label, key in (("Failed on baseline, passed on candidate", "fail_to_pass"),
                            ("Passed on both", "pass_on_both")):
             if proof[key]:
-                print(f"  {label}: " + ", ".join(proof[key]))
+                print(f"  {label}: " + ", ".join(
+                    name + (f" ({failures[name]} failure{'s' * (failures[name] != 1)})"
+                            if key == "fail_to_pass" and name in failures else "") for name in proof[key]))
+        for run in proof.get("runs", []):
+            print(f"  Paired run {run['check']} on {run['module']}: original source with candidate tests ran "
+                  f"{run['baseline']['tests_run']} (exit {run['baseline']['code']}); candidate ran "
+                  f"{run['candidate']['tests_run']} (exit {run['candidate']['code']})")
+        if proof.get("not_discovered"):
+            print("  Not run by a selected unittest discovery: " + ", ".join(proof["not_discovered"]))
         if proof.get("reason"):
             print("  " + proof["reason"])
 

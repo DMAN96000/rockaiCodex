@@ -1,5 +1,54 @@
 # Verification record
 
+## Proof of fix for subTest regressions
+
+A live run reported `not_demonstrated` although seven new tests failed 18 times
+on the original source and passed on the candidate. A scripted fictional
+reproduction in `tests/test_proof_of_fix.py` uses a `register`-shaped check:
+`discover -s tests`, a baseline run, and `protected_paths` listing only the test
+file that existed before. It produced the same record: baseline check 24
+tests, candidate 31, `fail_to_pass: []`, `pass_on_both: []`.
+
+Causes found with scripted runs before any engine change:
+
+- The parser read only verbose status lines. On every Python version, a test
+  whose failures all occur in `subTest` blocks never gets a status line. On
+  Python 3.9 the next test continues that unfinished line, so its status was
+  lost too, or, after a docstring line, credited to the wrong test. On 3.9 the
+  original engine reported a test that errored on the baseline as
+  `fail_to_pass` and missed the test that really failed.
+- Proof runs re-ran the whole suite. At live scale on Python 3.11 and 3.13 the
+  baseline output exceeded the local runner's 12,000-byte tail, which dropped
+  the new module's status lines.
+- Ruled out: the paired baseline run already executed the candidate's tests
+  (31 tests, `failures=18`); the 24 tests came from the separate baseline
+  check. Ruled out: `protected_paths`/`source_patterns` play no part in proof
+  selection. The same unlisted module with plain assertions was demonstrated
+  before the change.
+
+The fix counts failures and errors from unittest's failure listing, parses
+3.9's continued lines, narrows each paired run to the changed module, and
+requires every reported error to be attributed before a failure counts.
+Afterward the reproduction records `demonstrated` with six `fail_to_pass`
+methods totalling 18 failures, `test_plain` passing on both, and 7 tests run on
+each side. New tests also cover import, setUp, setUpClass and mixed
+subtest errors, skips, a timed-out baseline run, truncated output, an
+undiscovered module, and transcripts in both output formats.
+
+| Command | Python 3.9.25 / Git 2.25.1 | Python 3.13.18 / Git 2.43.0 |
+| --- | --- | --- |
+| `python -m unittest discover -s tests -v` | 111 passed, 0 failed, 0 skipped | 111 passed, 0 failed, 0 skipped |
+| `python -m rockflow demo` and `demo --weekly` | Passed | Passed |
+| `python -m example.conversations.demo` | Passed | Passed |
+| `./offline_smoke.sh --check` and `./offline_smoke.sh` | Passed | Passed |
+
+`tests/test_proof_of_fix.py` also passed on Python 3.11.18 and 3.12.3 with
+Git 2.43.0. Against the previous engine the reproduction failed on 3.9 and
+3.13 (`'not_demonstrated' != 'demonstrated'`), and the misattribution test
+failed on 3.9. Git 2.25.1 was the Ubuntu `2.25.1-1ubuntu3.14` build, first on
+`PATH` with an isolated `HOME`. Model decisions were scripted. Live providers,
+private adapters, and the integration environment were not exercised.
+
 ## Consolidation onto main
 
 `main` was consolidated from `engineering-pilot-refinements` at `80613821`.
