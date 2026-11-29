@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 
+from .memory import notes_path
 from .core import Settings, Stop, load
 from .conversation import Conversation, options, project
 from .demo import REQUEST, create_demo
@@ -16,12 +17,25 @@ def setup(path, *, require_model=True):
     return project(path.resolve(), model=require_model)
 
 
+def show_proof(state):
+    proof = state.get("proof_of_fix")
+    if proof:
+        print("Proof of fix: " + proof["status"])
+        for label, key in (("Failed on baseline, passed on candidate", "fail_to_pass"),
+                           ("Passed on both", "pass_on_both")):
+            if proof[key]:
+                print(f"  {label}: " + ", ".join(proof[key]))
+        if proof.get("reason"):
+            print("  " + proof["reason"])
+
+
 def show_change(engine, state):
     print(f"{state['id']}  {state['status']}")
     print(f"Record: {engine.status_path(state['id'])}")
     if state["status"] == "ready":
         print(f"Branch: {state['branch']}  Commit: {state['commit']}")
         print(f"Verification: {state['verification']}")
+        show_proof(state)
     if state["status"] == "analyzed":
         print(json.dumps(state["analysis"], ensure_ascii=True, indent=2))
         print("Evidence is model-generated from source inspection. No behavioral checks were run.")
@@ -100,9 +114,13 @@ def show_turn(engine, result):
 
 def inspect_turn(engine, state):
     print(f"Status: {state['status']}  Project: {engine.cfg.repo}")
-    for field in ("question", "error", "verification", "branch", "commit"):
+    print(f"Project notes: {notes_path(engine)}")
+    for field in ("question", "error", "failure_category", "retry_at", "verification", "branch", "commit"):
         if state.get(field):
             print(f"{field.capitalize()}: {state[field]}")
+    if state.get("token_usage"):
+        print("Reported tokens for run: " + ", ".join(f"{k}={v}" for k, v in state["token_usage"].items()))
+    show_proof(state)
     if state.get("kind") == "analysis" and state.get("analysis"):
         print(state["analysis"]["summary"])
     directory = engine.status_path(state["id"]).parent
@@ -166,6 +184,8 @@ def main(argv=None):
     talk = commands.add_parser("talk", help="Give an objective, follow up, or show the current result")
     talk.add_argument("message", nargs="?")
     talk.add_argument("--new", action="store_true", help="Start an independent objective")
+    accept = commands.add_parser("accept", help="Preview the current candidate, or accept its full commit")
+    accept.add_argument("--commit", help="Full reviewed commit to fast-forward into the configured checkout")
     demo = commands.add_parser("demo")
     demo.add_argument("--destination", type=Path)
     demo.add_argument("--weekly", action="store_true")
@@ -190,6 +210,13 @@ def main(argv=None):
     try:
         if args.command == "register":
             return register(args)
+        if args.command == "accept":
+            engine, result = Conversation(args.session).send(None, args.config)
+            key = result["id"] if result["status"] == "ready" else (result.get("previous_candidate") or {}).get("id")
+            if not key or result["status"] not in ("ready", "analyzed"):
+                raise Stop("The current turn has no ready candidate")
+            print(engine.accept(key, args.commit))
+            return 0
         if args.command == "talk":
             inspect_only = args.message == "show" and not args.new
             engine, result = Conversation(args.session).send(None if inspect_only else args.message, args.config, fresh=args.new)

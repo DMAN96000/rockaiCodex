@@ -1,5 +1,24 @@
 # Verification record
 
+## Engineering pilot refinements
+
+The full suite passed 96 of 96 tests, with zero failures or skips under both
+CPython 3.9.25 and 3.12.14 (Linux). Command: `python -m unittest discover -s tests -v`.
+Nine new tests cover malformed replies and redaction, provider limits and usage,
+pausing at implementation and review, intentional characterization, baseline
+import failure, and a same-session analysis, two-batch edit, evidence-grounded
+explanation and fast-forward acceptance. The comparison observed the zero
+boundary test fail on the original implementation and pass on the candidate;
+the negative boundary test passed on both. Dirty, diverged and mismatched
+acceptance requests were refused. A fresh session reused typed project notes.
+
+The direct and weekly demos, the three-conversation replay, and the offline subprocess
+smoke test also passed. Commands: `python -m rockflow demo`, `python -m rockflow demo --weekly`,
+`python -m example.conversations.demo`, and `bash offline_smoke.sh`.
+
+These tests use scripted model decisions and real Git and unittest processes.
+They do not exercise a live provider, private project, or production sandbox.
+
 ## Recovery and Python repository pilot
 
 `python -m unittest discover -s tests -v` passed all 87 tests on CPython

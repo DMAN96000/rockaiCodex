@@ -163,6 +163,15 @@ class GitRepo:
     def names(self, *args, **kwargs):
         return [name for name in self.output(*args, **kwargs).split("\0") if name]
 
+    def overlay_tests(self, base, tree, paths, directory):
+        """Build a disposable index from base, replacing only named candidate test blobs."""
+        with tempfile.TemporaryDirectory(prefix="proof-", dir=directory) as temp:
+            env = {"GIT_INDEX_FILE": str(Path(temp) / "index")}
+            self.git("read-tree", base, env=env)
+            blobs = self.git("ls-tree", "-z", tree, "--", *paths)
+            self.git("update-index", "-z", "--index-info", data=blobs, env=env)
+            return self.output("write-tree", env=env)
+
     @contextmanager
     def snapshot(self, tree, directory):
         """Export a fixed tree using a private index and an ordinary checkout."""

@@ -114,6 +114,31 @@ class SubprocessAdapterTests(unittest.TestCase):
                 self.assertEqual(model.last_call["model_label"], "weekly")
                 self.assert_clean()
 
+    def test_role_limits_provider_usage_retry_time_and_quota(self):
+        model = self.model("provider_meta", {"fields": {"usage": {"prompt_tokens": 11, "completion_tokens": 9}}},
+                           max_output_tokens={"implement": 12345})
+        model.complete("implement", "edit", {})
+        self.assertEqual(self.assert_clean()["max_output_tokens"], 12345)
+        self.assertEqual(model.last_call["usage"], {"input_tokens": 11, "output_tokens": 9})
+        model.complete("plan", "plan", {})
+        self.assertEqual(self.assert_clean()["max_output_tokens"], 8000)
+        for fields, category in [
+            ({"success": False, "status_code": 429, "retry_after": 120}, "rate_limit"),
+            ({"success": False, "error": {"code": "rate_limit_exceeded"}, "retry_after": 30}, "rate_limit"),
+            ({"success": False, "status_code": 429, "error": {"code": "insufficient_quota"}}, "quota_exhausted"),
+            ({"finish_reason": "length", "text": "secret partial content"}, "likely_truncation"),
+        ]:
+            model = self.model("provider_meta", {"fields": fields})
+            with self.assertRaises(Stop) as caught:
+                model.complete("plan", "plan", {})
+            self.assertEqual(caught.exception.category, category)
+            if category == "rate_limit":
+                self.assertIn("retry_at", model.last_call)
+            if category == "likely_truncation":
+                self.assertEqual(model.last_call["response"]["characters"], len(fields["text"]))
+            self.assertNotIn("secret partial content", str(model.last_call))
+            self.assertNotIn("usage", model.last_call)
+
     def test_timeout_cleans_up(self):
         model = self.model("timeout", timeout=1)
         with self.assertRaisesRegex(Stop, "timed out"):

@@ -69,7 +69,7 @@ class RegistrationTests(unittest.TestCase):
                 return proc.stdout
 
             register = ["register", str(app), "--model-config", str(approved), "--python", str(interpreter)]
-            self.assertIn("src/*.py", cli(*register, "--preview"))
+            self.assertIn("Write patterns: ['*']", cli(*register, "--preview"))
             self.assertIn(base, cli(*register, "--preview", "--base", base))
             self.assertFalse(config.exists())
             cli(*register)

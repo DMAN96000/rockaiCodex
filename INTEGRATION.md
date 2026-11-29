@@ -194,6 +194,99 @@ task-ref handling, and branch naming. Then verify the scheduler trigger and any
 authorized push or PR interaction through the actual work systems. Keep
 verification statuses and logs available for human review.
 
+## Continuous repository pilot
+
+Run from the RockFlow checkout. Substitute paths to the local clone, its test
+interpreter and a working adapter configuration. Store the registration, run
+artifacts and conversation in a private directory outside the project. Select a
+local destination branch for built-in acceptance.
+
+```sh
+PILOT="$HOME/.rockflow/classifier-pilot"
+mkdir -p "$PILOT"
+python -m rockflow --config "$PILOT/project.json" register /path/to/application \
+  --base main --python /path/to/project-venv/bin/python \
+  --model-config /path/to/approved-adapter.json --suite unittest
+
+python -m rockflow --session "$PILOT/chat" --config "$PILOT/project.json" talk \
+  "Analysis only. Trace classification across the input parser, rules and display modules. Recommend three approaches and explain their tradeoffs."
+python -m rockflow --session "$PILOT/chat" talk "Implement recommendation 2. Include a test for the reported defect."
+python -m rockflow --session "$PILOT/chat" talk show
+python -m rockflow --session "$PILOT/chat" talk "Explain what changed and whether the tests prove the issue was fixed."
+python -m rockflow --session "$PILOT/chat" accept
+```
+
+`accept` previews the diff from the destination checkout. To accept it, pass
+the full reviewed commit from the preview. The destination must be clean, on
+the configured local branch and at a reviewed base. Git must be able to fast-forward
+without overwriting ignored files. A completed candidate already has a local
+commit before acceptance. RockFlow does not push.
+
+```sh
+python -m rockflow --session "$PILOT/chat" accept --commit FULL_REVIEWED_COMMIT
+# In a later shell:
+PILOT="$HOME/.rockflow/classifier-pilot"
+python -m rockflow --session "$PILOT/chat" talk show
+# For blocked or interrupted work, after resolving the reported cause:
+python -m rockflow --session "$PILOT/chat" talk continue
+```
+
+A follow-up explanation inspects the reviewed commit and receives its recorded
+checks, review and proof summary. An independent new objective can start with
+`talk --new "objective"`. Use a tests-only request to restrict an ordinary
+Python turn to test modules and files under `tests/`. Newly generated regression
+checks protect test files present in each pinned baseline, including tests added
+by an accepted candidate. Custom registrations retain their own protection
+policy. For unrelated projects use distinct session directories.
+
+**Characterization and proof.** A direct change following a same-project
+analysis carries its findings into planning, implementation and review. With
+conventional Python test changes the reviewer must compare each identified
+changed test with each prior finding and cite assertion evidence. A review that
+labels an assertion as preserving a defect cannot approve it silently. If that
+is the only objection, the pending question names the conflict. Describe a
+correction or explicitly reply `keep characterization` for that candidate tree.
+The classifications are model judgments; an inaccurate classification is still possible.
+
+For direct unittest discovery, RockFlow builds a private Git index with the
+candidate test modules on the original source tree, then runs verbose discovery
+in separate exports of that tree and the candidate. `talk show` names changed
+test methods observed to fail on the original and pass on the candidate, and
+those passing on both. The per-attempt `proof.comparisons` entries in `run.json`
+retain the commands, trees, exits and output. Import errors, missing identities,
+skips and unsupported runners yield no proof for the affected test. The engine
+does not overlay application code or test helpers to force an old version to
+run. Empty new package markers may be needed for discovery. Relevance to the
+reported behavior still needs independent review. Use trusted offline checks,
+temporary data and mocked services; production isolation is a host responsibility.
+
+**Model diagnostics and usage.** The subprocess adapter accepts either an
+integer or a partial role map such as `"max_output_tokens": {"implement": 24000}`
+in `model_options`. Defaults are 16000 for implementation and 8000 for other
+roles. An implementer can stage multiple bounded edit batches using
+`more_edits: true`; checks and review cover the final complete tree. Later batches
+can inspect previously staged files without receiving their entire diff again.
+The hard limits for a single reply, file and review diff still apply.
+
+Runner envelopes may supply `status_code`, `retry_after` (seconds or HTTP date),
+`finish_reason`, and `usage` containing input/output/total counts. Prompt and
+completion aliases are recognized. `response_fields` supports alternate field
+names. Missing counters stay unknown. `events.jsonl` records per-call metadata
+and context byte counts; `talk show` displays reported totals for its run.
+Retries produce separately attributable run records. Rate limits pause for
+operator continuation and an explicit future retry time is respected. Exhausted
+quota requires restoring provider capacity. Malformed text diagnostics preserve
+length and bounded punctuation-only excerpts. An apparent end-of-input error
+is a truncation hypothesis; a provider length stop is stronger evidence.
+
+**Project notes.** `talk show` prints the editable JSON path scoped to the
+registration policy. It contains preferences, user decisions, rejected approaches,
+known issues, verified facts and hypotheses. Clarification answers are attributed
+to the user; recorded commits are facts about specific runs; analysis claims
+retain their qualifications under hypotheses. Edit the notes directly for durable
+preferences or design decisions. The newest entries are included within the model
+context budget. Each list has room for 32 notes; prune it when full.
+
 ## Two-turn Python pilot
 
 These POSIX shell commands run from the RockFlow checkout. Substitute the three

@@ -41,8 +41,9 @@ Codex CLI. It starts a fresh CLI session per model call. Use `--model` with
 python -m rockflow demo --live-codex
 ```
 
-For a flat Python application starting with no tests, follow the [two-turn pilot commands](INTEGRATION.md#two-turn-python-pilot).
-They cover separate interpreters, a tests-only candidate, manual acceptance, and protected regressions.
+For a complete analysis → implementation → verification conversation on one registration,
+see the [continuous pilot commands](INTEGRATION.md#continuous-repository-pilot).
+The [two-turn example](INTEGRATION.md#two-turn-python-pilot) also illustrates custom scopes and check contracts.
 
 ## Register an existing checkout
 
@@ -58,9 +59,10 @@ python -m rockflow talk "Implement that recommendation and show me it works."
 python -m rockflow talk
 ```
 
-Registration reads the committed tree. It proposes Python module and test write
-patterns and prints the verification command. Use repeated `--read` and
-`--write` options to replace the proposed scopes. Use `--suite pytest` or
+Registration reads the committed tree. New registrations default to repository-wide read and
+candidate write patterns (`*`) within the engine's path and file protections. Use repeated
+`--read` and `--write` options to narrow the scopes. For Python projects, registration configures
+a regression command even before the first test exists. Use `--suite pytest` or
 `--suite unittest` to override discovery. To reuse an existing verification
 catalog, use `--checks-from /path/to/verification.json`. That file supplies a
 `checks` array in the existing project format. The adapter config supplies

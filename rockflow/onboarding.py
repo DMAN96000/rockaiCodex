@@ -35,10 +35,6 @@ def register(args):
     files = sorted(p for p, mode in entries.items() if mode in ("100644", "100755") and scoped(p, ["*"]))
     python_files = [p for p in files if p.endswith(".py")]
     tests = [p for p in python_files if Path(p).name.startswith("test_") or Path(p).name.endswith("_test.py")]
-    writes = set()
-    for path in python_files:
-        writes.add(path.split("/")[0] + "/*.py" if "/" in path else path)
-    writes.add("tests/*.py")
     interpreter = (args.python or Path(sys.executable)).absolute()
     if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
         raise Stop("Select an executable project interpreter with --python")
@@ -52,7 +48,7 @@ def register(args):
         for check in checks:
             Check.parse(check)
             check["argv"] = [str(interpreter) if arg == "{python}" else arg for arg in check["argv"]]
-    elif args.suite or tests:
+    elif args.suite or python_files:
         suite = args.suite or ("pytest" if any(p in files for p in ("pytest.ini", "conftest.py")) or
                                any(p.endswith("/conftest.py") for p in files) else "unittest")
         argv = [str(interpreter), "-m", suite]
@@ -61,12 +57,12 @@ def register(args):
         checks.append(dict(name="regression", argv=argv, kind="behavioral", baseline=True, visibility="visible",
                            purpose="Run the project's test suite.", applies_when="Every implementation change.",
                            failure_report="Report discovery count, failing test names and the failure excerpt.",
-                           protected_paths=sorted(set(tests) | {p for p in files if p.startswith("tests/")})))
+                           protect_baseline_tests=True, protected_paths=sorted(set(tests) | {p for p in files if p.startswith("tests/")})))
     model = load(args.model_config)
     if not model.get("adapter"):
         raise Stop("--model-config requires a trusted adapter setting")
     raw = dict(repo=str(repo.root), base=base, storage=str(output.with_name(output.name + ".runs")),
-               read=args.read or ["*"], write=args.write or sorted(writes), checks=checks,
+               read=args.read or ["*"], write=args.write or ["*"], checks=checks,
                adapter=model["adapter"], model_options=model.get("model_options", {}))
     if args.local_read:
         raw["local_read"] = args.local_read

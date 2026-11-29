@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
 from .engine import Engine
+from .memory import remember
 from .model import load_model
 
 
@@ -109,6 +110,12 @@ class Conversation:
         save(memory, decisions[-12:])
 
     def send(self, message, config=None, *, fresh=False):
+        engine, state = self._send(message, config, fresh=fresh)
+        if message is not None and state.get("request"):
+            remember(engine, state)
+        return engine, state
+
+    def _send(self, message, config=None, *, fresh=False):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if message is None and not fresh:
             record = self._record()
@@ -156,8 +163,10 @@ class Conversation:
                     candidate = {"id": result["id"], "request": result["request"], "commit": result["commit"],
                                  "summary": result["attempts"][-1]["summary"], "checks": result["plan"]["checks"]}
                 if status == "analyzed":
+                    if engine.policy == old_engine.policy:
+                        candidate = old.get("previous_change")
                     source = {"config": old["config"], "id": result["id"]}
-                elif status != "handoff_stopped" and old.get("decision", {}).get("action") == "followup":
+                elif status != "handoff_stopped" and old.get("source") and engine.policy == old_engine.policy:
                     source = old["source"]
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
             return self._start_turn(config, engine, message, source, candidate=candidate)
@@ -227,7 +236,7 @@ class Conversation:
             try:
                 decision = route(engine, record, assessment)
             except (Stop, OSError) as exc:
-                record.finish("routing", error=str(exc))
+                record.finish("routing", error=str(exc), failure_category=getattr(exc, "category", "tool"))
                 raise
             if "select_project" in decision:
                 target = decision["select_project"]
@@ -239,9 +248,9 @@ class Conversation:
             record.finish("dispatched", error="")
         action = decision["action"]
         message = state["message"]
-        if action == "analysis":
-            return engine.analyze(message, key=state["run"], answers=state["answers"])
         candidate_id = (state.get("previous_change") or {}).get("id")
+        if action == "analysis":
+            return engine.analyze(message, key=state["run"], answers=state["answers"], from_change=candidate_id)
         if action in ("revise", "followup"):
             try:
                 if action == "revise":
@@ -252,4 +261,6 @@ class Conversation:
             except Stop as exc:
                 record.finish("handoff_stopped", error=str(exc))
                 raise
-        return engine.change(message, key=state["run"], answers=state["answers"])
+        same_source = source_engine and source_engine.cfg.repo == engine.cfg.repo and source_engine.policy == engine.policy
+        return engine.change(message, key=state["run"], answers=state["answers"],
+                             from_analysis=source["id"] if same_source else None)

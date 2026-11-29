@@ -1,6 +1,7 @@
 """Host-neutral request/response adapter for an approved model runner."""
 from collections.abc import Mapping
 from pathlib import Path
+from email.utils import parsedate_to_datetime
 import importlib
 import json
 import os
@@ -8,14 +9,15 @@ import re
 import stat
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 
 from .core import Stop, TemporaryFailure, capture, number, object_keys, text
-from .model import JSON_FENCE, ROLES, json_object
+from .model import JSON_FENCE, ROLES, json_object, response_shape
 
 
 REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens")
-RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code")
-RATE_LIMIT = re.compile(r"\b(?:429|RockAIRateLimitError|rate[ _-]?limit(?:ed|ing)?)\b", re.IGNORECASE)
+RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code", "usage", "retry_after", "finish_reason")
+RATE_LIMIT = re.compile(r"\b(?:429|RockAIRateLimitError|rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded))?)\b", re.IGNORECASE)
 
 
 class SubprocessModel:
@@ -43,7 +45,13 @@ class SubprocessModel:
         if any(not label.isprintable() for label in self.models.values()):
             raise Stop("Model labels must contain only printable characters")
         self.timeout = number(options.get("timeout", 240), 1, 900, "Runner timeout")
-        self.tokens = number(options.get("max_output_tokens", 16000), 1, 2000000, "Runner output tokens")
+        limits = options.get("max_output_tokens", {})
+        if isinstance(limits, dict):
+            object_keys(limits, (), ROLES)
+            self.tokens = {role: number(limits.get(role, 16000 if role == "implement" else 8000),
+                                        1, 2000000, "Runner output tokens") for role in ROLES}
+        else:
+            self.tokens = dict.fromkeys(ROLES, number(limits, 1, 2000000, "Runner output tokens"))
         self.context_limit = number(options.get("max_context_bytes", 340000), 1, 10000000, "Context byte limit")
         self.request_limit = number(options.get("max_request_bytes", 384000), 1, 10000000, "Combined request byte limit")
         self.response_limit = number(options.get("max_response_bytes", 1000000), 1, 10000000, "Response byte limit")
@@ -120,6 +128,7 @@ class SubprocessModel:
         started = time.monotonic()
         model = self.models.get(role)
         category = "process"
+        metadata = {}
 
         def fail(kind, message):
             nonlocal category
@@ -140,7 +149,7 @@ class SubprocessModel:
                 main_file, request, response = (directory / name for name in ("context.json", "request.json", "response.json"))
                 fields = dict(
                     model_label=model, prompt=system + f"\n\nRole: {role}\nRead the JSON context in the main file.",
-                    main_file=str(main_file), config_path=str(self.config), attachments=[], max_output_tokens=self.tokens,
+                    main_file=str(main_file), config_path=str(self.config), attachments=[], max_output_tokens=self.tokens[role],
                 )
                 payload = json.dumps({self.request_fields[key]: value for key, value in fields.items()},
                                      ensure_ascii=True).encode("utf-8")
@@ -169,15 +178,55 @@ class SubprocessModel:
                     raise
                 error = data.get(self.response_fields["error"])
                 code = data.get(self.response_fields["status_code"])
+                usage = data.get(self.response_fields["usage"])
+                if isinstance(usage, dict):
+                    counts = {}
+                    for key, alias in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"),
+                                       ("total_tokens", "total_tokens")):
+                        count = usage.get(key, usage.get(alias))
+                        if type(count) is int and count >= 0:
+                            counts[key] = count
+                    if counts:
+                        metadata["usage"] = counts
+                if type(code) in (str, int) and re.fullmatch(r"[1-5]\d\d", str(code)):
+                    metadata["status_code"] = int(code)
+                reason = data.get(self.response_fields["finish_reason"])
+                if reason in ("length", "max_tokens", "stop", "content_filter"):
+                    metadata["finish_reason"] = reason
+                delay = data.get(self.response_fields["retry_after"])
+                if type(delay) in (str, int, float) and re.fullmatch(r"\d{1,7}(?:\.\d{1,6})?", str(delay)):
+                    metadata["retry_at"] = (datetime.now(timezone.utc) + timedelta(seconds=float(delay))).isoformat()
+                elif isinstance(delay, str) and len(delay) <= 80:
+                    try:
+                        deadline = parsedate_to_datetime(delay)
+                        if deadline.tzinfo is not None:
+                            metadata["retry_at"] = deadline.astimezone(timezone.utc).isoformat()
+                    except (ValueError, OverflowError, TypeError):
+                        pass
+                raw_reply = data.get(self.response_fields["text"])
+                if isinstance(raw_reply, str) and (data.get(self.response_fields["complete"]) is not True
+                        or reason in ("length", "max_tokens") or len(raw_reply) > 200000):
+                    metadata["response"] = response_shape(raw_reply)
                 success = data.get(self.response_fields["success"]) is True
+                error_info = (error.get("code", "") if isinstance(error, dict) else error) or ""
+                if isinstance(error_info, str) and error_info in (
+                    "insufficient_quota", "billing_hard_limit_reached", "rate_limit_exceeded",
+                    "rate_limit_error", "invalid_api_key", "permission_denied", "context_length_exceeded"
+                ):
+                    metadata["provider_code"] = error_info
+                if not success and re.search(r"insufficient_quota|billing_hard_limit_reached|quota exhausted",
+                                             str(error_info), re.I):
+                    fail("quota_exhausted", "Model provider quota exhausted. Resume after restoring quota.")
                 if code in (429, "429") or (not success and (
-                    (isinstance(error, str) and RATE_LIMIT.search(error)) or RATE_LIMIT.search(result.output)
+                    (isinstance(error_info, str) and RATE_LIMIT.search(error_info)) or RATE_LIMIT.search(result.output)
                 )):
                     fail("rate_limit", "Model runner reported a rate limit (429). Retry after the provider permits it.")
                 if result.code != 0:
                     fail("process", f"Model runner exited with code {result.code}")
                 if not success:
                     fail("runner_failure", "Model runner reported failure")
+                if metadata.get("finish_reason") in ("length", "max_tokens"):
+                    fail("likely_truncation", "Provider reported that the model output token limit was reached.")
                 if data.get(self.response_fields["complete"]) is not True:
                     fail("incomplete", "Model runner did not report complete output")
                 reply = data.get(self.response_fields["text"])
@@ -194,7 +243,7 @@ class SubprocessModel:
             self.last_call = {
                 "role": role if role in ROLES else "unknown", "model_label": model,
                 "call_count": self.call_count, "elapsed_seconds": round(time.monotonic() - started, 3),
-                "category": category,
+                "category": category, **metadata,
             }
 
     def _response(self, path, fail):

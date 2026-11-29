@@ -11,7 +11,9 @@ from .core import (
     strings, text,
 )
 from .git import Explorer, GitRepo, edit
-from .model import COMMON, ROLES, model_object
+from .memory import read_notes
+from .verification import changed_cases, compare_tests, proof_summary, test_module
+from .model import COMMON, ROLES, model_object, response_shape
 
 
 class Engine:
@@ -21,6 +23,8 @@ class Engine:
         self.runner = runner if runner is not None else LocalRunner()
         self.repository = repository
         self.decisions = []
+        self.baseline_tests = set()
+        self.tests_only = False
         self.checks = {check.name: check for check in settings.checks}
         self.hidden_paths = tuple(path for c in settings.checks if c.visibility in ("contract-only", "hidden") for path in c.protected_paths)
         self.cfg.storage.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -33,7 +37,7 @@ class Engine:
         # Keep old run policy hashes valid when a project uses the original schema.
         for check in policy["checks"]:
             for field, default in (("purpose", ""), ("applies_when", ""), ("visibility", ""),
-                                   ("exclusive_group", ""), ("baseline", False), ("failure_report", "")):
+                                   ("exclusive_group", ""), ("baseline", False), ("failure_report", ""), ("protect_baseline_tests", False)):
                 if check[field] == default:
                     del check[field]
         identity = json.dumps(policy, default=str, sort_keys=True)
@@ -43,7 +47,14 @@ class Engine:
         return Explorer(repo, record, self.cfg.read, request, excluded=self.hidden_paths,
                         local_read=self.cfg.local_read, **revision)
 
+    @staticmethod
+    def check_retry_time(state):
+        retry_at = state.get("retry_at")
+        if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
+            raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
+
     def _ask(self, role, context, explorer, record, validate, *, inspect=False):
+        self.check_retry_time(record.state)
         budgets = self.cfg.budgets
         observations = []
         requests = set()
@@ -54,6 +65,12 @@ class Engine:
         delivered_paths = set()
         error = ""
         invalid = 0
+        notes = {k: v[-6:] for k, v in read_notes(self).items() if v}
+        while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, budgets.context_bytes // 8):
+            field = max(notes, key=lambda k: len(json.dumps(notes[k])))
+            notes[field].pop(0)
+            if not notes[field]:
+                del notes[field]
         temporary_left = budgets.temporary_retries
         for call in range(1, budgets.calls_per_role + 1):
             run_calls = record.state.get("model_calls", 0)
@@ -68,6 +85,8 @@ class Engine:
             while memory and len(json.dumps(memory, ensure_ascii=True)) > budgets.context_bytes // 4:
                 memory.pop(0)
             payload = {"project_decisions": memory, **context, "observations": observations, "inspection_progress": progress}
+            if notes:
+                payload["project_notes"] = notes
             if error:
                 payload["response_error"] = error
             if continuation:
@@ -102,7 +121,7 @@ class Engine:
                     delivered_paths.update(item["path"] for item in matches)
             if explorer is not None:
                 explorer.delivered_paths = delivered_paths
-            record.note("model_call", role=role, adapter=self.model.label)
+            record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)))
             try:
                 reply = self.model.complete(role, COMMON + "\n\n" + ROLES[role], payload)
             except TemporaryFailure as exc:
@@ -113,13 +132,23 @@ class Engine:
                 temporary_left -= 1
                 continue
             except Stop as exc:
+                if role == "review" and exc.category in ("rate_limit", "quota_exhausted"):
+                    record.state["verify_checkpoint"] = True
                 record.note("model_failed", role=role, category=exc.category, error=str(exc))
                 raise
             except Exception as exc:
                 raise Stop(f"{role} model adapter failed ({type(exc).__name__})", category="model") from exc
             finally:
                 metadata = getattr(self.model, "last_call", None)
-                if metadata is not None:
+                if isinstance(metadata, dict):
+                    usage = metadata.get("usage")
+                    if isinstance(usage, dict):
+                        totals = record.state.setdefault("token_usage", {})
+                        for key in ("input_tokens", "output_tokens", "total_tokens"):
+                            if type(usage.get(key)) is int and usage[key] >= 0:
+                                totals[key] = totals.get(key, 0) + usage[key]
+                    if metadata.get("retry_at") and metadata.get("category") == "rate_limit":
+                        record.state["retry_at"] = metadata["retry_at"]
                     record.note("model_transport", **metadata)
             continuation = {}
             try:
@@ -161,6 +190,8 @@ class Engine:
                         raise Stop("Inspect relevant source before completing this role")
                     validated = validate(value)
             except Stop as exc:
+                if isinstance(reply, str):
+                    record.note("response_diagnostic", role=role, category=exc.category, **response_shape(reply))
                 invalid += 1
                 error = str(exc)
                 if exc.category == "budget":
@@ -171,7 +202,7 @@ class Engine:
                     if exc.category == "budget":
                         raise Stop(f"{role} exhausted its inspection budget", category="budget") from exc
                     raise Stop(f"{role} returned invalid responses: {error}", category=(
-                        "policy" if exc.category == "policy" else "invalid_response"
+                        exc.category if exc.category in ("policy", "malformed_json", "likely_truncation", "response_size") else "invalid_response"
                     )) from exc
                 continue
             if "inspect" in value:
@@ -224,6 +255,10 @@ class Engine:
         return {"summary": summary, "steps": steps, "paths": paths, "checks": checks}
 
     def _ensure_unprotected(self, paths):
+        if self.tests_only and any(not (test_module(p) or p.startswith("tests/")) for p in paths):
+            raise Stop("Tests-only request: source edits are outside the configured turn scope", category="policy")
+        if self.baseline_tests.intersection(paths):
+            raise Stop("Existing regression files are protected by check policy", category="policy")
         if set(paths).intersection(self.cfg.local_read):
             raise Stop("Local reference inputs are read-only", category="policy")
         for check in self.checks.values():
@@ -240,15 +275,18 @@ class Engine:
             if not allow_replan:
                 raise Stop("Plan revision already used. Proceed within the current approved plan.")
             return {"replan": text(value["replan"], "Plan revision reason", 1200)}
-        object_keys(value, ("summary", "edits"))
+        object_keys(value, ("summary", "edits"), ("more_edits",))
+        if type(value.get("more_edits", False)) is not bool or (value.get("more_edits") and not value["edits"]):
+            raise Stop("more_edits requires a nonempty batch")
         text(value["summary"], "Implementation summary")
         if not isinstance(value["edits"], list):
             raise Stop("Implementation edits must be a list")
         return value
 
     @staticmethod
-    def _review(value, prior=(), tree=None, blocked_trees=()):
-        object_keys(value, ("verdict", "summary", "findings"), ("assessments",) if prior else ())
+    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=()):
+        optional = (("assessments",) if prior else ()) + (("test_assessments",) if obligations else ())
+        object_keys(value, ("verdict", "summary", "findings"), optional)
         text(value["summary"], "Review summary")
         verdict, findings = value["verdict"], value["findings"]
         if verdict not in ("pass", "block") or not isinstance(findings, list) or len(findings) > 12:
@@ -274,6 +312,23 @@ class Engine:
                     raise Stop("The candidate tree is identical to the one blocked for this finding.")
                 if verdict == "pass" and not assessment["resolved"]:
                     raise Stop("An unresolved blocking finding prevents approval.")
+        if obligations:
+            rows = value.get("test_assessments")
+            if not isinstance(rows, list) or len(rows) != len(obligations):
+                raise Stop("Compare each changed test with every prior finding in the supplied order.")
+            for row, obligation in zip(rows, obligations):
+                object_keys(row, ("test", "finding", "relation", "evidence"))
+                if (row["test"], row["finding"]) != (obligation["test"], obligation["finding"]):
+                    raise Stop("Test assessment does not identify the requested test and finding.")
+                if row["relation"] not in ("desired_behavior", "existing_behavior", "unrelated", "preserves_defect"):
+                    raise Stop("Invalid test/finding relation")
+                text(row["evidence"], "Assertion evidence", 1500)
+                if row["relation"] == "preserves_defect" and obligation not in authorized:
+                    value.setdefault("test_conflicts", []).append(obligation)
+                    issue = f"{row['test']} would preserve {row['finding']}: {row['evidence']}"
+                    value["verdict"] = "block"
+                    value["findings"].append({"path": row["test"].split("::")[0], "issue": issue})
+                    value["summary"] = "Proposed tests preserve behavior identified as defective."
         return value
 
     def _run_check(self, repo, record, tree, check):
@@ -344,12 +399,22 @@ class Engine:
                 raise Stop("Each finding must cite a source path inspected during this analysis")
         return value
 
-    def analyze(self, request, *, key=None, answers=()):
+    def analyze(self, request, *, key=None, answers=(), from_change=None):
         request = text(request, "Analysis request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
-        return self._start_analysis(request, base, key or run_id(), answers)
+        prior = None
+        if from_change:
+            change = self.status(from_change)
+            if change["status"] != "ready":
+                raise Stop("Select a reviewed candidate for inspection")
+            base = change["commit"]
+            attempt = change["attempts"][-1]
+            prior = dict(id=from_change, commit=base, base=change["base"], files=change["files_modified"],
+                         summary=attempt["summary"], checks=self._check_context(attempt["checks"]),
+                         review=attempt["review"], proof_of_fix=change.get("proof_of_fix"))
+        return self._start_analysis(request, base, key or run_id(), answers, prior=prior)
 
-    def _start_analysis(self, request, base, key, answers=(), retry_of=None):
+    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None):
         directory = self._run_directory(key)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
@@ -358,7 +423,7 @@ class Engine:
             state = {
                 "id": key, "policy": self.policy, "model": self.model.label, "request": request,
                 "status": "running", "base": base, "repo": str(self.cfg.repo), "kind": "analysis",
-                "created": now(), "answers": list(answers), "attempts": [], "retry_of": retry_of,
+                "created": now(), "answers": list(answers), "attempts": [], "retry_of": retry_of, "previous_candidate": prior,
             }
             record = Record(directory, state)
             record.note("started", base=base, model=self.model.label, kind="analysis")
@@ -375,7 +440,7 @@ class Engine:
         result = self._ask(
             "analysis",
             {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
-             "source_commit": state["base"]},
+             "source_commit": state["base"], "previous_candidate": state.get("previous_candidate")},
             explorer, record, lambda value: self._analysis(value, explorer.delivered_paths), inspect=True,
         )
         if "question" in result:
@@ -396,6 +461,42 @@ class Engine:
         if state.get("policy") != self.policy:
             raise Stop("Run belongs to a different project or configuration")
         return state
+
+    def accept(self, key, commit=None):
+        """Preview or explicitly fast-forward the configured checked-out local branch."""
+        record = self.status(key)
+        if record["status"] != "ready":
+            raise Stop("Acceptance requires a ready, reviewed candidate")
+        sha = record["commit"]
+        if commit is not None and commit != sha:
+            raise Stop("Supply the exact full commit from the candidate preview")
+        repo = self.repository(self.cfg.repo)
+        ref = repo.output("symbolic-ref", "-q", "HEAD")
+        if self.cfg.base not in (ref, ref.removeprefix("refs/heads/")):
+            raise Stop("Check out the configured local destination branch before accepting")
+        current = repo.head("HEAD")
+        if repo.head(sha + "^{tree}") != record["candidate_tree"]:
+            raise Stop("The candidate no longer matches the reviewed tree")
+        if current == sha:
+            return f"Already accepted {sha}"
+        permitted = {record["base"]}
+        previous = record.get("trigger") or {}
+        while previous.get("prior_change"):
+            parent = self.status(previous["prior_change"]["id"])
+            permitted.add(parent["base"])
+            previous = parent.get("trigger") or {}
+        if current not in permitted:
+            raise Stop("Destination branch diverged from the reviewed base")
+        preview = f"{ref} {current} -> {sha}\n" + repo.diff(current, sha)
+        if commit is None:
+            return preview
+        if repo.git("status", "--porcelain", "--untracked-files=all"):
+            raise Stop("Destination checkout has unrelated changes; acceptance requires a clean checkout")
+        for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"):
+            if (repo.root / repo.output("rev-parse", "--git-path", marker)).exists():
+                raise Stop("Finish the in-progress Git operation before acceptance")
+        repo.git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", sha)
+        return preview + f"\nAccepted {sha}"
 
     def change(self, request, *, from_analysis=None, source_settings=None, key=None, recommendation=None,
                require_current=False, from_change=None, answers=()):
@@ -429,6 +530,8 @@ class Engine:
             current = base if source.cfg.repo == self.cfg.repo and source.cfg.base == self.cfg.base else (
                 source.repository(source.cfg.repo).resolve(source.cfg.base)
             )
+            if from_change and source.cfg.repo == self.cfg.repo and self.status(from_change)["commit"] == analysis["base"]:
+                current = analysis["base"]
             context["source_current_commit"] = current
             if current != analysis["base"]:
                 context["note"] += " The source revision changed since the assessment."
@@ -449,6 +552,8 @@ class Engine:
             ancestor = (previous.get("trigger") or {}).get("prior_change", {}).get("configured_base", previous["base"])
             if base not in (ancestor, previous["base"], previous["commit"]):
                 raise Stop("The configured base advanced. Start a new request against the current base with talk --new.")
+            if not trigger and (previous.get("trigger") or {}).get("prior_analysis"):
+                trigger = {"prior_analysis": previous["trigger"]["prior_analysis"]}
             trigger = dict(trigger or {}, prior_change={
                 "id": from_change, "commit": previous["commit"], "configured_base": base,
                 "request": previous["request"], "summary": previous["attempts"][-1]["summary"],
@@ -525,6 +630,15 @@ class Engine:
                     raise Stop("Supply an answer for needs_input, or use retry to start from a preserved base")
                 reply = text(answer, "Product answer")
                 state["answers"].append({"question": state.pop("question"), "answer": reply})
+                if state.get("pending_test_conflicts"):
+                    conflicts = state.pop("pending_test_conflicts")
+                    if reply.strip().casefold() == "keep characterization":
+                        state.setdefault("intentional_tests", {})[state["checkpoint"]] = conflicts
+                        state["verify_checkpoint"] = True
+                    else:
+                        state["verify_checkpoint"] = False
+                        self._remember_findings(state, state["attempts"][-1])
+                        state["clarified_correction"] = True
                 if state.get("plan") and state.get("feedback", {}).get("failed_checks"):
                     state["clarified_plan"] = True
                 record.finish("running", error="")
@@ -542,17 +656,18 @@ class Engine:
             raise Stop(f"Unknown run {key}")
         with lock(directory / "run.lock"):
             state = self.status(key)
+            self.check_retry_time(state)
             if state["status"] not in ("running", "interrupted", "blocked"):
                 raise Stop("Retry is available for blocked or interrupted runs")
             if state.get("kind") == "analysis":
-                return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key)
+                return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key, state.get("previous_candidate"))
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
-                "checkpoint", "verify_checkpoint", "blocked_trees",
+                "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests",
             ) if field in state}
             # Recover older records too. Only adopt trees previously captured by candidate().
             for attempt in state["attempts"]:
-                if "tree" in attempt:
+                if "checkpoint" not in state and "tree" in attempt:
                     recovery["checkpoint"] = attempt["tree"]
                 if "blocking_findings" not in state and attempt.get("review", {}).get("verdict") == "block":
                     self._remember_findings(recovery, attempt)
@@ -587,6 +702,11 @@ class Engine:
         state = record.state
         checkout = Path(state["checkout"])
         request = state["request"]
+        self.tests_only = bool(re.search(r"\b(?:tests?[ -]only|only (?:add|write|modify) tests|do not (?:edit|modify|change) (?:application )?source)\b",
+                                         request, re.I))
+        self.baseline_tests = set()
+        if any(c.protect_baseline_tests for c in self.checks.values()):
+            self.baseline_tests = {p for p in repo.entries(state["base"]) if test_module(p) or p.startswith("tests/")}
         trigger = state.get("trigger") or {}
         shared = {
             "request": request, "answers": state["answers"],
@@ -625,7 +745,8 @@ class Engine:
             record.note("planned", plan=plan)
         self._ensure_unprotected(plan["paths"])
 
-        while len(state["attempts"]) <= self.cfg.corrections:
+        while (len(state["attempts"]) <= self.cfg.corrections or state.get("verify_checkpoint")
+               or state.get("clarified_correction")):
             selected = [c for c in self.checks.values()
                         if c.always or c.name in plan["checks"] or c.name in state["forced_checks"]]
             state["selected_checks"] = [c.contract(state["forced_checks"]) for c in selected]
@@ -638,13 +759,14 @@ class Engine:
             explorer = self._explorer(repo, record, request, cwd=checkout)
             shared["blocking_findings"] = state.get("blocking_findings", [])
             allow_replan = not state.get("plan_revised")
+            partial = bool((state.get("feedback") or {}).get("continue_edits"))
             if state.get("verify_checkpoint"):
                 reply = {"summary": "Repeat verification of the recorded candidate.", "edits": []}
             else:
                 reply = self._ask("implement", {
                     **shared, "check_contracts": check_catalog, "plan": plan, "repository": explorer.overview(),
                     "staged_paths": previous_paths, "feedback": state.get("feedback"),
-                    "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths else "",
+                    "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths and not partial else "",
                     "replan_available": allow_replan,
                 }, explorer, record, lambda value: self._implementation(value, allow_replan=allow_replan), inspect=True)
             if "question" in reply:
@@ -654,6 +776,8 @@ class Engine:
                 if "question" in plan:
                     return self._question(record, plan["question"])
                 continue
+            if not reply.get("more_edits"):
+                state.pop("clarified_correction", None)
             attempt = {"number": len(state["attempts"]) + 1, "summary": reply["summary"]}
             state["attempts"].append(attempt)
             record.note("edit_start", attempt=attempt["number"], summary=reply["summary"])
@@ -672,6 +796,13 @@ class Engine:
             if not paths:
                 state["feedback"] = {"edit_error": "There is no change to verify"}
                 record.note("empty_candidate")
+                continue
+            if reply.get("more_edits"):
+                state["attempts"].pop()
+                state["verify_checkpoint"] = False
+                state["feedback"] = {"continue_edits": "Earlier batch staged. Finish the approved plan."}
+                self._record_diff(record, repo, checkout)
+                record.note("partial_edits", tree=tree, paths=paths)
                 continue
             diff = self._record_diff(record, repo, checkout)
             record.note("candidate", tree=tree, paths=paths)
@@ -695,6 +826,16 @@ class Engine:
                 state["feedback"] = {"failed_checks": self._check_context(failures)}
                 record.note("verification_failed", names=[check["name"] for check in failures])
                 continue
+            cases = changed_cases(repo, state["base"], tree, paths)
+            proof = compare_tests(self, repo, record, tree, paths, selected, cases)
+            attempt["proof"] = proof
+            subjects = list(cases)
+            for path in paths:
+                if test_module(path) and not any(key.startswith(path + "::") for key in cases):
+                    subjects.append(path)
+            findings = shared.get("prior_analysis", {}).get("findings", {}).get("findings", [])
+            obligations = [dict(test=subject, finding=f"A{n}") for subject in subjects
+                           for n in range(1, len(findings) + 1)]
             explorer = self._explorer(repo, record, request, tree=tree)
             # A rejected re-review must return to correction on the next continuation.
             if shared["blocking_findings"]:
@@ -702,10 +843,20 @@ class Engine:
             blocked = state.get("blocked_trees", [])
             correction = {"correction_diff": repo.diff(blocked[-1], tree, limit=12000, truncate=True)} if blocked else {}
             review = self._ask("review", {
-                **shared, **correction, "check_contracts": check_catalog, "diff": diff,
+                **shared, **correction, "test_comparisons": obligations, "proof_of_fix": proof_summary(proof),
+                "check_contracts": check_catalog, "diff": diff,
                 "checks": self._check_context(results), "repository": explorer.overview(),
-            }, explorer, record, lambda v: self._review(v, shared["blocking_findings"], tree, blocked))
+            }, explorer, record, lambda v: self._review(
+                v, shared["blocking_findings"], tree, blocked, obligations,
+                state.get("intentional_tests", {}).get(tree, [])))
             attempt["review"] = review
+            if review.get("test_conflicts") and len(review["findings"]) == len(review["test_conflicts"]):
+                state["pending_test_conflicts"] = review["test_conflicts"]
+                state["feedback"] = {"review": review}
+                record.note("test_conflict", tree=tree, findings=review["findings"])
+                details = "; ".join(f["issue"] for f in review["findings"])
+                return self._question(record, "These assertions preserve a reported defect: " + details[:2500]
+                                      + ". Reply 'keep characterization' to document them intentionally, or describe the correction.")
             if review["verdict"] == "block":
                 self._remember_findings(state, attempt)
                 state["verify_checkpoint"] = False
@@ -722,6 +873,7 @@ class Engine:
             )
             message = request.splitlines()[0].strip()[:100] or "Apply reviewed application change"
             commit = repo.commit(tree, state["base"], message + "\n", checkout)
+            state["proof_of_fix"] = proof_summary(proof)
             state.update(pending_commit=commit, candidate_tree=tree, files_modified=paths, verification=evidence)
             record.finish("finalizing")
             return self._finalize(record, repo)

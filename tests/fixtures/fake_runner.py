@@ -51,7 +51,7 @@ def main():
             assert all(path.stat().st_mode & 0o777 == 0o600 for path in (args.request, args.response, context_file))
         Path(options["record"]).write_text(json.dumps({
             "request": str(args.request), "response": str(args.response), "context_file": str(context_file),
-            "label": request["model_label"], "context": context,
+            "label": request["model_label"], "context": context, "max_output_tokens": request["max_output_tokens"],
         }), encoding="utf-8")
     mode = options["mode"]
     if mode == "timeout":
@@ -82,6 +82,8 @@ def main():
         output.update(success=False, status_code=429, error=secret)
     elif mode == "rate_process":
         output.update(success=False, error="RockAIRateLimitError: " + secret)
+    elif mode == "provider_meta":
+        output.update(options["fields"])
     elif mode == "fenced":
         output.update(text=" " + chr(96) * 3 + 'json\n{"ok":true}\n' + chr(96) * 3 + "\n")
     elif mode == "inline":

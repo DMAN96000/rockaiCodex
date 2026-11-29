@@ -178,6 +178,7 @@ class Check:
     exclusive_group: str = ""
     baseline: bool = False
     failure_report: str = ""
+    protect_baseline_tests: bool = False
 
     def contract(self, forced=()):
         visibility = self.visibility or ("visible" if self.protected_paths else "contract-only")
@@ -198,7 +199,7 @@ class Check:
         object_keys(
             raw, ("name", "argv", "kind"),
             ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths",
-             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report"),
+             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests"),
         )
         name = text(raw["name"], "Check name", 80)
         raw_argv = raw["argv"]
@@ -217,6 +218,8 @@ class Check:
         visibility = raw.get("visibility", "")
         if visibility not in ("", "visible", "contract-only", "hidden") or type(raw.get("baseline", False)) is not bool:
             raise Stop(f"Invalid visibility or baseline flag for {name}")
+        if type(raw.get("protect_baseline_tests", False)) is not bool:
+            raise Stop("protect_baseline_tests must be boolean")
         if always and "exclusive_group" in raw:
             raise Stop("Exclusive groups apply only to optional acceptance checks")
         if paths or line:
@@ -231,6 +234,7 @@ class Check:
             visibility, text(raw["exclusive_group"], "Exclusive group", 80) if "exclusive_group" in raw else "",
             raw.get("baseline", False),
             text(raw["failure_report"], "Failure reporting", 1000) if "failure_report" in raw else "",
+            raw.get("protect_baseline_tests", False),
         )
 
 
