@@ -1,5 +1,315 @@
 # Verification record
 
+## Engineering improvements after Pilot 2
+
+The full suite passed all 101 tests on Linux with Python 3.9.25 and Git 2.25.1,
+and with Python 3.12.14 and Git 2.56.1. Both offline demos completed, and
+`bash offline_smoke.sh` passed using the subprocess fixture.
+
+The conversation regressions used real Git trees and unittest discovery.
+They observed the same public boundary assertion fail before the fix and pass
+afterward, including a test with a docstring. A baseline import error produced
+`not_demonstrated`. After a malformed review and a capacity change, recovery
+reran checks and review on the same tree in a different worktree. A write-scope
+change was refused. The substantive-block scenario retained its original
+findings through a malformed re-review. The recommendation handoff exercised
+a selected alternative after restart. Candidate explanations received the
+pinned diff, and a search alone was insufficient when Git function context
+exceeded the budget.
+
+Model decisions and runner metadata were simulated. Use the live validation
+scenarios in [SUBPROCESS_RUNNER.md](SUBPROCESS_RUNNER.md#live-validation-scenarios)
+to validate private deployment capacity, authentication, recovery, positive proof
+and recommendation handoff with live models.
+
+## Git 2.25.1 acceptance
+
+`python -m unittest discover -s tests -v` passed all 97 tests with Git 2.25.1
+and Git 2.56.1. Coverage includes acceptance after a candidate explanation,
+refusal of dirty or diverged destinations, and preservation of a colliding
+ignored file. Both offline demos also passed with Git 2.25.1.
+
+## Engineering pilot refinements
+
+The full suite passed 96 of 96 tests, with zero failures or skips under both
+CPython 3.9.25 and 3.12.14 (Linux). Command: `python -m unittest discover -s tests -v`.
+Nine new tests cover malformed replies and redaction, provider limits and usage,
+pausing at implementation and review, intentional characterization, baseline
+import failure, and a same-session analysis, two-batch edit, evidence-grounded
+explanation and fast-forward acceptance. The comparison observed the zero
+boundary test fail on the original implementation and pass on the candidate;
+the negative boundary test passed on both. Dirty, diverged and mismatched
+acceptance requests were refused. A fresh session reused typed project notes.
+
+The direct and weekly demos, the three-conversation replay, and the offline subprocess
+smoke test also passed. Commands: `python -m rockflow demo`, `python -m rockflow demo --weekly`,
+`python -m example.conversations.demo`, and `bash offline_smoke.sh`.
+
+These tests use scripted model decisions and real Git and unittest processes.
+They do not exercise a live provider, private project, or production sandbox.
+
+## Recovery and Python repository pilot
+
+`python -m unittest discover -s tests -v` passed all 87 tests on CPython
+3.9.25 (102.249 seconds) and 3.12.14 (60.112 seconds), with zero failures
+or skips on either interpreter. Git version was 2.56.1 on Linux.
+
+The regression in `tests/test_conversation.py` starts with a candidate that
+mistakes negated text for a missing dependency. A scripted reviewer records
+two blockers. Separate CLI invocations of `talk continue` exercise an unchanged
+candidate, a partial vocabulary fix that retains the defect, and a correction.
+An approval of the identical tree and an approval omitting prior findings both
+leave the candidate uncommitted. The final reviewer records evidence for each finding. Real
+Git worktrees preserve the earlier candidates and leave the base ref untouched.
+
+The flat-repository test in `tests/test_pilot.py` starts without tests or a
+manifest. It checks planner contract delivery, rejects a source edit under a
+tests-only policy, reports zero baseline tests, and produces a tests-only
+candidate. After an explicit fast-forward acceptance, a second registration
+protects the established test and package initializer. The implementation run
+executes one baseline test and two passing candidate tests. An explicitly
+readable local file stays read-only even with an overlapping write pattern.
+The explorer regression reads an ignored SQLite schema and row sample plus
+untracked text and checks that the database bytes and Git status are unchanged.
+
+The direct and weekly demos produced ready behavioral candidates. The three
+conversation journeys completed with their source branches at the starting
+commits. The offline subprocess smoke test passed. Model decisions in these
+runs were scripted. Git, project subprocesses, SQLite and unittest were real.
+Live model quality, the private application, its dependencies and service
+integration still require a host-side pilot.
+
+## Check selection, clarification and registration
+
+An integration-environment report for `1ea434c9` describes a successful live model
+assessment followed by three failing checks and a product question. On that
+exact revision a scripted eager planner selected all three optional checks.
+Its context contained only name, kind and always. On a candidate showing
+populated dependencies only, waiting failed one of two tests, reopening
+errored twice, and missing-only failed its single compact-row test. The
+implementation saw the failures and stopped for clarification. The previous
+replanner required retaining earlier selections. The fixture's two display
+contracts represent alternative recommendations and reopening is independent.
+
+A paused record created with that revision was resumed under the new code
+using its original config and session. The result reported the following.
+
+```text
+Attempt 1: waiting=1, reopened=1, missing-only=1
+Attempt 2: waiting=0  review=pass
+  waiting ran 2 tests (0 skipped)
+```
+
+With the annotated config the planner's initial three-check selection received
+a conflict error before editing. The corrected plan selected waiting. A separate
+test changed the requirement after a ready commit, used the reviewed commit as
+the next base and ran missing-only. A mandatory hidden check remained selected
+during clarification in the legacy-config regression, while its raw output
+stayed out of model context.
+
+The registration regression initialized a separate fictional billing repository,
+registered its existing trunk and a project venv, and launched the normal CLI
+in separate processes. Its pre-existing positive-total test asserted that the
+running interpreter was in that venv. The change created a new nested test and
+changed the invoice calculation. Actual CLI and diff excerpts follow.
+
+```text
+Changed: src/billing/price.py, tests/test_floor.py
+Verification: behavioral
+  regression (mandatory): Run the project's test suite. baseline passed
+Attempt 1: regression=0  review=pass
+  regression ran 2 tests (0 skipped)
+
+-    return sum(rows)
++    return max(0, sum(rows))
+```
+
+84 tests passed under Python 3.9.23 / Git 2.25.1 and Python 3.12.14 / Git
+2.56.1. Both toolchains completed the three conversation journeys, original
+direct and weekly demos and subprocess smoke. The model decisions in these
+runs were scripted. Git operations, tests and process boundaries were real.
+The local live Codex replay stopped at the first intake call with
+`failed to initialize in-process app-server client: Read-only file system (os error 30)`.
+There was no new live model result or manual implementation in this pass.
+The effectiveness of these contracts with a live model and the target
+application's suite still needs integration-environment validation.
+
+
+## Project conversations
+
+The starting revision was `1197ef2414c9078b524ebd535b2fc502c3d6266d`
+on `analysis-workflow`, a child of `reliability` at `948417d`.
+On that checkout the CLI rejected the follow-up sentence as an invalid
+subcommand. Replacing an assessed source file before an explicit cross-project
+handoff still produced a ready target change with the original assessment.
+Retrying a blocked analysis returned “Start a new analysis for an interrupted
+or blocked analysis run.” Conversation tests now cover each case.
+
+| Public CLI journey | Observed result with scripted model decisions |
+| --- | --- |
+| Tracker assessment and implementation in separate processes | Cited `tracker.py` and `items.json`, gave two options and the ambiguity of a blank field. The follow-up selected the first option, committed the reviewed change and passed two behavioral tests. The resulting CLI view showed `Harbor rollout \| open \| Waiting on: Client sign-off` and `North rollout \| open \| Waiting on: Not recorded`. |
+| Direct reopen objective | One message and one change attempt. Two tests covered legacy and newly created items, original creation date, persisted reopen date and rendered text. |
+| Rule history to tranche review | The fixture oracle calculated 202, 14 and 216 days for R17, R23 and R31. R17 documented a missing feed at intake, R23 had the feed and R31 recorded no cause. The destination received the original qualifications and revision. Three behavioral tests exercised the actual one-sheet workbook, CSV source rows 2, 4, 5 and 6, and the internal-check, client-question and ready dispositions. |
+| Unknown cause | A separate R31 question produced an insufficient-evidence assessment. A regression test confirmed an empty finding set could not initiate a follow-up change. |
+
+Running the fixture acceptance checks against the original apps produced two
+waiting-view failures, two reopen errors and one tranche disposition failure.
+All seven checks passed on their respective task commits. Only the three
+fixture apps and generated run directories were involved. The demo launched a
+fresh CLI process for each turn and checked all three original base refs.
+
+The conversation regressions exercise the second recommendation, an invalid
+intake reply, explicit analysis-only requests, rerouting to a selected project,
+resuming clarification, refresh after source drift, insufficient evidence,
+configuration drift, a blocked analysis retry and a fresh retry after the edit
+had already passed verification but review failed. The suite also covers
+exit-zero checks that discover zero tests. A conversation that has only static
+checks or no checks reports that behavior remains unverified and exits 2.
+
+The complete 77-test suite passed in a clean export on both Python 3.9.23 with
+Git 2.25.1 and Python 3.12.14 with Git 2.56.1. Both environments completed the
+three-journey replay, the original direct and weekly demos, and the offline
+subprocess smoke. Replaying with an external model config was also exercised
+using the scripted adapter.
+
+The live Codex run stopped on the very first `intake` call with
+`Error: failed to initialize in-process app-server client: Read-only file system (os error 30)`.
+It produced no model reply, findings, application edits or verification. The
+scripted replay executes real Git operations, file changes, conversion and
+behavior checks. The larger SQLite fixture's earlier manual reference pass
+remains separate from the three journeys here.
+
+In the integration environment, run the fictional demo with `--model-config` and the approved SDK
+config first. Check whether the live model selects an appropriate destination,
+retains R31's uncertainty and chooses tests that fail on the unfixed behavior.
+Then compare original row numbers and cell values with the host template's
+CSV export, and inspect one resulting task diff under the host's
+version-control workflow. Review model claims against dated records before applying them to
+business decisions.
+
+## Source analysis and implementation handoff
+
+The source-analysis workflow creates a durable assessment from scoped,
+tracked text at a pinned commit. Its path citations identify files delivered
+to the model. It performs no behavioral tests or historical data analysis.
+An explicit follow-up passes the assessment and its provenance to the
+existing change engine, including across separately configured projects.
+
+On Python 3.9.23 and Git 2.25.1, the full suite and both offline demos were
+run. Tests cover read-only analysis, source citations, clarification and
+resume, cross-project handoff, prior findings reaching the planner, and
+rejection of unfinished analyses. Scripted model outputs are used in these
+tests, with real Git and behavioral subprocess checks. A live analysis and
+handoff through the host SDK remains to be exercised in the integration environment.
+
+## Agent workflow reliability
+
+The observed planning failures both came from treating an otherwise usable
+inspection as an invalid model response. A large read or too many literal
+queries consumed the same two-strike budget as malformed JSON. Successful
+inspection evidence also accumulated without a way to make room for the next
+page. The revised protocol normalizes safe shorthand, pages large requests,
+reports deferred work, and avoids re-running an identical page. The model
+receives explicit continuation and budget feedback. Git timeout retries
+operate at the inspection layer, with a separate allowance for known
+temporary failures. A permanent inspection failure retains its underlying
+cause and stops. Invalid response, policy, infrastructure, and budget
+outcomes remain distinguishable in the run record.
+
+The engine retains the current staged diff and bounded check feedback
+across corrections. One replan is allowed for an essential dependency.
+It must retain staged files and previously selected checks, and stay within
+configured scopes and all protected paths. Review receives a separate
+request with the actual candidate diff and recorded check outcomes before
+the existing Git finalization checks.
+
+| Executed in personal Codex | Python 3.9.23 / Git 2.25.1 | Python 3.12.14 / Git 2.56.1 |
+| --- | --- | --- |
+| `python -m rockflow --help` | Passed | Passed |
+| `python -m unittest discover -s tests -v` | 57 passed, including all 38 prior cases | 57 passed |
+| `python -m rockflow demo` and `python -m rockflow demo --weekly` | Passed | Passed |
+| `./offline_smoke.sh --check` and `./offline_smoke.sh` | Passed | Passed |
+| Parcel Dispatch baseline and new acceptance suite on the initial fixture | Four baseline tests passed. Five acceptance tests failed as expected. | Four baseline tests passed. Five acceptance tests failed as expected. |
+
+The new unit tests exercise oversized reads and query lists, malformed and
+fenced replies, repeated and deferred inspections, context compaction and
+exhaustion, transient tool failures, protected files, zero or skipped tests,
+and correction after failed checks and review. They use real Git and test
+commands with scripted model replies. The original CLI demos and offline
+smoke retain their scripted and fake-runner evidence.
+
+Created the Parcel Dispatch repository with
+`python -m example.reliability_demo --destination <new-directory> --adapter rockflow.model:CodexModel`.
+Inside the generated app, ran `python -m unittest discover -v -s tests -t .`
+and `python -m unittest -v tests.acceptance_hold`. The checkout remained clean.
+An independently implemented reference candidate in a separate disposable
+checkout passed all nine tests under Python 3.9.23 and Git 2.25.1. The
+reference exercised five application modules without changing the checks.
+That establishes that the challenge is solvable.
+
+Attempted the actual `rockflow change` command against the fictional fixture
+with the local Codex CLI adapter. CLI startup failed with a read-only
+filesystem error before returning an inference response. RockFlow reported
+the blocked run, and the source and task refs still pointed to the fixture
+base. Live completion of this multi-module challenge remains unverified.
+Use an approved model adapter and the commands in
+[SUBPROCESS_RUNNER.md](SUBPROCESS_RUNNER.md) for that evaluation.
+
+Generic behavioral checks expose their configured exit status and available
+test counts. These results and a model review provide evidence about the
+checked behavior, with coverage limited to the supplied assertions. Very
+large edits may still need to be split if their required review evidence
+exceeds the context budget.
+
+## Compatibility and subprocess refinement
+
+This round started from the published RockFlow source. Offline verification
+used Linux in personal Codex with both Python 3.9.23 / Git 2.25.1 and
+Python 3.12.14 / Git 2.56.1. The older CPython was installed into an
+isolated workspace directory and Git 2.25.1 was built from its upstream
+release source. These versions match the reported target, and the runtime
+checks here do not establish integration-host or SDK access.
+
+| Command | Both version pairs |
+| --- | --- |
+| `python -m rockflow --help` | Passed |
+| `python -m unittest discover -s tests -v` | 38 passed, including all 25 original tests |
+| `python -m rockflow demo` | Passed after the intended initial behavioral failure and scripted correction |
+| `python -m rockflow demo --weekly` | Reproduced twice, repaired through the shared engine, and verified the local task commit |
+| `bash -n offline_smoke.sh` and `bash -n live_smoke.sh` | Passed |
+| `./offline_smoke.sh --check` and `./offline_smoke.sh` | Passed prerequisites and the full disposable CLI workflow |
+| `./live_smoke.sh --check` without live runner options | Exited 1 with missing-configuration guidance |
+
+Here `python` denotes the interpreter from the specified pair, and
+`ROCKFLOW_PYTHON` selected the same interpreter in the smoke scripts.
+All Git operations, file edits, and behavioral checks were real. The
+offline smoke used five fake-runner subprocess calls across plan,
+implement, and independent scripted review. The old Git executable
+rejected the original `git grep -m 3` invocation with exit 129 and
+`error: unknown switch` for `m`. The unfamiliar-repository regression
+passed on that same Git version after the fix.
+
+Issue 8 regressions verified that injected grep and blob-read failures
+preserve their cause and make no redundant model call. Invalid JSON and
+invalid inspection shape still use the bounded model-feedback path.
+Added checks also cover non-monotonic Git dates, full exports from sparse
+checkouts, streaming SHA-256, and adapter contract, cleanup, and redaction.
+
+Actual host runner semantics, configured model labels, approved
+authentication, and live inference are pending. No host repository
+or credentials were accessed in this session. No remote publication
+was performed for this refinement.
+
+## Focused follow-up review
+
+| Source | Evidence and scenario | Regression to expose it |
+| --- | --- | --- |
+| `rockflow/git.py` `Explorer.inspect` | Inferred from `GitRepo.git` buffering grep output. A common literal repeated throughout a large tracked tree can allocate far more than the 35 results allowed in the model reply. | Create many tracked files with a repeated marker and assert bounded peak grep capture while preserving per-file and total results. |
+| `rockflow/git.py` `GitRepo.snapshot` | The code compares tracked signatures before and after each check. A check can temporarily rewrite a tracked file, exercise the changed behavior, then restore the original before exit. | Execute a test command that temporarily patches the application and restores it before returning 0, then assert candidate verification does not accept that result under the intended runner isolation. |
+| `rockflow/engine.py` `Engine._advance` | Inferred from the fixed plan scope and edit validation. A later check can expose a necessary caller change outside the original plan and consume correction rounds on rejected edits. | Simulate a correct initial edit with a regression that also requires a second file outside the plan, then inspect the blocked result and correction feedback. |
+
+## Original package verification
+
 Executed on Linux with Python 3.12.14 and Git 2.56.1. All repositories and
 test data in these runs were fictional and local.
 
@@ -38,8 +348,8 @@ marker that persisted after a nominal pass, and duplicate invocations.
 
 ## Engineering review
 
-The supplied predecessor implementation already implemented worktrees, exact
-edits, local check execution, scripted review and a repair loop. The new implementation
+The supplied predecessor implementation already implemented worktrees,
+exact edits, local check execution, scripted review and a repair loop. The new implementation
 keeps those practical primitives. Separate planning and bounded on-demand
 discovery replace the all-source implementation prompt. One fresh reviewer
 call consumes the actual diff and executed results. Durable state and

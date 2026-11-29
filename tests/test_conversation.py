@@ -1,0 +1,379 @@
+import contextlib
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from rockflow.__main__ import main
+from rockflow.core import Stop, load, save
+from rockflow.git import GitRepo
+from example.conversations.demo import current, setup
+from example.conversations.scripted import ASSESS, DIRECT, HISTORY, IMPLEMENT, TRANSFER, UNKNOWN, JourneyModel
+
+
+class ConversationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.configs = setup(self.root)
+
+    def talk(self, message=None, name=None, *, code=0, fresh=False):
+        args = ["--session", str(self.root / "conversation")]
+        if name:
+            args.extend(["--config", str(self.configs[name])])
+        args.append("talk")
+        if fresh:
+            args.append("--new")
+        if message:
+            args.append(message)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            status = main(args)
+        self.assertEqual(status, code, output.getvalue())
+        return output.getvalue()
+
+    def test_second_recommendation_controls_actual_diff_after_restart(self):
+        self.assertIn("Recommendation 2:", self.talk(ASSESS, "tracker"))
+        self.assertIn("Recommendation 2:", self.talk())
+        self.talk("Implement the second recommendation")
+        state = current(self.root)
+        self.assertIn("Mark only missing", state["trigger"]["prior_analysis"]["selected_recommendation"])
+        self.assertEqual(state["attempts"][-1]["checks"][0]["name"], "missing-only")
+        self.assertEqual(state["attempts"][-1]["checks"][0]["tests_run"], 1)
+
+    def test_explicit_second_cannot_be_silently_replaced_or_turned_into_direct_change(self):
+        self.talk(ASSESS, "tracker")
+        for wrong in ({"action": "followup", "target": "tracker", "recommendation": 1},
+                      {"action": "change", "target": "tracker"}):
+            with patch.object(JourneyModel, "complete", return_value=wrong):
+                self.assertIn("explicit recommendation", self.talk("Implement the second recommendation", code=1))
+            self.talk(ASSESS, "tracker", fresh=True)
+        self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
+
+    def test_clarification_survives_restart_and_preserves_original_message(self):
+        self.talk(ASSESS, "tracker")
+        actual = JourneyModel.complete
+
+        def ask(model, role, system, context):
+            if role == "intake":
+                if not context["clarifications"]:
+                    return {"question": "Do you want the compact option?"}
+                return {"action": "followup", "target": "tracker", "recommendation": 2}
+            return actual(model, role, system, context)
+
+        with patch.object(JourneyModel, "complete", ask):
+            self.assertIn("compact option", self.talk("Implement one of these", code=2))
+            self.assertIn("Question: Do you want the compact option?", self.talk("show"))
+            self.assertIn("compact option", self.talk(code=2))
+            self.talk("Yes")
+        state = current(self.root)
+        self.assertEqual(state["request"], "Implement one of these")
+        self.assertEqual(state["answers"][0]["answer"], "Yes")
+
+    def test_named_target_mismatch_stops_then_explicit_selection_reuses_request(self):
+        self.talk(HISTORY, "history")
+        self.assertIn("Select its config", self.talk(TRANSFER, code=2))
+        self.assertFalse(GitRepo(self.root / "history").output("branch", "--list", "rockflow/*"))
+        self.talk("continue", "tranche")
+        target = current(self.root)
+        self.assertEqual(target["files_modified"], ["reviewer.py"])
+        self.assertIn("R31", str(target["trigger"]["prior_analysis"]["findings"]))
+        self.assertEqual(target["attempts"][-1]["checks"][0]["tests_run"], 3)
+
+    def test_cross_project_source_drift_stops_before_target_worktree(self):
+        self.talk(HISTORY, "history")
+        repo = GitRepo(self.root / "history")
+        (self.root / "history" / "history.csv").write_text("withdrawn\n")
+        repo.git("commit", "-am", "Withdraw records")
+        self.assertIn("source revision changed", self.talk(TRANSFER, "tranche", code=1))
+        self.assertIn("source revision changed", self.talk(code=2))
+        # Keep the scripted evidence valid for the refreshed analysis.
+        repo.git("revert", "--no-edit", "HEAD")
+        self.talk("refresh")
+        refreshed = current(self.root)
+        self.assertEqual((refreshed["base"], refreshed["request"]), (repo.head("main"), HISTORY))
+        self.assertFalse(GitRepo(self.root / "tranche").output("branch", "--list", "rockflow/*"))
+
+    def test_insufficient_evidence_cannot_seed_change(self):
+        self.talk(UNKNOWN, "history")
+        self.assertIn("no supported findings", self.talk(TRANSFER, "tranche", code=1))
+        self.assertFalse(GitRepo(self.root / "tranche").output("branch", "--list", "rockflow/*"))
+
+    def test_analysis_retry_reuses_pinned_base_after_source_advance(self):
+        actual = JourneyModel.complete
+
+        def broken(model, role, system, context):
+            if role == "analysis":
+                raise Stop("Adapter offline")
+            return actual(model, role, system, context)
+
+        with patch.object(JourneyModel, "complete", broken):
+            self.talk(ASSESS, "tracker", code=2)
+        old = current(self.root)
+        GitRepo(self.root / "tracker").git("commit", "--allow-empty", "-m", "Advance")
+        self.talk("continue")
+        recovered = current(self.root)
+        self.assertEqual((recovered["retry_of"], recovered["base"]), (old["id"], old["base"]))
+        self.assertEqual(recovered["status"], "analyzed")
+
+    def test_retry_after_edit_keeps_old_candidate_and_new_checks(self):
+        actual = JourneyModel.complete
+
+        def broken(model, role, system, context):
+            if role == "review":
+                raise Stop("Reviewer offline")
+            return actual(model, role, system, context)
+
+        with patch.object(JourneyModel, "complete", broken):
+            self.talk(DIRECT, "tracker", code=2)
+        old = current(self.root)
+        diff = (Path(old["checkout"]).parent / "candidate.diff").read_bytes()
+        self.talk("continue")
+        new = current(self.root)
+        self.assertEqual(new["trigger"]["retry_of"], old["id"])
+        self.assertEqual(new["base"], old["base"])
+        self.assertEqual((Path(old["checkout"]).parent / "candidate.diff").read_bytes(), diff)
+        self.assertNotEqual(old["checkout"], new["checkout"])
+        self.assertEqual(new["attempts"][-1]["checks"][0]["tests_run"], 2)
+
+    def test_continue_requires_each_prior_finding_even_after_partial_fix(self):
+        config = load(self.configs["tracker"])
+        config["corrections"] = 0
+        save(self.configs["tracker"], config)
+        actual = JourneyModel.complete
+        broad = 'r"\\b(missing|requested|wanted)\\b"'
+        partial = 'r"\\b(missing|requested)\\b"'
+        precise = 'r"^Input requested and missing$"'
+        issues = ["No inputs are missing. is not a dependency.", "Wanted is too broad."]
+        phase = "initial"
+
+        def simulate(model, role, system, ctx):
+            if role == "implement" and ctx["observations"]:
+                if phase == "initial":
+                    reply = actual(model, role, system, ctx)
+                    reply["edits"][-1]["new"] += f"\n\ndef dependency(note):\n    import re\n    return bool(re.search({broad}, note))"
+                    return reply
+                self.assertEqual([f["issue"] for f in ctx["blocking_findings"]], issues)
+                old, new = (partial, precise) if phase in ("fix", "review_error") else (broad, partial)
+                edits = [] if phase == "unchanged" else [dict(path="tracker.py", old=old, new=new)]
+                self.assertIn(old, ctx["candidate_diff"])
+                return dict(summary="Revise the dependency condition.", edits=edits)
+            if role == "review":
+                if phase == "initial":
+                    return dict(verdict="block", summary="False dependency signals.",
+                                findings=[dict(path="tracker.py", issue=i) for i in issues])
+                self.assertEqual([f["id"] for f in ctx["blocking_findings"]], ["F1", "F2"])
+                if phase == "review_error":
+                    return '{"verdict":"pa'
+                if phase == "partial":
+                    self.assertIn(partial, ctx["correction_diff"])
+                review = dict(verdict="pass", summary="Reviewed.", findings=[])
+                if phase != "partial":
+                    review["assessments"] = [dict(id="F1", resolved=True, evidence="Requires the explicit phrase."),
+                                             dict(id="F2", resolved=True, evidence="Wanted is absent.")]
+                return review
+            return actual(model, role, system, ctx)
+
+        repo = GitRepo(self.root / "tracker")
+        base = repo.head("main")
+        with patch.object(JourneyModel, "complete", simulate):
+            self.talk(DIRECT, "tracker", code=2)
+            original = current(self.root)
+            display = self.talk("show")
+            self.assertIn("Reviewer (attempt 1): block", display)
+            self.assertIn(issues[0], display)
+            for phase, reason in (("unchanged", "identical"), ("partial", "Assess every prior")):
+                self.talk("continue", code=2)
+                blocked = current(self.root)
+                self.assertEqual(blocked["status"], "blocked")
+                self.assertIn(reason, blocked["error"])
+                self.assertEqual(repo.head(blocked["branch"]), base)
+            phase = "review_error"
+            self.talk("continue", code=2)
+            checked = current(self.root)
+            self.assertTrue(checked["verify_checkpoint"])
+            phase = "fix"
+            self.talk("continue")
+            self.assertEqual(current(self.root)["candidate_tree"], checked["checkpoint"])
+        final = current(self.root)
+        self.assertEqual(repo.head("main"), base)
+        self.assertEqual(repo.head(final["commit"] + "^"), base)
+        self.assertIn(broad, (Path(original["checkout"]) / "tracker.py").read_text())
+        self.assertIn(precise, (Path(final["checkout"]) / "tracker.py").read_text())
+        self.assertIn(final["commit"], self.talk("show"))
+
+    def test_malformed_intake_recovers_before_any_edit(self):
+        actual = JourneyModel.complete
+        calls = []
+
+        def partial(model, role, system, context):
+            if role == "intake":
+                calls.append(context)
+                if len(calls) == 1:
+                    return {"action": "change"}
+            return actual(model, role, system, context)
+        with patch.object(JourneyModel, "complete", partial):
+            self.talk(DIRECT, "tracker")
+        self.assertIn("response_error", calls[1])
+        self.assertEqual(current(self.root)["verification"], "behavioral")
+
+    def test_new_config_cannot_redirect_existing_session_silently(self):
+        self.talk(ASSESS, "tracker")
+        path = self.configs["tracker"]
+        config = load(path)
+        config["repo"] = "tranche"
+        save(path, config)
+        self.assertIn("configuration changed", self.talk(IMPLEMENT, code=1))
+        self.assertFalse(GitRepo(self.root / "tranche").output("branch", "--list", "rockflow/*"))
+
+    def test_no_behavioral_check_does_not_report_verified_completion(self):
+        actual = JourneyModel.complete
+
+        def missing(model, role, system, context):
+            if role == "review":
+                return {"verdict": "pass", "findings": [], "summary": "Scripted review"}
+            reply = actual(model, role, system, context)
+            if role == "plan" and "checks" in reply:
+                reply["checks"] = []
+            return reply
+        with patch.object(JourneyModel, "complete", missing):
+            self.assertIn("Behavior remains unverified", self.talk(DIRECT, "tracker", code=2))
+        self.assertEqual(current(self.root)["verification"], "no_checks")
+
+    def test_explicit_analysis_only_cannot_be_routed_to_a_write(self):
+        actual = JourneyModel.complete
+
+        def deliberate_misroute(model, role, system, context):
+            if role == "intake":
+                return {"action": "change", "target": "tracker"}
+            return actual(model, role, system, {**context, "request": ASSESS})
+        with patch.object(JourneyModel, "complete", deliberate_misroute):
+            self.talk("Analysis only. Assess the blocker view.", "tracker")
+        self.assertEqual(current(self.root)["status"], "analyzed")
+        self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
+
+    def test_cross_project_intake_gets_only_option_count_before_handoff(self):
+        self.talk(HISTORY, "history")
+        actual = JourneyModel.complete
+        contexts = []
+
+        def capture(model, role, system, context):
+            if role == "intake":
+                contexts.append(context)
+            return actual(model, role, system, context)
+
+        with patch.object(JourneyModel, "complete", capture):
+            self.talk(TRANSFER, "tranche")
+        self.assertEqual(contexts[0]["recommendation_count"], 1)
+        self.assertEqual(contexts[0]["recommendations"], [])
+        self.assertIsNone(contexts[0]["assessment_request"])
+        self.assertIn("R31", str(current(self.root)["trigger"]["prior_analysis"]["findings"]))
+
+    def test_contract_rejects_incompatible_checks_before_edit(self):
+        actual = JourneyModel.complete
+        plans = []
+
+        def eager(model, role, system, ctx):
+            reply = actual(model, role, system, ctx)
+            if role == "plan" and "checks" in reply:
+                plans.append(ctx)
+                if not ctx.get("response_error"):
+                    reply["checks"] = [c["name"] for c in ctx["checks"]]
+            return reply
+
+        with patch.object(JourneyModel, "complete", eager):
+            self.talk(ASSESS, "tracker")
+            assessment = current(self.root)
+            self.talk(IMPLEMENT)
+        catalog = {c["name"]: c for c in plans[0]["checks"]}
+        self.assertIn("alternative acceptance checks", plans[1]["response_error"])
+        self.assertIn("missing values Not recorded", catalog["waiting"]["purpose"])
+        self.assertEqual(catalog["missing-only"]["visibility"], "contract-only")
+        self.assertIn("reopening", catalog["reopened"]["applies_when"])
+        self.assertEqual(plans[0]["prior_analysis"]["source_commit"], assessment["base"])
+        self.assertEqual(plans[0]["target_project"], str(self.root / "tracker"))
+        self.assertEqual(current(self.root)["baseline_checks"].keys(), {"waiting"})
+
+    def test_conflicting_legacy_checks_resume_same_candidate_and_remember_answer(self):
+        import sys
+        from example.conversations.scripted import VIEW, WAIT_VIEW
+        config = load(self.configs["tracker"])
+        for check in config["checks"]:
+            check.pop("exclusive_group", None)  # Existing config before contracts were annotated.
+        config["checks"].append(dict(name="independent", argv=[sys.executable, "-c", "print('PRIVATE HARNESS')"],
+                                     kind="static", visibility="hidden", baseline=True))
+        save(self.configs["tracker"], config)
+        actual = JourneyModel.complete
+        partial = """    suffix = " | waiting on: " + item["waiting_on"] if item.get("waiting_on") else ""
+    return f"{item['title']} | {item['status']}{suffix}" """
+        answer = ("Show populated dependencies and mark missing ones as Not recorded. "
+                  "Do not change reopening yet. Only the waiting behavior applies to this request.")
+        received = []
+
+        def replay(model, role, system, ctx):
+            received.append((role, ctx))
+            if role == "implement" and ctx["observations"] and ctx["feedback"]:
+                if not ctx["answers"]:
+                    return {"question": "Which display behavior and reopening behavior apply?"}
+                return {"summary": "Mark missing dependencies.", "edits": [
+                    {"path": "tracker.py", "old": partial, "new": WAIT_VIEW}]}
+            result = actual(model, role, system, ctx)
+            if role == "plan" and "checks" in result and not ctx["answers"]:
+                result["checks"] = ["waiting", "missing-only", "reopened"]
+            if role == "implement" and "edits" in result:
+                result["edits"] = [dict(path="tracker.py", old=VIEW, new=partial)]
+            return result
+
+        with patch.object(JourneyModel, "complete", replay):
+            self.talk(ASSESS, "tracker")
+            self.talk(IMPLEMENT, code=2)
+            paused = current(self.root)
+            self.assertEqual(paused["status"], "needs_input")
+            self.assertEqual([c["code"] for c in paused["attempts"][0]["checks"]], [1, 1, 1, 0])
+            self.assertIn("Revised checks", self.talk(answer))
+            done = current(self.root)
+            self.assertEqual(done["id"], paused["id"])
+            self.assertEqual(done["checkout"], paused["checkout"])
+            self.assertEqual([c["name"] for c in done["selected_checks"]], ["waiting", "independent"])
+            self.assertEqual(done["baseline_checks"]["waiting"]["code"], 1)
+            self.assertEqual(done["baseline_checks"]["independent"]["code"], 0)
+            self.assertIn("AssertionError", str(next(c["feedback"] for r,c in received
+                                                     if r == "implement" and c["feedback"])))
+            self.assertNotIn("PRIVATE HARNESS", str(received))
+            received.clear()
+            self.talk(ASSESS, fresh=True)
+            self.assertEqual(received[-1][1]["project_decisions"][-1]["answer"], answer)
+
+    def test_changed_requirement_revises_reviewed_tree_with_alternative_check(self):
+        from example.conversations.scripted import WAIT_VIEW
+        actual = JourneyModel.complete
+        revise = "Change that view: only mark missing dependencies. Keep populated rows compact."
+        def respond(model, role, system, ctx):
+            if role == "intake" and ctx["message"] == revise:
+                self.assertIn("waiting", ctx["previous_change"]["checks"])
+                return dict(action="revise", target="tracker")
+            if ctx.get("request") == revise:
+                if role in ("plan", "implement") and not ctx["observations"]:
+                    return {"inspect": {"reads": [{"path": "tracker.py"}]}}
+                self.assertEqual(ctx["prior_change"]["previous_checks"], ["waiting"])
+                if role == "plan":
+                    return dict(summary=revise, steps=["Switch to compact display"], paths=["tracker.py"],
+                                checks=["missing-only"])
+                if role == "implement":
+                    return dict(summary="Only label missing fields", edits=[dict(path="tracker.py", old=WAIT_VIEW,
+                                new=WAIT_VIEW.replace(" | Waiting on: {waiting}", "{suffix}").replace(
+                                    "    return", '    suffix = " | Waiting on: Not recorded" if not item.get("waiting_on") else ""\n    return'))])
+                return dict(verdict="pass", findings=[], summary="Compact display check passed.")
+            return actual(model, role, system, ctx)
+        with patch.object(JourneyModel, "complete", respond):
+            self.talk(ASSESS, "tracker")
+            self.talk(IMPLEMENT)
+            first = current(self.root)
+            self.talk(revise)
+        new = current(self.root)
+        self.assertEqual(new["base"], first["commit"])
+        self.assertEqual(new["baseline_checks"].keys(), {"missing-only"})
+        self.assertEqual([c["name"] for c in new["selected_checks"]], ["missing-only"])
+        self.assertEqual(GitRepo(self.root / "tracker").head("main"), first["base"])

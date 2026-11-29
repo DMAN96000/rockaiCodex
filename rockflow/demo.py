@@ -51,9 +51,15 @@ class DemoModel:
                     "verdict": "block", "summary": "Missing whitespace validation.",
                     "findings": [{"path": "records.py", "issue": "Whitespace-only usernames are accepted."}],
                 }
-            return {
+            review = {
                 "verdict": "pass", "summary": "Scripted review matched the guard in the actual diff.", "findings": [],
             }
+            if context.get("blocking_findings"):
+                review["assessments"] = [
+                    {"id": item["id"], "resolved": True, "evidence": "The guard rejects a stripped empty username."}
+                    for item in context["blocking_findings"] if item["issue"] == "Whitespace-only usernames are accepted."
+                ]
+            return review
         findings = []
         if "empty-username-repro" in context["confirmed"]:
             findings.append({
@@ -67,7 +73,7 @@ def create_demo(directory, adapter, model=None):
     root = directory / "sample-app"
     root.mkdir(parents=True, exist_ok=False)
     repo = GitRepo(root)
-    repo.git("init", "-b", "main")
+    repo.init("main")
     repo.git("config", "--local", "user.name", "Gatekeeper Demo")
     repo.git("config", "--local", "user.email", "demo@example.invalid")
     for name in ("gatekeeper.py", "records.py", "README.md"):

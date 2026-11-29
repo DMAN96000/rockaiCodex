@@ -8,11 +8,50 @@ Repository conventions discovered there should guide the integration.
 
 | Boundary | Portable implementation | Host responsibility |
 | --- | --- | --- |
-| Model and auth | `rockflow.model.Model`, JSON contracts, four stateless roles, bounded source discovery | Adapt the existing approved SDK, authenticate and select a model through existing code, set call timeouts, and map service errors |
+| Model and auth | `rockflow.model.Model`, JSON contracts, stateless workflow roles, bounded source discovery | Adapt the existing approved SDK, authenticate and select a model through existing code, set call timeouts, and map service errors |
 | Repo and Git | `rockflow.git.GitRepo`, `Explorer`, scoped text edits, local task worktrees, tree export, and ref CAS | Supply the intended existing local clone and base ref; reuse the host's Git identity, fetch, branch policy, and authorized publishing/PR code |
 | Commands | `rockflow.core.Check`, `CommandRunner`, `Result`, and a local trusted-code runner | Provide executable checks and isolation, choose dependencies and credentials, and establish precise markers for weekly reproductions |
 | Configuration and records | `Settings.parse`, `run.json`, `events.jsonl`, and the last candidate diff | Map existing project config and access-controlled log storage; set code scope, retention, and run identity |
 | Scheduling and input | `Engine.change`, `Engine.weekly`, `Engine.resume`, and `Engine.retry` | Connect those methods to existing request, clarification, and scheduler entry points |
+
+`Engine.analyze(request)` produces a read-only source assessment and a
+durable run ID. After human review, `Engine.change(request, from_analysis=id)`
+passes that result into the same implementation workflow. An explicit
+`source_settings` selects a different project's stored analysis. The
+caller owns project selection and authorization for both project scopes.
+Treat earlier findings as context with a pinned source revision and
+revalidate them against the current target, including when the two projects
+differ. Run records can contain source-derived findings and should use the
+host's existing access control and retention settings.
+
+Analysis inspects tracked text and optional exact local files. SQLite inspection provides
+schema and bounded samples of ordinary tables. Source inspection does not establish
+historical data conclusions. The host needs an approved data interface,
+reproducible query execution and provenance, and visualization/preview
+integration to support those workflows. Review questions may require
+more than the currently available source evidence.
+
+## Conversation entry point
+
+`Conversation(session_directory).send(message, config_path)` returns the
+selected engine and the current result. A host project picker supplies the
+trusted config path. Later turns can omit it. A new OS process can reopen
+the same directory and call `send(None)` to display the latest result without
+inference. Use one private directory per conversation and operator. The
+session stores messages, config paths and pointers to project run records.
+Keep the session and project run stores together for recovery and retention.
+
+Route the `intake` role through the approved SDK. It receives the operator's
+message, selected project name/path, clarification answers, and available
+recommendation text for the same project. Cross-project intake receives just
+the number of available recommendations from the assessment. A follow-up supplies the full source
+assessment to the target planner, implementer and reviewer. Bind project
+selection and cross-project read access to the signed-in operator in the host.
+The intake contract accepts an analysis, change, numbered follow-up, or one
+product question. Paths and executable commands still come from host controls.
+For an analysis that advances to another source revision, the operator reviews
+the refreshed result before implementation. Workflows that require arbitrary database queries or
+generate previews still need their own approved data and execution interfaces.
 
 ## Model adapter
 
@@ -24,7 +63,13 @@ the observations from earlier steps within the current role when it calls the ro
 again. The review call receives the actual candidate diff and executed results.
 It can inspect the candidate tree independently of the implementer's rationale.
 Use the same approved model for several roles if that is how the host is
-configured. The roles are separate requests.
+configured. The reviewer still receives a separate request, with the staged
+diff and check outcomes. Same-model review can share implementation blind spots.
+An adapter may raise `TemporaryFailure` for a confirmed safe-to-retry
+transport failure. Keep rate limits and authorization failures actionable
+for the operator. Ordinary adapter errors stop the model call sequence.
+The subprocess adapter accepts an optional `analysis` model label and
+defaults it to the configured `plan` label for existing configurations.
 
 For the CLI, put a trusted adapter module on the Python import path and set
 `adapter` to its `module:factory`. The factory takes the `model_options` dict and
@@ -70,6 +115,45 @@ The local snapshot adapter expects portable regular Git files and an available
 local Git object store. Repositories that require symlinks, submodules, or
 history-aware checks need a compatible export or check adapter.
 
+## Verification contracts
+
+A trusted check may describe `purpose`, `applies_when` and `failure_report`. These reach
+planning, implementation and review. Visible checks also expose their configured argv. Use plain product
+behavior, including how existing records should behave. `always: true` makes
+a check mandatory. Weekly reproductions can also force checks. Use the same
+`exclusive_group` on optional checks that implement competing requirements.
+Selecting both gives the planner bounded correction feedback before edits.
+Applicability of other optional checks still depends on the planner.
+
+| Visibility | Model evidence |
+| --- | --- |
+| `visible` | The contract includes configured protected source patterns. The explorer enforces the repository read scope. Check results include bounded output. |
+| `contract-only` | The contract describes the behavior. Declared protected paths are excluded from inspection. The command can report approved diagnostic output. |
+| `hidden` | Declared protected paths are excluded from inspection. The model receives the contract, exit status, measured counts and evidence status. Raw output and command arguments stay in operator storage. |
+
+Supply all private harness paths through `protected_paths` or keep the harness
+outside the target. An external contract-only harness must emit output that the
+model is permitted to read, including any tracebacks. Use hidden for sensitive
+diagnostics. Legacy configs retain their scope and original run policy hashes
+when left as configured. Annotating a config changes the policy for new runs.
+
+Set `baseline: true` to run that check once per run on the pinned original
+tree when it is selected. Baseline and candidate use the same command runner.
+The model can see which checks failed before editing and must still pass each
+selected candidate check. Passing mandatory regressions alone does not
+establish a particular new feature. Audit the plan, actual diff and selected
+behavioral evidence for coverage.
+
+The local runner starts tests in a temporary export with the project interpreter
+specified by registration or by an absolute argv path. It preserves the venv
+entry point even when it is a symlink. Without an explicit selection,
+`{python}` uses RockFlow's own interpreter. Install dependencies into the
+project environment using host procedures. A repository-local editable install
+can import from the original checkout. Confirm the module under test loads
+from the candidate export. The model runner's interpreter and environment
+provider apply to model calls. Tests that need other services or environment
+variables require an approved project check wrapper or host command adapter.
+
 ## Command runner and reproducible findings
 
 Implement `run(check, cwd) -> Result` and return the real exit code plus captured
@@ -81,6 +165,10 @@ approved sandbox or CI execution service with read, write, process, and network
 boundaries. The local runner provides per-command workspace exports, environment
 filtering, and best-effort process cleanup, with filesystem access inherited from
 the invoking account. Bless only actual behavioral checks as `behavioral`.
+Record a recognizable `unittest` summary when using that test runner. The
+engine checks the count separately from the exit status and gives the reviewer
+both fields. Configure `protected_paths` for existing tests whose assertions
+must remain fixed across planning, correction, and review.
 
 For weekly routing, bind a check to relevant paths and reserve the exact marker
 and exit code for a known application behavior. Make the check's assertions and
@@ -105,3 +193,206 @@ exported data, SDK model calls, check environment, redaction and retention,
 task-ref handling, and branch naming. Then verify the scheduler trigger and any
 authorized push or PR interaction through the actual host systems. Keep
 verification statuses and logs available for human review.
+
+## Continuous repository pilot
+
+Run from the RockFlow checkout. Substitute paths to the local clone, its test
+interpreter and a working adapter configuration. Store the registration, run
+artifacts and conversation in a private directory outside the project. Select a
+local destination branch for built-in acceptance.
+
+```sh
+PILOT="$HOME/.rockflow/classifier-pilot"
+mkdir -p "$PILOT"
+python -m rockflow --config "$PILOT/project.json" register /path/to/application \
+  --base main --python /path/to/project-venv/bin/python \
+  --model-config /path/to/approved-adapter.json --suite unittest
+
+python -m rockflow --session "$PILOT/chat" --config "$PILOT/project.json" talk \
+  "Analysis only. Trace classification across the input parser, rules and display modules. Recommend three approaches and explain their tradeoffs."
+python -m rockflow --session "$PILOT/chat" talk "Implement recommendation 2. Include a test for the reported defect."
+python -m rockflow --session "$PILOT/chat" talk show
+python -m rockflow --session "$PILOT/chat" talk "Explain what changed and whether the tests prove the issue was fixed."
+python -m rockflow --session "$PILOT/chat" accept
+```
+
+`accept` previews the diff from the destination checkout. To accept it, pass
+the full reviewed commit from the preview. The destination must be clean, on
+the configured local branch and at a reviewed base. Git must be able to fast-forward
+without overwriting ignored files. A completed candidate already has a local
+commit before acceptance. RockFlow does not push.
+
+```sh
+python -m rockflow --session "$PILOT/chat" accept --commit FULL_REVIEWED_COMMIT
+# In a later shell:
+PILOT="$HOME/.rockflow/classifier-pilot"
+python -m rockflow --session "$PILOT/chat" talk show
+# For blocked or interrupted work, after resolving the reported cause:
+python -m rockflow --session "$PILOT/chat" talk continue
+```
+
+A follow-up explanation inspects the reviewed commit and receives its recorded
+checks, review and proof summary. An independent new objective can start with
+`talk --new "objective"`. Use a tests-only request to restrict an ordinary
+Python turn to test modules and files under `tests/`. Newly generated regression
+checks protect test files present in each pinned baseline, including tests added
+by an accepted candidate. Custom registrations retain their own protection
+policy. For unrelated projects use distinct session directories.
+
+**Characterization and proof.** A direct change following a same-project
+analysis carries its findings into planning, implementation and review. With
+conventional Python test changes the reviewer must compare each identified
+changed test with each prior finding and cite assertion evidence. A review that
+labels an assertion as preserving a defect cannot approve it silently. If that
+is the only objection, the pending question names the conflict. Describe a
+correction or explicitly reply `keep characterization` for that candidate tree.
+The classifications are model judgments; an inaccurate classification is still possible.
+
+For direct unittest discovery, RockFlow builds a private Git index with the
+candidate test modules on the original source tree, then runs verbose discovery
+in separate exports of that tree and the candidate. `talk show` names changed
+test methods observed to fail on the original and pass on the candidate, and
+those passing on both. The per-attempt `proof.comparisons` entries in `run.json`
+retain the commands, trees, exits and output. Import errors, missing identities,
+skips and unsupported runners yield no proof for the affected test. The engine
+does not overlay application code or test helpers to force an old version to
+run. Empty new package markers may be needed for discovery. Relevance to the
+reported behavior still needs independent review. Use trusted offline checks,
+temporary data and mocked services; production isolation is a host responsibility.
+
+**Model diagnostics and usage.** The subprocess adapter accepts either an
+integer or a partial role map such as `"max_output_tokens": {"implement": 24000}`
+in `model_options`. Without an explicit value for a role, RockFlow delegates
+capacity selection to the approved runner. The serialized subprocess response
+stays bounded by `max_response_bytes`. An implementer can stage multiple bounded edit batches using
+`more_edits: true`; checks and review cover the final complete tree. Later batches
+can inspect previously staged files without receiving their entire diff again.
+The hard limits for a single reply, file and review diff still apply.
+
+Runner envelopes may supply `status_code`, `retry_after` (seconds or HTTP date),
+`finish_reason`, and `usage` containing input/output/total counts. Prompt and
+completion aliases are recognized. `response_fields` supports alternate field
+names. Missing counters stay unknown. `events.jsonl` records per-call metadata
+and context byte counts. `talk show` displays run totals and the failed call’s
+role, finish reason, output tokens, response length and masked excerpts when available.
+Retries produce separately attributable run records. Rate limits pause for
+operator continuation and an explicit future retry time is respected. Exhausted
+quota requires restoring provider capacity. Malformed text diagnostics preserve
+length and bounded punctuation-only excerpts. An apparent end-of-input error
+is a truncation hypothesis. A provider length stop produces `output_limit`.
+An invalid JSON reply with a normal finish reason is classified as malformed.
+
+New runs and conversation turns accept changes to the built-in subprocess
+adapter's output-token setting during recovery. The stored policy still binds
+the repository, scopes, checks, model routing, runner and environment provider.
+For pre-upgrade records with explicit token overrides, first continue with the
+original settings. The resulting retry records carry the compatible fingerprint.
+A failed model response at review keeps the recorded tree eligible for fresh
+verification and review. A substantive block still requires correction.
+
+Candidate explanations receive a scoped diff between the recorded base and
+reviewed commit, including Git function context. When extended context is too
+large the engine supplies the ordinary diff and requires a changed-file read.
+Check results, prior summaries and review conclusions are labeled separately
+in the model input.
+
+**Project notes.** `talk show` prints the editable JSON path scoped to the
+registration policy. It contains preferences, user decisions, rejected approaches,
+known issues, verified facts and hypotheses. Clarification answers are attributed
+to the user; recorded commits are facts about specific runs; analysis claims
+retain their qualifications under hypotheses. Edit the notes directly for durable
+preferences or design decisions. The newest entries are included within the model
+context budget. Each list has room for 32 notes; prune it when full.
+
+## Two-turn Python pilot
+
+These POSIX shell commands run from the RockFlow checkout. Substitute the three
+paths below. The adapter JSON selects the model adapter and its options (for a
+subprocess adapter, its executable and per-role models). Use a trusted private
+directory outside both Git repositories for configuration, sessions and logs.
+
+```sh
+APP=/absolute/path/to/application
+PROJECT_PY=/absolute/path/to/application-venv/bin/python
+MODEL_CONFIG=/absolute/path/to/approved-adapter.json
+BASE=$(git -C "$APP" symbolic-ref --short HEAD)
+PILOT=$(mktemp -d)
+rf() { python -m rockflow --session "$PILOT/session" "$@"; }
+
+cat > "$PILOT/checks.json" <<'JSON'
+{"checks":[{
+  "name":"regression", "kind":"behavioral", "always":true, "baseline":true,
+  "argv":["{python}","-m","unittest","discover","-s","."],
+  "purpose":"Verify existing invoice totals and the requested change through the public calculation function.",
+  "applies_when":"Every implementation candidate.",
+  "visibility":"visible",
+  "failure_report":"Name the failing test, expected and actual values, and discovery count."
+}]}
+JSON
+rf --config "$PILOT/tests.json" register "$APP" --base "$BASE" \
+  --model-config "$MODEL_CONFIG" --python "$PROJECT_PY" --checks-from "$PILOT/checks.json" \
+  --read '*.py' --read '*.md' --write 'tests/*.py'
+rf --config "$PILOT/tests.json" talk --new \
+  'Inspect invoice totals and characterize existing behavior. Add tests/__init__.py and standard-library tests under tests/. Use temporary databases and mock external services where needed.'
+rf talk show
+```
+
+Replace the example behavior and file scopes with the pilot's actual ones.
+With root unittest discovery on Python 3.9 the new tests directory needs an
+`__init__.py`. A baseline can discover zero tests. Candidate verification
+requires a passing suite. Only the configured test paths are writable on turn
+one. For a repository with existing regressions and a custom check catalog,
+list their exact paths under the check's `protected_paths`.
+
+To inspect a local file, add both its read scope and its exact local name to
+registration, for example `--read 'data/reference.db' --local-read 'data/reference.db'`.
+Repeat for an approved untracked source or documentation file. The explorer
+reads local UTF-8 text up to 500,000 bytes. Its SQLite reader opens a stationary
+database in immutable read-only mode, shows schema and accepts a table name
+for a bounded row sample. Close the database and checkpoint its WAL first.
+SQLite inputs, including any sampled values, are visible to the selected model.
+Use approved data and restrict the session/run stores accordingly.
+Local references never enter the candidate export. Tests create their own
+temporary data or use a host-supplied check wrapper. The local runner executes
+trusted project code with the operating system permissions of its account.
+Use the host's isolated runner if executing untrusted code.
+
+After `talk show` reports **ready**, use its full candidate commit to inspect
+and manually accept the tests. Run the merge in a clean checkout on the same
+base branch. A diverged base requires a new candidate.
+
+```sh
+printf 'Reviewed tests candidate commit: '
+read -r TEST_COMMIT
+git -C "$APP" diff "$BASE" "$TEST_COMMIT"
+# Run after accepting the displayed test changes:
+test "$(git -C "$APP" symbolic-ref --short HEAD)" = "$BASE" && git -C "$APP" merge --ff-only "$TEST_COMMIT"
+```
+
+Register the accepted baseline for turn two. In this example `invoice.py` is
+the application's flat source file. Replace it with the project paths approved
+for this change. The generated unittest check protects existing test filenames
+and files already under `tests/`, permits new tests, and runs baseline and
+candidate suites. Customize its `purpose`, `applies_when` and `failure_report`
+in the generated JSON before starting the turn when project-specific wording
+is needed. Repeat any local reference options needed for this turn.
+
+```sh
+rf --config "$PILOT/change.json" register "$APP" --base "$BASE" \
+  --model-config "$MODEL_CONFIG" --python "$PROJECT_PY" --suite unittest \
+  --read '*.py' --read '*.md' --write invoice.py --write 'tests/*.py'
+rf --config "$PILOT/change.json" talk --new \
+  'Floor negative invoice totals at zero. Preserve the accepted tests, add a targeted test and report what was verified.'
+rf talk show
+```
+
+Keep the base branch, interpreter paths, adapter, check arguments and scopes
+under host control. The two registrations express different write policies.
+A new turn pins the current accepted base. After a block, use `rf talk continue`
+under the original policy. Recovery uses the latest **recorded** candidate
+tree and its plan on a new isolated branch. Checks run again. Re-review must
+return an ordered `assessments` array for prior finding IDs with a boolean
+`resolved` and concrete `evidence` for each. An unchanged blocked tree cannot
+be marked corrected. The operator can inspect dispositions with `rf talk show`.
+A passing model assessment of a changed tree still needs meaningful regression
+checks to establish the behavior.

@@ -1,0 +1,8 @@
+rule,at,event,detail
+R17,2024-01-02,intake,Book-value concentration; position-cost feed requested and missing
+R23,2024-01-05,intake,Book-value concentration; position-cost feed available
+R23,2024-01-19,closed,Validated
+R31,2024-02-01,intake,Issuer concentration; no dependency documented
+R17,2024-07-12,feed_received,Position-cost feed arrived
+R17,2024-07-22,closed,Validated
+R31,2024-09-04,closed,Validated; no cause recorded

@@ -5,18 +5,28 @@ import json
 import sys
 import tempfile
 
+from .memory import notes_path
 from .core import Settings, Stop, load
+from .conversation import Conversation, options, project
 from .demo import REQUEST, create_demo
-from .engine import Engine
-from .model import load_model
 
 
 def setup(path, *, require_model=True):
     if path is None:
         raise Stop("Supply --config PATH before the subcommand")
-    path = path.resolve()
-    settings = Settings.parse(load(path), path.parent)
-    return Engine(settings, load_model(settings.adapter, settings.model_options) if require_model else None)
+    return project(path.resolve(), model=require_model)
+
+
+def show_proof(state):
+    proof = state.get("proof_of_fix")
+    if proof:
+        print("Proof of fix: " + proof["status"])
+        for label, key in (("Failed on baseline, passed on candidate", "fail_to_pass"),
+                           ("Passed on both", "pass_on_both")):
+            if proof[key]:
+                print(f"  {label}: " + ", ".join(proof[key]))
+        if proof.get("reason"):
+            print("  " + proof["reason"])
 
 
 def show_change(engine, state):
@@ -25,6 +35,24 @@ def show_change(engine, state):
     if state["status"] == "ready":
         print(f"Branch: {state['branch']}  Commit: {state['commit']}")
         print(f"Verification: {state['verification']}")
+        show_proof(state)
+    if state["status"] == "analyzed":
+        print(json.dumps(state["analysis"], ensure_ascii=True, indent=2))
+        print("Evidence is model-generated from source inspection. No behavioral checks were run.")
+    for check in state.get("selected_checks", []):
+        baseline = state.get("baseline_checks", {}).get(check["name"])
+        before = ""
+        if baseline:
+            if baseline.get("tests_run") == 0:
+                before = "baseline discovered zero tests"
+            elif baseline["error"] or baseline["code"] is None:
+                before = "baseline evidence unavailable: " + baseline["error"]
+            else:
+                before = "baseline passed" if baseline["code"] == 0 else f"baseline failed (exit {baseline['code']})"
+        policy = "mandatory" if check["mandatory"] else "selected"
+        print(f"  {check['name']} ({policy}): {check['purpose']} {before}".rstrip())
+    for revision in state.get("plan_history", []):
+        print(f"Revised checks: {revision['previous']['checks']} -> {revision['replacement']['checks']}")
     for attempt in state.get("attempts", []):
         outcomes = ", ".join(
             f"{result['name']}={result['code'] if not result['error'] else 'error'}"
@@ -32,11 +60,116 @@ def show_change(engine, state):
         )
         review = attempt.get("review", {}).get("verdict", "")
         print(f"Attempt {attempt['number']}: " + (outcomes or "no check result") + (f"  review={review}" if review else ""))
+        for result in attempt.get("checks", []):
+            if result.get("tests_run") is not None:
+                print(f"  {result['name']} ran {result['tests_run']} tests ({result['tests_skipped']} skipped)")
+            if result.get("evidence_error"):
+                print(f"  {result['name']}: {result['evidence_error']}")
     if state.get("question"):
         print(f"Product question: {state['question']}")
     if state.get("error"):
         print(state["error"])
-    return 0 if state["status"] in ("ready", "no_change") else 2
+    return 0 if state["status"] in ("ready", "no_change", "analyzed") else 2
+
+
+def show_turn(engine, result):
+    print(f"Project: {engine.cfg.repo}")
+    if result["status"] == "analyzed":
+        report = result["analysis"]
+        print(report["summary"])
+        for finding in report["findings"]:
+            print(f"- {finding['claim']} [{', '.join(finding['evidence'])}] {finding['qualification']}")
+        for index, recommendation in enumerate(options(report), 1):
+            print(f"Recommendation {index}: {recommendation}")
+        for field, label in (("tradeoffs", "Tradeoff"), ("open_questions", "Open question")):
+            for item in report[field]:
+                print(f"{label}: {item}")
+        print(f"Suggested verification: {report['verification']}")
+        if result.get("inspected_candidate_patch"):
+            prior = result["previous_candidate"]
+            print(f"Inspected candidate diff {prior['base'][:12]}..{prior['commit'][:12]}. "
+                  f"Check and review results come from run {prior['id']}.")
+        else:
+            print(f"Source inspection at {result['base']}. No behavioral checks ran.")
+        if result.get("local_references"):
+            print("Local inputs outside that revision: " + ", ".join(result["local_references"]))
+        return 0
+    if "message" in result:
+        print(result.get("question") or result.get("error") or result["status"])
+        return 2
+    if result["status"] == "ready":
+        print(result["attempts"][-1]["summary"])
+        print("Changed: " + ", ".join(result["files_modified"]))
+        print(f"Reviewed diff: {engine.status_path(result['id']).parent / 'candidate.diff'}")
+        if result["verification"] != "behavioral":
+            show_change(engine, result)
+            print("Behavior remains unverified. Configure a behavioral check for this objective.")
+            return 2
+    if result["status"] == "no_change":
+        print(result["summary"] + " (behavior unverified)")
+        show_change(engine, result)
+        return 2
+    code = show_change(engine, result)
+    if result["status"] == "running":
+        print(f"Stage: {result.get('stage', 'starting')}. If the previous process exited, use talk continue.")
+    if result["status"] in ("blocked", "interrupted", "finalizing"):
+        print("Use talk continue to recover this turn.")
+    return code
+
+
+def inspect_turn(engine, state):
+    print(f"Status: {state['status']}  Project: {engine.cfg.repo}")
+    print(f"Project notes: {notes_path(engine)}")
+    for field in ("question", "error", "failure_category", "retry_at", "verification", "branch", "commit"):
+        if state.get(field):
+            print(f"{field.capitalize()}: {state[field]}")
+    if state.get("model_diagnostic"):
+        diagnostic = state["model_diagnostic"]
+        print("Last failed model response (" + diagnostic["role"] + ")")
+        print("  Category: " + diagnostic["category"])
+        print("  Finish reason: " + str(diagnostic.get("finish_reason", "unreported")))
+        print("  Output tokens: " + str(diagnostic.get("usage", {}).get("output_tokens", "unreported")))
+        if diagnostic.get("response"):
+            shape = diagnostic["response"]
+            print(f"  Characters: {shape['characters']}  Redacted start/end: {shape['head_shape']} … {shape['tail_shape']}")
+    if state.get("token_usage"):
+        print("Reported tokens for run: " + ", ".join(f"{k}={v}" for k, v in state["token_usage"].items()))
+    show_proof(state)
+    if state.get("kind") == "analysis" and state.get("analysis"):
+        print(state["analysis"]["summary"])
+    directory = engine.status_path(state["id"]).parent
+    if (directory / "candidate.diff").is_file():
+        print(f"Candidate diff: {directory / 'candidate.diff'}")
+    attempts = state.get("attempts", [])
+    latest = next((a for a in reversed(attempts) if "checks" in a), {})
+    for label, results in (("Baseline", state.get("baseline_checks", {}).values()),
+                           ("Candidate", latest.get("checks", []))):
+        for row in results:
+            if row["code"] is None:
+                outcome = "could not execute or complete"
+            elif row.get("tests_run") == 0:
+                outcome = "no tests discovered"
+            elif row["error"] or row["code"] or row.get("failure_marker_present"):
+                outcome = "failed"
+            else:
+                outcome = "passed"
+            count = row.get("tests_run")
+            print(f"{label} check {row['name']}: {outcome}" + (f" ({count} tests)" if count is not None else ""))
+            if outcome != "passed":
+                print((row["error"] + "\n" + row["output"][-1200:]).strip())
+    reviewed = next((a for a in reversed(attempts) if "review" in a), None)
+    if reviewed:
+        review = reviewed["review"]
+        print(f"Reviewer (attempt {reviewed['number']}): {review['verdict']} — {review['summary']}")
+        for finding in review["findings"]:
+            print(f"  {finding['path']}: {finding['issue']}")
+        for item in review.get("assessments", []):
+            disposition = "resolved" if item["resolved"] else "open"
+            print(f"  {item['id']} {disposition}: {item['evidence']}")
+    if state.get("status") != "ready":
+        for finding in state.get("blocking_findings", []):
+            print(f"Requires re-review {finding['id']} ({finding['path']}): {finding['issue']}")
+    return 0
 
 
 def show_weekly(engine, state):
@@ -57,7 +190,16 @@ def show_weekly(engine, state):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path)
+    parser.add_argument("--session", type=Path, default=Path.home() / ".rockflow" / "conversation",
+                        help="Trusted conversation directory (talk only)")
     commands = parser.add_subparsers(dest="command", required=True)
+    from .onboarding import add_register, register
+    add_register(commands)
+    talk = commands.add_parser("talk", help="Give an objective, follow up, or show the current result")
+    talk.add_argument("message", nargs="?")
+    talk.add_argument("--new", action="store_true", help="Start an independent objective")
+    accept = commands.add_parser("accept", help="Preview the current candidate, or accept its full commit")
+    accept.add_argument("--commit", help="Full reviewed commit to fast-forward into the configured checkout")
     demo = commands.add_parser("demo")
     demo.add_argument("--destination", type=Path)
     demo.add_argument("--weekly", action="store_true")
@@ -65,6 +207,10 @@ def main(argv=None):
     demo.add_argument("--model")
     change = commands.add_parser("change")
     change.add_argument("request")
+    change.add_argument("--from-analysis", metavar="RUN_ID")
+    change.add_argument("--from-config", type=Path, help="Source project config for a cross-project analysis")
+    analysis = commands.add_parser("analyze")
+    analysis.add_argument("request")
     commands.add_parser("weekly")
     status = commands.add_parser("status")
     status.add_argument("id")
@@ -76,6 +222,21 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "register":
+            return register(args)
+        if args.command == "accept":
+            engine, result = Conversation(args.session).send(None, args.config)
+            key = result["id"] if result["status"] == "ready" else (result.get("previous_candidate") or {}).get("id")
+            if not key or result["status"] not in ("ready", "analyzed"):
+                raise Stop("The current turn has no ready candidate")
+            print(engine.accept(key, args.commit))
+            return 0
+        if args.command == "talk":
+            inspect_only = args.message == "show" and not args.new
+            engine, result = Conversation(args.session).send(None if inspect_only else args.message, args.config, fresh=args.new)
+            if inspect_only:
+                return inspect_turn(engine, result)
+            return show_turn(engine, result)
         if args.command == "demo":
             if args.model and not args.live_codex:
                 raise Stop("--model requires --live-codex")
@@ -88,7 +249,15 @@ def main(argv=None):
             return show_weekly(engine, engine.weekly()) if args.weekly else show_change(engine, engine.change(REQUEST))
         engine = setup(args.config, require_model=args.command != "status")
         if args.command == "change":
-            return show_change(engine, engine.change(args.request))
+            if args.from_config and not args.from_analysis:
+                raise Stop("--from-config requires --from-analysis")
+            source = None
+            if args.from_config:
+                path = args.from_config.resolve()
+                source = Settings.parse(load(path), path.parent)
+            return show_change(engine, engine.change(args.request, from_analysis=args.from_analysis, source_settings=source))
+        if args.command == "analyze":
+            return show_change(engine, engine.analyze(args.request))
         if args.command == "weekly":
             return show_weekly(engine, engine.weekly())
         if args.command == "resume":

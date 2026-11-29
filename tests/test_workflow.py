@@ -1,4 +1,6 @@
 from dataclasses import replace
+from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 import json
 import os
@@ -9,7 +11,7 @@ import unittest
 from rockflow.core import Check, LocalRunner, Result, Settings, Stop, load
 from rockflow.demo import DemoModel, FAILURE, REQUEST, SAMPLE, create_demo
 from rockflow.engine import Engine
-from rockflow.git import GitRepo
+from rockflow.git import GitRepo, stream_digest
 from rockflow.model import json_object
 
 
@@ -69,7 +71,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(state["status"], "ready")
         self.assertEqual(state["verification"], "behavioral")
         self.assertEqual([attempt["checks"][0]["code"] for attempt in state["attempts"]], [1, 0])
-        self.assertEqual(state["attempts"][-1]["checks"][0]["executed_argv"][0], str(Path(sys.executable).resolve()))
+        self.assertEqual(state["attempts"][-1]["checks"][0]["executed_argv"][0], str(Path(sys.executable).absolute()))
         checkout = Path(state["checkout"])
         self.assertEqual(self.repo.git("status", "--porcelain", cwd=checkout), b"")
         self.assertEqual(self.repo.head(state["commit"] + "^"), self.base)
@@ -104,6 +106,8 @@ class WorkflowTests(unittest.TestCase):
                         "verdict": "block", "summary": "Persists the wrong username.",
                         "findings": [{"path": "records.py", "issue": "Valid usernames lose their original case."}],
                     }
+                return dict(verdict="pass", summary="Original case preserved", findings=[], assessments=[
+                    dict(id="F1", resolved=True, evidence="The diff no longer lowercases the stored username.")])
             return None
 
         state = self.engine(override, config=config).change(REQUEST)
@@ -115,6 +119,8 @@ class WorkflowTests(unittest.TestCase):
         def override(role, ctx):
             if role == "review":
                 return {
+                    **({"assessments": [dict(id="F1", resolved=False, evidence="The defect persists.")]}
+                       if ctx["blocking_findings"] else {}),
                     "verdict": "block", "summary": "Persistent defect",
                     "findings": [{"path": "records.py", "issue": "Unresolved reviewer objection."}],
                 }
@@ -154,6 +160,69 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(state["status"], "blocked")
         self.assertIn("unconfigured check", state["error"])
         self.assert_no_commit(state)
+
+    def test_git_inspection_failure_preserves_cause_and_does_not_retry_model(self):
+        for command in ("grep", "cat-file"):
+            with self.subTest(command=command):
+                class FailingRepo(GitRepo):
+                    def git(self, *args, **kwargs):
+                        if args[0] == command and (command == "grep" or args[1] == "blob"):
+                            raise Stop(f"Git {command} exited 129: observed failure")
+                        return super().git(*args, **kwargs)
+
+                inspection = {"queries": ["username"]} if command == "grep" else {"reads": [{"path": "records.py"}]}
+                model = Model(lambda role, ctx: {"inspect": inspection})
+                state = Engine(self.config, model, repository=FailingRepo).change(REQUEST)
+                self.assertEqual(model.calls, ["plan"])
+                self.assertEqual(state["status"], "blocked")
+                self.assertIn(f"plan inspection failed: Git {command} exited 129", state["error"])
+                events = (Path(state["checkout"]).parent / "events.jsonl").read_text()
+                self.assertIn('"stage": "inspection_failed"', events)
+                self.assertNotIn('"stage": "invalid_response"', events)
+
+    def test_invalid_inspection_request_gets_feedback_and_valid_inspection_proceeds(self):
+        def override(role, ctx):
+            if role == "plan" and not ctx["observations"]:
+                if "response_error" not in ctx:
+                    return {"inspect": {"reads": [{"path": "records.py", "start": 0}]}}
+                self.assertIn("First line", ctx["response_error"])
+                return {"inspect": {"reads": [{"path": "../outside.py"}, {"path": "records.py"}]}}
+            if role == "plan":
+                reads = ctx["observations"][0]["reads"]
+                self.assertIn("Outside the approved", reads[0]["error"])
+                self.assertIn("def save_entry", reads[1]["text"])
+            return None
+
+        self.assertEqual(self.engine(override).change(REQUEST)["status"], "ready")
+
+    def test_recent_finds_eligible_parent_behind_an_older_head(self):
+        def commit(name, date):
+            (self.config.repo / name).write_text(name)
+            self.repo.git("add", name)
+            self.repo.git("commit", "-m", name, env={"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date})
+
+        commit("eligible.py", "2002-01-01T00:00:00+00:00")
+        commit("old-head.py", "2000-01-01T00:00:00+00:00")
+        start, paths = self.repo.recent(self.repo.head("HEAD"), "2001-01-01T00:00:00+00:00")
+        # The fixture's root is also eligible and lies beyond the older head.
+        self.assertEqual(start, self.repo.output("mktree", data=b""))
+        self.assertIn("eligible.py", paths)
+        self.assertIn("old-head.py", paths)
+
+    def test_snapshot_exports_files_excluded_by_source_sparse_checkout(self):
+        self.repo.git("config", "core.sparseCheckout", "true")
+        rules = self.config.repo / ".git/info/sparse-checkout"
+        rules.parent.mkdir(exist_ok=True)
+        rules.write_text("/README.md\n")
+        self.repo.git("read-tree", "-mu", "HEAD")
+        self.assertFalse((self.config.repo / "records.py").exists())
+        with self.repo.snapshot(self.repo.head("HEAD"), self.directory) as checkout:
+            self.assertEqual((checkout / "records.py").read_bytes(), (SAMPLE / "records.py").read_bytes())
+            self.assertFalse((checkout / ".git").exists())
+
+    def test_stream_digest_matches_sha256_across_chunks(self):
+        for data in (b"", b"rockflow" * 40000):
+            self.assertEqual(stream_digest(BytesIO(data)), sha256(data).digest())
 
     def test_model_must_inspect_repository_before_planning(self):
         state = self.engine(lambda role, ctx: {
@@ -366,7 +435,7 @@ class GenericRepositoryTest(unittest.TestCase):
             (source / "invoice.py").write_text("def total_cents(items):\n    return sum(items)\n")
             (root / "AGENTS.md").write_text("Use integer cents.\n")
             repo = GitRepo(root)
-            repo.git("init", "-b", "trunk")
+            repo.init("trunk")
             repo.git("config", "user.name", "Test")
             repo.git("config", "user.email", "test@example.invalid")
             repo.git("add", "--", "services/invoice.py", "AGENTS.md")

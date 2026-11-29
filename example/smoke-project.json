@@ -1,0 +1,19 @@
+{
+  "repo": "app",
+  "storage": "runs",
+  "base": "main",
+  "read": ["arithmetic.py", "test_arithmetic.py"],
+  "write": ["arithmetic.py"],
+  "adapter": "rockflow.subprocess_adapter:SubprocessModel",
+  "corrections": 2,
+  "checks": [
+    {
+      "name": "regression",
+      "kind": "behavioral",
+      "argv": ["{python}", "-m", "unittest", "-v", "test_arithmetic"],
+      "timeout": 30,
+      "protected_paths": ["test_arithmetic.py"]
+    }
+  ],
+  "model_options": {}
+}

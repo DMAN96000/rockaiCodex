@@ -1,0 +1,268 @@
+"""One durable operator conversation, with explicit host-selected project configs."""
+import re
+from pathlib import Path
+
+from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
+from .engine import Engine
+from .memory import remember
+from .model import load_model
+
+
+def project(config, *, model=False):
+    cfg = Settings.parse(load(config), config.parent)
+    return Engine(cfg, load_model(cfg.adapter, cfg.model_options) if model else None)
+
+
+def options(analysis):
+    return [analysis["recommendation"], *analysis.get("alternatives", [])]
+
+
+def route(engine, record, assessment):
+    state = record.state
+    if re.search(r"(?:^|[.!?]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
+                 r"|\b(?:do not|don’t|don't) (?:edit|implement|make changes|modify)"
+                 r"(?: anything| any files)?(?: yet)?\s*(?:[.!?]|$)", state["message"], re.I):
+        return {"action": "analysis"}
+    choices = options(assessment["analysis"]) if assessment else []
+    same_project = assessment and assessment["repo"] == str(engine.cfg.repo)
+    context = {
+        "message": state["message"], "selected_project": str(engine.cfg.repo),
+        "selected_name": engine.cfg.repo.name, "clarifications": state["answers"],
+        "recommendation_count": len(choices), "recommendations": choices if same_project else [],
+        "previous_change": state.get("previous_change"),
+        "assessment_request": assessment["request"] if same_project else None,
+    }
+
+    def validate(reply):
+        if "question" in reply:
+            object_keys(reply, ("question",))
+            text(reply["question"], "Routing question")
+        elif reply.get("action") in ("followup", "change", "revise"):
+            followup = reply["action"] == "followup"
+            fields = ("action", "target", "recommendation") if followup else ("action", "target")
+            object_keys(reply, fields)
+            target = text(reply["target"], "Intended project name", 200)
+            # Never silently substitute a different option for a numbered user choice.
+            operator_text = state["answers"][-1]["answer"] if state["answers"] else state["message"]
+            ordinal = re.search(r"\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth) recommendation\b"
+                                r"|\brecommendation (?:number |#)?([1-9]\d?)\b", operator_text, re.I)
+            if ordinal:
+                words = "first second third fourth fifth sixth seventh eighth ninth".split()
+                selected = words.index(ordinal[1].lower()) + 1 if ordinal[1] else int(ordinal[2])
+                if not 1 <= selected <= len(choices):
+                    return {"question": "That recommendation is unavailable. Which displayed option do you mean?"}
+                if not followup or selected != reply["recommendation"]:
+                    raise Stop("Honor the operator's explicit recommendation number.")
+            if followup:
+                index = reply["recommendation"]
+                if type(index) is not int or not 1 <= index <= len(choices):
+                    return {"question": "Which assessment and recommendation do you mean?"}
+            if reply["action"] == "revise" and (not state.get("previous_change") or target != engine.cfg.repo.name):
+                return {"question": "Which change in the selected project should this revise?"}
+            if target != engine.cfg.repo.name:
+                return {"select_project": target, "proposed_action": reply}
+        else:
+            object_keys(reply, ("action",))
+            if reply["action"] != "analysis":
+                raise Stop("Choose analysis, change, followup, or a question.")
+        return reply
+
+    return engine._ask("intake", context, None, record, validate)
+
+
+class Conversation:
+    def __init__(self, directory):
+        self.directory = directory.resolve()
+        self.pointer = self.directory / "current.json"
+
+    def _record(self):
+        if self.pointer.exists():
+            directory = self.directory / load(self.pointer)["turn"]
+            return Record(directory, load(directory / "run.json"))
+        return None
+
+    @staticmethod
+    def _result(record, engine):
+        state = record.state
+        key = state["run"]
+        if state["status"] == "dispatched" and engine.status_path(key).exists():
+            return engine.status(key)
+        return state
+
+    def _remember_answers(self, previous):
+        if not previous:
+            return
+        config = Path(previous.state["config"])
+        if not config.is_file():
+            return
+        owner = project(config)
+        if not owner.matches_policy(previous.state):
+            return
+        prior = self._result(previous, owner)
+        if not prior.get("answers") or not prior.get("request"):
+            return
+        memory = self.directory / (owner.policy + ".decisions.json")
+        decisions = load(memory) if memory.exists() else []
+        for answer in prior["answers"]:
+            item = {"request": prior["request"], **answer}
+            if item not in decisions:
+                decisions.append(item)
+        save(memory, decisions[-12:])
+
+    def send(self, message, config=None, *, fresh=False):
+        engine, state = self._send(message, config, fresh=fresh)
+        if message is not None and state.get("request"):
+            remember(engine, state)
+        return engine, state
+
+    def _send(self, message, config=None, *, fresh=False):
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if message is None and not fresh:
+            record = self._record()
+            if record is None:
+                raise Stop("Start with --config PROJECT.json talk 'your objective'")
+            engine = project(Path(record.state["config"]))
+            if config and config.resolve() != Path(record.state["config"]):
+                raise Stop("The current turn belongs to " + record.state["config"])
+            if not engine.matches_policy(record.state):
+                raise Stop("The stored project configuration changed. Select the intended config and use talk --new.")
+            return engine, self._result(record, engine)
+        message = text(message, "Message", 8000)
+        explicit_config = config is not None
+        with lock(self.directory / "conversation.lock"):
+            previous = self._record()
+            if config is None and previous:
+                config = Path(previous.state["config"])
+            if config is None:
+                raise Stop("Select a project with --config PROJECT.json on the first turn")
+            config = config.resolve()
+            engine = project(config)
+            # The authoritative answer is already in the run, including after an interrupted resume.
+            self._remember_answers(previous)
+            memory = self.directory / (engine.policy + ".decisions.json")
+            engine.decisions = load(memory) if memory.exists() else []
+            source = None
+            candidate = None
+            if previous and not fresh:
+                old = previous.state
+                old_engine = project(Path(old["config"]))
+                if not old_engine.matches_policy(old):
+                    raise Stop("The previous project's configuration changed. Use talk --new for a separate request.")
+                result = self._result(previous, old_engine)
+                status = result["status"]
+                if status == "handoff_stopped" and message.strip().lower() == "refresh" and old["source"]:
+                    config = Path(old["source"]["config"])
+                    engine = project(config, model=True)
+                    original = engine.status(old["source"]["id"])
+                    return self._start_turn(config, engine, original["request"], None, analysis=original)
+                if status in ("select_project", "routing", "route_question", "dispatched", "running",
+                              "interrupted", "blocked", "finalizing", "needs_input"):
+                    engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
+                    return engine, self._continue(previous, engine, config, message, status, explicit_config)
+                if status == "ready" and engine.policy == old_engine.policy:
+                    candidate = {"id": result["id"], "request": result["request"], "commit": result["commit"],
+                                 "summary": result["attempts"][-1]["summary"], "checks": result["plan"]["checks"]}
+                if status == "analyzed":
+                    if engine.policy == old_engine.policy:
+                        candidate = old.get("previous_change")
+                    source = {"config": old["config"], "id": result["id"]}
+                elif status != "handoff_stopped" and old.get("source") and engine.policy == old_engine.policy:
+                    source = old["source"]
+            engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
+            return self._start_turn(config, engine, message, source, candidate=candidate)
+
+    def _start_turn(self, config, engine, message, source, analysis=None, candidate=None):
+        key = run_id()
+        directory = self.directory / key
+        directory.mkdir(mode=0o700)
+        record = Record(directory, {
+            "id": key, "config": str(config), "policy": engine.policy, "recovery_policy": engine.recovery_policy, "message": message,
+            "previous_change": candidate, "source": source, "run": run_id(), "answers": analysis["answers"] if analysis else [],
+        })
+        if analysis:
+            record.state["decision"] = {"action": "analysis"}
+            record.finish("dispatched")
+        else:
+            record.finish("routing")
+        save(self.pointer, {"turn": key})
+        return engine, self._dispatch(engine, record)
+
+    def _continue(self, record, engine, config, message, status, explicit_config):
+        state = record.state
+        retry = message.strip().lower() in ("retry", "continue", "resume")
+        if status == "select_project":
+            if not retry or not explicit_config or config == Path(state["config"]):
+                raise Stop("Select the requested project with --config, then talk continue, or use talk --new.")
+            state.update(config=str(config), policy=engine.policy, recovery_policy=engine.recovery_policy,
+                         previous_change=None, decision=state.pop("proposed_action"))
+            record.finish("dispatched", error="")
+        elif str(config) != state["config"]:
+            raise Stop("Finish the pending turn or use talk --new to start a separate request.")
+        elif status == "route_question":
+            if len(state["answers"]) >= 3:
+                raise Stop("Clarification limit reached. Use talk --new with a revised objective.")
+            state["answers"].append({"question": state.pop("question"), "answer": message})
+            record.finish("routing")
+        elif status == "needs_input":
+            return engine.resume(state["run"], message)
+        elif not retry:
+            raise Stop("A turn is pending. Use talk for status, talk continue to retry, or --new for a separate request.")
+        elif status == "finalizing":
+            return engine.resume(state["run"])
+        elif status in ("running", "interrupted", "blocked"):
+            # Journal the replacement pointer before starting a fresh run against the preserved base.
+            state["recovery_policy"] = engine.recovery_policy
+            state["retry_of"] = state["run"]
+            state["run"] = run_id()
+            record.finish("dispatched")
+        return self._dispatch(engine, record)
+
+    def _dispatch(self, engine, record):
+        state = record.state
+        if state.get("retry_of"):
+            old_key = state["retry_of"]
+            try:
+                return engine.retry(old_key, new_key=state["run"])
+            except Stop:
+                # A separate engine client can still own or finish the original run.
+                if not engine.status_path(state["run"]).exists():
+                    state["run"] = old_key
+                    state.pop("retry_of")
+                    record.finish("dispatched")
+                raise
+        source = state["source"]
+        source_engine = project(Path(source["config"])) if source else None
+        decision = state.get("decision")
+        if decision is None:
+            assessment = source_engine.status(source["id"]) if source else None
+            try:
+                decision = route(engine, record, assessment)
+            except (Stop, OSError) as exc:
+                record.finish("routing", error=str(exc), failure_category=getattr(exc, "category", "tool"))
+                raise
+            if "select_project" in decision:
+                target = decision["select_project"]
+                return record.finish("select_project", proposed_action=decision["proposed_action"],
+                                     error=f"Requested project: {target}. Select its config, then talk continue.")
+            if "question" in decision:
+                return record.finish("route_question", question=decision["question"], error="")
+            state["decision"] = decision
+            record.finish("dispatched", error="")
+        action = decision["action"]
+        message = state["message"]
+        candidate_id = (state.get("previous_change") or {}).get("id")
+        if action == "analysis":
+            return engine.analyze(message, key=state["run"], answers=state["answers"], from_change=candidate_id)
+        if action in ("revise", "followup"):
+            try:
+                if action == "revise":
+                    return engine.change(message, from_change=candidate_id, key=state["run"], answers=state["answers"])
+                return engine.change(message, from_analysis=source["id"], source_settings=source_engine.cfg,
+                                     key=state["run"], recommendation=decision["recommendation"],
+                                     require_current=True, from_change=candidate_id, answers=state["answers"])
+            except Stop as exc:
+                record.finish("handoff_stopped", error=str(exc))
+                raise
+        same_source = source_engine and source_engine.cfg.repo == engine.cfg.repo and source_engine.policy == engine.policy
+        return engine.change(message, key=state["run"], answers=state["answers"],
+                             from_analysis=source["id"] if same_source else None)

@@ -9,8 +9,8 @@ reproduces a specific application defect.
 
 ## Run the sample
 
-Extract the archive and open a terminal in the `RockFlow` directory. Use
-Python 3.11 or later and Git 2.40 or later on PATH. There are no Python packages
+Clone the repository and open a terminal in its root directory. Use
+Python 3.9 or later and Git 2.25 or later on PATH. There are no Python packages
 to install. Use `py -3` on Windows if that is how you start Python.
 
 ```sh
@@ -41,9 +41,148 @@ Codex CLI. It starts a fresh CLI session per model call. Use `--model` with
 python -m rockflow demo --live-codex
 ```
 
+For a complete analysis → implementation → verification conversation on one registration,
+see the [continuous pilot commands](INTEGRATION.md#continuous-repository-pilot).
+The [two-turn example](INTEGRATION.md#two-turn-python-pilot) also illustrates custom scopes and check contracts.
+
+## Register an existing checkout
+
+Run these commands from the RockFlow checkout. Substitute local paths for the
+application checkout, its Python environment and a working adapter config.
+Use a trusted directory outside the application for the generated config and run storage.
+
+```sh
+python -m rockflow --config app.json register /path/to/application --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python --preview
+python -m rockflow --config app.json register /path/to/application --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python
+python -m rockflow --config app.json talk "Analysis only. Trace how the application displays a blocker and recommend one improvement."
+python -m rockflow talk "Implement that recommendation and show me it works."
+python -m rockflow talk
+```
+
+Registration reads the committed tree. New registrations default to repository-wide read and
+candidate write patterns (`*`) within the engine's path and file protections. Use repeated
+`--read` and `--write` options to narrow the scopes. For Python projects, registration configures
+a regression command even before the first test exists. Use `--suite pytest` or
+`--suite unittest` to override discovery. To reuse an existing verification
+catalog, use `--checks-from /path/to/verification.json`. That file supplies a
+`checks` array in the existing project format. The adapter config supplies
+only `adapter` and `model_options`. Registration creates a new file and refuses
+to overwrite another config. A full commit SHA or a local remote-tracking ref
+such as `refs/remotes/origin/main` can also select the base.
+
+Globs match case-sensitive Git paths relative to the repository root. A star
+matches across directory separators, so `src/*.py` includes nested packages.
+Both scopes must permit a new module or test file. Discovery and analysis see
+tracked files at the pinned revision. Use repeated `--local-read exact/path` to expose selected local references within read scope.
+Those files are read from the original checkout and stay outside the candidate. The editor rejects ignored new paths, links, non-text content
+and files over 300,000 bytes. It excludes hidden components and directories
+such as `vendor`, `node_modules` and `dist`. Direct source reads stop at
+500,000 bytes. The local check exporter requires regular portable files across
+the whole tree, including paths outside model scope.
+
+## Talk to a project
+
+Select a trusted project config on the first turn. RockFlow remembers the project
+and the current assessment across CLI processes. Run the second command when you
+have reviewed the findings, even in a new terminal the next day.
+
+```sh
+python -m rockflow --config tracker.json talk "Look at how the tracker shows blockers and recommend an improvement"
+python -m rockflow talk "Implement that recommendation and show me it works"
+python -m rockflow talk
+```
+
+An assessment ends with cited findings, numbered recommendations, tradeoffs and
+suggested verification. You can say “implement the second recommendation.”
+A clear direct objective can go straight from intake to the change engine.
+An operator answering a product question after failed verification can clarify the
+applicable behavior in plain English. RockFlow revisits the plan on the same
+staged candidate and shows the old and new check selections. The session
+remembers up to twelve recent question/answer pairs per project policy, with
+their originating objective. Model context size can limit how many fit on a call.
+The current request can supersede a prior product decision.
+A product question pauses the turn. Your next message answers it.
+`talk` without a message shows the current result. `talk show` prints the status, pending
+question, latest checks and failure excerpts, review, diff path and available Git identifiers
+without a model call.
+Changes run in the foreground and produce a local task commit and reviewable diff.
+
+To apply the active assessment in another project, select the destination:
+
+```sh
+python -m rockflow --config tranche.json talk "Use the supported finding to update my tranche reviewer"
+```
+
+RockFlow supplies the selected recommendation, all findings and qualifications,
+answers, inspected-path citations and source commit to the change engine. If the
+assessed ref advanced, use `python -m rockflow talk refresh` to repeat the
+question against the current source. Review that result before requesting a
+change again. An assessment with zero findings cannot seed an implementation.
+
+Use `talk --new "objective"` for a separate request. An independent change starts from the configured base. A request to revise the last
+reviewed change in this project starts from its reviewed commit. A reviewed task commit becomes part of that base through your
+normal integration process. To keep two conversations active across unrelated
+requests, pass a distinct `--session /trusted/directory` before `talk` each time.
+The default is `~/.rockflow/conversation`. Keep session directories outside
+project checkouts and give them the same access controls as project run storage.
+Use `talk continue` after a blocked or interrupted run. Retry keeps the original
+run, checkout, pinned revision and product answers. It restores the last recorded candidate
+tree and plan in a fresh worktree and reruns checks. Each earlier blocking finding needs
+an explicit disposition and supporting evidence on re-review. Inspect the displayed
+error before retrying a provider failure.
+
+The intake adapter interprets natural language, including the intended target.
+Only the operator's config can select a repository. If intake identifies a
+different named project, select its config and say `talk continue`. The default
+subprocess mapping uses the planning model for intake; set `models.intake` to
+override it. Intake has no repository inspection or command tools.
+
+**Replay the three fictional journeys** with Python 3.9+ and Git 2.25+:
+
+```sh
+python -m example.conversations.demo
+```
+
+This runs the real CLI in a fresh process for every message, prints the tracker
+view from the reviewed checkout, checks dates in the rule history and tests a
+fixed one-sheet Excel-to-CSV handoff. The default adapter scripts all model
+decisions. Use `--destination /fresh/directory` to retain a known location.
+In an integration environment, supply `--model-config /path/to/approved-project.json` to repeat the
+exercise with that config's adapter and model options on the fictional repos.
+The workbook reader in the fixture handles its fixed inline-text template. Use
+the host's actual template and approved spreadsheet reader to validate that integration.
+
 ## Run against a project
 
-Start RockFlow from the extracted directory. Keep configuration and run storage
+For a source-grounded assessment, use `analyze`. It records findings,
+recommendations, tradeoffs, unanswered questions, the source revision, and
+inspected paths without creating a task checkout or changing application files.
+The result is a model assessment based on source inspection.
+
+```sh
+python -m rockflow --config project.json analyze "Assess how to clarify blockers for reviewers"
+python -m rockflow --config project.json status ANALYSIS_RUN_ID
+python -m rockflow --config project.json change "Implement the recommended change" --from-analysis ANALYSIS_RUN_ID
+```
+
+The follow-up supplies the recorded assessment and its source provenance to
+the change workflow. For an analysis from another configured project, add
+`--from-config /path/to/source-project.json` alongside `--from-analysis`.
+The target config remains the selected project. The target planner must
+reinspect and verify applicability of prior findings. Explicitly referencing
+an analysis starts a new change request and leaves the assessment available
+for human review. Use `resume RUN_ID --answer "your answer"` when an analysis
+needs a product decision.
+
+Analysis reads scoped Git text at a pinned revision and any explicitly allowed local references. It
+does not execute ad hoc data queries, import spreadsheets, render previews,
+or verify historical business hypotheses. Those capabilities require approved
+host data and execution integrations and their own validation. A host can
+supply the resulting evidence through an approved, bounded interface.
+Source citations identify inspected files, while model claims and their
+interpretation still need human review.
+
+Start RockFlow from the repository root. Keep configuration and run storage
 in trusted locations, with the storage outside the target Git checkout. Paths
 in the JSON are relative to that JSON file. The trusted adapter module must be
 importable using the Python environment that starts RockFlow. Set the normal
@@ -158,3 +297,47 @@ inherits the account's filesystem and network access. Supply a sandboxed
 runner in the host environment when the checked code needs stronger containment.
 
 See [INTEGRATION.md](INTEGRATION.md) for the adapter contract.
+
+## Explore and verify larger changes
+
+Give `change` an application objective and explicit project scopes and
+checks. Inspection supports bounded read, search, and path pages. Use
+`next_start` and `next_column` for an excerpt, `next_path_offset` for path
+filters, and `continuation` for deferred request items. Repeated pages are
+detected before Git runs. When check or review feedback exposes an essential
+missing dependency, one fresh planning call sequence can revise the approved
+paths while retaining staged files, configured scope, and selected checks.
+
+The optional `budgets` object in the project JSON supports:
+
+| Field | Default | Accepted range |
+| --- | ---: | --- |
+| `calls_per_role` | 16 | 2–30 per role invocation |
+| `inspections_per_role` | 12 | 1–24 per role invocation |
+| `invalid_responses` | 2 | 1–5 consecutive invalid replies |
+| `calls_per_run` | 96 | 2–256 total model calls for the run |
+| `context_bytes` | 300,000 | 4,096–340,000 serialized payload bytes |
+| `temporary_retries` | 1 | 0–2 per role invocation, shared by model and inspection timeouts |
+
+Older inspection observations are dropped first under context pressure.
+The actual candidate diff is kept for review. Use narrower inspection pages
+or a smaller task if required evidence exceeds the configured context.
+Rate limits are reported for operator retry according to provider guidance.
+
+For `unittest` behavioral checks, the run record includes measured counts
+and blocks verification for zero tests, an all-skipped or expected-failure
+suite, or a missing summary from a direct `unittest` command. Other trusted
+behavioral check commands provide configured exit-status evidence, with an
+unknown test count unless a recognized summary is present. Protect baseline
+regressions with `protected_paths`. Review the relevance of new assertions
+against the request and actual code diff.
+
+Run the portable subprocess smoke test with `./offline_smoke.sh --check` and
+`./offline_smoke.sh`. The smoke test prints the generated CLI config location
+and records its run under a fresh disposable directory. See
+[SUBPROCESS_RUNNER.md](SUBPROCESS_RUNNER.md) for the runner mapping and
+live validation template.
+
+For a substantial fictional application change, use the
+[Parcel Dispatch challenge](example/reliability/README.md) and the commands
+in [SUBPROCESS_RUNNER.md](SUBPROCESS_RUNNER.md).

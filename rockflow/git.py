@@ -1,15 +1,26 @@
 """Local Git adapter and the scoped read/edit operations used by the engine."""
-from contextlib import contextmanager
-from hashlib import file_digest
+from contextlib import closing, contextmanager
+from datetime import datetime
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
+import json
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tempfile
+import threading
 
-from .core import Stop, matches, number, object_keys, portable_path, scoped, strings, text
+from .core import Stop, TemporaryFailure, matches, number, object_keys, portable_path, scoped, text
+
+
+def stream_digest(stream):
+    digest = sha256()
+    for chunk in iter(lambda: stream.read(128 * 1024), b""):
+        digest.update(chunk)
+    return digest.digest()
 
 
 class GitRepo:
@@ -20,37 +31,86 @@ class GitRepo:
         if not self.executable:
             raise Stop("Git is required")
 
-    def git(self, *args, cwd=None, data=None, env=None, ok=(0,)):
+    def git(self, *args, cwd=None, data=None, env=None, ok=(0,), max_stdout=None):
         cwd = cwd or self.root
+        # check-ignore --stdin accepts raw pathnames and rejects Git's literal pathspec magic.
+        pathspec_options = () if args[0] == "check-ignore" else ("--literal-pathspecs",)
         argv = (
             self.executable, "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
-            "-c", "commit.gpgSign=false", "--literal-pathspecs", *args,
+            "-c", "commit.gpgSign=false", *pathspec_options, *args,
         )
         git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
         git_env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
         git_env.update(env or {})
         if self.record:
             self.record.note("git", argv=argv, cwd=str(cwd))
+        capped = False
         try:
-            result = subprocess.run(
-                argv, cwd=cwd, input=data if data is not None else b"",
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, env=git_env,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise Stop(f"Git {args[0]} could not complete: {exc}") from exc
+            if max_stdout is None:
+                result = subprocess.run(
+                    argv, cwd=cwd, input=data if data is not None else b"",
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, env=git_env,
+                )
+            else:
+                result, capped = self._bounded_git(argv, cwd, git_env, max_stdout)
+        except subprocess.TimeoutExpired as exc:
+            raise TemporaryFailure(f"Git {args[0]} timed out") from exc
+        except OSError as exc:
+            raise Stop(f"Git {args[0]} could not complete: {exc}", category="git_tool") from exc
         if self.record:
-            self.record.note("git_result", command=args[0], code=result.returncode)
-        if result.returncode not in ok:
+            self.record.note("git_result", command=args[0], code=result.returncode, capped=capped)
+        if not capped and result.returncode not in ok:
             error = result.stderr.decode("utf-8", "replace").strip()[-2000:]
-            raise Stop(f"Git {args[0]} exited {result.returncode}: {error}")
+            raise Stop(f"Git {args[0]} exited {result.returncode}: {error}", category="git_tool")
         return result.stdout
+
+    @staticmethod
+    def _bounded_git(argv, cwd, env, limit):
+        """Read a bounded prefix. One extra byte signals omitted output."""
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors,
+        ) as proc:
+            expired = threading.Event()
+
+            def timeout():
+                if proc.poll() is None:
+                    expired.set()
+                    proc.kill()
+
+            timer = threading.Timer(120, timeout)
+            timer.start()
+            capped = False
+            try:
+                raw = proc.stdout.read(limit + 1)
+                if len(raw) > limit and proc.poll() is None:
+                    capped = True
+                    proc.kill()
+                proc.wait()
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                timer.join()
+            if expired.is_set():
+                raise subprocess.TimeoutExpired(argv, 120)
+            size = errors.seek(0, os.SEEK_END)
+            errors.seek(max(0, size - 2000))
+            return subprocess.CompletedProcess(argv, proc.returncode, raw, errors.read()), capped
 
     def output(self, *args, **kwargs):
         return self.git(*args, **kwargs).decode("utf-8", "surrogateescape").rstrip("\n")
 
+    def init(self, branch):
+        ref = "refs/heads/" + branch
+        self.git("check-ref-format", ref)
+        self.git("init")
+        self.git("symbolic-ref", "HEAD", ref)
+
     def resolve(self, branch):
         if Path(self.output("rev-parse", "--show-toplevel")).resolve() != self.root:
             raise Stop("repo must point to the root of the approved Git checkout")
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", branch):
+            return self.head(branch + "^{commit}")
         ref = branch if branch.startswith("refs/") else "refs/heads/" + branch
         if not ref.startswith(("refs/heads/", "refs/remotes/")):
             raise Stop("base must be a local branch or a full remote-tracking ref")
@@ -97,11 +157,20 @@ class GitRepo:
         if len(diff) > limit:
             if truncate:
                 return diff[:limit] + "\n[remaining diff omitted]"
-            raise Stop("Candidate diff exceeds review budget. Split the request.")
+            raise Stop("Candidate diff exceeds review budget. Split the request.", category="diff_size")
         return diff
 
     def names(self, *args, **kwargs):
         return [name for name in self.output(*args, **kwargs).split("\0") if name]
+
+    def overlay_tests(self, base, tree, paths, directory):
+        """Build a disposable index from base, replacing only named candidate test blobs."""
+        with tempfile.TemporaryDirectory(prefix="proof-", dir=directory) as temp:
+            env = {"GIT_INDEX_FILE": str(Path(temp) / "index")}
+            self.git("read-tree", base, env=env)
+            blobs = self.git("ls-tree", "-z", tree, "--", *paths)
+            self.git("update-index", "-z", "--index-info", data=blobs, env=env)
+            return self.output("write-tree", env=env)
 
     @contextmanager
     def snapshot(self, tree, directory):
@@ -117,9 +186,10 @@ class GitRepo:
             checkout = folder / "checkout"
             checkout.mkdir()
             env = {"GIT_INDEX_FILE": str(folder / "index")}
-            self.git("read-tree", tree, env=env)
+            # A fresh index loaded without sparse checkout has no skip-worktree bits.
+            self.git("read-tree", "--no-sparse-checkout", tree, env=env)
             self.git(
-                "checkout-index", "--all", "--ignore-skip-worktree-bits",
+                "checkout-index", "--all",
                 "--prefix=" + checkout.as_posix() + "/", env=env,
             )
             original = self._snapshot_signature(checkout, tracked)
@@ -137,19 +207,32 @@ class GitRepo:
                 if not stat.S_ISREG(mode):
                     raise Stop("A check replaced a tracked file with a special entry")
                 with path.open("rb") as stream:
-                    signature[name] = (file_digest(stream, "sha256").digest(), mode)
+                    signature[name] = (stream_digest(stream), mode)
             except FileNotFoundError as exc:
                 raise Stop(f"A tracked file is missing from the check snapshot: {name}") from exc
         return signature
 
     def recent(self, head, since):
-        recent = self.output(
-            "rev-list", "--first-parent", "--since-as-filter=" + since, "--max-count=1000", head,
-        ).splitlines()
-        if not recent:
+        cutoff = int(datetime.fromisoformat(since).timestamp())
+        cursor, count, parent = head, 0, None
+        # Advance by the first parent at the batch boundary. Date order is not
+        # guaranteed, so an older commit cannot terminate the search.
+        while cursor and count < 1000:
+            history = self.output(
+                "rev-list", "--first-parent", "--timestamp", "--parents", "--max-count=1000", cursor, "--",
+            )
+            cursor = None
+            for entry in history.splitlines():
+                timestamp, _, *parents = entry.split()
+                cursor = parents[0] if parents else None
+                if int(timestamp) >= cutoff:
+                    parent = cursor
+                    count += 1
+                    if count == 1000:
+                        break
+        if not count:
             return None, []
-        parents = self.output("rev-list", "--parents", "-n", "1", recent[-1]).split()
-        start = parents[1] if len(parents) > 1 else self.output("mktree", data=b"")
+        start = parent or self.output("mktree", data=b"")
         names = self.names("diff", "--name-only", "--no-renames", "-z", start, head)
         return start, [name for name in names if name]
 
@@ -193,7 +276,7 @@ def edit(repo, root, edits, plan_paths, scope):
         if any(not isinstance(value, str) or len(value) > 150000 or "\r" in value or "\0" in value for value in (old, new)):
             raise Stop("Edits require bounded LF text")
         if name not in plan_paths or not scoped(name, scope):
-            raise Stop(f"Edit outside the plan or write scope: {name}")
+            raise Stop(f"Edit outside the plan or write scope: {name}", category="policy")
         path = safe_file(root, name)
         if name not in contents:
             if name in staged and staged[name] not in ("100644", "100755"):
@@ -218,6 +301,10 @@ def edit(repo, root, edits, plan_paths, scope):
         if len(encoded) > 300000:
             raise Stop(f"Edited file exceeds size limit: {name}")
         contents[name] = (raw, mode, after)
+    new_paths = [name for name in contents if name not in staged]
+    if new_paths and repo.git("check-ignore", "--stdin", "-z", data=("\0".join(new_paths) + "\0").encode(),
+                                  cwd=root, ok=(0, 1)):
+        raise Stop("Cannot create a Git-ignored file in the candidate")
     all_paths = set(staged) | set(contents)
     folded = {name.casefold() for name in all_paths}
     if len(folded) != len(all_paths):
@@ -247,15 +334,22 @@ def edit(repo, root, edits, plan_paths, scope):
 
 
 class Explorer:
-    def __init__(self, repo, record, scope, request, *, tree=None, cwd=None):
+    GREP_BYTES = 512 * 1024
+    GREP_BATCHES = 16
+
+    def __init__(self, repo, record, scope, request, *, tree=None, cwd=None, excluded=(), local_read=()):
         self.repo = repo
         self.record = record
         self.tree = tree
         self.cwd = cwd
+        tracked = repo.entries(tree, cwd)
         self.files = {
-            path for path, mode in repo.entries(tree, cwd).items()
-            if mode in ("100644", "100755") and scoped(path, scope)
+            path for path, mode in tracked.items()
+            if mode in ("100644", "100755") and scoped(path, scope) and not matches(path, excluded)
         }
+        self.full_search_scope = len(self.files) == len(tracked)
+        self.local_files = {name for name in local_read if name not in tracked and scoped(name, scope)
+                            and not matches(name, excluded)}
         words = re.findall(r"[a-z0-9_]{3,}", request.lower())
 
         def rank(path):
@@ -263,65 +357,311 @@ class Explorer:
             conventions = name in ("agents.md", "readme.md", "pyproject.toml", "package.json", "makefile")
             return (not conventions, -sum(word in path.lower() for word in words), path.count("/"), path)
 
-        self.collection = sorted(self.files, key=rank)
+        self.collection = sorted(self.files | self.local_files, key=rank)
         self.seen = set()
 
     def overview(self):
-        return {"count": len(self.files), "paths": self.collection[:160]}
+        overview = {"count": len(self.collection), "paths": self.collection[:160]}
+        if self.local_files:
+            overview["local_read_only"] = sorted(self.local_files)
+        return overview
 
-    def inspect(self, request):
-        object_keys(request, (), ("reads", "queries", "path_filters"))
-        reads = request.get("reads", [])
-        if not isinstance(reads, list) or len(reads) > 8:
-            raise Stop("Request up to eight source excerpts")
-        reply = {"reads": [], "matches": {}, "paths": {}}
-        for item in reads:
-            object_keys(item, ("path",), ("start", "lines"))
-            name = text(item["path"], "Read path", 400)
-            start = number(item.get("start", 1), 1, 1000000, "First line")
-            lines = number(item.get("lines", 120), 1, 240, "Lines")
-            if name not in self.files:
-                reply["reads"].append({"path": name, "error": "Outside the approved tracked text scope"})
-                continue
-            ref = (self.tree or "") + ":" + name
-            size = int(self.repo.output("cat-file", "-s", ref, cwd=self.cwd))
-            if size > 500000:
-                reply["reads"].append({"path": name, "error": "File exceeds the source read limit"})
-                continue
-            try:
-                contents = decode(self.repo.git("cat-file", "blob", ref, cwd=self.cwd))
-            except (UnicodeError, Stop) as exc:
-                reply["reads"].append({"path": name, "error": str(exc)})
-                continue
-            self.seen.add(name)
-            all_lines = contents.splitlines(keepends=True)
-            excerpt = "".join(all_lines[start - 1:start - 1 + lines])
-            reply["reads"].append({
-                "path": name, "start": start, "total_lines": len(all_lines),
-                "text": excerpt[:14000], "excerpt_truncated": len(excerpt) > 14000,
-            })
-        for query in strings(request.get("queries", []), "Search query", 5):
-            if len(query) > 160 or "\n" in query or "\r" in query:
+    @staticmethod
+    def validate_request(request):
+        object_keys(request, (), ("reads", "queries", "path_filters", "search_paths", "path_offset"))
+        notices, errors, continuation = [], [], {}
+
+        def read(item):
+            if isinstance(item, str):
+                item = {"path": item}
+            object_keys(item, ("path",), ("start", "lines", "column", "table"))
+            name = text(item["path"], "Read path", 402).removeprefix("./")
+            start = Explorer._integer(item.get("start", 1), 1, 1000000, "First line")
+            column = Explorer._integer(item.get("column", 1), 1, 500001, "First column")
+            lines = Explorer._integer(item.get("lines", 120), 1, 240, "Lines", clamp=True)
+            if lines == 240 and item.get("lines") not in (None, 240, "240"):
+                notices.append(f"{name}: reads return at most 240 lines per excerpt. Use the returned cursor.")
+            table = {"table": text(item["table"], "SQLite table name", 255)} if "table" in item else {}
+            return {"path": name, "start": start, "lines": lines, "column": column, **table}
+
+        def literal(item):
+            query = text(item, "Search query", 160)
+            if "\n" in query or "\r" in query:
                 raise Stop("Search requires a short, single-line literal")
-            args = ["grep", "-I", "-n", "-z", "-m", "3", "-F", "-e", query]
-            if self.tree:
-                args.extend([self.tree, "--"])
-            else:
-                args.insert(1, "--cached")
-            raw = self.repo.output(*args, cwd=self.cwd, ok=(0, 1))
-            found = []
-            for match in re.finditer(r"([^\0]+)\0([0-9]+)\0([^\n]*)(?:\n|$)", raw):
-                name, line, snippet = match.groups()
-                if self.tree:
-                    name = name.removeprefix(self.tree + ":")
-                if name in self.files:
-                    self.seen.add(name)
-                    snippet = snippet.encode("utf-8", errors="replace").decode()
-                    found.append({"path": name, "line": int(line), "text": snippet[:350]})
-                    if len(found) == 35:
-                        break
+            return query
+
+        def search_path(item):
+            name = text(item, "Search path", 402).removeprefix("./")
+            if not portable_path(name):
+                raise Stop("Search paths must be portable repository-relative paths", category="policy")
+            return name
+
+        def batch(key, limit, normalize, singletons):
+            items = request.get(key, [])
+            if isinstance(items, singletons):
+                items = [items]
+            if not isinstance(items, list):
+                errors.append((f"{key} must be a list", "invalid_response"))
+                return []
+            values, seen = [], set()
+            # Only inspect a bounded prefix even when the parsed model reply was very large.
+            for index, item in enumerate(items[:limit * 3], 1):
+                try:
+                    value = normalize(item)
+                except Stop as exc:
+                    errors.append((f"{key}[{index}]: {exc}", exc.category))
+                    continue
+                identity = tuple(value.items()) if isinstance(value, dict) else value
+                if identity not in seen:
+                    values.append(value)
+                    seen.add(identity)
+            if len(items) > limit * 3:
+                notices.append(f"{key}: ignored items beyond the first {limit * 3}. Submit smaller batches.")
+            if len(values) > limit:
+                notices.append(f"{key}: inspected {limit} items. Use continuation for the deferred items.")
+                continuation[key] = values[limit:]
+            return values[:limit]
+
+        result = {
+            "reads": batch("reads", 8, read, (str, dict)),
+            "queries": batch("queries", 5, literal, (str,)),
+            "path_filters": batch("path_filters", 5, lambda value: text(value, "Path filter", 400), (str,)),
+            "search_paths": batch("search_paths", 8, search_path, (str,)),
+            "path_offset": 0,
+        }
+        try:
+            result["path_offset"] = Explorer._integer(request.get("path_offset", 0), 0, 10000000, "Path offset")
+        except Stop as exc:
+            errors.append((str(exc), exc.category))
+            result["path_filters"] = []
+            continuation.pop("path_filters", None)
+        if "search_paths" in request and not result["search_paths"]:
+            if request["search_paths"] != [] and result["queries"]:
+                # An invalid narrowing must not turn into a whole-repository search.
+                errors.append(("Search skipped because no valid search_paths were supplied.", "policy"))
+                result["queries"] = []
+                continuation.pop("queries", None)
+        if not any(result[key] for key in ("reads", "queries", "path_filters")):
+            if errors:
+                raise Stop(errors[0][0], category=errors[0][1])
+            raise Stop("Request at least one read, query, or path filter")
+        deferred_paths = continuation.pop("search_paths", [])
+        if "queries" in continuation and result["search_paths"]:
+            continuation["search_paths"] = result["search_paths"]
+        if deferred_paths:
+            result["deferred_search_paths"] = deferred_paths
+        if "path_filters" in continuation and result["path_offset"]:
+            continuation["path_offset"] = result["path_offset"]
+        if notices or errors:
+            result["notices"] = notices[:16] + [message for message, _ in errors[:8]]
+        if continuation:
+            result["continuation"] = continuation
+        return result
+
+    @staticmethod
+    def _integer(value, low, high, label, *, clamp=False):
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value.strip()):
+            value = int(value.strip())
+        if clamp and type(value) is int and value > high:
+            value = high
+        return number(value, low, high, label)
+
+    def _local_text(self, name, table):
+        path = safe_file(self.repo.root, name)
+        if not path.is_file() or path.stat().st_nlink != 1:
+            raise Stop("Local input must be an existing regular file with no links")
+        with path.open("rb") as stream:
+            if stream.read(16) != b"SQLite format 3\0":
+                if table:
+                    raise Stop("Table reads require a local SQLite database")
+                stream.seek(0)
+                raw = stream.read(500001)
+                if len(raw) > 500000:
+                    raise Stop("Local text exceeds the source read limit")
+                return decode(raw)
+        # Immutable mode reads a stationary main database without creating journal/SHM files.
+        if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-journal")):
+            raise Stop("Use a closed SQLite snapshot without a WAL or rollback journal")
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if table:
+                # Only ordinary tables and stored columns; never accept SQL from the model.
+                entry = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                if not entry or not re.match(r"CREATE\s+TABLE\s", entry[0] or "", re.I):
+                    raise Stop("Select an ordinary table from the database schema")
+                quoted = '"' + table.replace('"', '""') + '"'
+                columns = [row[1] for row in db.execute(f"PRAGMA table_info({quoted})").fetchmany(12)]
+                expressions = []
+                for column in columns:
+                    field = '"' + column.replace('"', '""') + '"'
+                    expressions.append(f"CASE WHEN typeof({field})='blob' THEN '[blob]' "
+                                       f"ELSE substr({field},1,200) END")
+                rows = db.execute(f"SELECT {', '.join(expressions)} FROM {quoted} LIMIT 25")
+                return "\n".join(["Sample: up to 25 rows, 12 columns, 200 characters per value",
+                                  json.dumps(columns), *(json.dumps(row) for row in rows)])
+            rows = db.execute("SELECT substr(sql,1,2000) FROM sqlite_master "
+                              "WHERE sql IS NOT NULL ORDER BY name LIMIT 101").fetchall()
+        lines = [str(row[0]) for row in rows[:100]]
+        if len(rows) > 100:
+            lines.append("[remaining schema entries omitted]")
+        return "SQLite schema (first 100 objects, up to 2000 characters each)\n" + "\n".join(lines)
+
+    def _read(self, item, char_limit):
+        name, start, column = item["path"], item["start"], item["column"]
+        if name in self.local_files:
+            try:
+                contents = self._local_text(name, item.get("table"))
+            except (Stop, OSError, UnicodeError, sqlite3.Error) as exc:
+                return {"path": name, "error": str(exc)}
+        else:
+            if item.get("table"):
+                return {"path": name, "error": "Table reads require an approved local SQLite database"}
+            if name not in self.files:
+                return {"path": name, "error": "Outside the approved tracked text scope", "category": "policy"}
+            ref = (self.tree or "") + ":" + name
+            try:
+                size = int(self.repo.output("cat-file", "-s", ref, cwd=self.cwd))
+            except ValueError as exc:
+                raise Stop("Git cat-file returned an invalid blob size") from exc
+            if size > 500000:
+                return {"path": name, "error": "File exceeds the source read limit. Search for a narrower literal."}
+            raw = self.repo.git("cat-file", "blob", ref, cwd=self.cwd)
+            try:
+                contents = decode(raw)
+            except (UnicodeError, Stop) as exc:
+                return {"path": name, "error": str(exc)}
+        # Git and model cursors count only LF as a line break.
+        parts = contents.split("\n")
+        all_lines = [line + "\n" for line in parts[:-1]]
+        if parts[-1]:
+            all_lines.append(parts[-1])
+        total = len(all_lines)
+        if start > max(1, total) or (total and column > len(all_lines[start - 1])) or (not total and column != 1):
+            return {"path": name, "start": start, "total_lines": total, "error": "Read cursor is beyond the file"}
+        self.seen.add(name)
+        view = {"path": name, "start": start, "total_lines": total}
+        if name in self.local_files:
+            view["origin"] = "local read-only input (outside pinned Git tree)"
+        if column > 1:
+            view["column"] = column
+        pieces = []
+        end = min(total, start - 1 + item["lines"])
+        offset = column - 1
+        for index in range(start - 1, end):
+            line = all_lines[index][offset:]
+            if len(line) > char_limit:
+                pieces.append(line[:char_limit])
+                view.update(next_start=index + 1, next_column=offset + char_limit + 1)
+                break
+            pieces.append(line)
+            char_limit -= len(line)
+            offset = 0
+        else:
+            if end < total:
+                view.update(next_start=end + 1, next_column=1)
+        view.update(text="".join(pieces), excerpt_truncated="next_start" in view)
+        return view
+
+    def _search_groups(self, search_paths):
+        if self.full_search_scope:
+            yield search_paths
+            return
+        parents = tuple(path + "/" for path in search_paths)
+        group, size = [], 0
+        for name in self.collection:
+            if name in self.local_files:
+                continue
+            if search_paths and name not in search_paths and not name.startswith(parents):
+                continue
+            width = len(name.encode("utf-8")) + 1
+            if size + width > 10000:
+                yield group
+                group, size = [], 0
+            group.append(name)
+            size += width
+        if group:
+            yield group
+
+    def _search(self, query, search_paths):
+        args = ["grep", "-I", "-n", "-z", "--no-color", "--no-column", "-F", "-e", query]
+        if self.tree:
+            args.append(self.tree)
+        else:
+            args.insert(1, "--cached")
+        found, per_file = [], {}
+        remaining = self.GREP_BYTES
+        for batch, paths in enumerate(self._search_groups(search_paths), 1):
+            if batch > self.GREP_BATCHES or remaining <= 0:
+                return found, True
+            data = self.repo.git(*args, "--", *paths, cwd=self.cwd, ok=(0, 1), max_stdout=remaining)
+            raw = data[:remaining].decode("utf-8", "surrogateescape")
+            for name, line, snippet in self._grep_records(raw, self.tree):
+                if name not in self.files or per_file.get(name, 0) >= 3:
+                    continue
+                if len(found) == 35:
+                    return found, True
+                found.append({"path": name, "line": line, "text": snippet})
+                per_file[name] = per_file.get(name, 0) + 1
+                self.seen.add(name)
+            if len(data) > remaining:
+                return found, True
+            remaining -= len(data)
+        return found, False
+
+    @staticmethod
+    def _grep_records(raw, tree):
+        # With -z Git emits path NUL line-number NUL line-text LF. Filenames
+        # outside the portable scope may contain LF, so split on NUL first.
+        position = 0
+        while position < len(raw):
+            name_end = raw.find("\0", position)
+            if name_end < 0:
+                break
+            number_end = raw.find("\0", name_end + 1)
+            if number_end < 0:
+                break
+            line_end = raw.find("\n", number_end + 1)
+            name, line = raw[position:name_end], raw[name_end + 1:number_end]
+            if tree:
+                name = name.removeprefix(tree + ":")
+            if line.isascii() and line.isdigit():
+                end = line_end if line_end >= 0 else len(raw)
+                snippet = raw[number_end + 1:min(end, number_end + 351)]
+                yield name, int(line), snippet.encode("utf-8", "replace").decode()
+            if line_end < 0:
+                break
+            position = line_end + 1
+
+    def inspect(self, request, validated):
+        reply = {"reads": [], "matches": {}, "paths": {}}
+        reads = validated["reads"]
+        if reads:
+            char_limit = min(14000, 32000 // len(reads))
+            reply["reads"] = [self._read(item, char_limit) for item in reads]
+        for query in validated["queries"]:
+            found, incomplete = self._search(query, validated["search_paths"])
             reply["matches"][query] = found
-        for pattern in strings(request.get("path_filters", []), "Path filter", 5):
-            reply["paths"][pattern] = [name for name in self.collection if matches(name, (pattern,))][:100]
-        self.record.note("inspection", files=sorted(self.seen), requests=request)
+            if incomplete:
+                reply.setdefault("grep_incomplete", []).append(query)
+        filters = validated["path_filters"]
+        if filters:
+            page_size = 100 // len(filters)
+            offset = validated["path_offset"]
+            for pattern in filters:
+                found = [name for name in self.collection if matches(name, (pattern,))]
+                reply["paths"][pattern] = found[offset:offset + page_size]
+                if len(found) > offset + page_size:
+                    reply.setdefault("next_path_offset", {})[pattern] = offset + page_size
+        for field in ("notices", "continuation", "deferred_search_paths"):
+            if field in validated:
+                reply[field] = validated[field]
+        self.record.note(
+            "inspection", files=sorted(self.seen), requests=validated,
+            read_windows=[
+                {field: item[field] for field in ("path", "origin", "start", "column", "total_lines", "next_start", "next_column", "error", "category")
+                 if field in item}
+                for item in reply["reads"]
+            ],
+            grep_incomplete=reply.get("grep_incomplete", []),
+        )
         return reply
