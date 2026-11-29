@@ -19,14 +19,19 @@ The goal is a practical engineering partner, not a complicated agent pipeline.
 - If input looks like it came from a company environment, stop and ask before using
   it. Use fictional examples.
 
-## Compatibility constraints
-- Minimum supported Python: 3.11. No newer syntax or stdlib features. 3.11 is a real
-  floor, not a preference: `rockflow/git.py` uses `hashlib.file_digest` (3.11+).
-- Git compatibility target: 2.40. Do not use commands or flags unavailable in that
-  version. `rockflow/git.py` uses `rev-list --since-as-filter` (2.36+). Add or update
-  tests when touching Git invocation.
-- Prefer the existing plumbing and classic porcelain already used in `rockflow/git.py`
-  over `git switch` / `git restore`, for consistency with the surrounding code.
+## Compatibility constraints (hard requirements)
+- The integration environment runs Python 3.9 and Git 2.25.1. Engine code and tests
+  must work on both.
+- Python: no 3.10+ syntax or stdlib. Common traps: `match`, `X | Y` in annotations
+  evaluated at runtime, and `hashlib.file_digest` (3.11).
+- Git: no commands or flags newer than 2.25.1. 2.25.1 rejects `git grep -m` /
+  `--max-count` and `rev-list --since-as-filter`. `git switch` and `git restore` exist
+  there but are marked experimental; use the classic porcelain and plumbing already
+  in `rockflow/git.py`. Add or update tests when touching Git invocation.
+- Git 2.25.1 exits with a fatal config error if the global config sets
+  `gpg.format = ssh`. Run 2.25.1 checks with an isolated `HOME`.
+- Passing on newer versions does not establish compatibility. Before claiming it, run
+  the suite on Python 3.9 with Git 2.25.1 first on `PATH`, or say it was not run.
 - README.md and VERIFICATION.md state the supported versions too. If this section
   changes, change them in the same commit.
 - Avoid new third-party dependencies unless discussed first.
@@ -35,6 +40,11 @@ The goal is a practical engineering partner, not a complicated agent pipeline.
 
 ## Commands
 - Engine tests: `python -m unittest discover -s tests -v`
+- Offline demos: `python -m rockflow demo` and `python -m rockflow demo --weekly`
+- Conversation replay: `python -m example.conversations.demo`
+- Subprocess adapter smoke: `./offline_smoke.sh --check`, then `./offline_smoke.sh`
+- Run the tests and both demos after changing lifecycle behavior; add the replay for
+  conversation, memory, or acceptance changes and the smoke for adapter changes.
 - Run relevant tests before reporting completion. Report exact results, including
   failures, skips, and tests that could not run. Never claim success when verification
   is incomplete.

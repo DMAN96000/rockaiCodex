@@ -1,5 +1,23 @@
 # Working on RockFlow
 
+`CLAUDE.md` is authoritative for policy and constraints, including the hard
+Python 3.9 and Git 2.25.1 compatibility requirements. This file covers repo
+mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
+
+## Where things live
+
+| Module | Responsibility |
+| --- | --- |
+| `rockflow/engine.py` | One change engine for direct requests, analyses, weekly repairs, and `accept` |
+| `rockflow/conversation.py` | Durable `talk` sessions and project selection |
+| `rockflow/memory.py` | Per-project notes: decisions, rejected approaches, facts, hypotheses |
+| `rockflow/verification.py` | Fail-before/pass-after proof on isolated base and candidate trees |
+| `rockflow/git.py` | Task worktrees, scoped reads and edits, check exports, and ref CAS |
+| `rockflow/model.py`, `rockflow/subprocess_adapter.py` | Model roles and the host-neutral runner adapter |
+| `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |
+
+## Rules
+
 - Keep direct requests and weekly repairs on `Engine._start` and
   `Engine._advance`. Keep plans, edits, model reviews, and executed checks
   as separate decisions with recorded evidence.
@@ -13,9 +31,8 @@
   host controls.
 - Use the standard library and existing Git operations. Keep integration code
   behind the model, command, and repository interfaces.
-- Run `python -m unittest discover -s tests -v` and both offline demos after
-  changing lifecycle behavior. Exercise failures and success through public
-  entry points. Update `VERIFICATION.md` with observed results.
-
-- `CLAUDE.md` is authoritative for policy and constraints. This file covers repo
-  mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
+- After changing lifecycle behavior, run `python -m unittest discover -s tests -v`,
+  `python -m rockflow demo`, and `python -m rockflow demo --weekly`. Add
+  `python -m example.conversations.demo` for conversation, memory, or acceptance
+  changes and `./offline_smoke.sh` for adapter changes. Exercise failures and
+  success through public entry points. Update `VERIFICATION.md` with observed results.
