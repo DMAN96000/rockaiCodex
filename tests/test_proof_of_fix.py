@@ -48,8 +48,8 @@ def label(name):
 class ScriptedModel:
     label = "scripted proof model"
 
-    def __init__(self, test_source, fixed=FIXED, module=NEW_MODULE):
-        self.test_source, self.fixed, self.module = test_source, fixed, module
+    def __init__(self, test_source, fixed=FIXED, module=NEW_MODULE, extra=None):
+        self.test_source, self.fixed, self.module, self.extra = test_source, fixed, module, extra or {}
         self.reviews = []
 
     def complete(self, role, system, context):
@@ -57,11 +57,13 @@ class ScriptedModel:
             return {"inspect": {"reads": ["textkit/slugs.py"]}}
         if role == "plan":
             return {"summary": "Normalize slug separators", "steps": ["Fix slugify.", "Add edge-case tests."],
-                    "paths": ["textkit/slugs.py", self.module], "checks": []}
+                    "paths": ["textkit/slugs.py", self.module, *self.extra], "checks": []}
         if role == "implement":
-            return {"summary": "Fix slugify and add regression tests", "edits": [
-                {"path": "textkit/slugs.py", "old": BUGGY, "new": self.fixed},
-                {"path": self.module, "old": "", "new": self.test_source}]}
+            edits = [{"path": self.module, "old": "", "new": self.test_source}]
+            edits += [{"path": path, "old": "", "new": text} for path, text in self.extra.items()]
+            if self.fixed:
+                edits.append({"path": "textkit/slugs.py", "old": BUGGY, "new": self.fixed})
+            return {"summary": "Fix slugify and add regression tests", "edits": edits}
         if role == "review":
             self.reviews.append(context)
             return {"verdict": "pass", "summary": "Scripted review of the actual diff.", "findings": []}
@@ -97,7 +99,7 @@ class ProofOfFixTests(unittest.TestCase):
         self.root = Path(directory.name).resolve()
         self.count = 0
 
-    def change(self, model, runner=None):
+    def change(self, model, runner=None, request="Collapse separators in slugs"):
         """Register-shaped project: the check lists only the test files that existed beforehand."""
         self.count += 1
         root = self.root / f"case-{self.count}"
@@ -119,7 +121,7 @@ class ProofOfFixTests(unittest.TestCase):
         settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*.py"],
                                    "corrections": 0, "checks": [check]}, root)
         self.repo, self.base, self.settings = repo, repo.head("main"), settings
-        state = Engine(settings, model, runner or ProofRunner()).change("Collapse separators in slugs")
+        state = Engine(settings, model, runner or ProofRunner()).change(request)
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual(self.repo.head("main"), self.base)
         return state, state["attempts"][-1]["proof"]
@@ -176,42 +178,96 @@ class ProofOfFixTests(unittest.TestCase):
 
     def test_errors_skips_and_undiscovered_modules_are_not_proof(self):
         loop = "        for title in ('a  b', 'a - b'):\n            with self.subTest(title=title):\n"
+        imports_new_api = (HEADER.replace("import slugify", "import slug_parts, slugify") + "    def test_runs(self):\n"
+                           + loop + "                self.assertEqual(slugify(title), 'a-b')\n")
+        with_parts = FIXED + "\n\ndef slug_parts(title):\n    return slugify(title).split('-')\n"
+        neutral, fix = "Collapse separators in slugs", "Fix separator collapsing in slugs"
+        # scenario: (test source, fixed source, request, status, category, baseline status, reason)
         scenarios = {
-            "import of a candidate-only API": (
-                HEADER.replace("import slugify", "import slug_parts, slugify") + "    def test_runs(self):\n" + loop
-                + "                self.assertEqual(slugify(title), 'a-b')\n",
-                FIXED + "\n\ndef slug_parts(title):\n    return slugify(title).split('-')\n",
-                "not_reported", "existing public entry point"),
+            "unstated request importing a candidate-only API": (
+                imports_new_api, with_parts, neutral, "not_applicable", "new_feature", "not_reported",
+                "slug_parts, which only the candidate defines"),
+            "fix request importing a candidate-only API": (
+                imports_new_api, with_parts, fix, "not_demonstrated", "bug_fix", "not_reported",
+                "entry point the original already has"),
             "broken setUp": (
-                HEADER + "    def setUp(self):\n        self.separator = slugs.SEPARATOR\n\n"
-                "    def test_runs(self):\n" + loop + "                self.assertEqual(slugify(title), 'a' + self.separator + 'b')\n",
-                FIXED + "\n\nSEPARATOR = '-'\n", "ERROR", "raised errors on the baseline"),
+                HEADER + "    def setUp(self):\n        if slugify('a  b') != 'a-b':\n"
+                "            raise RuntimeError('fixture needs collapsed separators')\n\n"
+                "    def test_runs(self):\n" + loop + "                self.assertEqual(slugify(title), 'a-b')\n",
+                FIXED, neutral, "not_demonstrated", "bug_fix", "ERROR", "raised errors on the baseline"),
             "broken setUpClass": (
                 HEADER + "    @classmethod\n    def setUpClass(cls):\n        cls.separator = slugs.SEPARATOR\n\n"
                 "    def test_runs(self):\n" + loop + "                self.assertEqual(slugify(title), 'a' + self.separator + 'b')\n",
-                FIXED + "\n\nSEPARATOR = '-'\n", None, "did not produce usable evidence"),
+                FIXED + "\n\nSEPARATOR = '-'\n", neutral, "not_demonstrated", "bug_fix", None,
+                "did not produce usable evidence"),
             "subtest failure mixed with an error": (
                 HEADER + "    def test_runs(self):\n" + loop + "                self.assertEqual(slugify(title), 'a-b')\n"
                 "        with self.subTest(title='parts'):\n            self.assertEqual(slugs.slug_parts('a b'), ['a', 'b'])\n",
-                FIXED + "\n\ndef slug_parts(title):\n    return slugify(title).split('-')\n",
-                "ERROR", "raised errors on the baseline"),
+                with_parts, neutral, "not_demonstrated", "bug_fix", "ERROR", "raised errors on the baseline"),
             "skipped on the baseline": (
                 HEADER + "    @unittest.skipIf(slugify('a  b') != 'a-b', 'separator handling missing')\n"
                 "    def test_runs(self):\n" + loop + "                self.assertEqual(slugify(title), 'a-b')\n",
-                FIXED, "skipped 'separator handling missing'", "No changed test was observed"),
+                FIXED, neutral, "not_demonstrated", "bug_fix", "skipped 'separator handling missing'",
+                "No changed test was observed"),
         }
-        for scenario, (source, fixed, baseline, reason) in scenarios.items():
+        for scenario, (source, fixed, request, status, category, baseline, reason) in scenarios.items():
             with self.subTest(scenario):
-                _, proof = self.change(ScriptedModel(source, fixed))
-                self.assertEqual((proof["status"], proof["fail_to_pass"]), ("not_demonstrated", []))
+                _, proof = self.change(ScriptedModel(source, fixed), request=request)
+                self.assertEqual((proof["status"], proof["category"], proof["fail_to_pass"]), (status, category, []))
                 observed = proof["comparisons"][0]["cases"].get(label("test_runs"))
-                self.assertEqual(observed, baseline and {"baseline": baseline, "candidate": "ok"})
+                self.assertEqual(observed and observed["baseline"], baseline)
                 self.assertIn(reason, proof["reason"])
         with self.subTest("module the configured discovery does not run"):
             _, proof = self.change(ScriptedModel(subtest_module(), module="tests/slug_edges_test.py"))
             self.assertEqual((proof["status"], proof["fail_to_pass"], proof["comparisons"]), ("not_demonstrated", [], []))
             self.assertEqual(proof["not_discovered"], ["tests/slug_edges_test.py"])
             self.assertIn("No selected unittest discovery runs", proof["reason"])
+
+    def test_new_features_without_baseline_behavior_are_not_applicable(self):
+        module = HEADER.replace("from textkit import slugs\n", "from textkit.parts import slug_parts\n") + (
+            "    def test_parts(self):\n        self.assertEqual(slug_parts('a b'), ['a', 'b'])\n\n" + PLAIN)
+        keyword = HEADER + ("    def test_separator(self):\n        for title in ('a b', 'x y'):\n"
+                            "            with self.subTest(title=title):\n"
+                            "                self.assertIn('_', slugify(title, separator='_'))\n\n" + PLAIN)
+        separator = ('def slugify(title, separator="-"):\n    """Return a URL slug for a title."""\n'
+                     '    return title.lower().replace(" ", separator)\n')
+        scenarios = {
+            "new module": (ScriptedModel(module, None, extra={"textkit/parts.py": "def slug_parts(title):\n"
+                                                              "    return title.split()\n"}),
+                           "Add a slug_parts helper", "test_parts", ["textkit.parts"], []),
+            "new keyword argument": (ScriptedModel(keyword, separator), "Support a custom slug separator",
+                                     "test_separator", ["slugify(separator=)"], [label("test_plain")]),
+        }
+        # A module-level import of a new module keeps every test in that module from running on the original.
+        for scenario, (model, request, test, missing, both) in scenarios.items():
+            with self.subTest(scenario):
+                state, proof = self.change(model, request=request)
+                self.assertEqual((proof["status"], proof["category"], proof["request_intent"]),
+                                 ("not_applicable", "new_feature", "feature"))
+                self.assertEqual((proof["fail_to_pass"], proof["pass_on_both"]), ([], both))
+                self.assertEqual(proof["comparisons"][0]["cases"][label(test)]["candidate_only"], missing)
+                self.assertIn("fail-before evidence does not apply", proof["reason"])
+                shown = io.StringIO()
+                with contextlib.redirect_stdout(shown):
+                    show_proof(state)
+                self.assertIn("Proof of fix: not_applicable (new feature)", shown.getvalue())
+                self.assertNotIn("entry point", shown.getvalue())
+
+    def test_refactor_records_regression_evidence_and_flags_changed_behavior(self):
+        refactor = BUGGY.replace('return title.lower().replace(" ", "-")',
+                                 'return _hyphenate(title.lower())\n\n\ndef _hyphenate(text):\n    return text.replace(" ", "-")')
+        tests = HEADER + PLAIN + "\n    def test_two_words(self):\n        self.assertEqual(slugify('A B'), 'a-b')\n"
+        state, proof = self.change(ScriptedModel(tests, refactor), request="Extract a helper from slugify without changing behavior")
+        self.assertEqual((proof["status"], proof["category"], proof["fail_to_pass"]), ("not_applicable", "refactor", []))
+        self.assertEqual(proof["pass_on_both"], [label("test_plain"), label("test_two_words")])
+        self.assertEqual(proof["regression"], [{"check": "regression", "baseline": {"code": 0, "tests_run": 24},
+                                                "candidate": {"code": 0, "tests_run": 26}}])
+        self.assertIn("ran 24 tests on the original source (exit 0) and 26 on the candidate (exit 0)", proof["reason"])
+        self.assertNotIn("warnings", proof)
+        # A refactor request whose tests fail before and pass after changed behavior: report it, never hide it.
+        _, proof = self.change(ScriptedModel(subtest_module()), request="Refactor slugify without changing behavior")
+        self.assertEqual((proof["status"], proof["category"]), ("demonstrated", "refactor"))
+        self.assertIn("Requested as behavior-preserving", proof["warnings"][0])
 
     def test_documented_error_does_not_take_the_next_tests_failure(self):
         # Python 3.9 prints the next test on the errored test's unfinished docstring line.
@@ -222,7 +278,9 @@ class ProofOfFixTests(unittest.TestCase):
         fixed = FIXED + "\n\ndef slug_parts(title):\n    return slugify(title).split('-')\n"
         _, proof = self.change(ScriptedModel(source, fixed))
         self.assertEqual(proof["fail_to_pass"], [label("test_b_collapses")])
-        self.assertEqual(proof["comparisons"][0]["cases"][label("test_a_documented")], {"baseline": "ERROR", "candidate": "ok"})
+        self.assertEqual(proof["comparisons"][0]["cases"][label("test_a_documented")],
+                         {"baseline": "ERROR", "candidate": "ok", "candidate_only": ["slug_parts"]})
+        self.assertEqual((proof["status"], proof["category"]), ("demonstrated", "bug_fix"))
 
     def test_infrastructure_failure_is_incomplete_not_proof(self):
         runner = ProofRunner("timeout")
@@ -401,6 +459,31 @@ class OutcomeParsingTests(unittest.TestCase):
         results = verification.test_outcomes(output)
         self.assertEqual(results["test_sample.Sample.test_b_plain"]["status"], "ambiguous")
         self.assertFalse(verification.errors_attributed(output, results))
+
+    def test_request_wording_sets_the_expected_evidence(self):
+        intent = verification.change_intent
+        for request, expected in (
+                ("Fix separator collapsing in slugs", "fix"),
+                ("Implement recommendation 2\nCorrect the zero boundary.", "fix"),
+                ("Extract a helper without changing behavior", "refactor"),
+                ("Add a parser without changing the output of existing calls", "refactor"),
+                ("Refactor the parser and fix the off-by-one", "fix"),
+                ("Rename the internal helpers", "refactor"),
+                ("Add a slug_parts helper", "feature"),
+                ("Require username when saving.", None)):
+            with self.subTest(request):
+                self.assertEqual(intent(request), expected)
+        self.assertEqual(intent("Add a slug_parts helper", repair=True), "fix")
+
+    def test_records_without_a_category_still_display(self):
+        old = {"proof_of_fix": {"status": "not_demonstrated", "fail_to_pass": [], "pass_on_both": ["t.py::A.test"],
+                                "reason": "No changed test was observed failing on the baseline and passing on the candidate."}}
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            show_proof(old)
+        self.assertEqual(shown.getvalue().splitlines(), [
+            "Proof of fix: not_demonstrated", "  Passed on both: t.py::A.test",
+            "  No changed test was observed failing on the baseline and passing on the candidate."])
 
     def test_narrowed_discovery_follows_the_configured_command(self):
         command = verification.module_command

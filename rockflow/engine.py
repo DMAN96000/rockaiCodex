@@ -12,7 +12,7 @@ from .core import (
 )
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
-from .verification import changed_cases, compare_tests, proof_summary, test_module
+from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
 from .model import COMMON, ROLES, model_object, response_shape
 
 
@@ -851,11 +851,14 @@ class Engine:
                 continue
             if reply.get("more_edits"):
                 state["attempts"].pop()
+                state.setdefault("staged_summaries", []).append(reply["summary"])
                 state["verify_checkpoint"] = False
                 state["feedback"] = {"continue_edits": "Earlier batch staged. Finish the approved plan."}
                 self._record_diff(record, repo, checkout)
                 record.note("partial_edits", tree=tree, paths=paths)
                 continue
+            if state.get("staged_summaries"):
+                attempt["staged_summaries"] = state.pop("staged_summaries")
             diff = self._record_diff(record, repo, checkout)
             record.note("candidate", tree=tree, paths=paths)
             results = []
@@ -879,7 +882,11 @@ class Engine:
                 record.note("verification_failed", names=[check["name"] for check in failures])
                 continue
             cases = changed_cases(repo, state["base"], tree, paths)
-            proof = compare_tests(self, repo, record, tree, paths, selected, cases)
+            proof = compare_tests(self, repo, record, tree, paths, selected, cases, diff)
+            recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
+            classify(proof, change_intent(request + "\n" + recommendation, repair=bool(state["forced_checks"])), [
+                {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}
+                for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline])
             attempt["proof"] = proof
             subjects = list(cases)
             for path in paths:
@@ -920,13 +927,46 @@ class Engine:
             evidence = "behavioral" if any(check.kind == "behavioral" for check in selected) else (
                 "static_only" if selected else "no_checks"
             )
-            message = request.splitlines()[0].strip()[:100] or "Apply reviewed application change"
-            commit = repo.commit(tree, state["base"], message + "\n", checkout)
+            message = self._commit_message(state)
+            commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
-            state.update(pending_commit=commit, candidate_tree=tree, files_modified=paths, verification=evidence)
+            state.update(pending_commit=commit, candidate_tree=tree, files_modified=paths, verification=evidence,
+                         commit_message=message)
             record.finish("finalizing")
             return self._finalize(record, repo)
         raise Stop("Correction limit reached. See the last verification or review in the run record.", category="budget")
+
+    @staticmethod
+    def _commit_message(state):
+        """Describe the reviewed tree from summaries the implementer already returned.
+
+        Each correction or edit batch summarizes only its own edits, so several distinct
+        summaries are listed under the plan summary. The request stays in the run record.
+        """
+        def line(value, limit):
+            value = " ".join(value.split())
+            return value if len(value) <= limit else value[:limit - 3].rsplit(" ", 1)[0] + "..."
+
+        summaries = []
+        for attempt in state.get("attempts", []):
+            summaries += attempt.get("staged_summaries", [])
+            if attempt.get("edited"):  # Skips rejected edits and repeated verification.
+                summaries.append(attempt["summary"])
+        summaries = list(dict.fromkeys(line(item, 100) for item in summaries if item.strip()))
+        plan = (state.get("plan") or {}).get("summary", "")
+        if len(summaries) == 1:
+            subject, body = summaries[0], []
+        else:
+            subject, body = plan or (summaries[-1] if summaries else ""), summaries[:10]
+        if not subject.strip():  # Only without any summary: the request's first line.
+            subject = next((text for text in state["request"].splitlines() if text.strip()), "")
+        subject = line(subject, 72)
+        if subject.endswith(".") and not subject.endswith("..."):
+            subject = subject[:-1]
+        message = (subject.strip() or "Apply reviewed application change") + "\n"
+        if body:
+            message += "\n" + "".join(f"- {item}\n" for item in body)
+        return message
 
     def _revise_plan(self, repo, checkout, staged, record, shared, catalog, reason, *, clarified=False):
         state = record.state

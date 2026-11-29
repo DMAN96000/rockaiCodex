@@ -1,5 +1,54 @@
 # Verification record
 
+## Usability: installable command, commit messages, proof categories, register errors
+
+Base: `main` at `0fd0cb4`, which passed 111 tests on both version pairs below
+before any change.
+
+| Command | Python 3.9.25 / Git 2.25.1 | Python 3.13.18 / Git 2.43.0 |
+| --- | --- | --- |
+| `python -m unittest discover -s tests -v` | 126 passed, 0 failed, 0 skipped | 125 passed, 0 failed, 1 skipped |
+| `python -m rockflow demo` and `demo --weekly` | Passed | Passed |
+| `python -m example.conversations.demo` | Passed | Passed |
+| `./offline_smoke.sh --check` and `./offline_smoke.sh` | Passed | Passed |
+
+The skip is the real offline editable-install test: Python 3.12+ ensurepip
+gives a fresh venv no setuptools. On 3.9 it installed with
+`--no-build-isolation`, both as documented and as PEP 660. It then ran
+`rockflow` and `python -m rockflow` from an unrelated directory. A change
+completed through a private adapter kept beside the package, while a
+same-named module in the calling directory was ignored. With the checkout-root
+line removed from `console()`, the PEP 660 case failed with
+`Could not import model adapter`.
+
+A separate offline matrix (`--no-index`, fresh venvs) installed with
+`--no-build-isolation` on Python 3.9 with pip 23.0.1 and setuptools 58.1.0, pip
+23.0.1 with setuptools 80.9.0, and pip 25.3 with setuptools 80.9.0 (with and
+without wheel). It also installed on Python 3.13 with pip 25.3 and setuptools
+80.9.0. Plain `pip install -e .` worked offline only with pip 23. pip 25.3
+tries to download setuptools into an isolated build environment, so there is
+no `pyproject.toml`; with one, offline plain installs fail on every pip. Debian's
+patched system setuptools 68 failed in a venv (`install_layout`), unrelated to
+this project.
+
+Against the base engine the new and changed tests fail, mostly because the
+fields and functions they check did not exist. Registration with a misplaced
+`--config`, conflicting `--checks-from`/`--suite`, and an invalid `--python`
+stopped at one argparse error about `--model-config`; it now lists all five
+problems. The demo commit subject changed from the truncated request
+`Require username when saving.` to the implementer's summary
+`Check username before reading or writing the register`.
+
+Two existing expectations changed by design. A request with no fix wording
+whose tests import an API only the candidate defines is now
+`not_applicable` / `new_feature`, previously `not_demonstrated` with advice to
+restructure the tests. Both remain no proof with empty `fail_to_pass`. A
+fix-worded variant was added and keeps `not_demonstrated`.
+
+Model decisions were scripted. Live providers, private adapters, the
+integration environment's pip and setuptools, and real model summaries were
+not exercised.
+
 ## Proof of fix for subTest regressions
 
 A live run reported `not_demonstrated` although seven new tests failed 18 times

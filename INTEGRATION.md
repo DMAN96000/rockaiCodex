@@ -272,6 +272,40 @@ package markers may be needed for discovery. Relevance to the reported behavior
 still needs independent review. Use trusted offline checks, temporary data and
 mocked services; production isolation is a host responsibility.
 
+The proof also records a `category`, inferred without any operator setting.
+Request wording, including a selected recommendation, sets `request_intent`:
+fix, refactor (for example "without changing behavior"), feature, or
+unstated. Weekly repairs are fixes.
+- `bug_fix`: fail-before/pass-after is expected. Status is `demonstrated` or
+  `not_demonstrated`. A fix request keeps this bar even when its tests use new
+  APIs, and is told to assert through an entry point the original already has.
+- `new_feature`: the changed tests need an API the original source lacks. Both
+  sides must agree: the baseline error names a missing import, attribute,
+  module or keyword argument, and the candidate diff adds that definition
+  outside test code. The tests involved must have no assertion failures. When
+  every observed changed test is explained, status is `not_applicable`: no
+  comparable baseline behavior exists.
+- `refactor`: no fail-before is expected. `regression` records each baseline
+  check's paired counts, and changed tests that pass on both appear under
+  `pass_on_both`. Status is `not_applicable` only when nothing is unexplained.
+  A refactor whose tests fail before and pass after keeps `demonstrated` and
+  adds a warning that behavior changed.
+
+`not_applicable` never counts as proof. Incomplete runs keep `not_demonstrated`.
+Records written before categories existed display unchanged.
+
+Candidate commits take their message from the implementer's summaries; no
+extra model call is made. One summary becomes the subject. Several summaries,
+from edit batches or corrections, are listed under the plan summary. The
+truncated request is used only when no summary exists. The full request stays
+in `run.json`, and the message is recorded as `commit_message`.
+
+The installed `rockflow` command adds the RockFlow checkout root to the import
+path, matching `python -m rockflow` run from the checkout. It never adds the
+directory it runs in, which may be an untrusted application checkout. Install
+private adapters as packages, keep them beside the RockFlow package, or use an
+absolute file reference for environment providers.
+
 **Model diagnostics and usage.** The subprocess adapter accepts either an
 integer or a partial role map such as `"max_output_tokens": {"implement": 24000}`
 in `model_options`. Without an explicit value for a role, RockFlow delegates

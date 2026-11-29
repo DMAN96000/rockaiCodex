@@ -10,14 +10,30 @@ reproduces a specific application defect.
 ## Run the sample
 
 Clone the repository and open a terminal in its root directory. Use
-Python 3.9 or later and Git 2.25 or later on PATH. There are no Python packages
-to install. Use `py -3` on Windows if that is how you start Python.
+Python 3.9 or later and Git 2.25 or later on PATH. RockFlow has no third-party
+dependencies. Use `py -3` on Windows if that is how you start Python.
 
 ```sh
 python -m rockflow demo
 python -m rockflow demo --weekly
 python -m unittest discover -s tests -v
 ```
+
+To get a `rockflow` command that works from any directory, install the
+checkout in editable mode into the Python environment you use for RockFlow.
+Offline, `--no-build-isolation` makes pip use the setuptools already installed
+there instead of downloading a build environment:
+
+```sh
+python -m pip install -e .
+python -m pip install --no-build-isolation -e .
+```
+
+The second form works offline with pip 23 and setuptools 58 or later. After
+installing, `rockflow ...` and `python -m rockflow ...` are interchangeable.
+Keep the editable install: the demos use fixtures from the checkout. The
+command imports model adapters and environment providers from installed
+packages and the RockFlow checkout root, never from the directory it runs in.
 
 The demo uses scripted model replies. Its discovery calls, scoped file writes,
 Git worktree and commit, application subprocesses, and test assertions run
@@ -47,9 +63,13 @@ The [two-turn example](INTEGRATION.md#two-turn-python-pilot) also illustrates cu
 
 ## Register an existing checkout
 
-Run these commands from the RockFlow checkout. Substitute local paths for the
+Run these commands from the RockFlow checkout, or from anywhere using the
+installed `rockflow` command. Substitute local paths for the
 application checkout, its Python environment and a working adapter config.
 Use a trusted directory outside the application for the generated config and run storage.
+`--config` is a global option and goes before `register`. Use at most one of
+`--checks-from` and `--suite`. With `--checks-from`, `--python` only replaces
+`{python}` in the reused checks. Register reports every argument problem at once.
 
 ```sh
 python -m rockflow --config app.json register /path/to/application --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python --preview

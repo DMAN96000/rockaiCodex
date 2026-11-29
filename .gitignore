@@ -6,3 +6,7 @@ __pycache__/
 
 # Local tool state
 .ignore
+
+# Editable-install build metadata
+*.egg-info/
+build/

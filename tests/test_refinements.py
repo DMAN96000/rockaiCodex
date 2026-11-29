@@ -129,6 +129,11 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(ready["proof_of_fix"]["pass_on_both"], [key + "test_negative"])
         self.assertEqual(len(ready["attempts"]), 1)  # Two staged edit batches, one candidate.
         self.assertIn("partial_edits", (path.parent / "events.jsonl").read_text())
+        message = "Exercise the boundary\n\n- Add boundary assertions\n- Correct the boundary\n"
+        self.assertEqual(ready["commit_message"], message)
+        self.assertEqual(self.repo.output("log", "-1", "--format=%B", ready["commit"]) + "\n", message)
+        self.assertEqual(ready["request"], "Implement recommendation 2")
+        self.assertEqual(ready["proof_of_fix"]["category"], "bug_fix")  # The selected recommendation corrects a defect.
         pair = ready["attempts"][0]["proof"]["comparisons"][0]
         self.assertEqual((pair["baseline_with_tests"]["code"], pair["candidate"]["code"]), (1, 0))
         self.assertEqual(self.repo.head("main"), self.original)
@@ -296,14 +301,19 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(self.state()[1]["status"], "ready")
 
     def test_baseline_import_error_does_not_count_as_a_demonstrated_fix(self):
+        # The candidate's tests import `fixed`, which only the candidate defines. Neither is proof:
+        # an unstated request reads as a new feature; a fix request keeps the fail-before bar.
         self.model.mode = "import_error"
-        self.cli("talk", "Change the classifier")
-        _, ready = self.state()
-        proof = ready["attempts"][-1]["proof"]
-        self.assertEqual(proof["status"], "not_demonstrated")
-        self.assertEqual(proof["fail_to_pass"], [])
-        self.assertIn("existing public entry point", proof["reason"])
-        self.assertIn("ImportError", proof["comparisons"][0]["baseline_with_tests"]["output"])
+        for request, status, category, reason in (
+                ("Change the classifier", "not_applicable", "new_feature", "fixed, which only the candidate defines"),
+                ("Fix the classifier boundary", "not_demonstrated", "bug_fix", "entry point the original already has")):
+            with self.subTest(request):
+                self.cli("talk", "--new", request)
+                _, ready = self.state()
+                proof = ready["attempts"][-1]["proof"]
+                self.assertEqual((proof["status"], proof["category"], proof["fail_to_pass"]), (status, category, []))
+                self.assertIn(reason, proof["reason"])
+                self.assertIn("ImportError", proof["comparisons"][0]["baseline_with_tests"]["output"])
 
     def test_limit_at_review_recovers_staged_batches_without_reimplementing(self):
         self.model.limit = "review"
