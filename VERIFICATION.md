@@ -1,5 +1,12 @@
 # Verification record
 
+## Git 2.25.1 acceptance
+
+`python -m unittest discover -s tests -v` passed all 97 tests with Git 2.25.1
+and Git 2.56.1. Coverage includes acceptance after a candidate explanation,
+refusal of dirty or diverged destinations, and preservation of a colliding
+ignored file. Both offline demos also passed with Git 2.25.1.
+
 ## Engineering pilot refinements
 
 The full suite passed 96 of 96 tests, with zero failures or skips under both

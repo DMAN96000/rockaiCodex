@@ -495,7 +495,10 @@ class Engine:
         for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"):
             if (repo.root / repo.output("rev-parse", "--git-path", marker)).exists():
                 raise Stop("Finish the in-progress Git operation before acceptance")
-        repo.git("merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", sha)
+        # Older Git cannot autostash during merge and rejects its negated flag.
+        help_text = repo.git("merge", "-h", ok=(0, 129))
+        autostash = ["--no-autostash"] if b"autostash" in help_text else []
+        repo.git("merge", "--ff-only", *autostash, "--no-overwrite-ignore", sha)
         return preview + f"\nAccepted {sha}"
 
     def change(self, request, *, from_analysis=None, source_settings=None, key=None, recommendation=None,

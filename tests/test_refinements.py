@@ -151,6 +151,32 @@ class RefinementTests(unittest.TestCase):
         self.assertIn("diverged", self.cli("accept", "--commit", ready["commit"], code=1))
         self.assertEqual(self.repo.head("main"), advanced)
 
+    def test_accept_with_git_225_merge_options_preserves_ignored_file(self):
+        self.cli("talk", "Correct the classifier")
+        _, ready = self.state()
+        ignored = self.repo.root / "test_rules.py"
+        exclude = self.root / "ignore-patterns"
+        exclude.write_text("test_rules.py\n")
+        self.repo.git("config", "core.excludesFile", str(exclude))
+        ignored.write_text("local contents")
+        original_git = GitRepo.git
+
+        def legacy_git(repo, *args, **kwargs):
+            if args == ("merge", "-h"):
+                return b"usage: git merge [--ff-only] <commit>"
+            if "merge" in args:
+                self.assertNotIn("--no-autostash", args)
+                self.assertNotIn("--autostash", args)
+            return original_git(repo, *args, **kwargs)
+
+        with patch.object(GitRepo, "git", legacy_git):
+            self.cli("accept", "--commit", ready["commit"], code=1)
+            self.assertEqual(ignored.read_text(), "local contents")
+            self.assertEqual(self.repo.head("main"), self.original)
+            ignored.unlink()
+            self.cli("accept", "--commit", ready["commit"])
+        self.assertEqual(self.repo.head("main"), ready["commit"])
+
     def test_direct_characterization_sees_findings_and_requires_intent_for_contradiction(self):
         self.cli("talk", "Analysis only. Find defects.")
         self.model.mode = "characterize"
