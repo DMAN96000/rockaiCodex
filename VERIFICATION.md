@@ -1,5 +1,36 @@
 # Verification record
 
+## Recovery and Python repository pilot
+
+`python -m unittest discover -s tests -v` passed all 87 tests on CPython
+3.9.25 (102.249 seconds) and 3.12.14 (60.112 seconds), with zero failures
+or skips on either interpreter. Git version was 2.56.1 on Linux.
+
+The regression in `tests/test_conversation.py` starts with a candidate that
+mistakes negated text for a missing dependency. A scripted reviewer records
+two blockers. Separate CLI invocations of `talk continue` exercise an unchanged
+candidate, a partial vocabulary fix that retains the defect, and a correction.
+An approval of the identical tree and an approval omitting prior findings both
+leave the candidate uncommitted. The final reviewer records evidence for each finding. Real
+Git worktrees preserve the earlier candidates and leave the base ref untouched.
+
+The flat-repository test in `tests/test_pilot.py` starts without tests or a
+manifest. It checks planner contract delivery, rejects a source edit under a
+tests-only policy, reports zero baseline tests, and produces a tests-only
+candidate. After an explicit fast-forward acceptance, a second registration
+protects the established test and package initializer. The implementation run
+executes one baseline test and two passing candidate tests. An explicitly
+readable local file stays read-only even with an overlapping write pattern.
+The explorer regression reads an ignored SQLite schema and row sample plus
+untracked text and checks that the database bytes and Git status are unchanged.
+
+The direct and weekly demos produced ready behavioral candidates. The three
+conversation journeys completed with their source branches at the starting
+commits. The offline subprocess smoke test passed. Model decisions in these
+runs were scripted. Git, project subprocesses, SQLite and unittest were real.
+Live model quality, the private application, its dependencies and service
+integration still require a host-side pilot.
+
 ## Check selection, clarification and registration
 
 The company TST report for `1ea434c9` describes a successful live Sonnet

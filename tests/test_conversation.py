@@ -65,6 +65,7 @@ class ConversationTests(unittest.TestCase):
 
         with patch.object(JourneyModel, "complete", ask):
             self.assertIn("compact option", self.talk("Implement one of these", code=2))
+            self.assertIn("Question: Do you want the compact option?", self.talk("show"))
             self.assertIn("compact option", self.talk(code=2))
             self.talk("Yes")
         state = current(self.root)
@@ -136,6 +137,65 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((Path(old["checkout"]).parent / "candidate.diff").read_bytes(), diff)
         self.assertNotEqual(old["checkout"], new["checkout"])
         self.assertEqual(new["attempts"][-1]["checks"][0]["tests_run"], 2)
+
+    def test_continue_requires_each_prior_finding_even_after_partial_fix(self):
+        config = load(self.configs["tracker"])
+        config["corrections"] = 0
+        save(self.configs["tracker"], config)
+        actual = JourneyModel.complete
+        broad = 'r"\\b(missing|requested|wanted)\\b"'
+        partial = 'r"\\b(missing|requested)\\b"'
+        precise = 'r"^Input requested and missing$"'
+        issues = ["No inputs are missing. is not a dependency.", "Wanted is too broad."]
+        phase = "initial"
+
+        def simulate(model, role, system, ctx):
+            if role == "implement" and ctx["observations"]:
+                if phase == "initial":
+                    reply = actual(model, role, system, ctx)
+                    reply["edits"][-1]["new"] += f"\n\ndef dependency(note):\n    import re\n    return bool(re.search({broad}, note))"
+                    return reply
+                self.assertEqual([f["issue"] for f in ctx["blocking_findings"]], issues)
+                old, new = (partial, precise) if phase == "fix" else (broad, partial)
+                edits = [] if phase == "unchanged" else [dict(path="tracker.py", old=old, new=new)]
+                self.assertIn(old, ctx["candidate_diff"])
+                return dict(summary="Revise the dependency condition.", edits=edits)
+            if role == "review":
+                if phase == "initial":
+                    return dict(verdict="block", summary="False dependency signals.",
+                                findings=[dict(path="tracker.py", issue=i) for i in issues])
+                self.assertEqual([f["id"] for f in ctx["blocking_findings"]], ["F1", "F2"])
+                if phase == "partial":
+                    self.assertIn(partial, ctx["correction_diff"])
+                review = dict(verdict="pass", summary="Reviewed.", findings=[])
+                if phase != "partial":
+                    review["assessments"] = [dict(id="F1", resolved=True, evidence="Requires the explicit phrase."),
+                                             dict(id="F2", resolved=True, evidence="Wanted is absent.")]
+                return review
+            return actual(model, role, system, ctx)
+
+        repo = GitRepo(self.root / "tracker")
+        base = repo.head("main")
+        with patch.object(JourneyModel, "complete", simulate):
+            self.talk(DIRECT, "tracker", code=2)
+            original = current(self.root)
+            display = self.talk("show")
+            self.assertIn("Reviewer (attempt 1): block", display)
+            self.assertIn(issues[0], display)
+            for phase, reason in (("unchanged", "identical"), ("partial", "Assess every prior")):
+                self.talk("continue", code=2)
+                blocked = current(self.root)
+                self.assertEqual(blocked["status"], "blocked")
+                self.assertIn(reason, blocked["error"])
+                self.assertEqual(repo.head(blocked["branch"]), base)
+            phase = "fix"
+            self.talk("continue")
+        final = current(self.root)
+        self.assertEqual(repo.head("main"), base)
+        self.assertEqual(repo.head(final["commit"] + "^"), base)
+        self.assertIn(broad, (Path(original["checkout"]) / "tracker.py").read_text())
+        self.assertIn(precise, (Path(final["checkout"]) / "tracker.py").read_text())
+        self.assertIn(final["commit"], self.talk("show"))
 
     def test_malformed_intake_recovers_before_any_edit(self):
         actual = JourneyModel.complete

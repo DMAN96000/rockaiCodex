@@ -106,6 +106,8 @@ class WorkflowTests(unittest.TestCase):
                         "verdict": "block", "summary": "Persists the wrong username.",
                         "findings": [{"path": "records.py", "issue": "Valid usernames lose their original case."}],
                     }
+                return dict(verdict="pass", summary="Original case preserved", findings=[], assessments=[
+                    dict(id="F1", resolved=True, evidence="The diff no longer lowercases the stored username.")])
             return None
 
         state = self.engine(override, config=config).change(REQUEST)
@@ -117,6 +119,8 @@ class WorkflowTests(unittest.TestCase):
         def override(role, ctx):
             if role == "review":
                 return {
+                    **({"assessments": [dict(id="F1", resolved=False, evidence="The defect persists.")]}
+                       if ctx["blocking_findings"] else {}),
                     "verdict": "block", "summary": "Persistent defect",
                     "findings": [{"path": "records.py", "issue": "Unresolved reviewer objection."}],
                 }

@@ -219,6 +219,9 @@ class ReliabilityTests(unittest.TestCase):
             if role == "review" and "caller.py" not in ctx["diff"]:
                 return {"verdict": "block", "summary": "Caller still expects prior behavior",
                         "findings": [{"path": "caller.py", "issue": "Update the caller."}]}
+            if role == "review":
+                return dict(verdict="pass", summary="Caller corrected.", findings=[], assessments=[
+                    dict(id="F1", resolved=True, evidence="Caller now returns the new value.")])
             return None
 
         state = Engine(self.config, Model(respond)).change(REQUEST)

@@ -16,6 +16,7 @@ def add_register(commands):
     cmd.add_argument("--checks-from", type=Path, help="Reuse checks from a trusted project configuration")
     cmd.add_argument("--python", type=Path, help="Project test interpreter, including its venv path")
     cmd.add_argument("--suite", choices=("unittest", "pytest"))
+    cmd.add_argument("--local-read", action="append", help="Exact local read-only reference file (repeatable)")
     cmd.add_argument("--read", action="append")
     cmd.add_argument("--write", action="append")
     cmd.add_argument("--preview", action="store_true")
@@ -59,13 +60,16 @@ def register(args):
             argv += ["discover", "-s", "tests" if tests and all(p.startswith("tests/") for p in tests) else "."]
         checks.append(dict(name="regression", argv=argv, kind="behavioral", baseline=True, visibility="visible",
                            purpose="Run the project's test suite.", applies_when="Every implementation change.",
-                           protected_paths=tests))
+                           failure_report="Report discovery count, failing test names and the failure excerpt.",
+                           protected_paths=sorted(set(tests) | {p for p in files if p.startswith("tests/")})))
     model = load(args.model_config)
     if not model.get("adapter"):
         raise Stop("--model-config requires a trusted adapter setting")
     raw = dict(repo=str(repo.root), base=base, storage=str(output.with_name(output.name + ".runs")),
                read=args.read or ["*"], write=args.write or sorted(writes), checks=checks,
                adapter=model["adapter"], model_options=model.get("model_options", {}))
+    if args.local_read:
+        raw["local_read"] = args.local_read
     Settings.parse(raw, output.parent)
     print(f"Repository {repo.root} at {base} ({head})")
     print("Read patterns:", raw["read"], "\nWrite patterns:", raw["write"])

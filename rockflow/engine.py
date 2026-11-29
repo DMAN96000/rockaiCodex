@@ -26,16 +26,22 @@ class Engine:
         self.cfg.storage.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Bind resumable state to the checked-out project and its configured policy.
         policy = asdict(settings)
+        if not settings.local_read:
+            policy.pop("local_read")
         if settings.budgets == Budgets():
             policy.pop("budgets")
         # Keep old run policy hashes valid when a project uses the original schema.
         for check in policy["checks"]:
             for field, default in (("purpose", ""), ("applies_when", ""), ("visibility", ""),
-                                   ("exclusive_group", ""), ("baseline", False)):
+                                   ("exclusive_group", ""), ("baseline", False), ("failure_report", "")):
                 if check[field] == default:
                     del check[field]
         identity = json.dumps(policy, default=str, sort_keys=True)
         self.policy = sha256(identity.encode()).hexdigest()
+
+    def _explorer(self, repo, record, request, **revision):
+        return Explorer(repo, record, self.cfg.read, request, excluded=self.hidden_paths,
+                        local_read=self.cfg.local_read, **revision)
 
     def _ask(self, role, context, explorer, record, validate, *, inspect=False):
         budgets = self.cfg.budgets
@@ -218,6 +224,8 @@ class Engine:
         return {"summary": summary, "steps": steps, "paths": paths, "checks": checks}
 
     def _ensure_unprotected(self, paths):
+        if set(paths).intersection(self.cfg.local_read):
+            raise Stop("Local reference inputs are read-only", category="policy")
         for check in self.checks.values():
             if any(matches(path, check.protected_paths) for path in paths):
                 raise Stop(f"The plan touches files protected by check {check.name}", category="policy")
@@ -239,8 +247,8 @@ class Engine:
         return value
 
     @staticmethod
-    def _review(value):
-        object_keys(value, ("verdict", "summary", "findings"))
+    def _review(value, prior=(), tree=None, blocked_trees=()):
+        object_keys(value, ("verdict", "summary", "findings"), ("assessments",) if prior else ())
         text(value["summary"], "Review summary")
         verdict, findings = value["verdict"], value["findings"]
         if verdict not in ("pass", "block") or not isinstance(findings, list) or len(findings) > 12:
@@ -251,6 +259,21 @@ class Engine:
             object_keys(finding, ("path", "issue"))
             text(finding["path"], "Review location", 400)
             text(finding["issue"], "Review issue")
+        if verdict == "pass" and tree in blocked_trees:
+            raise Stop("The candidate tree is identical to a previously blocked candidate.")
+        if prior:
+            assessments = value.get("assessments")
+            if not isinstance(assessments, list) or len(assessments) != len(prior):
+                raise Stop("Assess every prior blocking finding in order.")
+            for finding, assessment in zip(prior, assessments):
+                object_keys(assessment, ("id", "resolved", "evidence"))
+                if assessment["id"] != finding["id"] or type(assessment["resolved"]) is not bool:
+                    raise Stop("Identify each prior finding and report whether it was resolved.")
+                text(assessment["evidence"], "Candidate evidence", 2000)
+                if assessment["resolved"] and finding["tree"] == tree:
+                    raise Stop("The candidate tree is identical to the one blocked for this finding.")
+                if verdict == "pass" and not assessment["resolved"]:
+                    raise Stop("An unresolved blocking finding prevents approval.")
         return value
 
     def _run_check(self, repo, record, tree, check):
@@ -348,7 +371,7 @@ class Engine:
 
     def _analyze(self, record, repo):
         state = record.state
-        explorer = Explorer(repo, record, self.cfg.read, state["request"], tree=state["base"], excluded=self.hidden_paths)
+        explorer = self._explorer(repo, record, state["request"], tree=state["base"])
         result = self._ask(
             "analysis",
             {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
@@ -358,6 +381,7 @@ class Engine:
         if "question" in result:
             return self._question(record, result["question"])
         state["inspected_files"] = sorted(explorer.delivered_paths)
+        state["local_references"] = sorted(explorer.delivered_paths & explorer.local_files)
         return record.finish("analyzed", analysis=result, verification="source_inspection",
                              assessment="model_generated", behavioral_checks="not_run")
 
@@ -394,6 +418,9 @@ class Engine:
                 "findings": findings,
                 "note": "Prior model analysis based on source inspection. Reinspect and verify applicability.",
             }
+            if analysis.get("local_references"):
+                context["local_references"] = analysis["local_references"]
+                context["note"] += " These local references were read outside the pinned revision."
             if recommendation is not None:
                 options = [findings["recommendation"], *findings.get("alternatives", [])]
                 if type(recommendation) is not int or not 1 <= recommendation <= len(options):
@@ -430,7 +457,7 @@ class Engine:
             base = previous["commit"]
         return self._start(request, base, trigger=trigger, key=key, answers=answers)
 
-    def _start(self, request, base, *, key=None, forced=(), answers=(), trigger=None):
+    def _start(self, request, base, *, key=None, forced=(), answers=(), trigger=None, recovery=None):
         fixed_id = key is not None
         key = key or run_id()
         directory = self._run_directory(key)
@@ -445,10 +472,21 @@ class Engine:
                 "checkout": str(checkout), "created": now(), "trigger": trigger,
                 "forced_checks": list(forced), "answers": list(answers), "attempts": [],
             })
+            if recovery:
+                record.state.update(recovery)
             repo = self.repository(self.cfg.repo, record)
             record.note("started", branch=record.state["branch"], base=base, model=self.model.label)
             try:
                 repo.worktree(checkout, record.state["branch"], base)
+                if recovery and recovery.get("checkpoint"):
+                    tree = recovery["checkpoint"]
+                    repo.candidate(checkout, record.state["branch"], base, ())
+                    repo.git("read-tree", "--reset", "-u", tree, cwd=checkout)
+                    restored, paths = repo.candidate(checkout, record.state["branch"], base, recovery["plan"]["paths"])
+                    if restored != tree:
+                        raise Stop("Recovered tree differs from recorded candidate")
+                    if paths:
+                        self._record_diff(record, repo, checkout)
                 return self._advance(record, repo)
             except KeyboardInterrupt:
                 return self._interrupt(record)
@@ -508,10 +546,42 @@ class Engine:
                 raise Stop("Retry is available for blocked or interrupted runs")
             if state.get("kind") == "analysis":
                 return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key)
+            recovery = {field: state[field] for field in (
+                "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
+                "checkpoint", "verify_checkpoint", "blocked_trees",
+            ) if field in state}
+            # Recover older records too. Only adopt trees previously captured by candidate().
+            for attempt in state["attempts"]:
+                if "tree" in attempt:
+                    recovery["checkpoint"] = attempt["tree"]
+                if "blocking_findings" not in state and attempt.get("review", {}).get("verdict") == "block":
+                    self._remember_findings(recovery, attempt)
             return self._start(
                 state["request"], state["base"], key=new_key, forced=state["forced_checks"], answers=state["answers"],
-                trigger={**(state["trigger"] or {}), "retry_of": key},
+                trigger={**(state["trigger"] or {}), "retry_of": key}, recovery=recovery,
             )
+
+    @staticmethod
+    def _remember_findings(state, attempt):
+        blocked = state.setdefault("blocked_trees", [])
+        if attempt["tree"] in blocked:
+            blocked.remove(attempt["tree"])
+        blocked.append(attempt["tree"])
+        prior = state.setdefault("blocking_findings", [])
+        for finding in attempt["review"]["findings"]:
+            existing = next((item for item in prior if item["path"] == finding["path"]
+                             and item["issue"] == finding["issue"]), None)
+            if existing:
+                existing["tree"] = attempt["tree"]
+            else:
+                prior.append(dict(finding, id=f"F{len(prior) + 1}", tree=attempt["tree"]))
+
+    @staticmethod
+    def _record_diff(record, repo, checkout):
+        diff = repo.diff("--cached", cwd=checkout)
+        with (record.directory / "candidate.diff").open("w", encoding="utf-8", newline="") as stream:
+            stream.write(diff)
+        return diff
 
     def _advance(self, record, repo):
         state = record.state
@@ -529,17 +599,18 @@ class Engine:
         # A model sees the check catalog and work policy, never arbitrary shell execution.
         check_catalog = [check.contract(state["forced_checks"]) for check in self.checks.values()]
         shared.update(target_base=state["base"], target_project=str(self.cfg.repo))
-        if state.pop("clarified_plan", False):
+        if state.get("clarified_plan"):
             _, staged = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
             revised = self._revise_plan(repo, checkout, staged, record, shared, check_catalog,
                                         "Apply the operator's clarification to the existing candidate. "
                                         "Replace superseded optional checks.", clarified=True)
+            state.pop("clarified_plan", None)
             if "question" in revised:
                 return self._question(record, revised["question"])
         plan = state.get("plan")
         if plan is None:
             repo.candidate(checkout, state["branch"], state["base"], ())
-            explorer = Explorer(repo, record, self.cfg.read, request, cwd=checkout, excluded=self.hidden_paths)
+            explorer = self._explorer(repo, record, request, cwd=checkout)
             plan = self._ask("plan", {
                 **shared, "repository": explorer.overview(), "write_scope": self.cfg.write,
                 "checks": check_catalog, "required_checks": state["forced_checks"],
@@ -564,14 +635,18 @@ class Engine:
                     baseline[check.name] = self._run_check(repo, record, state["base"], check)
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
             _, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
-            explorer = Explorer(repo, record, self.cfg.read, request, cwd=checkout, excluded=self.hidden_paths)
+            explorer = self._explorer(repo, record, request, cwd=checkout)
+            shared["blocking_findings"] = state.get("blocking_findings", [])
             allow_replan = not state.get("plan_revised")
-            reply = self._ask("implement", {
-                **shared, "check_contracts": check_catalog, "plan": plan, "repository": explorer.overview(),
-                "staged_paths": previous_paths, "feedback": state.get("feedback"),
-                "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths else "",
-                "replan_available": allow_replan,
-            }, explorer, record, lambda value: self._implementation(value, allow_replan=allow_replan), inspect=True)
+            if state.get("verify_checkpoint"):
+                reply = {"summary": "Repeat verification of the recorded candidate.", "edits": []}
+            else:
+                reply = self._ask("implement", {
+                    **shared, "check_contracts": check_catalog, "plan": plan, "repository": explorer.overview(),
+                    "staged_paths": previous_paths, "feedback": state.get("feedback"),
+                    "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths else "",
+                    "replan_available": allow_replan,
+                }, explorer, record, lambda value: self._implementation(value, allow_replan=allow_replan), inspect=True)
             if "question" in reply:
                 return self._question(record, reply["question"])
             if "replan" in reply:
@@ -593,13 +668,12 @@ class Engine:
                 continue
             tree, paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             attempt.update(tree=tree, paths=paths)
+            state.update(checkpoint=tree, verify_checkpoint=bool(paths))
             if not paths:
                 state["feedback"] = {"edit_error": "There is no change to verify"}
                 record.note("empty_candidate")
                 continue
-            diff = repo.diff("--cached", cwd=checkout)
-            with (record.directory / "candidate.diff").open("w", encoding="utf-8", newline="") as stream:
-                stream.write(diff)
+            diff = self._record_diff(record, repo, checkout)
             record.note("candidate", tree=tree, paths=paths)
             results = []
             attempt["checks"] = results
@@ -617,20 +691,29 @@ class Engine:
                 if result["code"] != 0 or result["error"] or result.get("failure_marker_present")
             ]
             if failures:
+                state["verify_checkpoint"] = False
                 state["feedback"] = {"failed_checks": self._check_context(failures)}
                 record.note("verification_failed", names=[check["name"] for check in failures])
                 continue
-            explorer = Explorer(repo, record, self.cfg.read, request, tree=tree, excluded=self.hidden_paths)
+            explorer = self._explorer(repo, record, request, tree=tree)
+            # A rejected re-review must return to correction on the next continuation.
+            if shared["blocking_findings"]:
+                state["verify_checkpoint"] = False
+            blocked = state.get("blocked_trees", [])
+            correction = {"correction_diff": repo.diff(blocked[-1], tree, limit=12000, truncate=True)} if blocked else {}
             review = self._ask("review", {
-                **shared, "check_contracts": check_catalog, "diff": diff,
+                **shared, **correction, "check_contracts": check_catalog, "diff": diff,
                 "checks": self._check_context(results), "repository": explorer.overview(),
-            }, explorer, record, self._review)
+            }, explorer, record, lambda v: self._review(v, shared["blocking_findings"], tree, blocked))
             attempt["review"] = review
-            record.note("reviewed", **review)
             if review["verdict"] == "block":
+                self._remember_findings(state, attempt)
+                state["verify_checkpoint"] = False
                 state["feedback"] = {"review": review}
+                record.note("reviewed", **review)
                 record.note("correction_required")
                 continue
+            record.note("reviewed", **review)
             if repo.candidate(checkout, state["branch"], state["base"], plan["paths"]) != (tree, paths):
                 raise Stop("The task tree changed after verification")
             repo.git("diff", "--cached", "--check", cwd=checkout)
@@ -658,7 +741,7 @@ class Engine:
                 raise Stop("A model-initiated replan must retain previously selected checks.", category="policy")
             return plan
 
-        explorer = Explorer(repo, record, self.cfg.read, state["request"], cwd=checkout, excluded=self.hidden_paths)
+        explorer = self._explorer(repo, record, state["request"], cwd=checkout)
         plan = self._ask("plan", {
             **shared, "repository": explorer.overview(), "write_scope": self.cfg.write,
             "checks": catalog, "required_checks": state["forced_checks"],
@@ -749,7 +832,7 @@ class Engine:
                     evidence[name] = {
                         "paths": covered_paths, "failure_line": check.failure_line,
                     }
-            explorer = Explorer(repo, record, self.cfg.read, " ".join(paths[:60]), tree=head, excluded=self.hidden_paths)
+            explorer = self._explorer(repo, record, " ".join(paths[:60]), tree=head)
             diff = repo.diff(start, head, paths=paths[:60], limit=48000, truncate=True)
             review = self._ask("weekly", {
                 "range": {"start": start, "head": head, "lookback_days": self.cfg.lookback_days},

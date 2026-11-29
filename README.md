@@ -41,6 +41,9 @@ Codex CLI. It starts a fresh CLI session per model call. Use `--model` with
 python -m rockflow demo --live-codex
 ```
 
+For a flat Python application starting with no tests, follow the [two-turn pilot commands](INTEGRATION.md#two-turn-python-pilot).
+They cover separate interpreters, a tests-only candidate, manual acceptance, and protected regressions.
+
 ## Register an existing checkout
 
 Run these commands from the RockFlow checkout. Substitute local paths for the
@@ -68,8 +71,8 @@ such as `refs/remotes/origin/main` can also select the base.
 Globs match case-sensitive Git paths relative to the repository root. A star
 matches across directory separators, so `src/*.py` includes nested packages.
 Both scopes must permit a new module or test file. Discovery and analysis see
-tracked files at the pinned revision. Untracked source changes are absent from
-the candidate. The editor rejects ignored new paths, links, non-text content
+tracked files at the pinned revision. Use repeated `--local-read exact/path` to expose selected local references within read scope.
+Those files are read from the original checkout and stay outside the candidate. The editor rejects ignored new paths, links, non-text content
 and files over 300,000 bytes. It excludes hidden components and directories
 such as `vendor`, `node_modules` and `dist`. Direct source reads stop at
 500,000 bytes. The local check exporter requires regular portable files across
@@ -97,7 +100,9 @@ remembers up to twelve recent question/answer pairs per project policy, with
 their originating objective. Model context size can limit how many fit on a call.
 The current request can supersede a prior product decision.
 A product question pauses the turn. Your next message answers it.
-`talk` without a message shows the current result without a model call.
+`talk` without a message shows the current result. `talk show` prints the status, pending
+question, latest checks and failure excerpts, review, diff path and available Git identifiers
+without a model call.
 Changes run in the foreground and produce a local task commit and reviewable diff.
 
 To apply the active assessment in another project, select the destination:
@@ -119,7 +124,9 @@ requests, pass a distinct `--session /trusted/directory` before `talk` each time
 The default is `~/.rockflow/conversation`. Keep session directories outside
 project checkouts and give them the same access controls as project run storage.
 Use `talk continue` after a blocked or interrupted run. Retry keeps the original
-run, checkout, pinned revision and product answers. Inspect the displayed
+run, checkout, pinned revision and product answers. It restores the last recorded candidate
+tree and plan in a fresh worktree and reruns checks. Each earlier blocking finding needs
+an explicit disposition and supporting evidence on re-review. Inspect the displayed
 error before retrying a provider failure.
 
 The intake adapter interprets natural language, including the intended target.
@@ -165,7 +172,7 @@ an analysis starts a new change request and leaves the assessment available
 for human review. Use `resume RUN_ID --answer "your answer"` when an analysis
 needs a product decision.
 
-The current analysis reads scoped, tracked text at a pinned Git revision. It
+Analysis reads scoped Git text at a pinned revision and any explicitly allowed local references. It
 does not execute ad hoc data queries, import spreadsheets, render previews,
 or verify historical business hypotheses. Those capabilities require approved
 host data and execution integrations and their own validation. A work-side

@@ -177,21 +177,28 @@ class Check:
     visibility: str = ""
     exclusive_group: str = ""
     baseline: bool = False
+    failure_report: str = ""
 
     def contract(self, forced=()):
         visibility = self.visibility or ("visible" if self.protected_paths else "contract-only")
-        return dict(name=self.name, kind=self.kind, always=self.always,
-                    mandatory=self.always or self.name in forced, purpose=self.purpose or "Unspecified",
-                    applies_when=self.applies_when or "Unspecified", visibility=visibility,
-                    exclusive_group=self.exclusive_group,
-                    source_patterns=list(self.protected_paths) if visibility == "visible" else [])
+        contract = dict(
+            name=self.name, kind=self.kind, always=self.always, mandatory=self.always or self.name in forced,
+            purpose=self.purpose or f"Run configured {self.kind} check {self.name} (purpose not configured).",
+            applies_when=self.applies_when or ("Every change." if self.always else "When selected or required."),
+            failure_report=self.failure_report or "Report exit status and permitted diagnostic output.",
+            visibility=visibility, exclusive_group=self.exclusive_group,
+            source_patterns=list(self.protected_paths) if visibility == "visible" else [],
+        )
+        if visibility == "visible":
+            contract["argv"] = list(self.argv)
+        return contract
 
     @classmethod
     def parse(cls, raw):
         object_keys(
             raw, ("name", "argv", "kind"),
             ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths",
-             "purpose", "applies_when", "visibility", "exclusive_group", "baseline"),
+             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report"),
         )
         name = text(raw["name"], "Check name", 80)
         raw_argv = raw["argv"]
@@ -223,6 +230,7 @@ class Check:
             text(raw["applies_when"], "Check applicability", 1000) if "applies_when" in raw else "",
             visibility, text(raw["exclusive_group"], "Exclusive group", 80) if "exclusive_group" in raw else "",
             raw.get("baseline", False),
+            text(raw["failure_report"], "Failure reporting", 1000) if "failure_report" in raw else "",
         )
 
 
@@ -260,12 +268,13 @@ class Settings:
     adapter: str
     model_options: dict
     budgets: Budgets = Budgets()
+    local_read: tuple[str, ...] = ()
 
     @classmethod
     def parse(cls, raw, directory):
         object_keys(
             raw, ("repo", "storage", "base", "write", "checks"),
-            ("read", "corrections", "lookback_days", "max_weekly_repairs", "adapter", "model_options", "budgets"),
+            ("read", "corrections", "lookback_days", "max_weekly_repairs", "adapter", "model_options", "budgets", "local_read"),
         )
         repo = (directory / text(raw["repo"], "repo")).resolve()
         storage = (directory / text(raw["storage"], "storage")).resolve()
@@ -281,6 +290,9 @@ class Settings:
         write = strings(raw["write"], "write patterns")
         if not read or not write:
             raise Stop("Configure nonempty read and write scopes")
+        local_read = strings(raw.get("local_read", []), "Local read-only file", 40)
+        if any(not scoped(name, read) or any(ch in name for ch in "*?[]") for name in local_read):
+            raise Stop("local_read requires exact permitted repository-relative paths in the read scope")
         options = raw.get("model_options", {})
         if not isinstance(options, dict):
             raise Stop("model_options must be an object")
@@ -290,7 +302,7 @@ class Settings:
             number(raw.get("lookback_days", 7), 1, 90, "lookback_days"),
             number(raw.get("max_weekly_repairs", 2), 1, 10, "max_weekly_repairs"),
             text(raw.get("adapter", ""), "adapter") if "adapter" in raw else "", options,
-            Budgets.parse(raw.get("budgets", {})),
+            Budgets.parse(raw.get("budgets", {})), local_read,
         )
 
 

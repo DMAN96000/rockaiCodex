@@ -102,6 +102,29 @@ class ExplorerTests(unittest.TestCase):
             {"path": "module.py", "line": 1, "text": "needle = 'approved'"}
         ])
 
+    def test_local_reference_reads_ignored_sqlite_and_untracked_text_without_staging(self):
+        import sqlite3
+        from contextlib import closing
+        self.stage(".gitignore", "*.db\n")
+        db_path = self.root / "sample.db"
+        with closing(sqlite3.connect(db_path)) as db:
+            db.execute("CREATE TABLE events(note TEXT)")
+            db.execute("INSERT INTO events VALUES ('arrival')")
+            db.commit()
+        (self.root / "notes.txt").write_text("format explanation")
+        (self.root / "private.txt").write_text("not configured")
+        before = self.repo.git("status", "--porcelain")
+        contents = db_path.read_bytes()
+        explorer = Explorer(self.repo, self.record, ("*",), "format", local_read=["sample.db", "notes.txt"])
+        reads = self.inspect(explorer, reads=["sample.db", dict(path="sample.db", table="events"),
+                                              "notes.txt", "private.txt"])["reads"]
+        self.assertIn("CREATE TABLE events", reads[0]["text"])
+        self.assertIn("arrival", reads[1]["text"])
+        self.assertEqual(reads[2]["text"], "format explanation")
+        self.assertEqual(reads[3]["category"], "policy")
+        self.assertEqual(db_path.read_bytes(), contents)
+        self.assertEqual(self.repo.git("status", "--porcelain"), before)
+
     def test_hidden_harness_is_excluded_from_reads_search_and_overview(self):
         self.stage("app.py", "public_token = 1\n")
         self.stage("tests/harness.py", "private_token = 1\n")

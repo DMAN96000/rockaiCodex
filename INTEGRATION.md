@@ -24,8 +24,8 @@ revalidate them against the current target, including when the two projects
 differ. Run records can contain source-derived findings and should use the
 host's existing access control and retention settings.
 
-Analysis inspects tracked repository text. It does not expose arbitrary
-database or spreadsheet tools, and source inspection does not establish
+Analysis inspects tracked text and optional exact local files. SQLite inspection provides
+schema and bounded samples of ordinary tables. Source inspection does not establish
 historical data conclusions. The host needs an approved data interface,
 reproducible query execution and provenance, and visualization/preview
 integration to support those workflows. Review questions may require
@@ -50,7 +50,7 @@ selection and cross-project read access to the signed-in operator in the host.
 The intake contract accepts an analysis, change, numbered follow-up, or one
 product question. Paths and executable commands still come from host controls.
 For an analysis that advances to another source revision, the operator reviews
-the refreshed result before implementation. Workflows that query databases or
+the refreshed result before implementation. Workflows that require arbitrary database queries or
 generate previews still need their own approved data and execution interfaces.
 
 ## Model adapter
@@ -117,7 +117,8 @@ history-aware checks need a compatible export or check adapter.
 
 ## Verification contracts
 
-A trusted check may describe `purpose` and `applies_when`. Use plain product
+A trusted check may describe `purpose`, `applies_when` and `failure_report`. These reach
+planning, implementation and review. Visible checks also expose their configured argv. Use plain product
 behavior, including how existing records should behave. `always: true` makes
 a check mandatory. Weekly reproductions can also force checks. Use the same
 `exclusive_group` on optional checks that implement competing requirements.
@@ -192,3 +193,96 @@ exported data, SDK model calls, check environment, redaction and retention,
 task-ref handling, and branch naming. Then verify the scheduler trigger and any
 authorized push or PR interaction through the actual work systems. Keep
 verification statuses and logs available for human review.
+
+## Two-turn Python pilot
+
+These POSIX shell commands run from the RockFlow checkout. Substitute the three
+paths below. The adapter JSON selects the model adapter and its options (for a
+subprocess adapter, its executable and per-role models). Use a trusted private
+directory outside both Git repositories for configuration, sessions and logs.
+
+```sh
+APP=/absolute/path/to/application
+PROJECT_PY=/absolute/path/to/application-venv/bin/python
+MODEL_CONFIG=/absolute/path/to/approved-adapter.json
+BASE=$(git -C "$APP" symbolic-ref --short HEAD)
+PILOT=$(mktemp -d)
+rf() { python -m rockflow --session "$PILOT/session" "$@"; }
+
+cat > "$PILOT/checks.json" <<'JSON'
+{"checks":[{
+  "name":"regression", "kind":"behavioral", "always":true, "baseline":true,
+  "argv":["{python}","-m","unittest","discover","-s","."],
+  "purpose":"Verify existing invoice totals and the requested change through the public calculation function.",
+  "applies_when":"Every implementation candidate.",
+  "visibility":"visible",
+  "failure_report":"Name the failing test, expected and actual values, and discovery count."
+}]}
+JSON
+rf --config "$PILOT/tests.json" register "$APP" --base "$BASE" \
+  --model-config "$MODEL_CONFIG" --python "$PROJECT_PY" --checks-from "$PILOT/checks.json" \
+  --read '*.py' --read '*.md' --write 'tests/*.py'
+rf --config "$PILOT/tests.json" talk --new \
+  'Inspect invoice totals and characterize existing behavior. Add tests/__init__.py and standard-library tests under tests/. Use temporary databases and mock external services where needed.'
+rf talk show
+```
+
+Replace the example behavior and file scopes with the pilot's actual ones.
+With root unittest discovery on Python 3.9 the new tests directory needs an
+`__init__.py`. A baseline can discover zero tests. Candidate verification
+requires a passing suite. Only the configured test paths are writable on turn
+one. For a repository with existing regressions and a custom check catalog,
+list their exact paths under the check's `protected_paths`.
+
+To inspect a local file, add both its read scope and its exact local name to
+registration, for example `--read 'data/reference.db' --local-read 'data/reference.db'`.
+Repeat for an approved untracked source or documentation file. The explorer
+reads local UTF-8 text up to 500,000 bytes. Its SQLite reader opens a stationary
+database in immutable read-only mode, shows schema and accepts a table name
+for a bounded row sample. Close the database and checkpoint its WAL first.
+SQLite inputs, including any sampled values, are visible to the selected model.
+Use approved data and restrict the session/run stores accordingly.
+Local references never enter the candidate export. Tests create their own
+temporary data or use a host-supplied check wrapper. The local runner executes
+trusted project code with the operating system permissions of its account.
+Use the host's isolated runner if executing untrusted code.
+
+After `talk show` reports **ready**, use its full candidate commit to inspect
+and manually accept the tests. Run the merge in a clean checkout on the same
+base branch. A diverged base requires a new candidate.
+
+```sh
+printf 'Reviewed tests candidate commit: '
+read -r TEST_COMMIT
+git -C "$APP" diff "$BASE" "$TEST_COMMIT"
+# Run after accepting the displayed test changes:
+test "$(git -C "$APP" symbolic-ref --short HEAD)" = "$BASE" && git -C "$APP" merge --ff-only "$TEST_COMMIT"
+```
+
+Register the accepted baseline for turn two. In this example `invoice.py` is
+the application's flat source file. Replace it with the project paths approved
+for this change. The generated unittest check protects existing test filenames
+and files already under `tests/`, permits new tests, and runs baseline and
+candidate suites. Customize its `purpose`, `applies_when` and `failure_report`
+in the generated JSON before starting the turn when project-specific wording
+is needed. Repeat any local reference options needed for this turn.
+
+```sh
+rf --config "$PILOT/change.json" register "$APP" --base "$BASE" \
+  --model-config "$MODEL_CONFIG" --python "$PROJECT_PY" --suite unittest \
+  --read '*.py' --read '*.md' --write invoice.py --write 'tests/*.py'
+rf --config "$PILOT/change.json" talk --new \
+  'Floor negative invoice totals at zero. Preserve the accepted tests, add a targeted test and report what was verified.'
+rf talk show
+```
+
+Keep the base branch, interpreter paths, adapter, check arguments and scopes
+under host control. The two registrations express different write policies.
+A new turn pins the current accepted base. After a block, use `rf talk continue`
+under the original policy. Recovery uses the latest **recorded** candidate
+tree and its plan on a new isolated branch. Checks run again. Re-review must
+return an ordered `assessments` array for prior finding IDs with a boolean
+`resolved` and concrete `evidence` for each. An unchanged blocked tree cannot
+be marked corrected. The operator can inspect dispositions with `rf talk show`.
+A passing model assessment of a changed tree still needs meaningful regression
+checks to establish the behavior.

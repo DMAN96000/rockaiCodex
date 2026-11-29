@@ -29,7 +29,9 @@ def show_change(engine, state):
         baseline = state.get("baseline_checks", {}).get(check["name"])
         before = ""
         if baseline:
-            if baseline["error"] or baseline["code"] is None:
+            if baseline.get("tests_run") == 0:
+                before = "baseline discovered zero tests"
+            elif baseline["error"] or baseline["code"] is None:
                 before = "baseline evidence unavailable: " + baseline["error"]
             else:
                 before = "baseline passed" if baseline["code"] == 0 else f"baseline failed (exit {baseline['code']})"
@@ -70,6 +72,8 @@ def show_turn(engine, result):
                 print(f"{label}: {item}")
         print(f"Suggested verification: {report['verification']}")
         print(f"Source inspection at {result['base']}. No behavioral checks ran.")
+        if result.get("local_references"):
+            print("Local inputs outside that revision: " + ", ".join(result["local_references"]))
         return 0
     if "message" in result:
         print(result.get("question") or result.get("error") or result["status"])
@@ -92,6 +96,48 @@ def show_turn(engine, result):
     if result["status"] in ("blocked", "interrupted", "finalizing"):
         print("Use talk continue to recover this turn.")
     return code
+
+
+def inspect_turn(engine, state):
+    print(f"Status: {state['status']}  Project: {engine.cfg.repo}")
+    for field in ("question", "error", "verification", "branch", "commit"):
+        if state.get(field):
+            print(f"{field.capitalize()}: {state[field]}")
+    if state.get("kind") == "analysis" and state.get("analysis"):
+        print(state["analysis"]["summary"])
+    directory = engine.status_path(state["id"]).parent
+    if (directory / "candidate.diff").is_file():
+        print(f"Candidate diff: {directory / 'candidate.diff'}")
+    attempts = state.get("attempts", [])
+    latest = next((a for a in reversed(attempts) if "checks" in a), {})
+    for label, results in (("Baseline", state.get("baseline_checks", {}).values()),
+                           ("Candidate", latest.get("checks", []))):
+        for row in results:
+            if row["code"] is None:
+                outcome = "could not execute or complete"
+            elif row.get("tests_run") == 0:
+                outcome = "no tests discovered"
+            elif row["error"] or row["code"] or row.get("failure_marker_present"):
+                outcome = "failed"
+            else:
+                outcome = "passed"
+            count = row.get("tests_run")
+            print(f"{label} check {row['name']}: {outcome}" + (f" ({count} tests)" if count is not None else ""))
+            if outcome != "passed":
+                print((row["error"] + "\n" + row["output"][-1200:]).strip())
+    reviewed = next((a for a in reversed(attempts) if "review" in a), None)
+    if reviewed:
+        review = reviewed["review"]
+        print(f"Reviewer (attempt {reviewed['number']}): {review['verdict']} — {review['summary']}")
+        for finding in review["findings"]:
+            print(f"  {finding['path']}: {finding['issue']}")
+        for item in review.get("assessments", []):
+            disposition = "resolved" if item["resolved"] else "open"
+            print(f"  {item['id']} {disposition}: {item['evidence']}")
+    if state.get("status") != "ready":
+        for finding in state.get("blocking_findings", []):
+            print(f"Requires re-review {finding['id']} ({finding['path']}): {finding['issue']}")
+    return 0
 
 
 def show_weekly(engine, state):
@@ -145,7 +191,10 @@ def main(argv=None):
         if args.command == "register":
             return register(args)
         if args.command == "talk":
-            engine, result = Conversation(args.session).send(args.message, args.config, fresh=args.new)
+            inspect_only = args.message == "show" and not args.new
+            engine, result = Conversation(args.session).send(None if inspect_only else args.message, args.config, fresh=args.new)
+            if inspect_only:
+                return inspect_turn(engine, result)
             return show_turn(engine, result)
         if args.command == "demo":
             if args.model and not args.live_codex:

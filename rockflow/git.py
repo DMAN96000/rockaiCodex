@@ -1,11 +1,13 @@
 """Local Git adapter and the scoped read/edit operations used by the engine."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+import json
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import tempfile
@@ -326,7 +328,7 @@ class Explorer:
     GREP_BYTES = 512 * 1024
     GREP_BATCHES = 16
 
-    def __init__(self, repo, record, scope, request, *, tree=None, cwd=None, excluded=()):
+    def __init__(self, repo, record, scope, request, *, tree=None, cwd=None, excluded=(), local_read=()):
         self.repo = repo
         self.record = record
         self.tree = tree
@@ -337,6 +339,8 @@ class Explorer:
             if mode in ("100644", "100755") and scoped(path, scope) and not matches(path, excluded)
         }
         self.full_search_scope = len(self.files) == len(tracked)
+        self.local_files = {name for name in local_read if name not in tracked and scoped(name, scope)
+                            and not matches(name, excluded)}
         words = re.findall(r"[a-z0-9_]{3,}", request.lower())
 
         def rank(path):
@@ -344,11 +348,14 @@ class Explorer:
             conventions = name in ("agents.md", "readme.md", "pyproject.toml", "package.json", "makefile")
             return (not conventions, -sum(word in path.lower() for word in words), path.count("/"), path)
 
-        self.collection = sorted(self.files, key=rank)
+        self.collection = sorted(self.files | self.local_files, key=rank)
         self.seen = set()
 
     def overview(self):
-        return {"count": len(self.files), "paths": self.collection[:160]}
+        overview = {"count": len(self.collection), "paths": self.collection[:160]}
+        if self.local_files:
+            overview["local_read_only"] = sorted(self.local_files)
+        return overview
 
     @staticmethod
     def validate_request(request):
@@ -358,14 +365,15 @@ class Explorer:
         def read(item):
             if isinstance(item, str):
                 item = {"path": item}
-            object_keys(item, ("path",), ("start", "lines", "column"))
+            object_keys(item, ("path",), ("start", "lines", "column", "table"))
             name = text(item["path"], "Read path", 402).removeprefix("./")
             start = Explorer._integer(item.get("start", 1), 1, 1000000, "First line")
             column = Explorer._integer(item.get("column", 1), 1, 500001, "First column")
             lines = Explorer._integer(item.get("lines", 120), 1, 240, "Lines", clamp=True)
             if lines == 240 and item.get("lines") not in (None, 240, "240"):
                 notices.append(f"{name}: reads return at most 240 lines per excerpt. Use the returned cursor.")
-            return {"path": name, "start": start, "lines": lines, "column": column}
+            table = {"table": text(item["table"], "SQLite table name", 255)} if "table" in item else {}
+            return {"path": name, "start": start, "lines": lines, "column": column, **table}
 
         def literal(item):
             query = text(item, "Search query", 160)
@@ -449,22 +457,70 @@ class Explorer:
             value = high
         return number(value, low, high, label)
 
+    def _local_text(self, name, table):
+        path = safe_file(self.repo.root, name)
+        if not path.is_file() or path.stat().st_nlink != 1:
+            raise Stop("Local input must be an existing regular file with no links")
+        with path.open("rb") as stream:
+            if stream.read(16) != b"SQLite format 3\0":
+                if table:
+                    raise Stop("Table reads require a local SQLite database")
+                stream.seek(0)
+                raw = stream.read(500001)
+                if len(raw) > 500000:
+                    raise Stop("Local text exceeds the source read limit")
+                return decode(raw)
+        # Immutable mode reads a stationary main database without creating journal/SHM files.
+        if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-journal")):
+            raise Stop("Use a closed SQLite snapshot without a WAL or rollback journal")
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if table:
+                # Only ordinary tables and stored columns; never accept SQL from the model.
+                entry = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                if not entry or not re.match(r"CREATE\s+TABLE\s", entry[0] or "", re.I):
+                    raise Stop("Select an ordinary table from the database schema")
+                quoted = '"' + table.replace('"', '""') + '"'
+                columns = [row[1] for row in db.execute(f"PRAGMA table_info({quoted})").fetchmany(12)]
+                expressions = []
+                for column in columns:
+                    field = '"' + column.replace('"', '""') + '"'
+                    expressions.append(f"CASE WHEN typeof({field})='blob' THEN '[blob]' "
+                                       f"ELSE substr({field},1,200) END")
+                rows = db.execute(f"SELECT {', '.join(expressions)} FROM {quoted} LIMIT 25")
+                return "\n".join(["Sample: up to 25 rows, 12 columns, 200 characters per value",
+                                  json.dumps(columns), *(json.dumps(row) for row in rows)])
+            rows = db.execute("SELECT substr(sql,1,2000) FROM sqlite_master "
+                              "WHERE sql IS NOT NULL ORDER BY name LIMIT 101").fetchall()
+        lines = [str(row[0]) for row in rows[:100]]
+        if len(rows) > 100:
+            lines.append("[remaining schema entries omitted]")
+        return "SQLite schema (first 100 objects, up to 2000 characters each)\n" + "\n".join(lines)
+
     def _read(self, item, char_limit):
         name, start, column = item["path"], item["start"], item["column"]
-        if name not in self.files:
-            return {"path": name, "error": "Outside the approved tracked text scope", "category": "policy"}
-        ref = (self.tree or "") + ":" + name
-        try:
-            size = int(self.repo.output("cat-file", "-s", ref, cwd=self.cwd))
-        except ValueError as exc:
-            raise Stop("Git cat-file returned an invalid blob size") from exc
-        if size > 500000:
-            return {"path": name, "error": "File exceeds the source read limit. Search for a narrower literal."}
-        raw = self.repo.git("cat-file", "blob", ref, cwd=self.cwd)
-        try:
-            contents = decode(raw)
-        except (UnicodeError, Stop) as exc:
-            return {"path": name, "error": str(exc)}
+        if name in self.local_files:
+            try:
+                contents = self._local_text(name, item.get("table"))
+            except (Stop, OSError, UnicodeError, sqlite3.Error) as exc:
+                return {"path": name, "error": str(exc)}
+        else:
+            if item.get("table"):
+                return {"path": name, "error": "Table reads require an approved local SQLite database"}
+            if name not in self.files:
+                return {"path": name, "error": "Outside the approved tracked text scope", "category": "policy"}
+            ref = (self.tree or "") + ":" + name
+            try:
+                size = int(self.repo.output("cat-file", "-s", ref, cwd=self.cwd))
+            except ValueError as exc:
+                raise Stop("Git cat-file returned an invalid blob size") from exc
+            if size > 500000:
+                return {"path": name, "error": "File exceeds the source read limit. Search for a narrower literal."}
+            raw = self.repo.git("cat-file", "blob", ref, cwd=self.cwd)
+            try:
+                contents = decode(raw)
+            except (UnicodeError, Stop) as exc:
+                return {"path": name, "error": str(exc)}
         # Git and model cursors count only LF as a line break.
         parts = contents.split("\n")
         all_lines = [line + "\n" for line in parts[:-1]]
@@ -475,6 +531,8 @@ class Explorer:
             return {"path": name, "start": start, "total_lines": total, "error": "Read cursor is beyond the file"}
         self.seen.add(name)
         view = {"path": name, "start": start, "total_lines": total}
+        if name in self.local_files:
+            view["origin"] = "local read-only input (outside pinned Git tree)"
         if column > 1:
             view["column"] = column
         pieces = []
@@ -502,6 +560,8 @@ class Explorer:
         parents = tuple(path + "/" for path in search_paths)
         group, size = [], 0
         for name in self.collection:
+            if name in self.local_files:
+                continue
             if search_paths and name not in search_paths and not name.startswith(parents):
                 continue
             width = len(name.encode("utf-8")) + 1
@@ -589,7 +649,7 @@ class Explorer:
         self.record.note(
             "inspection", files=sorted(self.seen), requests=validated,
             read_windows=[
-                {field: item[field] for field in ("path", "start", "column", "total_lines", "next_start", "next_column", "error", "category")
+                {field: item[field] for field in ("path", "origin", "start", "column", "total_lines", "next_start", "next_column", "error", "category")
                  if field in item}
                 for item in reply["reads"]
             ],
