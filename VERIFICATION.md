@@ -7,7 +7,7 @@ test data in these runs were fictional and local.
 
 | Command | Observed result |
 | --- | --- |
-| `python3 -m unittest discover -s tests -v` in the extracted original Change Desk | 5 passed. Its tests exercised scripted replies, local Git worktrees, and retry to a disposable local bare remote. |
+| `python3 -m unittest discover -s tests -v` in the extracted predecessor implementation | 5 passed. Its tests exercised scripted replies, local Git worktrees, and retry to a disposable local bare remote. |
 | `python3 -m unittest discover -s tests -v` in RockFlow | 25 passed. The final source run took 11.5 seconds. |
 | `python3 -m rockflow demo --destination /workspace/work/final-verification/direct` | Exit 0. The first acceptance run failed on whitespace-only input. The second passed, the separate scripted reviewer accepted the diff, and the commit tree matched the verified candidate. |
 | `python3 -m rockflow demo --weekly --destination /workspace/work/final-verification/weekly` | Exit 0. The same application defect was observed twice on the base, with exit codes `[1, 1]` and the exact configured marker. The shared engine repaired it. Final acceptance and the forced reproduction both exited 0. |
@@ -38,8 +38,8 @@ marker that persisted after a nominal pass, and duplicate invocations.
 
 ## Engineering review
 
-The supplied Change Desk already implemented worktrees, exact edits, local
-check execution, scripted review and a repair loop. The new implementation
+The supplied predecessor implementation already implemented worktrees, exact
+edits, local check execution, scripted review and a repair loop. The new implementation
 keeps those practical primitives. Separate planning and bounded on-demand
 discovery replace the all-source implementation prompt. One fresh reviewer
 call consumes the actual diff and executed results. Durable state and
@@ -59,8 +59,8 @@ paths constrain edits.
 ## Remaining validation
 
 Live model-driven planning, editing, and review require a working approved
-connection. The actual RockAI repository, SDK and auth, Azure Repos policy,
+connection. The target host repository, SDK and auth, version-control policy,
 scheduled operation, and Windows/macOS execution were outside these runs.
 The trusted local command adapter still runs with the invoking account's
-filesystem and network access. The work integration needs its approved
+filesystem and network access. A host integration needs its approved
 execution sandbox for stronger isolation.

@@ -68,10 +68,10 @@ Git committer identity for the intended repository.
 }
 ```
 
-Use an approved work SDK adapter for work source. The bridge in the config above
+Use an approved host SDK adapter for host source. The bridge in the config above
 uses the local Codex CLI's existing setup. The optional `model_options` object
-is passed directly to the adapter factory. Use the existing auth and secret
-store at work.
+is passed directly to the adapter factory. Use the host's existing auth and
+secret store.
 
 ```sh
 python -m rockflow --config project.json change "Require username when saving."
@@ -155,7 +155,6 @@ and scratch directories, an environment allowlist, and a timeout. The runner
 detects tracked-file changes that persist at exit. It is intended for trusted
 repositories and operator-approved executable commands. The process still
 inherits the account's filesystem and network access. Supply a sandboxed
-runner in work when the checked code needs stronger containment.
+runner in the host environment when the checked code needs stronger containment.
 
-See [INTEGRATION.md](INTEGRATION.md) for the adapter contract and
-[WORK_COPILOT_PROMPT.md](WORK_COPILOT_PROMPT.md) for the work handoff.
+See [INTEGRATION.md](INTEGRATION.md) for the adapter contract.
