@@ -1,5 +1,59 @@
 # Verification record
 
+## Offline editable-install test under setuptools 64 to 70.0 without wheel
+
+At `113eb2e`, the integration environment passed 125 of 126 tests. Its fresh
+venv got pip 22.2.2 and setuptools 68.0.0 from ensurepip but no wheel, so the
+`--use-pep517` case of
+`test_offline_editable_install_runs_from_any_directory` stopped with
+`invalid command 'bdist_wheel'`. Setuptools 64 to 70.0 build PEP 660 editables
+through `bdist_wheel`, which only the wheel package provides there. Setuptools
+70.1 and later include it, which is why local 3.9 runs (ensurepip setuptools
+79.0.1) passed.
+
+Reproduction: a copy of Python 3.9.25 whose ensurepip bundles pip 22.2.2 and
+setuptools 68.0.0, running the suite from a venv that has wheel 0.41.0, with
+Git 2.25.1 first on `PATH` and an isolated `HOME`. At `113eb2e` the test failed
+there with the same error.
+
+Fix, test-only: the documented install still runs in the venv exactly as
+created. Before the PEP 517 case, a probe in the venv checks whether its
+setuptools builds editables and resolves `bdist_wheel`. If it builds them but
+cannot resolve it, the test copies the wheel distribution that the running
+interpreter already has into the venv's site-packages. It copies from the file
+record when there is one. Without one, as with system packages that strip it,
+it copies the metadata and the top-level packages that the metadata names. It
+reads the running environment and never changes it. The case now also asserts
+that `--use-pep517` produced a PEP 660 install (`__editable__.rockflow-*.pth`)
+whenever setuptools supports it. If no local wheel exists, the case fails with
+a message that names the missing package. It is not skipped.
+
+| Setup | `python -m unittest discover -s tests -v` |
+| --- | --- |
+| Integration-like: Python 3.9.25, venv pip 22.2.2 / setuptools 68.0.0 / no wheel, runner wheel 0.41.0, Git 2.25.1 | 128 passed, 0 failed, 0 skipped |
+| Python 3.9.25, stock ensurepip (setuptools 79.0.1), no wheel on the runner, Git 2.25.1 | 127 passed, 0 failed, 1 skipped |
+| Python 3.13.18, Debian wheel 0.42.0 without RECORD, Git 2.43.0 | 127 passed, 0 failed, 1 skipped |
+
+The stock 3.9 skip is the new wheel-copy check, because that runner has no
+wheel to copy. The 3.13 skip is the existing editable-install test, because
+ensurepip on Python 3.12+ gives a venv no setuptools. The packaging tests also
+passed with a runner whose wheel had its RECORD deleted. A runner without wheel
+fails the PEP 517 case with the explicit message. For both wheel runners, the
+checksums of the runner and of its base interpreter's site-packages were
+identical before and after the packaging tests. With the checkout-root line
+removed from `console()`, the PEP 660 case under the integration-like setup
+failed with `Could not import model adapter private_probe:Probe`.
+
+The same setuptools range also affects the documented command, outside this
+test. With pip 23.1 or later, pip uses PEP 517 when wheel is missing, and
+`pip install --no-build-isolation -e .` failed the same way (pip 23.1 with
+setuptools 68.0.0). The README now says so. pip 22.2.2, as in the integration
+environment, uses `setup.py develop` there and is unaffected.
+
+The integration environment's actual interpreter build and its locally built
+setuptools were not exercised. Its runner was assumed to be the
+interpreter that has wheel 0.41.0.
+
 ## Usability: installable command, commit messages, proof categories, register errors
 
 Base: `main` at `0fd0cb4`, which passed 111 tests on both version pairs below

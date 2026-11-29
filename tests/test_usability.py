@@ -2,7 +2,9 @@
 import configparser
 import contextlib
 import importlib
+import importlib.metadata
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -22,6 +24,68 @@ from rockflow.core import Settings
 from rockflow.git import GitRepo
 
 ROOT = Path(rockflow.__file__).resolve().parents[1]
+
+# Run inside a venv: what PEP 517 editable builds need from its setuptools. 64 to 70.0 build
+# PEP 660 editables through bdist_wheel, which only the separate wheel package provides there.
+TOOLS_PROBE = """import json, sysconfig
+tools = {"purelib": sysconfig.get_paths()["purelib"]}
+try:
+    import setuptools, setuptools.build_meta
+    from setuptools.dist import Distribution
+except Exception as exc:
+    tools["error"] = repr(exc)
+else:
+    tools.update(setuptools=setuptools.__version__, build_editable=hasattr(setuptools.build_meta, "build_editable"))
+    try:
+        Distribution().get_command_class("bdist_wheel")
+        tools["bdist_wheel"] = True
+    except Exception as exc:
+        tools.update(bdist_wheel=False, error=repr(exc))
+print(json.dumps(tools))
+"""
+
+
+def packaging_tools(python, env):
+    result = subprocess.run([str(python), "-c", TOOLS_PROBE], env=env, capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(f"packaging probe failed in {python}: {result.stdout}{result.stderr}")
+    return json.loads(result.stdout)
+
+
+def copy_distribution(dist, site_packages):
+    """Copy an installed pure-Python distribution's packages and metadata into another site-packages.
+
+    Reads the source only. With a file record (RECORD), copies what it lists inside the source
+    site-packages, so console scripts are left out. System package managers often strip the record;
+    then the metadata directory and the top-level packages it names are copied. Bytecode is never
+    copied. Returns the copied paths, relative to site_packages.
+    """
+    if dist.files is not None:
+        names = [Path(*file.parts) for file in dist.files if file.parts[0] != ".."]
+    else:
+        metadata = Path(getattr(dist, "_path", ""))
+        if not metadata.name or not metadata.exists():
+            raise AssertionError(f"no installed metadata to copy from at {metadata}")
+        base = metadata.parent
+        tops = (dist.read_text("top_level.txt") or dist.metadata["Name"].replace("-", "_")).split()
+        names = []
+        for entry in [metadata.name] + tops + [top + ".py" for top in tops]:
+            path = base / entry
+            if path.is_dir():
+                names += [p.relative_to(base) for p in sorted(path.rglob("*")) if p.is_file()]
+            elif path.is_file():
+                names.append(Path(entry))
+        if not any(name.parts[0] in tops or name.name in [top + ".py" for top in tops] for name in names):
+            raise AssertionError(f"no package {tops} beside {metadata}")
+    copied = []
+    for name in names:
+        if "__pycache__" in name.parts or name.suffix == ".pyc":
+            continue
+        target = Path(site_packages, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(str(dist.locate_file(str(name))), str(target))
+        copied.append(name)
+    return copied
 
 
 def cli(*argv):
@@ -64,6 +128,102 @@ class PackagingTests(unittest.TestCase):
                 self.assertNotIn("", sys.path)
         self.assertTrue(shown.getvalue().startswith("usage: rockflow "))
 
+    def provide_bdist_wheel(self, python, env):
+        """Give the venv the bdist_wheel its setuptools needs for PEP 660, offline.
+
+        The documented install runs first in the venv exactly as created. Only when setuptools
+        builds editables but lacks bdist_wheel is the wheel distribution that the running
+        interpreter already has copied into the venv. The running environment is only read.
+        """
+        tools = packaging_tools(python, env)
+        if not tools.get("build_editable") or tools.get("bdist_wheel"):
+            return tools
+        try:
+            dist = importlib.metadata.distribution("wheel")
+        except importlib.metadata.PackageNotFoundError:
+            self.fail(f"setuptools {tools['setuptools']} in the test venv builds PEP 660 editables through "
+                      f"bdist_wheel, which needs the wheel package, and {sys.executable} has none to copy offline")
+        copy_distribution(dist, tools["purelib"])
+        tools = packaging_tools(python, env)
+        self.assertTrue(tools.get("bdist_wheel"),
+                        f"wheel {dist.version} copied from {sys.executable} gave the venv no bdist_wheel: {tools}")
+        return tools
+
+    def test_installed_wheel_copies_into_a_venv_that_uses_it_on_its_own(self):
+        """The copy is a working wheel install in the venv, independent of the running environment."""
+        try:
+            dist = importlib.metadata.distribution("wheel")
+        except importlib.metadata.PackageNotFoundError:
+            self.skipTest(f"{sys.executable} has no wheel distribution")
+        with tempfile.TemporaryDirectory() as tmp:
+            venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(Path(tmp) / "env")
+            python = Path(tmp, "env", "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
+            env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            purelib = packaging_tools(python, env)["purelib"]
+            copy_distribution(dist, purelib)
+            # Not the running interpreter's copy: the venv imports wheel from its own site-packages
+            # and finds the bdist_wheel command entry point that setuptools resolves.
+            check = ("import importlib.metadata as m, wheel\n"
+                     "d = m.distribution('wheel')\n"
+                     "print(d.version, wheel.__file__, [e.value for e in d.entry_points if e.name == 'bdist_wheel'],"
+                     " sep='\\n')")
+            result = subprocess.run([str(python), "-c", check], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            version, location, commands = result.stdout.strip().splitlines()
+            self.assertEqual(version, dist.version)
+            self.assertTrue(Path(location).resolve().is_relative_to(Path(purelib).resolve()), location)
+            self.assertIn("bdist_wheel", commands)
+
+    def test_copy_distribution_takes_package_and_metadata_but_not_scripts_or_bytecode(self):
+        files = {
+            "fakewheel/__init__.py": "VERSION = '1.0'\n",
+            "fakewheel/bdist.py": "class bdist_wheel: pass\n",
+            "fakewheel/__pycache__/bdist.cpython-39.pyc": "",
+            "fakewheel-1.0.dist-info/METADATA": "Metadata-Version: 2.1\nName: fakewheel\nVersion: 1.0\n",
+            "fakewheel-1.0.dist-info/entry_points.txt": "[distutils.commands]\nbdist_wheel = fakewheel.bdist:bdist_wheel\n",
+            "unrelated/__init__.py": "",  # another distribution in the same site-packages
+        }
+        wanted = ["fakewheel/__init__.py", "fakewheel/bdist.py",
+                  "fakewheel-1.0.dist-info/METADATA", "fakewheel-1.0.dist-info/entry_points.txt"]
+        # As pip installs it, and as system package managers that strip RECORD install it.
+        for has_record in (True, False):
+            with self.subTest(record=has_record), tempfile.TemporaryDirectory() as tmp:
+                source, target = Path(tmp, "source"), Path(tmp, "target")
+                for name, text in files.items():
+                    Path(source, name).parent.mkdir(parents=True, exist_ok=True)
+                    Path(source, name).write_text(text)
+                Path(tmp, "bin").mkdir()
+                Path(tmp, "bin", "fakewheel").write_text("#!/bin/sh\n")
+                if has_record:
+                    record = [name for name in files if not name.startswith("unrelated/")]
+                    record += ["fakewheel-1.0.dist-info/RECORD", "../bin/fakewheel"]
+                    Path(source, "fakewheel-1.0.dist-info", "RECORD").write_text("".join(f"{n},,\n" for n in record))
+
+                def snapshot():
+                    return {str(p.relative_to(tmp)): p.read_text() for p in Path(tmp).rglob("*")
+                            if p.is_file() and not p.is_relative_to(target)}
+                before = snapshot()
+
+                copied = copy_distribution(importlib.metadata.Distribution.at(source / "fakewheel-1.0.dist-info"),
+                                           target)
+
+                expected = sorted(wanted + ["fakewheel-1.0.dist-info/RECORD"] * has_record)
+                self.assertEqual(sorted(map(str, copied)), expected)
+                self.assertEqual(sorted(str(p.relative_to(target)) for p in target.rglob("*") if p.is_file()),
+                                 expected)
+                self.assertEqual(snapshot(), before)
+                found = list(importlib.metadata.distributions(path=[str(target)]))
+                self.assertEqual([d.metadata["Name"] for d in found], ["fakewheel"])
+                self.assertEqual([(e.name, e.value) for e in found[0].entry_points],
+                                 [("bdist_wheel", "fakewheel.bdist:bdist_wheel")])
+                with self.assertRaises(AssertionError):
+                    copy_distribution(importlib.metadata.Distribution.at(Path(tmp, "missing.dist-info")), target)
+                shutil.rmtree(source / "fakewheel")
+                if not has_record:  # metadata alone, without its package, is not a usable copy
+                    with self.assertRaises(AssertionError):
+                        copy_distribution(importlib.metadata.Distribution.at(source / "fakewheel-1.0.dist-info"),
+                                          Path(tmp, "other"))
+
     def test_offline_editable_install_runs_from_any_directory(self):
         """pip install --no-build-isolation -e . with the pip and setuptools a fresh venv already has."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -94,8 +254,13 @@ class PackagingTests(unittest.TestCase):
             # The documented command, then PEP 660 as newer pip uses, which exposes only the rockflow package.
             for number, mode in enumerate(([], ["--use-pep517"])):
                 with self.subTest(mode=mode or "documented"):
+                    if mode:
+                        tools = self.provide_bdist_wheel(python, env)
                     run(python, "-m", "pip", "uninstall", "-y", "-q", "rockflow")
                     run(python, "-m", "pip", "install", "-q", "--no-build-isolation", *mode, "-e", project)
+                    if mode and tools["build_editable"]:
+                        self.assertTrue(list(Path(tools["purelib"]).glob("__editable__.rockflow-*.pth")),
+                                        f"--use-pep517 did not make a PEP 660 install with setuptools {tools['setuptools']}")
                     self.assertIn("usage: rockflow ", run(bin_dir / "rockflow", "--help"))
                     self.assertIn("usage: python -m rockflow ", run(python, "-m", "rockflow", "--help"))
                     config = run(python, "-c", "from pathlib import Path\nfrom rockflow.demo import create_demo\n"

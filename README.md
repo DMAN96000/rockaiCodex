@@ -29,7 +29,9 @@ python -m pip install -e .
 python -m pip install --no-build-isolation -e .
 ```
 
-The second form works offline with pip 23 and setuptools 58 or later. After
+The second form works offline with pip 23 and setuptools 58 or later. With
+setuptools 64 to 70.0, pip 23.1 or later also needs the `wheel` package in that
+environment, or the build stops with `invalid command 'bdist_wheel'`. After
 installing, `rockflow ...` and `python -m rockflow ...` are interchangeable.
 Keep the editable install: the demos use fixtures from the checkout. The
 command imports model adapters and environment providers from installed
