@@ -18,7 +18,7 @@ from .model import JSON_FENCE, ROLES, json_object, response_shape
 
 REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens")
 RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code", "usage", "retry_after", "finish_reason")
-RATE_LIMIT = re.compile(r"\b(?:429|RockAIRateLimitError|rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded))?)\b", re.IGNORECASE)
+RATE_LIMIT = re.compile(r"\b(?:429|\w*RateLimitError|rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded))?)\b", re.IGNORECASE)
 
 
 class SubprocessModel:

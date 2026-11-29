@@ -84,7 +84,9 @@ def main():
     elif mode == "rate":
         output.update(success=False, status_code=429, error=secret)
     elif mode == "rate_process":
-        output.update(success=False, error="RockAIRateLimitError: " + secret)
+        output.update(success=False, error="ProviderRateLimitError: " + secret)
+    elif mode == "rate_qualified":
+        output.update(success=False, error="sdk.errors.RateLimitError: " + secret)
     elif mode == "provider_meta":
         output.update(options["fields"])
     elif mode == "fenced":
@@ -102,7 +104,7 @@ def main():
     if "response_text_key" in options:
         output[options["response_text_key"]] = output.pop("text")
     args.response.write_text(json.dumps(output), encoding="utf-8")
-    return 7 if mode == "rate_process" else 0
+    return 7 if mode in ("rate_process", "rate_qualified") else 0
 
 
 if __name__ == "__main__":

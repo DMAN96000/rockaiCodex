@@ -102,7 +102,7 @@ class SubprocessAdapterTests(unittest.TestCase):
         def provider():
             return {**os.environ, "FAKE_RUNNER_SECRET": "never-report-this-token"}
 
-        for mode in ("rate", "rate_process", "rate_without_response", "process_failure"):
+        for mode in ("rate", "rate_process", "rate_qualified", "rate_without_response", "process_failure"):
             with self.subTest(mode=mode):
                 with patch.object(SubprocessModel, "_provider", return_value=provider):
                     model = self.model(mode, environment_provider="fake:provider")
