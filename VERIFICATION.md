@@ -1,58 +1,86 @@
 # Verification record
 
-## Offline editable-install test under setuptools 64 to 70.0 without wheel
+## Offline editable-install test: PEP 517 case without wheel in the fresh venv
 
-At `113eb2e`, the integration environment passed 125 of 126 tests. Its fresh
-venv got pip 22.2.2 and setuptools 68.0.0 from ensurepip but no wheel, so the
-`--use-pep517` case of
-`test_offline_editable_install_runs_from_any_directory` stopped with
-`invalid command 'bdist_wheel'`. Setuptools 64 to 70.0 build PEP 660 editables
-through `bdist_wheel`, which only the wheel package provides there. Setuptools
-70.1 and later include it, which is why local 3.9 runs (ensurepip setuptools
-79.0.1) passed.
+The integration environment's test interpreter has pip 22.2.2, setuptools
+68.0.0+cgr.2 and wheel 0.41.0. A venv that `venv.EnvBuilder(with_pip=True)`
+creates gets pip 22.2.2 and setuptools 58.1.0 from ensurepip, without wheel
+and without a `bdist_wheel` command. At `113eb2e` and again at `292f339`, the
+`--use-pep517` case of `test_offline_editable_install_runs_from_any_directory`
+failed there with `invalid command 'bdist_wheel'` (127 passed, 1 failed at
+`292f339`).
 
-Reproduction: a copy of Python 3.9.25 whose ensurepip bundles pip 22.2.2 and
-setuptools 68.0.0, running the suite from a venv that has wheel 0.41.0, with
-Git 2.25.1 first on `PATH` and an isolated `HOME`. At `113eb2e` the test failed
-there with the same error.
+Cause, read from setuptools 58.1.0: pip 22.2.2 with `--use-pep517` asks the
+backend for metadata through `prepare_metadata_for_build_wheel`. That runs the
+`dist_info` command, which calls `get_finalized_command('bdist_wheel')`
+(`setuptools/command/dist_info.py`). Before setuptools 70.1, only the wheel
+package provides `bdist_wheel`. Setuptools 58 has no `build_editable` hook, so
+after the metadata step pip 22.2.2 installs through `setup.py develop`.
+Setuptools 64 to 70.0 need `bdist_wheel` for the PEP 660 build instead.
+`292f339` copied wheel only when `build_editable` existed, so it never copied
+for setuptools 58. Its record of the integration venv having setuptools 68.0.0
+was wrong: that is the test interpreter's version, not the venv's.
 
 Fix, test-only: the documented install still runs in the venv exactly as
 created. Before the PEP 517 case, a probe in the venv checks whether its
-setuptools builds editables and resolves `bdist_wheel`. If it builds them but
-cannot resolve it, the test copies the wheel distribution that the running
-interpreter already has into the venv's site-packages. It copies from the file
-record when there is one. Without one, as with system packages that strip it,
-it copies the metadata and the top-level packages that the metadata names. It
-reads the running environment and never changes it. The case now also asserts
-that `--use-pep517` produced a PEP 660 install (`__editable__.rockflow-*.pth`)
-whenever setuptools supports it. If no local wheel exists, the case fails with
-a message that names the missing package. It is not skipped.
+setuptools resolves `bdist_wheel`. If it cannot, the test copies the wheel
+distribution that the test interpreter already has into the venv's
+site-packages. It copies from the file record when there is one. Without one,
+as with system packages that strip it, it copies the metadata and the
+top-level packages that the metadata names. The test interpreter's environment
+is only read. The PEP 517 case now asserts that pip prepared metadata through
+the PEP 517 hook (`metadata (pyproject.toml)`). Where setuptools has
+`build_editable`, it also asserts a PEP 660 install
+(`__editable__.rockflow-*.pth`). If no local wheel exists, the case fails with
+a message that names it. It is not skipped.
+
+Reproduction: copies of Python 3.9.25 whose ensurepip bundles pip 22.2.2 with
+setuptools 58.1.0 (as reported for the integration venv) or 68.0.0. Each ran
+the suite from a venv with setuptools 68.0.0 and wheel 0.41.0 (58.1.0 case) or
+wheel 0.41.0 (68.0.0 case), with Git 2.25.1 first on `PATH` and an isolated
+`HOME`. The fresh venv in the 58.1.0 case listed pip 22.2.2 and setuptools
+58.1.0 only, and `bdist_wheel` was an invalid command. At `292f339` the test
+failed there with the reported error.
 
 | Setup | `python -m unittest discover -s tests -v` |
 | --- | --- |
-| Integration-like: Python 3.9.25, venv pip 22.2.2 / setuptools 68.0.0 / no wheel, runner wheel 0.41.0, Git 2.25.1 | 128 passed, 0 failed, 0 skipped |
-| Python 3.9.25, stock ensurepip (setuptools 79.0.1), no wheel on the runner, Git 2.25.1 | 127 passed, 0 failed, 1 skipped |
-| Python 3.13.18, Debian wheel 0.42.0 without RECORD, Git 2.43.0 | 127 passed, 0 failed, 1 skipped |
+| Integration-like: venv pip 22.2.2 / setuptools 58.1.0 / no wheel; test interpreter setuptools 68.0.0 / wheel 0.41.0; Python 3.9.25; Git 2.25.1 | 129 passed, 0 failed, 0 skipped |
+| Venv pip 22.2.2 / setuptools 68.0.0 / no wheel; test interpreter wheel 0.41.0; Python 3.9.25; Git 2.25.1 | 129 passed, 0 failed, 0 skipped |
+| Python 3.9.25, stock ensurepip (setuptools 79.0.1), no wheel on the test interpreter, Git 2.25.1 | 127 passed, 0 failed, 2 skipped |
+| Python 3.13.18, Debian wheel 0.42.0 without RECORD, Git 2.43.0 | 128 passed, 0 failed, 1 skipped |
 
-The stock 3.9 skip is the new wheel-copy check, because that runner has no
-wheel to copy. The 3.13 skip is the existing editable-install test, because
-ensurepip on Python 3.12+ gives a venv no setuptools. The packaging tests also
-passed with a runner whose wheel had its RECORD deleted. A runner without wheel
-fails the PEP 517 case with the explicit message. For both wheel runners, the
-checksums of the runner and of its base interpreter's site-packages were
-identical before and after the packaging tests. With the checkout-root line
-removed from `console()`, the PEP 660 case under the integration-like setup
-failed with `Could not import model adapter private_probe:Probe`.
+The stock 3.9 skips are the two wheel-copy checks, because that interpreter
+has no wheel to copy. Its setuptools 79 includes `bdist_wheel`, and both
+install cases ran. The 3.13 skip is the existing editable-install test,
+because ensurepip on Python 3.12+ gives a venv no setuptools.
 
-The same setuptools range also affects the documented command, outside this
-test. With pip 23.1 or later, pip uses PEP 517 when wheel is missing, and
-`pip install --no-build-isolation -e .` failed the same way (pip 23.1 with
-setuptools 68.0.0). The README now says so. pip 22.2.2, as in the integration
-environment, uses `setup.py develop` there and is unaffected.
+In the integration-like setup:
+- The documented case used legacy metadata, then `setup.py develop`.
+- The PEP 517 case used the PEP 517 metadata hook, then `setup.py develop`.
+- With `292f339`'s condition restored, the new regression test and the PEP 517
+  case both failed.
+- The packaging tests passed with a wheel whose RECORD was deleted.
+- A test interpreter without wheel failed the PEP 517 case with the explicit
+  message.
+- Checksums of the test interpreter's venv and its base site-packages were
+  identical before and after.
 
-The integration environment's actual interpreter build and its `+cgr.2`
-setuptools patches were not exercised. Its runner was assumed to be the
-interpreter that has wheel 0.41.0.
+Limitation: with setuptools 58 in the venv, neither case is a PEP 660 install.
+`setup.py develop` puts the checkout root on `sys.path`, so the integration
+test there cannot detect a `console()` that stops adding the checkout root.
+`test_console_adds_the_rockflow_root_but_never_the_callers_directory` still
+checks that directly. With the checkout-root lines removed from `console()`,
+that unit test failed in both setups. In the setuptools 68.0.0 venv the PEP 660
+case also failed, with `Could not import model adapter private_probe:Probe`.
+
+The same setuptools range affects the documented command outside this test.
+With pip 23.1 or later, pip uses PEP 517 when wheel is missing, and
+`pip install --no-build-isolation -e .` failed the same way with pip 23.1 and
+setuptools 68.0.0. The README says so. Pip 22.2.2 uses `setup.py develop` there
+and is unaffected.
+
+The integration environment's interpreter build and its `+cgr.2` setuptools
+were not exercised.
 
 ## Usability: installable command, commit messages, proof categories, register errors
 
