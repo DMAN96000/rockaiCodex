@@ -1,5 +1,40 @@
 # Verification record
 
+## Consolidation onto main
+
+`main` was consolidated from `engineering-pilot-refinements` at `80613821`.
+On top of that engine: sanitized documentation and messages, a
+provider-neutral rate-limit classifier, `.gitignore`, and reconciled
+`CLAUDE.md` and `AGENTS.md`. Engine behavior is otherwise unchanged.
+
+Each run used a clean export of the consolidation commit, an isolated `HOME`,
+and the stated Git first on `PATH`. Python 3.9.25 and Git 2.25.1 were built
+from their upstream release tags.
+
+| Command | Python 3.9.25 / Git 2.25.1 | Python 3.13.18 / Git 2.43.0 |
+| --- | --- | --- |
+| `python -m rockflow --help` | Passed | Passed |
+| `python -m unittest discover -s tests -v` | 101 passed, 0 failed, 0 skipped | 101 passed, 0 failed, 0 skipped |
+| `python -m rockflow demo` and `demo --weekly` | Passed; weekly reported `[1, 1]  confirmed=True` | Same |
+| `python -m example.conversations.demo` | Three journeys completed; source branches unchanged | Same |
+| `./offline_smoke.sh --check` and `./offline_smoke.sh` | Passed | Passed |
+| `./live_smoke.sh --check` without runner options | Exit 1 with configuration guidance, as intended | Same |
+
+The rate-limit change was shown fail-before/pass-after. With a generic and a
+module-qualified `RateLimitError` name, the previous classifier reported a
+runner exit with code 7 and the new one reports a retryable rate limit. The
+previously recognized exception name still matches.
+
+Static checks covered code the suite may not reach. Every module compiles
+under Python 3.9.25. No 3.10+ standard-library use was found; the one
+`X | Y` annotation is deferred by `from __future__ import annotations`.
+Every Git subcommand and flag combination found in the engine was accepted
+by Git 2.25.1. Git 2.25.1 exits with a fatal config error when the global
+config sets `gpg.format = ssh`, so these runs isolated `HOME`.
+
+Model decisions were scripted. Live providers, private adapters, and the
+integration environment were not exercised.
+
 ## Engineering improvements after Pilot 2
 
 The full suite passed all 101 tests on Linux with Python 3.9.25 and Git 2.25.1,
