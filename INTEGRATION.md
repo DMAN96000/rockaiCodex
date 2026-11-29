@@ -1,9 +1,9 @@
 # Integrating RockFlow into a host project
 
-The supplied engine and sample are generic Python. Keep the existing
-RockAI request entry points, model SDK, authentication, model selection,
-project configuration, job infrastructure, and Azure Repos conventions.
-Use the approved way to bring this package into the work environment.
+The supplied engine and sample are generic Python. Keep the host project's
+existing request entry points, model SDK, authentication, model selection,
+project configuration, job infrastructure, and version-control conventions.
+Use the approved way to bring this package into the host environment.
 Repository conventions discovered there should guide the integration.
 
 | Boundary | Portable implementation | Host responsibility |
@@ -148,7 +148,7 @@ The local runner starts tests in a temporary export with the project interpreter
 specified by registration or by an absolute argv path. It preserves the venv
 entry point even when it is a symlink. Without an explicit selection,
 `{python}` uses RockFlow's own interpreter. Install dependencies into the
-project environment using work procedures. A repository-local editable install
+project environment using host procedures. A repository-local editable install
 can import from the original checkout. Confirm the module under test loads
 from the candidate export. The model runner's interpreter and environment
 provider apply to model calls. Tests that need other services or environment
@@ -185,13 +185,13 @@ candidate. A ref/config pair deduplicates recurring invocations. When a run
 needs clarification, surface its question, pass the answer through `resume`,
 and keep the associated run ID.
 
-## What to validate at work
+## What to validate in the host environment
 
 Exercise one small application change with the real SDK against a disposable
 checkout and one behavior-specific weekly reproduction. Check the scope of the
 exported data, SDK model calls, check environment, redaction and retention,
 task-ref handling, and branch naming. Then verify the scheduler trigger and any
-authorized push or PR interaction through the actual work systems. Keep
+authorized push or PR interaction through the actual host systems. Keep
 verification statuses and logs available for human review.
 
 ## Continuous repository pilot

@@ -203,7 +203,7 @@ class CodexModel:
             raise Stop("Codex bridge options are model and timeout")
         self.executable = shutil.which("codex")
         if not self.executable:
-            raise Stop("Install and authenticate the approved Codex CLI or supply a work SDK adapter")
+            raise Stop("Install and authenticate the approved Codex CLI or supply a host SDK adapter")
         self.model = text(options["model"], "model", 120) if "model" in options else None
         self.timeout = number(options.get("timeout", 240), 1, 900, "Model timeout")
         self.label = "Codex CLI" + (f" ({self.model})" if self.model else " (configured model)")

@@ -17,8 +17,8 @@ a selected alternative after restart. Candidate explanations received the
 pinned diff, and a search alone was insufficient when Git function context
 exceeded the budget.
 
-Model decisions and runner metadata were simulated. Use the Pilot 2 procedure
-in [WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md#applying-the-pilot-2-update-in-tst-studio)
+Model decisions and runner metadata were simulated. Use the live validation
+scenarios in [SUBPROCESS_RUNNER.md](SUBPROCESS_RUNNER.md#live-validation-scenarios)
 to validate private deployment capacity, authentication, recovery, positive proof
 and recommendation handoff with live models.
 
@@ -81,7 +81,7 @@ integration still require a host-side pilot.
 
 ## Check selection, clarification and registration
 
-The company TST report for `1ea434c9` describes a successful live Sonnet
+An integration-environment report for `1ea434c9` describes a successful live model
 assessment followed by three failing checks and a product question. On that
 exact revision a scripted eager planner selected all three optional checks.
 Its context contained only name, kind and always. On a candidate showing
@@ -131,8 +131,8 @@ runs were scripted. Git operations, tests and process boundaries were real.
 The local live Codex replay stopped at the first intake call with
 `failed to initialize in-process app-server client: Read-only file system (os error 30)`.
 There was no new live model result or manual implementation in this pass.
-The effectiveness of these contracts with live Sonnet and the Activities
-suite still needs TST validation.
+The effectiveness of these contracts with a live model and the target
+application's suite still needs integration-environment validation.
 
 
 ## Project conversations
@@ -179,12 +179,12 @@ scripted replay executes real Git operations, file changes, conversion and
 behavior checks. The larger SQLite fixture's earlier manual reference pass
 remains separate from the three journeys here.
 
-At work, run the fictional demo with `--model-config` and the approved SDK
+In the integration environment, run the fictional demo with `--model-config` and the approved SDK
 config first. Check whether the live model selects an appropriate destination,
 retains R31's uncertainty and chooses tests that fail on the unfixed behavior.
-Then compare original row numbers and cell values with the real template's
-CSV export, and inspect one resulting task diff under the local Azure Repos
-workflow. Review model claims against dated records before applying them to
+Then compare original row numbers and cell values with the host template's
+CSV export, and inspect one resulting task diff under the host's
+version-control workflow. Review model claims against dated records before applying them to
 business decisions.
 
 ## Source analysis and implementation handoff
@@ -200,7 +200,7 @@ run. Tests cover read-only analysis, source citations, clarification and
 resume, cross-project handoff, prior findings reaching the planner, and
 rejection of unfinished analyses. Scripted model outputs are used in these
 tests, with real Git and behavioral subprocess checks. A live analysis and
-handoff through the work-side SDK remains to be exercised there.
+handoff through the host SDK remains to be exercised in the integration environment.
 
 ## Agent workflow reliability
 
@@ -253,7 +253,7 @@ filesystem error before returning an inference response. RockFlow reported
 the blocked run, and the source and task refs still pointed to the fixture
 base. Live completion of this multi-module challenge remains unverified.
 Use an approved model adapter and the commands in
-[WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md) for that evaluation.
+[SUBPROCESS_RUNNER.md](SUBPROCESS_RUNNER.md) for that evaluation.
 
 Generic behavioral checks expose their configured exit status and available
 test counts. These results and a model review provide evidence about the
@@ -268,7 +268,7 @@ used Linux in personal Codex with both Python 3.9.23 / Git 2.25.1 and
 Python 3.12.14 / Git 2.56.1. The older CPython was installed into an
 isolated workspace directory and Git 2.25.1 was built from its upstream
 release source. These versions match the reported target, and the runtime
-checks here do not establish Test Studio host or SDK access.
+checks here do not establish integration-host or SDK access.
 
 | Command | Both version pairs |
 | --- | --- |
@@ -278,7 +278,7 @@ checks here do not establish Test Studio host or SDK access.
 | `python -m rockflow demo --weekly` | Reproduced twice, repaired through the shared engine, and verified the local task commit |
 | `bash -n offline_smoke.sh` and `bash -n live_smoke.sh` | Passed |
 | `./offline_smoke.sh --check` and `./offline_smoke.sh` | Passed prerequisites and the full disposable CLI workflow |
-| `./live_smoke.sh --check` without work-side options | Exited 1 with missing-configuration guidance |
+| `./live_smoke.sh --check` without live runner options | Exited 1 with missing-configuration guidance |
 
 Here `python` denotes the interpreter from the specified pair, and
 `ROCKFLOW_PYTHON` selected the same interpreter in the smoke scripts.
@@ -295,8 +295,8 @@ invalid inspection shape still use the bounded model-feedback path.
 Added checks also cover non-monotonic Git dates, full exports from sparse
 checkouts, streaming SHA-256, and adapter contract, cleanup, and redaction.
 
-Actual work-side runner semantics, configured model labels, approved
-authentication, and live inference are pending. No work-side repository
+Actual host runner semantics, configured model labels, approved
+authentication, and live inference are pending. No host repository
 or credentials were accessed in this session. No remote publication
 was performed for this refinement.
 
@@ -317,7 +317,7 @@ test data in these runs were fictional and local.
 
 | Command | Observed result |
 | --- | --- |
-| `python3 -m unittest discover -s tests -v` in the extracted original Change Desk | 5 passed. Its tests exercised scripted replies, local Git worktrees, and retry to a disposable local bare remote. |
+| `python3 -m unittest discover -s tests -v` in the extracted predecessor implementation | 5 passed. Its tests exercised scripted replies, local Git worktrees, and retry to a disposable local bare remote. |
 | `python3 -m unittest discover -s tests -v` in RockFlow | 25 passed. The final source run took 11.5 seconds. |
 | `python3 -m rockflow demo --destination /workspace/work/final-verification/direct` | Exit 0. The first acceptance run failed on whitespace-only input. The second passed, the separate scripted reviewer accepted the diff, and the commit tree matched the verified candidate. |
 | `python3 -m rockflow demo --weekly --destination /workspace/work/final-verification/weekly` | Exit 0. The same application defect was observed twice on the base, with exit codes `[1, 1]` and the exact configured marker. The shared engine repaired it. Final acceptance and the forced reproduction both exited 0. |
@@ -348,8 +348,8 @@ marker that persisted after a nominal pass, and duplicate invocations.
 
 ## Engineering review
 
-The supplied Change Desk already implemented worktrees, exact edits, local
-check execution, scripted review and a repair loop. The new implementation
+The supplied predecessor implementation already implemented worktrees,
+exact edits, local check execution, scripted review and a repair loop. The new implementation
 keeps those practical primitives. Separate planning and bounded on-demand
 discovery replace the all-source implementation prompt. One fresh reviewer
 call consumes the actual diff and executed results. Durable state and
@@ -369,8 +369,8 @@ paths constrain edits.
 ## Remaining validation
 
 Live model-driven planning, editing, and review require a working approved
-connection. The actual RockAI repository, SDK and auth, Azure Repos policy,
+connection. The target host repository, SDK and auth, version-control policy,
 scheduled operation, and Windows/macOS execution were outside these runs.
 The trusted local command adapter still runs with the invoking account's
-filesystem and network access. The work integration needs its approved
+filesystem and network access. A host integration needs its approved
 execution sandbox for stronger isolation.

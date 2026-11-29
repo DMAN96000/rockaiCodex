@@ -9,7 +9,7 @@ reproduces a specific application defect.
 
 ## Run the sample
 
-Extract the archive and open a terminal in the `RockFlow` directory. Use
+Clone the repository and open a terminal in its root directory. Use
 Python 3.9 or later and Git 2.25 or later on PATH. There are no Python packages
 to install. Use `py -3` on Windows if that is how you start Python.
 
@@ -48,13 +48,13 @@ The [two-turn example](INTEGRATION.md#two-turn-python-pilot) also illustrates cu
 ## Register an existing checkout
 
 Run these commands from the RockFlow checkout. Substitute local paths for the
-Activities checkout, its Python environment and a working RockAI adapter config.
-Use a trusted directory outside Activities for the generated config and run storage.
+application checkout, its Python environment and a working adapter config.
+Use a trusted directory outside the application for the generated config and run storage.
 
 ```sh
-python -m rockflow --config activities.json register /path/to/Activities --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python --preview
-python -m rockflow --config activities.json register /path/to/Activities --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python
-python -m rockflow --config activities.json talk "Analysis only. Trace how Activities displays a blocker and recommend one improvement."
+python -m rockflow --config app.json register /path/to/application --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python --preview
+python -m rockflow --config app.json register /path/to/application --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python
+python -m rockflow --config app.json talk "Analysis only. Trace how the application displays a blocker and recommend one improvement."
 python -m rockflow talk "Implement that recommendation and show me it works."
 python -m rockflow talk
 ```
@@ -147,10 +147,10 @@ This runs the real CLI in a fresh process for every message, prints the tracker
 view from the reviewed checkout, checks dates in the rule history and tests a
 fixed one-sheet Excel-to-CSV handoff. The default adapter scripts all model
 decisions. Use `--destination /fresh/directory` to retain a known location.
-At work, supply `--model-config /path/to/approved-project.json` to repeat the
+In an integration environment, supply `--model-config /path/to/approved-project.json` to repeat the
 exercise with that config's adapter and model options on the fictional repos.
 The workbook reader in the fixture handles its fixed inline-text template. Use
-the actual work template and approved Excel reader to validate work integration.
+the host's actual template and approved spreadsheet reader to validate that integration.
 
 ## Run against a project
 
@@ -177,12 +177,12 @@ needs a product decision.
 Analysis reads scoped Git text at a pinned revision and any explicitly allowed local references. It
 does not execute ad hoc data queries, import spreadsheets, render previews,
 or verify historical business hypotheses. Those capabilities require approved
-host data and execution integrations and their own validation. A work-side
-host can supply the resulting evidence through an approved, bounded interface.
+host data and execution integrations and their own validation. A host can
+supply the resulting evidence through an approved, bounded interface.
 Source citations identify inspected files, while model claims and their
 interpretation still need human review.
 
-Start RockFlow from the extracted directory. Keep configuration and run storage
+Start RockFlow from the repository root. Keep configuration and run storage
 in trusted locations, with the storage outside the target Git checkout. Paths
 in the JSON are relative to that JSON file. The trusted adapter module must be
 importable using the Python environment that starts RockFlow. Set the normal
@@ -207,10 +207,10 @@ Git committer identity for the intended repository.
 }
 ```
 
-Use an approved work SDK adapter for work source. The bridge in the config above
+Use an approved host SDK adapter for host source. The bridge in the config above
 uses the local Codex CLI's existing setup. The optional `model_options` object
-is passed directly to the adapter factory. Use the existing auth and secret
-store at work.
+is passed directly to the adapter factory. Use the host's existing auth and
+secret store.
 
 ```sh
 python -m rockflow --config project.json change "Require username when saving."
@@ -294,10 +294,9 @@ and scratch directories, an environment allowlist, and a timeout. The runner
 detects tracked-file changes that persist at exit. It is intended for trusted
 repositories and operator-approved executable commands. The process still
 inherits the account's filesystem and network access. Supply a sandboxed
-runner in work when the checked code needs stronger containment.
+runner in the host environment when the checked code needs stronger containment.
 
-See [INTEGRATION.md](INTEGRATION.md) for the adapter contract and
-[WORK_COPILOT_PROMPT.md](WORK_COPILOT_PROMPT.md) for the work handoff.
+See [INTEGRATION.md](INTEGRATION.md) for the adapter contract.
 
 ## Explore and verify larger changes
 
@@ -336,10 +335,9 @@ against the request and actual code diff.
 Run the portable subprocess smoke test with `./offline_smoke.sh --check` and
 `./offline_smoke.sh`. The smoke test prints the generated CLI config location
 and records its run under a fresh disposable directory. See
-[WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md) for the runner mapping and
-work-side live validation template.
+[SUBPROCESS_RUNNER.md](SUBPROCESS_RUNNER.md) for the runner mapping and
+live validation template.
 
 For a substantial fictional application change, use the
 [Parcel Dispatch challenge](example/reliability/README.md) and the commands
-in [WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md). The original frozen
-transfer material belongs to the `refinement` branch.
+in [SUBPROCESS_RUNNER.md](SUBPROCESS_RUNNER.md).

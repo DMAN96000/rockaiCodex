@@ -301,7 +301,7 @@ class ConversationTests(unittest.TestCase):
         from example.conversations.scripted import VIEW, WAIT_VIEW
         config = load(self.configs["tracker"])
         for check in config["checks"]:
-            check.pop("exclusive_group", None)  # Existing TST config before contracts were annotated.
+            check.pop("exclusive_group", None)  # Existing config before contracts were annotated.
         config["checks"].append(dict(name="independent", argv=[sys.executable, "-c", "print('PRIVATE HARNESS')"],
                                      kind="static", visibility="hidden", baseline=True))
         save(self.configs["tracker"], config)

@@ -169,7 +169,7 @@ def main():
         worktrees = [path.resolve(strict=True) for path in args.worktree]
         if args.mode == "live":
             require(args.model_options is not None and len(set(worktrees)) == len(worktrees) == 2,
-                    "Supply approved --model-options JSON and two distinct --worktree roots. See WORK_SIDE_INTEGRATION.md.")
+                    "Supply approved --model-options JSON and two distinct --worktree roots. See SUBPROCESS_RUNNER.md.")
             options = load(args.model_options)
             adapter = load_model("rockflow.subprocess_adapter:SubprocessModel", options)
             require(adapter.runner != FAKE and adapter.environment_provider is not None,
