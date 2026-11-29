@@ -44,7 +44,10 @@ def changed_cases(repo, base, tree, paths):
 
 def outcomes(result):
     statuses = {}
-    for name, owner, status in re.findall(r"^(\w+) \(([\w.]+)\) \.\.\. (ok|FAIL|ERROR|skipped[^\n]*)$", result["output"], re.M):
+    # A verbose unittest description puts its optional docstring on a second line.
+    description = r"^(\w+) \(([\w.]+)\)(?:[ \t]*\n(?!\w+ \()[^\n]+)?"
+    outcome = r" \.\.\. (ok|FAIL|ERROR|skipped[^\n]*)$"
+    for name, owner, status in re.findall(description + outcome, result["output"], re.M):
         key = owner if owner.endswith("." + name) else owner + "." + name
         statuses[key] = "ambiguous" if key in statuses else status
     return statuses
@@ -108,6 +111,7 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases):
     except (Stop, OSError) as exc:
         report["reason"] = f"Could not build isolated comparison: {exc}"
         return report
+    baseline_import_error = False
     for check in eligible:
         verbose = replace(check, argv=tuple(a for a in check.argv if a not in ("-q", "--quiet")) + ("-v",))
         before = engine._run_check(repo, record, overlay, verbose)
@@ -117,6 +121,8 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases):
                 or not before["tests_run"] or not after["tests_run"]):
             continue
         previous, current = outcomes(before), outcomes(after)
+        if "Failed to import test module" in before["output"]:
+            baseline_import_error = True
         for label, (path, cls, method) in cases.items():
             try:
                 relative = PurePosixPath(path).relative_to(discovery_root(check.argv))
@@ -134,6 +140,9 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases):
         report[field] = sorted(set(report[field]))
     if report["fail_to_pass"]:
         report["status"] = "demonstrated"
+    elif baseline_import_error:
+        report["reason"] = ("Baseline discovery could not import a test module. Exercise an existing public "
+                            "entry point and isolate imports of candidate-only APIs in separate tests.")
     else:
         report["reason"] = "No changed test was observed failing on the baseline and passing on the candidate."
     return report

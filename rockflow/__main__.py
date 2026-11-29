@@ -85,7 +85,12 @@ def show_turn(engine, result):
             for item in report[field]:
                 print(f"{label}: {item}")
         print(f"Suggested verification: {report['verification']}")
-        print(f"Source inspection at {result['base']}. No behavioral checks ran.")
+        if result.get("inspected_candidate_patch"):
+            prior = result["previous_candidate"]
+            print(f"Inspected candidate diff {prior['base'][:12]}..{prior['commit'][:12]}. "
+                  f"Check and review results come from run {prior['id']}.")
+        else:
+            print(f"Source inspection at {result['base']}. No behavioral checks ran.")
         if result.get("local_references"):
             print("Local inputs outside that revision: " + ", ".join(result["local_references"]))
         return 0
@@ -118,6 +123,15 @@ def inspect_turn(engine, state):
     for field in ("question", "error", "failure_category", "retry_at", "verification", "branch", "commit"):
         if state.get(field):
             print(f"{field.capitalize()}: {state[field]}")
+    if state.get("model_diagnostic"):
+        diagnostic = state["model_diagnostic"]
+        print("Last failed model response (" + diagnostic["role"] + ")")
+        print("  Category: " + diagnostic["category"])
+        print("  Finish reason: " + str(diagnostic.get("finish_reason", "unreported")))
+        print("  Output tokens: " + str(diagnostic.get("usage", {}).get("output_tokens", "unreported")))
+        if diagnostic.get("response"):
+            shape = diagnostic["response"]
+            print(f"  Characters: {shape['characters']}  Redacted start/end: {shape['head_shape']} … {shape['tail_shape']}")
     if state.get("token_usage"):
         print("Reported tokens for run: " + ", ".join(f"{k}={v}" for k, v in state["token_usage"].items()))
     show_proof(state)

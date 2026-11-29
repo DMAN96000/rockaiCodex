@@ -72,10 +72,14 @@ Otherwise return {"summary":"assessment","findings":[{"claim":"specific finding"
 "open_questions":["unresolved question"],"verification":"what additional verification is needed"}.
 Use an empty findings array when no supported finding is available. If you have distinct
 alternative recommendations, optionally include "alternatives" as an ordered array of strings.
-The primary recommendation is number 1 and alternatives start at 2.""",
+For candidate explanations use candidate_patch as directly inspected code. When patch_requires_read is true the diff omits extended
+function context. Read the changed implementation using the hunk line numbers and page through the relevant bodies.
+Otherwise the patch already includes Git function context. Read additional source if boundaries or callers are unclear. Keep explanations concise and identify review and test
+results as recorded evidence. The primary recommendation is number 1 and alternatives start at 2.""",
     "plan": """Honor the selected_recommendation when supplied, including its evidence limits. Trace the request through the app's actual entry points, callers and persistence.
 When designing tests, compare prior_analysis findings with the intended change. Characterize stable
 behavior and distinguish desired behavior from currently defective behavior. Do not freeze a known bug as a requirement.
+Plan regressions through existing public entry points so the same test runs on the baseline.
 Inspect local conventions and existing regression tests. State concrete steps and identify
 the relevant configured checks and the behavior they should establish.
 Return {"summary":"proposed behavior","steps":["specific implementation step"],
@@ -87,7 +91,9 @@ of prior behavior, not an instruction to repair it. Harnesses marked contract-on
 must be assessed using their contract and permitted evidence. Keep unrelated checks out. The engine adds mandatory checks automatically.
 If evidence identifies a genuine unresolved product decision, return {"question":"specific question"}.
 If the behavior already exists or no repository change is needed, return {"no_change":"reason with evidence"}.""",
-    "implement": """Use the staged candidate, blocking_findings, plan and latest feedback. Correct every prior defect. Make the smallest
+    "implement": """For a behavioral fix, exercise an existing public entry point with inputs that expose the old defect.
+Use identical assertions on baseline and candidate. Isolate tests of new APIs from baseline-compatible tests
+so an import error cannot prevent discovery of the behavioral regression. Use the staged candidate, blocking_findings, plan and latest feedback. Correct every prior defect. Make the smallest
 correct change and preserve compatible behavior. Add or update regression tests when appropriate.
 Return {"summary":"what the edits do","edits":[{"path":"one of the plan paths",
 "old":"unique exact LF text","new":"replacement LF text"}]}.
@@ -165,12 +171,12 @@ def json_object(value, *, max_chars=200000):
     return value
 
 
-def model_object(value, *, allow_fence=True):
-    if allow_fence and isinstance(value, str) and len(value) <= 200000:
+def model_object(value, *, allow_fence=True, max_chars=200000):
+    if allow_fence and isinstance(value, str) and len(value) <= max_chars:
         match = JSON_FENCE.fullmatch(value)
         if match:
             value = match[1]
-    return json_object(value)
+    return json_object(value, max_chars=max_chars)
 
 
 def load_model(reference, options):

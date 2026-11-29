@@ -262,8 +262,9 @@ temporary data and mocked services; production isolation is a host responsibilit
 
 **Model diagnostics and usage.** The subprocess adapter accepts either an
 integer or a partial role map such as `"max_output_tokens": {"implement": 24000}`
-in `model_options`. Defaults are 16000 for implementation and 8000 for other
-roles. An implementer can stage multiple bounded edit batches using
+in `model_options`. Without an explicit value for a role, RockFlow delegates
+capacity selection to the approved runner. The serialized subprocess response
+stays bounded by `max_response_bytes`. An implementer can stage multiple bounded edit batches using
 `more_edits: true`; checks and review cover the final complete tree. Later batches
 can inspect previously staged files without receiving their entire diff again.
 The hard limits for a single reply, file and review diff still apply.
@@ -272,12 +273,28 @@ Runner envelopes may supply `status_code`, `retry_after` (seconds or HTTP date),
 `finish_reason`, and `usage` containing input/output/total counts. Prompt and
 completion aliases are recognized. `response_fields` supports alternate field
 names. Missing counters stay unknown. `events.jsonl` records per-call metadata
-and context byte counts; `talk show` displays reported totals for its run.
+and context byte counts. `talk show` displays run totals and the failed call’s
+role, finish reason, output tokens, response length and masked excerpts when available.
 Retries produce separately attributable run records. Rate limits pause for
 operator continuation and an explicit future retry time is respected. Exhausted
 quota requires restoring provider capacity. Malformed text diagnostics preserve
 length and bounded punctuation-only excerpts. An apparent end-of-input error
-is a truncation hypothesis; a provider length stop is stronger evidence.
+is a truncation hypothesis. A provider length stop produces `output_limit`.
+An invalid JSON reply with a normal finish reason is classified as malformed.
+
+New runs and conversation turns accept changes to the built-in subprocess
+adapter's output-token setting during recovery. The stored policy still binds
+the repository, scopes, checks, model routing, runner and environment provider.
+For pre-upgrade records with explicit token overrides, first continue with the
+original settings. The resulting retry records carry the compatible fingerprint.
+A failed model response at review keeps the recorded tree eligible for fresh
+verification and review. A substantive block still requires correction.
+
+Candidate explanations receive a scoped diff between the recorded base and
+reviewed commit, including Git function context. When extended context is too
+large the engine supplies the ordinary diff and requires a changed-file read.
+Check results, prior summaries and review conclusions are labeled separately
+in the model input.
 
 **Project notes.** `talk show` prints the editable JSON path scoped to the
 registration policy. It contains preferences, user decisions, rejected approaches,

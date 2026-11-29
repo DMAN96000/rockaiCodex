@@ -51,9 +51,12 @@ def main():
             assert all(path.stat().st_mode & 0o777 == 0o600 for path in (args.request, args.response, context_file))
         Path(options["record"]).write_text(json.dumps({
             "request": str(args.request), "response": str(args.response), "context_file": str(context_file),
-            "label": request["model_label"], "context": context, "max_output_tokens": request["max_output_tokens"],
+            "label": request["model_label"], "context": context,
+            **{k: request[k] for k in ("max_output_tokens",) if k in request},
         }), encoding="utf-8")
     mode = options["mode"]
+    if mode == "needs_provider" and os.environ.get("PILOT_ENV") != "loaded":
+        return 1
     if mode == "timeout":
         time.sleep(10)
     if mode == "missing":

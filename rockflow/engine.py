@@ -42,6 +42,15 @@ class Engine:
                     del check[field]
         identity = json.dumps(policy, default=str, sort_keys=True)
         self.policy = sha256(identity.encode()).hexdigest()
+        # Only the built-in runner defines this option as an output budget.
+        # A private adapter can assign different semantics to the same key.
+        if settings.adapter == "rockflow.subprocess_adapter:SubprocessModel":
+            policy["model_options"].pop("max_output_tokens", None)
+        self.recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
+
+    def matches_policy(self, state):
+        return (state.get("policy") == self.policy or
+                state.get("recovery_policy", state.get("policy")) == self.recovery_policy)
 
     def _explorer(self, repo, record, request, **revision):
         return Explorer(repo, record, self.cfg.read, request, excluded=self.hidden_paths,
@@ -61,8 +70,9 @@ class Engine:
         advertised = set()
         continuation = {}
         omitted = 0
-        delivered_source = False
-        delivered_paths = set()
+        delivered_paths = set(context.get("candidate_patch_paths", ()))
+        patch_requires_read = context.get("patch_requires_read", False)
+        delivered_source = bool(delivered_paths) and not patch_requires_read
         error = ""
         invalid = 0
         notes = {k: v[-6:] for k, v in read_notes(self).items() if v}
@@ -111,17 +121,22 @@ class Engine:
                     category="budget",
                 )
             record.state["model_calls"] = run_calls + 1
-            delivered_source = delivered_source or any(
-                any("text" in item for item in page["reads"]) or any(page["matches"].values())
-                for page in observations
-            )
+            if role == "review" and record.state.get("checkpoint"):
+                record.state["verify_checkpoint"] = True
             for page in observations:
-                delivered_paths.update(item["path"] for item in page["reads"] if "text" in item)
-                for matches in page["matches"].values():
-                    delivered_paths.update(item["path"] for item in matches)
+                read_paths = {item["path"] for item in page["reads"] if "text" in item}
+                delivered_paths.update(read_paths)
+                if context.get("candidate_patch_paths"):
+                    if read_paths.intersection(context["candidate_patch_paths"]):
+                        delivered_source = True
+                else:
+                    for matches in page["matches"].values():
+                        delivered_paths.update(item["path"] for item in matches)
+                    delivered_source = bool(delivered_paths)
             if explorer is not None:
                 explorer.delivered_paths = delivered_paths
             record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)))
+            record.state.pop("model_diagnostic", None)
             try:
                 reply = self.model.complete(role, COMMON + "\n\n" + ROLES[role], payload)
             except TemporaryFailure as exc:
@@ -132,8 +147,6 @@ class Engine:
                 temporary_left -= 1
                 continue
             except Stop as exc:
-                if role == "review" and exc.category in ("rate_limit", "quota_exhausted"):
-                    record.state["verify_checkpoint"] = True
                 record.note("model_failed", role=role, category=exc.category, error=str(exc))
                 raise
             except Exception as exc:
@@ -150,9 +163,12 @@ class Engine:
                     if metadata.get("retry_at") and metadata.get("category") == "rate_limit":
                         record.state["retry_at"] = metadata["retry_at"]
                     record.note("model_transport", **metadata)
+                    if metadata.get("category") and metadata["category"] != "ok":
+                        record.state["model_diagnostic"] = {**metadata, "role": role}
             continuation = {}
             try:
-                value = model_object(reply, allow_fence=not getattr(self.model, "normalizes_json_fence", False))
+                value = model_object(reply, allow_fence=not getattr(self.model, "normalizes_json_fence", False),
+                                     max_chars=getattr(self.model, "response_limit", 200000))
                 if "inspect" in value:
                     if explorer is None:
                         raise Stop("This role has no inspection tools")
@@ -188,10 +204,22 @@ class Engine:
                 else:
                     if inspect and not delivered_source:
                         raise Stop("Inspect relevant source before completing this role")
-                    validated = validate(value)
+                    try:
+                        validated = validate(value)
+                    except Stop:
+                        if role == "review" and context.get("blocking_findings"):
+                            record.state["verify_checkpoint"] = False
+                        raise
             except Stop as exc:
                 if isinstance(reply, str):
-                    record.note("response_diagnostic", role=role, category=exc.category, **response_shape(reply))
+                    diagnostic = dict(metadata) if isinstance(metadata, dict) else {}
+                    if exc.category == "likely_truncation" and diagnostic.get("finish_reason") in (
+                            "stop", "end_turn", "stop_sequence"):
+                        exc = Stop("Invalid JSON despite a reported normal finish", category="malformed_json")
+                    shape = diagnostic.get("response", response_shape(reply))
+                    diagnostic.update(role=role, category=exc.category, response=shape)
+                    record.state["model_diagnostic"] = diagnostic
+                    record.note("response_diagnostic", role=role, category=exc.category, **shape)
                 invalid += 1
                 error = str(exc)
                 if exc.category == "budget":
@@ -421,7 +449,8 @@ class Engine:
             if (directory / "run.json").exists():
                 raise Stop(f"Artifacts already exist for run {key}")
             state = {
-                "id": key, "policy": self.policy, "model": self.model.label, "request": request,
+                "id": key, "policy": self.policy, "recovery_policy": self.recovery_policy,
+                "model": self.model.label, "request": request,
                 "status": "running", "base": base, "repo": str(self.cfg.repo), "kind": "analysis",
                 "created": now(), "answers": list(answers), "attempts": [], "retry_of": retry_of, "previous_candidate": prior,
             }
@@ -437,14 +466,33 @@ class Engine:
     def _analyze(self, record, repo):
         state = record.state
         explorer = self._explorer(repo, record, state["request"], tree=state["base"])
+        evidence = {}
+        prior = state.get("previous_candidate")
+        if prior:
+            paths = sorted(explorer.files.intersection(prior["files"]))
+            if not paths:
+                raise Stop("No changed candidate source is available in the configured read scope")
+            revisions = (prior["base"], state["base"])
+            try:
+                patch = repo.diff("--function-context", *revisions, paths=paths,
+                                 limit=min(90000, self.cfg.budgets.context_bytes // 2))
+            except Stop as exc:
+                if exc.category != "diff_size":
+                    raise
+                patch = repo.diff(*revisions, paths=paths)
+                evidence["patch_requires_read"] = True
+            evidence.update(candidate_patch=patch, candidate_patch_paths=paths)
+            record.note("candidate_patch_inspected", base=prior["base"], commit=state["base"], paths=paths)
         result = self._ask(
             "analysis",
             {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
-             "source_commit": state["base"], "previous_candidate": state.get("previous_candidate")},
+             "source_commit": state["base"], "previous_candidate": prior, **evidence},
             explorer, record, lambda value: self._analysis(value, explorer.delivered_paths), inspect=True,
         )
         if "question" in result:
             return self._question(record, result["question"])
+        if prior:
+            state["inspected_candidate_patch"] = evidence["candidate_patch_paths"]
         state["inspected_files"] = sorted(explorer.delivered_paths)
         state["local_references"] = sorted(explorer.delivered_paths & explorer.local_files)
         return record.finish("analyzed", analysis=result, verification="source_inspection",
@@ -458,7 +506,7 @@ class Engine:
             state = load(self.status_path(key))
         except FileNotFoundError as exc:
             raise Stop(f"Unknown run {key}") from exc
-        if state.get("policy") != self.policy:
+        if not self.matches_policy(state):
             raise Stop("Run belongs to a different project or configuration")
         return state
 
@@ -575,7 +623,8 @@ class Engine:
             if (directory / "run.json").exists() or checkout.exists():
                 raise Stop(f"Artifacts already exist for run {key}")
             record = Record(directory, {
-                "id": key, "policy": self.policy, "model": self.model.label, "request": request,
+                "id": key, "policy": self.policy, "recovery_policy": self.recovery_policy,
+                "model": self.model.label, "request": request,
                 "status": "running", "base": base, "branch": "rockflow/" + key,
                 "checkout": str(checkout), "created": now(), "trigger": trigger,
                 "forced_checks": list(forced), "answers": list(answers), "attempts": [],
@@ -840,9 +889,6 @@ class Engine:
             obligations = [dict(test=subject, finding=f"A{n}") for subject in subjects
                            for n in range(1, len(findings) + 1)]
             explorer = self._explorer(repo, record, request, tree=tree)
-            # A rejected re-review must return to correction on the next continuation.
-            if shared["blocking_findings"]:
-                state["verify_checkpoint"] = False
             blocked = state.get("blocked_trees", [])
             correction = {"correction_diff": repo.diff(blocked[-1], tree, limit=12000, truncate=True)} if blocked else {}
             review = self._ask("review", {

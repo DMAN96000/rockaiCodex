@@ -1,5 +1,27 @@
 # Verification record
 
+## Engineering improvements after Pilot 2
+
+The full suite passed all 101 tests on Linux with Python 3.9.25 and Git 2.25.1,
+and with Python 3.12.14 and Git 2.56.1. Both offline demos completed, and
+`bash offline_smoke.sh` passed using the subprocess fixture.
+
+The conversation regressions used real Git trees and unittest discovery.
+They observed the same public boundary assertion fail before the fix and pass
+afterward, including a test with a docstring. A baseline import error produced
+`not_demonstrated`. After a malformed review and a capacity change, recovery
+reran checks and review on the same tree in a different worktree. A write-scope
+change was refused. The substantive-block scenario retained its original
+findings through a malformed re-review. The recommendation handoff exercised
+a selected alternative after restart. Candidate explanations received the
+pinned diff, and a search alone was insufficient when Git function context
+exceeded the budget.
+
+Model decisions and runner metadata were simulated. Use the Pilot 2 procedure
+in [WORK_SIDE_INTEGRATION.md](WORK_SIDE_INTEGRATION.md#applying-the-pilot-2-update-in-tst-studio)
+to validate private deployment capacity, authentication, recovery, positive proof
+and recommendation handoff with live models.
+
 ## Git 2.25.1 acceptance
 
 `python -m unittest discover -s tests -v` passed all 97 tests with Git 2.25.1

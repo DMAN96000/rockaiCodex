@@ -1,5 +1,47 @@
 # Work-side runner and live validation
 
+## Applying the Pilot 2 update in TST Studio
+
+From the clean **RockFlow engine checkout** on `engineering-pilot-refinements`, run:
+
+```sh
+git pull --ff-only origin engineering-pilot-refinements
+python -m unittest discover -s tests -v
+```
+
+Use the existing application checkout, project JSON, private runner, session and
+run storage. The generic engine needs no company SDK. In a new terminal, run
+`python -m rockflow --session /path/to/session talk show` to check the selected
+project. Then make a model-backed analysis call to verify the provider actually
+loads. For a standalone environment hook outside the Python import path, the
+project can use an absolute file reference such as
+`/approved/integration/environment.py:build_env`. An installed module reference
+still works. A simple module name can also resolve to a Python file beside the
+configured runner. Install package dependencies in the RockFlow interpreter.
+
+Confirm once that the private runner accepts an omitted `max_output_tokens`
+and resolves the selected deployment's supported output capacity within its
+remaining context window. Some SDKs choose a smaller default or require an
+integer. In that case resolve the value in the approved runner or wrapper.
+Keep an existing explicit scalar override for a legacy runner until its
+optional-field contract has been verified. The portable engine cannot discover
+a private deployment's limits from its label.
+
+Use a disposable application branch for these live checks:
+
+1. Have the reviewer return a substantive block. Continue the turn, verify each
+   original finding is assessed against the correction, and confirm the target
+   branch stays at its original commit until explicit acceptance.
+2. Fix a known boundary case through an existing public function. Confirm
+   `talk show` names the same test failing an assertion on the baseline and
+   passing on the candidate. Record the trees and check name.
+3. Request an analysis with two recommendations. Start a fresh shell in the
+   same session and request “Implement recommendation 2”. Compare the plan,
+   diff and tests with the selected recommendation.
+4. For an incomplete review, inspect `talk show`, then use `talk continue`.
+   Confirm the saved tree, rerun check results and fresh review. Ask for an
+   explanation and compare its cited implementation with the candidate diff.
+
 ## Verification and recovery pilot
 
 1. Fetch `verification-recovery` into a separate RockFlow checkout. Use the
@@ -67,7 +109,7 @@ The runner must accept the arguments as an argv array with two absolute
 file paths and write to the precreated empty response file. Its working
 directory is a private temporary directory. The
 default request has `model_label`, `prompt`, `main_file`, `config_path`,
-`attachments` (empty), and `max_output_tokens`. The prompt includes the
+and `attachments` (empty). Only an explicit override adds `max_output_tokens`. The prompt includes the
 role instructions. `main_file` contains a JSON object with `role` and
 `context`, including inspection observations and review evidence where
 applicable. The default response fields are `success`, `complete`, and
@@ -86,7 +128,7 @@ environment. The live template requires the hook explicitly.
 | `request_argument`, `response_argument` | `--request`, `--response` |
 | `request_fields`, `response_fields` | Objects mapping supported field names to replacement field names |
 | `timeout` | 240 seconds |
-| `max_output_tokens` | 16,000 |
+| `max_output_tokens` | Omitted by default. Optional integer or per-role map. |
 | `max_context_bytes` | 340,000 bytes in the serialized main file |
 | `max_request_bytes` | 384,000 combined main-file and request JSON bytes |
 | `max_response_bytes` | 1,000,000 bytes in the response envelope |

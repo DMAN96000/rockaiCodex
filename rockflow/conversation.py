@@ -96,7 +96,7 @@ class Conversation:
         if not config.is_file():
             return
         owner = project(config)
-        if owner.policy != previous.state["policy"]:
+        if not owner.matches_policy(previous.state):
             return
         prior = self._result(previous, owner)
         if not prior.get("answers") or not prior.get("request"):
@@ -124,7 +124,7 @@ class Conversation:
             engine = project(Path(record.state["config"]))
             if config and config.resolve() != Path(record.state["config"]):
                 raise Stop("The current turn belongs to " + record.state["config"])
-            if record.state["policy"] != engine.policy:
+            if not engine.matches_policy(record.state):
                 raise Stop("The stored project configuration changed. Select the intended config and use talk --new.")
             return engine, self._result(record, engine)
         message = text(message, "Message", 8000)
@@ -146,7 +146,7 @@ class Conversation:
             if previous and not fresh:
                 old = previous.state
                 old_engine = project(Path(old["config"]))
-                if old["policy"] != old_engine.policy:
+                if not old_engine.matches_policy(old):
                     raise Stop("The previous project's configuration changed. Use talk --new for a separate request.")
                 result = self._result(previous, old_engine)
                 status = result["status"]
@@ -176,7 +176,7 @@ class Conversation:
         directory = self.directory / key
         directory.mkdir(mode=0o700)
         record = Record(directory, {
-            "id": key, "config": str(config), "policy": engine.policy, "message": message,
+            "id": key, "config": str(config), "policy": engine.policy, "recovery_policy": engine.recovery_policy, "message": message,
             "previous_change": candidate, "source": source, "run": run_id(), "answers": analysis["answers"] if analysis else [],
         })
         if analysis:
@@ -193,7 +193,8 @@ class Conversation:
         if status == "select_project":
             if not retry or not explicit_config or config == Path(state["config"]):
                 raise Stop("Select the requested project with --config, then talk continue, or use talk --new.")
-            state.update(config=str(config), policy=engine.policy, previous_change=None, decision=state.pop("proposed_action"))
+            state.update(config=str(config), policy=engine.policy, recovery_policy=engine.recovery_policy,
+                         previous_change=None, decision=state.pop("proposed_action"))
             record.finish("dispatched", error="")
         elif str(config) != state["config"]:
             raise Stop("Finish the pending turn or use talk --new to start a separate request.")
@@ -210,6 +211,7 @@ class Conversation:
             return engine.resume(state["run"])
         elif status in ("running", "interrupted", "blocked"):
             # Journal the replacement pointer before starting a fresh run against the preserved base.
+            state["recovery_policy"] = engine.recovery_policy
             state["retry_of"] = state["run"]
             state["run"] = run_id()
             record.finish("dispatched")

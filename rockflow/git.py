@@ -157,7 +157,7 @@ class GitRepo:
         if len(diff) > limit:
             if truncate:
                 return diff[:limit] + "\n[remaining diff omitted]"
-            raise Stop("Candidate diff exceeds review budget. Split the request.")
+            raise Stop("Candidate diff exceeds review budget. Split the request.", category="diff_size")
         return diff
 
     def names(self, *args, **kwargs):

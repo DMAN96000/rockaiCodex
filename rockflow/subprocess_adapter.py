@@ -6,6 +6,7 @@ import importlib
 import json
 import os
 import re
+import runpy
 import stat
 import tempfile
 import time
@@ -48,8 +49,8 @@ class SubprocessModel:
         limits = options.get("max_output_tokens", {})
         if isinstance(limits, dict):
             object_keys(limits, (), ROLES)
-            self.tokens = {role: number(limits.get(role, 16000 if role == "implement" else 8000),
-                                        1, 2000000, "Runner output tokens") for role in ROLES}
+            self.tokens = {role: number(limit, 1, 2000000, "Runner output tokens")
+                           for role, limit in limits.items()}
         else:
             self.tokens = dict.fromkeys(ROLES, number(limits, 1, 2000000, "Runner output tokens"))
         self.context_limit = number(options.get("max_context_bytes", 340000), 1, 10000000, "Context byte limit")
@@ -91,13 +92,22 @@ class SubprocessModel:
             raise Stop("Runner field names must be distinct")
         return result
 
-    @staticmethod
-    def _provider(reference):
-        module, separator, name = text(reference, "Environment provider", 200).partition(":")
-        if not separator or not name.isidentifier() or not all(part.isidentifier() for part in module.split(".")):
-            raise Stop("Environment provider must use module:callable")
+    def _provider(self, reference):
+        module, separator, name = text(reference, "Environment provider", 4096).rpartition(":")
+        file = Path(module)
+        qualified = all(part.isidentifier() for part in module.split("."))
+        if not separator or not name.isidentifier() or not (qualified or (file.is_absolute() and file.suffix == ".py")):
+            raise Stop("Environment provider must use module:callable or /absolute/file.py:callable")
         try:
-            provider = getattr(importlib.import_module(module), name)
+            if qualified:
+                try:
+                    provider = getattr(importlib.import_module(module), name)
+                except ModuleNotFoundError as exc:
+                    if exc.name != module or "." in module:
+                        raise
+                    file = self.runner.parent / (module + ".py")
+            if file.is_absolute():
+                provider = runpy.run_path(str(file))[name]
         except Exception:
             raise Stop("Could not load runner environment provider") from None
         if not callable(provider):
@@ -149,8 +159,10 @@ class SubprocessModel:
                 main_file, request, response = (directory / name for name in ("context.json", "request.json", "response.json"))
                 fields = dict(
                     model_label=model, prompt=system + f"\n\nRole: {role}\nRead the JSON context in the main file.",
-                    main_file=str(main_file), config_path=str(self.config), attachments=[], max_output_tokens=self.tokens[role],
+                    main_file=str(main_file), config_path=str(self.config), attachments=[],
                 )
+                if role in self.tokens:
+                    fields["max_output_tokens"] = self.tokens[role]
                 payload = json.dumps({self.request_fields[key]: value for key, value in fields.items()},
                                      ensure_ascii=True).encode("utf-8")
                 if len(body) + len(payload) > self.request_limit:
@@ -191,7 +203,7 @@ class SubprocessModel:
                 if type(code) in (str, int) and re.fullmatch(r"[1-5]\d\d", str(code)):
                     metadata["status_code"] = int(code)
                 reason = data.get(self.response_fields["finish_reason"])
-                if reason in ("length", "max_tokens", "stop", "content_filter"):
+                if reason in ("length", "max_tokens", "stop", "end_turn", "stop_sequence", "content_filter"):
                     metadata["finish_reason"] = reason
                 delay = data.get(self.response_fields["retry_after"])
                 if type(delay) in (str, int, float) and re.fullmatch(r"\d{1,7}(?:\.\d{1,6})?", str(delay)):
@@ -204,8 +216,7 @@ class SubprocessModel:
                     except (ValueError, OverflowError, TypeError):
                         pass
                 raw_reply = data.get(self.response_fields["text"])
-                if isinstance(raw_reply, str) and (data.get(self.response_fields["complete"]) is not True
-                        or reason in ("length", "max_tokens") or len(raw_reply) > 200000):
+                if isinstance(raw_reply, str):
                     metadata["response"] = response_shape(raw_reply)
                 success = data.get(self.response_fields["success"]) is True
                 error_info = (error.get("code", "") if isinstance(error, dict) else error) or ""
@@ -221,19 +232,19 @@ class SubprocessModel:
                     (isinstance(error_info, str) and RATE_LIMIT.search(error_info)) or RATE_LIMIT.search(result.output)
                 )):
                     fail("rate_limit", "Model runner reported a rate limit (429). Retry after the provider permits it.")
+                if not success and metadata.get("provider_code") == "context_length_exceeded":
+                    fail("context_limit", "Provider rejected the request for exceeding its context window.")
                 if result.code != 0:
                     fail("process", f"Model runner exited with code {result.code}")
+                if metadata.get("finish_reason") in ("length", "max_tokens"):
+                    fail("output_limit", "Provider reported that the model output token limit was reached.")
                 if not success:
                     fail("runner_failure", "Model runner reported failure")
-                if metadata.get("finish_reason") in ("length", "max_tokens"):
-                    fail("likely_truncation", "Provider reported that the model output token limit was reached.")
                 if data.get(self.response_fields["complete"]) is not True:
                     fail("incomplete", "Model runner did not report complete output")
                 reply = data.get(self.response_fields["text"])
                 if not isinstance(reply, str) or not reply.strip():
                     fail("response", "Model runner returned empty or non-text output")
-                if len(reply) > 200000:
-                    fail("response_size", "Model output exceeds the RockFlow reply limit")
                 fence = JSON_FENCE.fullmatch(reply)
                 category = "ok"
                 return fence[1] if fence else reply

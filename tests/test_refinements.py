@@ -24,11 +24,15 @@ class PilotModel:
         self.calls = []
         self.limit = False
         self.raw = None
+        self.raw_role = "implement"
+        self.finish_reason = None
 
     def complete(self, role, system, ctx):
         self.calls.append((role, ctx))
         self.last_call = {"role": role, "category": "ok", "usage": {"input_tokens": 3, "output_tokens": 1}}
-        if self.raw is not None and role == "implement":
+        if self.raw is not None and role == self.raw_role:
+            if self.finish_reason:
+                self.last_call["finish_reason"] = self.finish_reason
             return self.raw
         if self.limit and role == ("implement" if self.limit is True else self.limit):
             self.last_call.update(category="rate_limit", retry_at=(datetime.now(timezone.utc) +
@@ -40,7 +44,7 @@ class PilotModel:
             if "recommendation" in ctx["message"].lower():
                 return {"action": "followup", "target": "app", "recommendation": 2}
             return {"action": "change", "target": "app"}
-        if role in ("analysis", "plan", "implement") and not ctx["observations"]:
+        if role in ("analysis", "plan", "implement") and not ctx.get("candidate_patch") and not ctx["observations"]:
             return {"inspect": {"reads": "rules.py"}}
         if role == "analysis":
             return dict(summary="The implemented boundary is visible.", recommendation="Document the boundary.",
@@ -54,7 +58,7 @@ class PilotModel:
         if role == "implement":
             test = ("import unittest\nfrom rules import rejected\n\nclass Boundary(unittest.TestCase):\n"
                     "    def test_negative(self):\n        self.assertTrue(rejected(-1))\n"
-                    "    def test_zero(self):\n        self.assertFalse(rejected(0))\n")
+                    "    def test_zero(self):\n        'Zero stays valid.'\n        self.assertFalse(rejected(0))\n")
             if self.mode == "characterize":
                 test = test.replace("assertFalse", "assertTrue")
             if self.mode == "import_error":
@@ -128,15 +132,47 @@ class RefinementTests(unittest.TestCase):
         pair = ready["attempts"][0]["proof"]["comparisons"][0]
         self.assertEqual((pair["baseline_with_tests"]["code"], pair["candidate"]["code"]), (1, 0))
         self.assertEqual(self.repo.head("main"), self.original)
-        self.cli("talk", "Explain what changed and whether the tests prove the fix")
+        explanation = self.cli("talk", "Explain what changed and whether the tests prove the fix")
+        self.assertIn("Inspected candidate diff", explanation)
+        self.assertIn(ready["id"], explanation)
         _, ctx = self.model.calls[-1]
         self.assertEqual(ctx["source_commit"], ready["commit"])
         self.assertEqual(ctx["previous_candidate"]["proof_of_fix"], ready["proof_of_fix"])
-        self.assertIn("< 0", ctx["observations"][0]["reads"][0]["text"])
+        self.assertIn("-    return value < 1", ctx["candidate_patch"])
+        self.assertIn("+    return value < 0", ctx["candidate_patch"])
+        self.assertIn(" def rejected(value):", ctx["candidate_patch"])
+        self.assertEqual(ctx["observations"], [])
+        self.assertEqual(ctx["candidate_patch_paths"], ["rules.py", "test_rules.py"])
         self.assertIn("diff --git", self.cli("accept"))
         self.cli("accept", "--commit", ready["commit"])
         self.assertEqual(self.repo.head("main"), ready["commit"])
         self.assertIn("Already accepted", self.cli("accept", "--commit", ready["commit"]))
+
+    def test_large_function_context_requires_a_changed_file_read(self):
+        rules = self.repo.root / "rules.py"
+        rules.write_text("def rejected(value):\n" + "    # long unchanged implementation detail\n" * 2500
+                         + "    return value < 1\n")
+        self.repo.git("add", "rules.py")
+        self.repo.git("commit", "-m", "Long implementation")
+        self.cli("talk", "Correct the classifier")
+        original = self.model.complete
+        analysis_calls = []
+
+        def explain(role, system, ctx):
+            if role == "analysis":
+                analysis_calls.append(ctx)
+                self.assertTrue(ctx["patch_requires_read"])
+                if len(analysis_calls) == 1:
+                    return {"inspect": {"queries": "return value"}}
+                if len(analysis_calls) == 3:
+                    return {"inspect": {"reads": [{"path": "rules.py", "start": 2500, "lines": 4}]}}
+            return original(role, system, ctx)
+
+        with patch.object(self.model, "complete", explain):
+            self.cli("talk", "Explain the change")
+        self.assertEqual(len(analysis_calls), 4)
+        self.assertIn("Inspect relevant source", analysis_calls[2]["response_error"])
+        self.assertIn("return value < 0", analysis_calls[-1]["observations"][-1]["reads"][0]["text"])
 
     def test_accept_refuses_dirty_diverged_and_wrong_commit(self):
         self.cli("talk", "Correct the classifier")
@@ -210,6 +246,38 @@ class RefinementTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "valid JSON"):
             json_object("not JSON")
 
+    def test_malformed_review_can_resume_after_capacity_change(self):
+        config = load(self.config)
+        config.update(adapter="rockflow.subprocess_adapter:SubprocessModel", model_options={"max_output_tokens": 8000})
+        save(self.config, config)
+        self.model.raw_role = "review"
+        self.model.raw = '{"summary":"private candidate'
+        self.model.finish_reason = "stop"
+        self.cli("talk", "Correct the boundary", code=2)
+        _, old = self.state()
+        self.assertEqual(old["failure_category"], "malformed_json")
+        self.assertTrue(old["verify_checkpoint"])
+        display = self.cli("talk", "show")
+        for field in ("Finish reason: stop", "Output tokens: 1", f"Characters: {len(self.model.raw)}", "Redacted"):
+            self.assertIn(field, display)
+        self.assertNotIn("private candidate", display)
+        calls = len(self.model.calls)
+        config["model_options"] = {"max_output_tokens": {"review": 64000}}
+        config["write"].append("unexpected.py")
+        save(self.config, config)
+        self.assertIn("configuration changed", self.cli("talk", "continue", code=1))
+        config["write"].pop()
+        save(self.config, config)
+        self.model.raw = None
+        self.cli("talk", "continue")
+        _, ready = self.state()
+        self.assertEqual(ready["status"], "ready")
+        self.assertEqual([role for role, _ in self.model.calls[calls:]], ["review"])
+        self.assertEqual(ready["candidate_tree"], old["checkpoint"])
+        self.assertNotEqual(ready["checkout"], old["checkout"])
+        self.assertTrue(ready["attempts"][-1]["checks"])
+        self.assertEqual(self.repo.head("main"), self.original)
+
     def test_rate_limit_pauses_without_correction_and_reports_real_usage(self):
         self.model.limit = True
         self.cli("talk", "Fix the classifier", code=2)
@@ -234,6 +302,7 @@ class RefinementTests(unittest.TestCase):
         proof = ready["attempts"][-1]["proof"]
         self.assertEqual(proof["status"], "not_demonstrated")
         self.assertEqual(proof["fail_to_pass"], [])
+        self.assertIn("existing public entry point", proof["reason"])
         self.assertIn("ImportError", proof["comparisons"][0]["baseline_with_tests"]["output"])
 
     def test_limit_at_review_recovers_staged_batches_without_reimplementing(self):

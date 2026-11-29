@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow.core import Stop
-from rockflow.model import json_object, load_model
+from rockflow.model import json_object, load_model, model_object
 from rockflow.subprocess_adapter import SubprocessModel
 
 
@@ -121,12 +121,13 @@ class SubprocessAdapterTests(unittest.TestCase):
         self.assertEqual(self.assert_clean()["max_output_tokens"], 12345)
         self.assertEqual(model.last_call["usage"], {"input_tokens": 11, "output_tokens": 9})
         model.complete("plan", "plan", {})
-        self.assertEqual(self.assert_clean()["max_output_tokens"], 8000)
+        self.assertNotIn("max_output_tokens", self.assert_clean())
         for fields, category in [
             ({"success": False, "status_code": 429, "retry_after": 120}, "rate_limit"),
             ({"success": False, "error": {"code": "rate_limit_exceeded"}, "retry_after": 30}, "rate_limit"),
             ({"success": False, "status_code": 429, "error": {"code": "insufficient_quota"}}, "quota_exhausted"),
-            ({"finish_reason": "length", "text": "secret partial content"}, "likely_truncation"),
+            ({"success": False, "error": {"code": "context_length_exceeded"}}, "context_limit"),
+            ({"finish_reason": "length", "text": "secret partial content"}, "output_limit"),
         ]:
             model = self.model("provider_meta", {"fields": fields})
             with self.assertRaises(Stop) as caught:
@@ -134,10 +135,28 @@ class SubprocessAdapterTests(unittest.TestCase):
             self.assertEqual(caught.exception.category, category)
             if category == "rate_limit":
                 self.assertIn("retry_at", model.last_call)
-            if category == "likely_truncation":
+            if category == "output_limit":
                 self.assertEqual(model.last_call["response"]["characters"], len(fields["text"]))
             self.assertNotIn("secret partial content", str(model.last_call))
             self.assertNotIn("usage", model.last_call)
+
+    def test_provider_resolves_without_shell_setup(self):
+        hook = self.root / "private_pilot_env.py"
+        hook.write_text("def environment():\n    return {'PILOT_ENV': 'loaded'}\n")
+        for reference in (hook.stem, str(hook)):
+            with self.subTest(reference=reference):
+                model = self.model("needs_provider", environment_provider=reference + ":environment")
+                self.assertEqual(json_object(model.complete("review", "review", {})), {"ok": True})
+
+    def test_automatic_capacity_and_explicit_scalar(self):
+        long_review = '{"ok":true}' + ' ' * 240000
+        model = self.model("provider_meta", {"fields": {"text": long_review}})
+        reply = model.complete("review", "review", {})
+        self.assertEqual(model_object(reply, max_chars=model.response_limit), {"ok": True})
+        self.assertNotIn("max_output_tokens", self.assert_clean())
+        model = self.model("ok", max_output_tokens=64000)
+        model.complete("review", "review", {})
+        self.assertEqual(self.assert_clean()["max_output_tokens"], 64000)
 
     def test_timeout_cleans_up(self):
         model = self.model("timeout", timeout=1)
@@ -177,7 +196,7 @@ class SubprocessAdapterTests(unittest.TestCase):
                 with self.assertRaisesRegex(Stop, message):
                     model.complete("plan", "long instructions" * 20, {"é": "é" * 100})
                 self.assertFalse(self.trace.exists())
-        for mode, options in (("oversized", {}), ("ok", {"max_response_bytes": 20})):
+        for mode, options in (("oversized", {"max_response_bytes": 200000}), ("ok", {"max_response_bytes": 20})):
             with self.subTest(mode=mode), self.assertRaisesRegex(Stop, "limit"):
                 self.model(mode, **options).complete("plan", "instructions", {})
             self.assert_clean()

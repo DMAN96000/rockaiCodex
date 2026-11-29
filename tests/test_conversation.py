@@ -156,7 +156,7 @@ class ConversationTests(unittest.TestCase):
                     reply["edits"][-1]["new"] += f"\n\ndef dependency(note):\n    import re\n    return bool(re.search({broad}, note))"
                     return reply
                 self.assertEqual([f["issue"] for f in ctx["blocking_findings"]], issues)
-                old, new = (partial, precise) if phase == "fix" else (broad, partial)
+                old, new = (partial, precise) if phase in ("fix", "review_error") else (broad, partial)
                 edits = [] if phase == "unchanged" else [dict(path="tracker.py", old=old, new=new)]
                 self.assertIn(old, ctx["candidate_diff"])
                 return dict(summary="Revise the dependency condition.", edits=edits)
@@ -165,6 +165,8 @@ class ConversationTests(unittest.TestCase):
                     return dict(verdict="block", summary="False dependency signals.",
                                 findings=[dict(path="tracker.py", issue=i) for i in issues])
                 self.assertEqual([f["id"] for f in ctx["blocking_findings"]], ["F1", "F2"])
+                if phase == "review_error":
+                    return '{"verdict":"pa'
                 if phase == "partial":
                     self.assertIn(partial, ctx["correction_diff"])
                 review = dict(verdict="pass", summary="Reviewed.", findings=[])
@@ -188,8 +190,13 @@ class ConversationTests(unittest.TestCase):
                 self.assertEqual(blocked["status"], "blocked")
                 self.assertIn(reason, blocked["error"])
                 self.assertEqual(repo.head(blocked["branch"]), base)
+            phase = "review_error"
+            self.talk("continue", code=2)
+            checked = current(self.root)
+            self.assertTrue(checked["verify_checkpoint"])
             phase = "fix"
             self.talk("continue")
+            self.assertEqual(current(self.root)["candidate_tree"], checked["checkpoint"])
         final = current(self.root)
         self.assertEqual(repo.head("main"), base)
         self.assertEqual(repo.head(final["commit"] + "^"), base)
