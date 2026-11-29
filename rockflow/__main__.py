@@ -25,6 +25,18 @@ def show_change(engine, state):
     if state["status"] == "analyzed":
         print(json.dumps(state["analysis"], ensure_ascii=True, indent=2))
         print("Evidence is model-generated from source inspection. No behavioral checks were run.")
+    for check in state.get("selected_checks", []):
+        baseline = state.get("baseline_checks", {}).get(check["name"])
+        before = ""
+        if baseline:
+            if baseline["error"] or baseline["code"] is None:
+                before = "baseline evidence unavailable: " + baseline["error"]
+            else:
+                before = "baseline passed" if baseline["code"] == 0 else f"baseline failed (exit {baseline['code']})"
+        policy = "mandatory" if check["mandatory"] else "selected"
+        print(f"  {check['name']} ({policy}): {check['purpose']} {before}".rstrip())
+    for revision in state.get("plan_history", []):
+        print(f"Revised checks: {revision['previous']['checks']} -> {revision['replacement']['checks']}")
     for attempt in state.get("attempts", []):
         outcomes = ", ".join(
             f"{result['name']}={result['code'] if not result['error'] else 'error'}"
@@ -103,6 +115,8 @@ def main(argv=None):
     parser.add_argument("--session", type=Path, default=Path.home() / ".rockflow" / "conversation",
                         help="Trusted conversation directory (talk only)")
     commands = parser.add_subparsers(dest="command", required=True)
+    from .onboarding import add_register, register
+    add_register(commands)
     talk = commands.add_parser("talk", help="Give an objective, follow up, or show the current result")
     talk.add_argument("message", nargs="?")
     talk.add_argument("--new", action="store_true", help="Start an independent objective")
@@ -128,6 +142,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "register":
+            return register(args)
         if args.command == "talk":
             engine, result = Conversation(args.session).send(args.message, args.config, fresh=args.new)
             return show_turn(engine, result)

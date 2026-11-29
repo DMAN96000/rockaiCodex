@@ -38,7 +38,15 @@ def setup(root, live=False, model_config=None):
         checks = []
         if name == "tracker":
             for check, suite in (("waiting", "Waiting"), ("reopened", "Reopened"), ("missing-only", "MissingOnly")):
-                checks.append(dict(name=check, kind="behavioral", always=False,
+                purposes = {"waiting": "Show populated dependencies and mark missing values Not recorded.",
+                            "missing-only": "Mark missing dependencies only. Keep populated rows compact.",
+                            "reopened": "Preserve creation date and show the reopen date."}
+                applies = {"waiting": "The operator wants the dependency visible for every implementation.",
+                           "missing-only": "The operator explicitly selects the compact, missing-only display.",
+                           "reopened": "The request changes the reopening lifecycle."}
+                group = {} if check == "reopened" else {"exclusive_group": "dependency-display"}
+                checks.append(dict(name=check, kind="behavioral", always=False, baseline=True, **group,
+                                   purpose=purposes[check], applies_when=applies[check],
                                    argv=["{python}", str(HERE / "tracker_checks.py"), suite]))
         if name == "tranche":
             checks.append(dict(name="tranche", kind="behavioral", argv=["{python}", str(HERE / "tranche_checks.py")]))

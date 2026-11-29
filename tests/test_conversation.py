@@ -203,3 +203,110 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(contexts[0]["recommendations"], [])
         self.assertIsNone(contexts[0]["assessment_request"])
         self.assertIn("R31", str(current(self.root)["trigger"]["prior_analysis"]["findings"]))
+
+    def test_contract_rejects_incompatible_checks_before_edit(self):
+        actual = JourneyModel.complete
+        plans = []
+
+        def eager(model, role, system, ctx):
+            reply = actual(model, role, system, ctx)
+            if role == "plan" and "checks" in reply:
+                plans.append(ctx)
+                if not ctx.get("response_error"):
+                    reply["checks"] = [c["name"] for c in ctx["checks"]]
+            return reply
+
+        with patch.object(JourneyModel, "complete", eager):
+            self.talk(ASSESS, "tracker")
+            assessment = current(self.root)
+            self.talk(IMPLEMENT)
+        catalog = {c["name"]: c for c in plans[0]["checks"]}
+        self.assertIn("alternative acceptance checks", plans[1]["response_error"])
+        self.assertIn("missing values Not recorded", catalog["waiting"]["purpose"])
+        self.assertEqual(catalog["missing-only"]["visibility"], "contract-only")
+        self.assertIn("reopening", catalog["reopened"]["applies_when"])
+        self.assertEqual(plans[0]["prior_analysis"]["source_commit"], assessment["base"])
+        self.assertEqual(plans[0]["target_project"], str(self.root / "tracker"))
+        self.assertEqual(current(self.root)["baseline_checks"].keys(), {"waiting"})
+
+    def test_conflicting_legacy_checks_resume_same_candidate_and_remember_answer(self):
+        import sys
+        from example.conversations.scripted import VIEW, WAIT_VIEW
+        config = load(self.configs["tracker"])
+        for check in config["checks"]:
+            check.pop("exclusive_group", None)  # Existing TST config before contracts were annotated.
+        config["checks"].append(dict(name="independent", argv=[sys.executable, "-c", "print('PRIVATE HARNESS')"],
+                                     kind="static", visibility="hidden", baseline=True))
+        save(self.configs["tracker"], config)
+        actual = JourneyModel.complete
+        partial = """    suffix = " | waiting on: " + item["waiting_on"] if item.get("waiting_on") else ""
+    return f"{item['title']} | {item['status']}{suffix}" """
+        answer = ("Show populated dependencies and mark missing ones as Not recorded. "
+                  "Do not change reopening yet. Only the waiting behavior applies to this request.")
+        received = []
+
+        def replay(model, role, system, ctx):
+            received.append((role, ctx))
+            if role == "implement" and ctx["observations"] and ctx["feedback"]:
+                if not ctx["answers"]:
+                    return {"question": "Which display behavior and reopening behavior apply?"}
+                return {"summary": "Mark missing dependencies.", "edits": [
+                    {"path": "tracker.py", "old": partial, "new": WAIT_VIEW}]}
+            result = actual(model, role, system, ctx)
+            if role == "plan" and "checks" in result and not ctx["answers"]:
+                result["checks"] = ["waiting", "missing-only", "reopened"]
+            if role == "implement" and "edits" in result:
+                result["edits"] = [dict(path="tracker.py", old=VIEW, new=partial)]
+            return result
+
+        with patch.object(JourneyModel, "complete", replay):
+            self.talk(ASSESS, "tracker")
+            self.talk(IMPLEMENT, code=2)
+            paused = current(self.root)
+            self.assertEqual(paused["status"], "needs_input")
+            self.assertEqual([c["code"] for c in paused["attempts"][0]["checks"]], [1, 1, 1, 0])
+            self.assertIn("Revised checks", self.talk(answer))
+            done = current(self.root)
+            self.assertEqual(done["id"], paused["id"])
+            self.assertEqual(done["checkout"], paused["checkout"])
+            self.assertEqual([c["name"] for c in done["selected_checks"]], ["waiting", "independent"])
+            self.assertEqual(done["baseline_checks"]["waiting"]["code"], 1)
+            self.assertEqual(done["baseline_checks"]["independent"]["code"], 0)
+            self.assertIn("AssertionError", str(next(c["feedback"] for r,c in received
+                                                     if r == "implement" and c["feedback"])))
+            self.assertNotIn("PRIVATE HARNESS", str(received))
+            received.clear()
+            self.talk(ASSESS, fresh=True)
+            self.assertEqual(received[-1][1]["project_decisions"][-1]["answer"], answer)
+
+    def test_changed_requirement_revises_reviewed_tree_with_alternative_check(self):
+        from example.conversations.scripted import WAIT_VIEW
+        actual = JourneyModel.complete
+        revise = "Change that view: only mark missing dependencies. Keep populated rows compact."
+        def respond(model, role, system, ctx):
+            if role == "intake" and ctx["message"] == revise:
+                self.assertIn("waiting", ctx["previous_change"]["checks"])
+                return dict(action="revise", target="tracker")
+            if ctx.get("request") == revise:
+                if role in ("plan", "implement") and not ctx["observations"]:
+                    return {"inspect": {"reads": [{"path": "tracker.py"}]}}
+                self.assertEqual(ctx["prior_change"]["previous_checks"], ["waiting"])
+                if role == "plan":
+                    return dict(summary=revise, steps=["Switch to compact display"], paths=["tracker.py"],
+                                checks=["missing-only"])
+                if role == "implement":
+                    return dict(summary="Only label missing fields", edits=[dict(path="tracker.py", old=WAIT_VIEW,
+                                new=WAIT_VIEW.replace(" | Waiting on: {waiting}", "{suffix}").replace(
+                                    "    return", '    suffix = " | Waiting on: Not recorded" if not item.get("waiting_on") else ""\n    return'))])
+                return dict(verdict="pass", findings=[], summary="Compact display check passed.")
+            return actual(model, role, system, ctx)
+        with patch.object(JourneyModel, "complete", respond):
+            self.talk(ASSESS, "tracker")
+            self.talk(IMPLEMENT)
+            first = current(self.root)
+            self.talk(revise)
+        new = current(self.root)
+        self.assertEqual(new["base"], first["commit"])
+        self.assertEqual(new["baseline_checks"].keys(), {"missing-only"})
+        self.assertEqual([c["name"] for c in new["selected_checks"]], ["missing-only"])
+        self.assertEqual(GitRepo(self.root / "tracker").head("main"), first["base"])

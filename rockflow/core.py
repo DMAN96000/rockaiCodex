@@ -172,11 +172,26 @@ class Check:
     failure_code: int = 1
     protected_paths: tuple[str, ...] = ()
 
+    purpose: str = ""
+    applies_when: str = ""
+    visibility: str = ""
+    exclusive_group: str = ""
+    baseline: bool = False
+
+    def contract(self, forced=()):
+        visibility = self.visibility or ("visible" if self.protected_paths else "contract-only")
+        return dict(name=self.name, kind=self.kind, always=self.always,
+                    mandatory=self.always or self.name in forced, purpose=self.purpose or "Unspecified",
+                    applies_when=self.applies_when or "Unspecified", visibility=visibility,
+                    exclusive_group=self.exclusive_group,
+                    source_patterns=list(self.protected_paths) if visibility == "visible" else [])
+
     @classmethod
     def parse(cls, raw):
         object_keys(
             raw, ("name", "argv", "kind"),
-            ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths"),
+            ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths",
+             "purpose", "applies_when", "visibility", "exclusive_group", "baseline"),
         )
         name = text(raw["name"], "Check name", 80)
         raw_argv = raw["argv"]
@@ -192,6 +207,11 @@ class Check:
         line = raw.get("failure_line", "")
         if kind not in ("behavioral", "static") or type(always) is not bool:
             raise Stop(f"Invalid check configuration for {name}")
+        visibility = raw.get("visibility", "")
+        if visibility not in ("", "visible", "contract-only", "hidden") or type(raw.get("baseline", False)) is not bool:
+            raise Stop(f"Invalid visibility or baseline flag for {name}")
+        if always and "exclusive_group" in raw:
+            raise Stop("Exclusive groups apply only to optional acceptance checks")
         if paths or line:
             if kind != "behavioral" or not paths or "\n" in text(line, "failure_line", 300) or "\r" in line:
                 raise Stop(f"Weekly check {name} needs paths and a single behavioral failure line")
@@ -199,6 +219,10 @@ class Check:
             name, argv, kind, number(raw.get("timeout", 120), 1, 1800, "timeout"), always,
             paths, line, number(raw.get("failure_code", 1), 1, 125, "failure_code"),
             strings(raw.get("protected_paths", []), "protected_paths"),
+            text(raw["purpose"], "Check purpose", 1000) if "purpose" in raw else "",
+            text(raw["applies_when"], "Check applicability", 1000) if "applies_when" in raw else "",
+            visibility, text(raw["exclusive_group"], "Exclusive group", 80) if "exclusive_group" in raw else "",
+            raw.get("baseline", False),
         )
 
 
@@ -286,7 +310,7 @@ _UNITTEST_SUMMARY = re.compile(
 )
 
 
-def _unittest_command(argv):
+def _python_module(argv, module):
     """Identify the Python interpreter's module, ignoring script arguments."""
     if not isinstance(argv, (list, tuple)) or not argv or not isinstance(argv[0], str):
         return False
@@ -298,9 +322,9 @@ def _unittest_command(argv):
         if not isinstance(arg, str):
             return False
         if arg == "-m":
-            return next(arguments, None) == "unittest"
+            return next(arguments, None) == module
         if arg.startswith("-m"):
-            return arg[2:] == "unittest"
+            return arg[2:] == module
         if arg in ("-c", "-", "--") or not arg.startswith("-"):
             break
         if arg in ("-X", "-W", "--check-hash-based-pycs"):
@@ -323,10 +347,22 @@ def check_evidence(check, result):
         pass
     successful = result.code == 0 and not result.error
     if summary is None:
-        if _unittest_command(check.argv) or _unittest_command(result.executed_argv):
+        if _python_module(check.argv, "unittest") or _python_module(result.executed_argv, "unittest"):
             evidence["verification_evidence"] = "unittest"
             if successful:
                 evidence["evidence_error"] = "unittest exited 0 without a test summary. Check its discovery arguments or output."
+        elif any(argv and (_python_module(argv, "pytest") or Path(argv[0]).stem == "pytest")
+                 for argv in (check.argv, result.executed_argv)):
+            evidence["verification_evidence"] = "pytest"
+            summaries = re.findall(r"^(?:=+ )?([^\r\n=]+) in [0-9.]+s(?: =+)?\s*$", result.output, re.M)
+            counts = {}
+            if summaries:
+                counts = {label: int(n) for n, label in re.findall(
+                    r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)\b", summaries[-1])}
+            if counts or (summaries and "no tests ran" in summaries[-1]):
+                evidence.update(tests_run=sum(counts.values()), tests_skipped=counts.get("skipped", 0))
+            if successful and (not counts.get("passed") or any(counts.get(k) for k in ("failed", "error", "errors"))):
+                evidence["evidence_error"] = "pytest exit 0 without evidence of a passing suite. Check test discovery."
         return evidence
     total = int(summary[1])
     skipped = re.search(r"(?:^|, )skipped=([0-9]{1,9})(?:,|$)", summary[3] or "")
@@ -399,6 +435,6 @@ class LocalRunner:
             if not executable or Path(executable).suffix.lower() in (".bat", ".cmd"):
                 return Result(None, "", "Executable missing or requires a shell wrapper")
             try:
-                return capture((str(Path(executable).resolve()), *argv[1:]), cwd, check.timeout, env)
+                return capture((str(Path(executable).absolute()), *argv[1:]), cwd, check.timeout, env)
             except OSError as exc:
                 return Result(None, "", str(exc))

@@ -31,9 +31,11 @@ class GitRepo:
 
     def git(self, *args, cwd=None, data=None, env=None, ok=(0,), max_stdout=None):
         cwd = cwd or self.root
+        # check-ignore --stdin accepts raw pathnames and rejects Git's literal pathspec magic.
+        pathspec_options = () if args[0] == "check-ignore" else ("--literal-pathspecs",)
         argv = (
             self.executable, "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
-            "-c", "commit.gpgSign=false", "--literal-pathspecs", *args,
+            "-c", "commit.gpgSign=false", *pathspec_options, *args,
         )
         git_env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
         git_env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
@@ -105,6 +107,8 @@ class GitRepo:
     def resolve(self, branch):
         if Path(self.output("rev-parse", "--show-toplevel")).resolve() != self.root:
             raise Stop("repo must point to the root of the approved Git checkout")
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", branch):
+            return self.head(branch + "^{commit}")
         ref = branch if branch.startswith("refs/") else "refs/heads/" + branch
         if not ref.startswith(("refs/heads/", "refs/remotes/")):
             raise Stop("base must be a local branch or a full remote-tracking ref")
@@ -286,6 +290,10 @@ def edit(repo, root, edits, plan_paths, scope):
         if len(encoded) > 300000:
             raise Stop(f"Edited file exceeds size limit: {name}")
         contents[name] = (raw, mode, after)
+    new_paths = [name for name in contents if name not in staged]
+    if new_paths and repo.git("check-ignore", "--stdin", "-z", data=("\0".join(new_paths) + "\0").encode(),
+                                  cwd=root, ok=(0, 1)):
+        raise Stop("Cannot create a Git-ignored file in the candidate")
     all_paths = set(staged) | set(contents)
     folded = {name.casefold() for name in all_paths}
     if len(folded) != len(all_paths):
@@ -318,7 +326,7 @@ class Explorer:
     GREP_BYTES = 512 * 1024
     GREP_BATCHES = 16
 
-    def __init__(self, repo, record, scope, request, *, tree=None, cwd=None):
+    def __init__(self, repo, record, scope, request, *, tree=None, cwd=None, excluded=()):
         self.repo = repo
         self.record = record
         self.tree = tree
@@ -326,7 +334,7 @@ class Explorer:
         tracked = repo.entries(tree, cwd)
         self.files = {
             path for path, mode in tracked.items()
-            if mode in ("100644", "100755") and scoped(path, scope)
+            if mode in ("100644", "100755") and scoped(path, scope) and not matches(path, excluded)
         }
         self.full_search_scope = len(self.files) == len(tracked)
         words = re.findall(r"[a-z0-9_]{3,}", request.lower())

@@ -1,5 +1,38 @@
 # Work-side runner and live validation
 
+## Verification and recovery pilot
+
+1. Fetch `verification-recovery` into a separate RockFlow checkout. Use the
+   approved RockAI adapter config that completed the earlier Sonnet analysis.
+   Keep its interpreter, authentication and environment provider in TST.
+2. Run `python -m unittest discover -s tests -v`. Then run
+   `python -m example.conversations.demo --model-config /path/to/approved.json`.
+   This creates fresh fictional targets using the updated verification catalog.
+   Compare Sonnet's selected checks and baseline/candidate outcomes with the
+   operator objective. The primary tracker display calls for `waiting`, the
+   compact alternative for `missing-only`, and reopening for `reopened`.
+3. To exercise the previously paused TST run, use this RockFlow version with
+   the original session, run storage and **original project config**. Run
+   `python -m rockflow --session /path/to/original-session talk`. If the
+   product question is pending, run the following command.
+
+   ```sh
+   python -m rockflow --session /path/to/original-session talk "Show populated dependencies and mark missing ones as Not recorded. Do not change reopening yet. Only the waiting behavior applies to this request."
+   ```
+
+   Confirm the run ID and checkout stay the same, the revised selection retains
+   mandatory gates, and the waiting check passes before review. Keep the run
+   record for the comparison.
+4. Register Activities using the preview and registration commands in
+   [README.md](README.md#register-an-existing-checkout). Substitute its actual base
+   branch and project Python executable (on Windows, typically
+   `path/to/venv/Scripts/python.exe`). Supply `--checks-from` if Activities
+   uses an external harness or custom runner command. Verify that baseline
+   counts match the project team's known suite and dependencies load from
+   the intended environment. Use one small objective and review the candidate
+   diff and test evidence before the normal internal Git review.
+
+
 `rockflow.subprocess_adapter:SubprocessModel` executes a configured runner
 once per model call. The default request and response shape is a portable
 contract exercised against a fake runner. Verify the actual host contract

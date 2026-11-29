@@ -1,5 +1,61 @@
 # Verification record
 
+## Check selection, clarification and registration
+
+The company TST report for `1ea434c9` describes a successful live Sonnet
+assessment followed by three failing checks and a product question. On that
+exact revision a scripted eager planner selected all three optional checks.
+Its context contained only name, kind and always. On a candidate showing
+populated dependencies only, waiting failed one of two tests, reopening
+errored twice, and missing-only failed its single compact-row test. The
+implementation saw the failures and stopped for clarification. The previous
+replanner required retaining earlier selections. The fixture's two display
+contracts represent alternative recommendations and reopening is independent.
+
+A paused record created with that revision was resumed under the new code
+using its original config and session. The result reported the following.
+
+```text
+Attempt 1: waiting=1, reopened=1, missing-only=1
+Attempt 2: waiting=0  review=pass
+  waiting ran 2 tests (0 skipped)
+```
+
+With the annotated config the planner's initial three-check selection received
+a conflict error before editing. The corrected plan selected waiting. A separate
+test changed the requirement after a ready commit, used the reviewed commit as
+the next base and ran missing-only. A mandatory hidden check remained selected
+during clarification in the legacy-config regression, while its raw output
+stayed out of model context.
+
+The registration regression initialized a separate fictional billing repository,
+registered its existing trunk and a project venv, and launched the normal CLI
+in separate processes. Its pre-existing positive-total test asserted that the
+running interpreter was in that venv. The change created a new nested test and
+changed the invoice calculation. Actual CLI and diff excerpts follow.
+
+```text
+Changed: src/billing/price.py, tests/test_floor.py
+Verification: behavioral
+  regression (mandatory): Run the project's test suite. baseline passed
+Attempt 1: regression=0  review=pass
+  regression ran 2 tests (0 skipped)
+
+-    return sum(rows)
++    return max(0, sum(rows))
+```
+
+84 tests passed under Python 3.9.23 / Git 2.25.1 and Python 3.12.14 / Git
+2.56.1. Both toolchains completed the three conversation journeys, original
+direct and weekly demos and subprocess smoke. The model decisions in these
+runs were scripted. Git operations, tests and process boundaries were real.
+The local live Codex replay stopped at the first intake call with
+`failed to initialize in-process app-server client: Read-only file system (os error 30)`.
+There was no new live model result or manual implementation in this pass.
+The effectiveness of these contracts with live Sonnet and the Activities
+suite still needs TST validation.
+
+
 ## Project conversations
 
 The starting revision was `1197ef2414c9078b524ebd535b2fc502c3d6266d`

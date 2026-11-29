@@ -115,6 +115,44 @@ The local snapshot adapter expects portable regular Git files and an available
 local Git object store. Repositories that require symlinks, submodules, or
 history-aware checks need a compatible export or check adapter.
 
+## Verification contracts
+
+A trusted check may describe `purpose` and `applies_when`. Use plain product
+behavior, including how existing records should behave. `always: true` makes
+a check mandatory. Weekly reproductions can also force checks. Use the same
+`exclusive_group` on optional checks that implement competing requirements.
+Selecting both gives the planner bounded correction feedback before edits.
+Applicability of other optional checks still depends on the planner.
+
+| Visibility | Model evidence |
+| --- | --- |
+| `visible` | The contract includes configured protected source patterns. The explorer enforces the repository read scope. Check results include bounded output. |
+| `contract-only` | The contract describes the behavior. Declared protected paths are excluded from inspection. The command can report approved diagnostic output. |
+| `hidden` | Declared protected paths are excluded from inspection. The model receives the contract, exit status, measured counts and evidence status. Raw output and command arguments stay in operator storage. |
+
+Supply all private harness paths through `protected_paths` or keep the harness
+outside the target. An external contract-only harness must emit output that the
+model is permitted to read, including any tracebacks. Use hidden for sensitive
+diagnostics. Legacy configs retain their scope and original run policy hashes
+when left as configured. Annotating a config changes the policy for new runs.
+
+Set `baseline: true` to run that check once per run on the pinned original
+tree when it is selected. Baseline and candidate use the same command runner.
+The model can see which checks failed before editing and must still pass each
+selected candidate check. Passing mandatory regressions alone does not
+establish a particular new feature. Audit the plan, actual diff and selected
+behavioral evidence for coverage.
+
+The local runner starts tests in a temporary export with the project interpreter
+specified by registration or by an absolute argv path. It preserves the venv
+entry point even when it is a symlink. Without an explicit selection,
+`{python}` uses RockFlow's own interpreter. Install dependencies into the
+project environment using work procedures. A repository-local editable install
+can import from the original checkout. Confirm the module under test loads
+from the candidate export. The model runner's interpreter and environment
+provider apply to model calls. Tests that need other services or environment
+variables require an approved project check wrapper or host command adapter.
+
 ## Command runner and reproducible findings
 
 Implement `run(check, cwd) -> Result` and return the real exit code plus captured

@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from rockflow.core import Settings, load
+from rockflow.core import Check, Result, Settings, check_evidence, load
 from rockflow.demo import DemoModel, REQUEST, create_demo
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
@@ -119,6 +119,13 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(self.repo.head(outcome["commit"] + "^"), base)
         self.assertEqual(self.repo.head(outcome["commit"] + "^{tree}"), outcome["candidate_tree"])
         self.assertEqual(self.repo.git("status", "--porcelain"), b"")
+
+    def test_pytest_requires_passing_tests_even_with_exit_zero(self):
+        check = Check("project", ("python", "-m", "pytest"), "behavioral")
+        for output in ("no tests ran in 0.01s", "=== 3 skipped in 0.03s ===", "help text"):
+            self.assertTrue(check_evidence(check, Result(0, output))["evidence_error"])
+        evidence = check_evidence(check, Result(0, "=== 2 passed, 3 skipped in 0.02s ==="))
+        self.assertEqual((evidence["tests_run"], evidence["tests_skipped"], evidence["evidence_error"]), (5, 3, ""))
 
     def test_plan_cannot_edit_paths_protected_by_an_omitted_optional_check(self):
         calls = []

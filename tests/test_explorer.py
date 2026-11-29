@@ -101,3 +101,24 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(result["matches"]["needle"], [
             {"path": "module.py", "line": 1, "text": "needle = 'approved'"}
         ])
+
+    def test_hidden_harness_is_excluded_from_reads_search_and_overview(self):
+        self.stage("app.py", "public_token = 1\n")
+        self.stage("tests/harness.py", "private_token = 1\n")
+        explorer = Explorer(self.repo, self.record, ("*",), "token", excluded=("tests/harness.py",))
+        self.assertEqual(explorer.overview()["paths"], ["app.py"])
+        result = self.inspect(explorer, reads=[{"path": "tests/harness.py"}], queries=["private_token"])
+        self.assertEqual(result["reads"][0]["category"], "policy")
+        self.assertEqual(result["matches"]["private_token"], [])
+
+    def test_ignored_new_path_rejects_entire_batch_before_writing(self):
+        from rockflow.git import edit
+        self.stage("src/main.py", "before = 1\n")
+        self.stage(".gitignore", "scratch/\n")
+        with self.assertRaisesRegex(Stop, "Git-ignored"):
+            edit(self.repo, self.root, [
+                dict(path="src/main.py", old="before", new="after"),
+                dict(path="scratch/new.py", old="", new="x = 1\n"),
+            ], ["src/main.py", "scratch/new.py"], ["*.py"])
+        self.assertFalse((self.root / "scratch").exists())
+        self.assertEqual((self.root / "src/main.py").read_text(), "before = 1\n")

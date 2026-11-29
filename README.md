@@ -41,6 +41,40 @@ Codex CLI. It starts a fresh CLI session per model call. Use `--model` with
 python -m rockflow demo --live-codex
 ```
 
+## Register an existing checkout
+
+Run these commands from the RockFlow checkout. Substitute local paths for the
+Activities checkout, its Python environment and a working RockAI adapter config.
+Use a trusted directory outside Activities for the generated config and run storage.
+
+```sh
+python -m rockflow --config activities.json register /path/to/Activities --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python --preview
+python -m rockflow --config activities.json register /path/to/Activities --base main --model-config /path/to/approved.json --python /path/to/project-venv/bin/python
+python -m rockflow --config activities.json talk "Analysis only. Trace how Activities displays a blocker and recommend one improvement."
+python -m rockflow talk "Implement that recommendation and show me it works."
+python -m rockflow talk
+```
+
+Registration reads the committed tree. It proposes Python module and test write
+patterns and prints the verification command. Use repeated `--read` and
+`--write` options to replace the proposed scopes. Use `--suite pytest` or
+`--suite unittest` to override discovery. To reuse an existing verification
+catalog, use `--checks-from /path/to/verification.json`. That file supplies a
+`checks` array in the existing project format. The adapter config supplies
+only `adapter` and `model_options`. Registration creates a new file and refuses
+to overwrite another config. A full commit SHA or a local remote-tracking ref
+such as `refs/remotes/origin/main` can also select the base.
+
+Globs match case-sensitive Git paths relative to the repository root. A star
+matches across directory separators, so `src/*.py` includes nested packages.
+Both scopes must permit a new module or test file. Discovery and analysis see
+tracked files at the pinned revision. Untracked source changes are absent from
+the candidate. The editor rejects ignored new paths, links, non-text content
+and files over 300,000 bytes. It excludes hidden components and directories
+such as `vendor`, `node_modules` and `dist`. Direct source reads stop at
+500,000 bytes. The local check exporter requires regular portable files across
+the whole tree, including paths outside model scope.
+
 ## Talk to a project
 
 Select a trusted project config on the first turn. RockFlow remembers the project
@@ -56,6 +90,12 @@ python -m rockflow talk
 An assessment ends with cited findings, numbered recommendations, tradeoffs and
 suggested verification. You can say “implement the second recommendation.”
 A clear direct objective can go straight from intake to the change engine.
+An operator answering a product question after failed verification can clarify the
+applicable behavior in plain English. RockFlow revisits the plan on the same
+staged candidate and shows the old and new check selections. The session
+remembers up to twelve recent question/answer pairs per project policy, with
+their originating objective. Model context size can limit how many fit on a call.
+The current request can supersede a prior product decision.
 A product question pauses the turn. Your next message answers it.
 `talk` without a message shows the current result without a model call.
 Changes run in the foreground and produce a local task commit and reviewable diff.
@@ -72,8 +112,8 @@ assessed ref advanced, use `python -m rockflow talk refresh` to repeat the
 question against the current source. Review that result before requesting a
 change again. An assessment with zero findings cannot seed an implementation.
 
-Use `talk --new "objective"` for a separate request. Each change starts from the
-configured base. A reviewed task commit becomes part of that base through your
+Use `talk --new "objective"` for a separate request. An independent change starts from the configured base. A request to revise the last
+reviewed change in this project starts from its reviewed commit. A reviewed task commit becomes part of that base through your
 normal integration process. To keep two conversations active across unrelated
 requests, pass a distinct `--session /trusted/directory` before `talk` each time.
 The default is `~/.rockflow/conversation`. Keep session directories outside

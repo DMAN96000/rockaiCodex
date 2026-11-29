@@ -71,7 +71,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(state["status"], "ready")
         self.assertEqual(state["verification"], "behavioral")
         self.assertEqual([attempt["checks"][0]["code"] for attempt in state["attempts"]], [1, 0])
-        self.assertEqual(state["attempts"][-1]["checks"][0]["executed_argv"][0], str(Path(sys.executable).resolve()))
+        self.assertEqual(state["attempts"][-1]["checks"][0]["executed_argv"][0], str(Path(sys.executable).absolute()))
         checkout = Path(state["checkout"])
         self.assertEqual(self.repo.git("status", "--porcelain", cwd=checkout), b"")
         self.assertEqual(self.repo.head(state["commit"] + "^"), self.base)
