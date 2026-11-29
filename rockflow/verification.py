@@ -171,6 +171,156 @@ def module_command(found, path):
     return found["prefix"] + directories + found["options"] + ("-p", module.name.replace("[", "[[]"), "-v"), name
 
 
+_FIX = re.compile(r"\b(?:fix\w*|bugs?|broken|defects?|regressions?|incorrect(?:ly)?|wrong(?:ly)?|crash\w*|repair\w*|correct)\b", re.I)
+_PRESERVE = re.compile(r"\bwithout chang\w* (?:\w+ ){0,2}(?:behaviou?r|output|results?|functionality)\b"
+                       r"|\bbehaviou?r[- ]preserving\b|\bno (?:functional|behaviou?r(?:al)?) changes?\b", re.I)
+_REFACTOR = re.compile(r"\b(?:refactor\w*|restructur\w*|reorganiz\w*|renam\w*|extract\w*|clean(?:s|ed|ing)?[ -]?up"
+                       r"|simplif\w*|deduplicat\w*|tidy)\b", re.I)
+_FEATURE = re.compile(r"\b(?:add|adds|adding|implement\w*|introduc\w*|support\w*|new|creat\w*|features?|allow\w*"
+                      r"|enable\w*|expose\w*)\b", re.I)
+# Errors that name something the original source lacks.
+_MISSING = re.compile(
+    r"ImportError: cannot import name '(?P<name>\w+)' from '[\w.]+'"
+    r"|ModuleNotFoundError: No module named '(?P<module>[\w.]+)'"
+    r"|AttributeError: (?:module|type object) '[\w.]+' has no attribute '(?P<attr>\w+)'"
+    r"|AttributeError: '\w+' object has no attribute '(?P<member>\w+)'"
+    r"|TypeError: (?:[\w.]+\.)?(?P<call>\w+)\(\) got an unexpected keyword argument '(?P<keyword>\w+)'")
+_BLOCK = re.compile(r"^={70}\r?\n(?:FAIL|ERROR): (\w+) \(([\w.]+)\)[^\n]*\n(.*?)(?=^={70}\r?$|^-{70}\r?\nRan |\Z)",
+                    re.M | re.S)
+
+
+def change_intent(request, *, repair=False):
+    """What the request says it is: fix, refactor or feature; None when its wording does not say."""
+    if repair:
+        return "fix"
+    if _PRESERVE.search(request):
+        return "refactor"
+    for intent, pattern in (("fix", _FIX), ("refactor", _REFACTOR), ("feature", _FEATURE)):
+        if pattern.search(request):
+            return intent
+    return None
+
+
+def _additions(diff):
+    """Names, signatures and new modules the candidate diff adds outside test code."""
+    names, signatures, files = set(), {}, set()
+    path, header, new_file = None, False, False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            path, header, new_file = None, True, False
+        elif header:
+            if line.startswith("new file mode"):
+                new_file = True
+            elif line.startswith("+++ "):
+                target = line[6:] if line.startswith("+++ b/") else ""
+                if target and not test_module(target) and "tests" not in PurePosixPath(target).parts[:-1]:
+                    path = target
+                    if new_file:
+                        files.add(target)
+            elif line.startswith("@@"):
+                header = False
+        elif path and line.startswith("+"):
+            code = line[1:]
+            match = re.match(r"\s*(?:async\s+)?def\s+(\w+)\s*\((.*)", code)
+            if match:
+                signatures.setdefault(match[1], []).append(match[2])
+            match = match or re.match(r"\s*class\s+(\w+)", code) or re.match(
+                r"\s*(?:self\.)?(\w+)\s*(?::[^=]*)?=(?!=)", code)
+            if match:
+                names.add(match[1])
+            match = re.match(r"\s*from\s+\S+\s+import\s+(.+)", code)
+            for part in (match[1].strip("() ").split(",") if match else ()):
+                names.add(part.split(" as ")[-1].strip())
+    return names, signatures, files
+
+
+def _candidate_only(text, additions):
+    """Missing names in baseline errors that the candidate diff defines."""
+    names, signatures, files = additions
+    found = set()
+    for missing in _MISSING.finditer(text):
+        if missing["module"]:
+            stem = missing["module"].replace(".", "/")
+            if any(("/" + path).endswith(("/" + stem + ".py", "/" + stem + "/__init__.py")) for path in files):
+                found.add(missing["module"])
+        elif missing["keyword"]:
+            if any(re.search(r"\b%s\b" % missing["keyword"], line) for line in signatures.get(missing["call"], ())):
+                found.add(f"{missing['call']}({missing['keyword']}=)")
+        elif (missing["name"] or missing["attr"] or missing["member"]) in names:
+            found.add(missing["name"] or missing["attr"] or missing["member"])
+    return sorted(found)
+
+
+def classify(report, intent, regression=()):
+    """Infer the change category from the request wording, the diff and the paired evidence.
+
+    bug_fix expects fail-before/pass-after. A behavior-preserving refactor and a feature whose
+    tests need candidate-only APIs cannot fail before, so they are not_applicable, and only when
+    every observed changed test is explained. Proof is never added; fix requests keep their bar.
+    """
+    cases = {}
+    for run in report["comparisons"]:
+        for label, case in run.get("cases", {}).items():
+            cases.setdefault(label, case)
+    new_api = {label: case["candidate_only"] for label, case in cases.items() if case.get("candidate_only")}
+    unexplained = sorted(label for label, case in cases.items() if case["candidate"] == "ok" and case["baseline"] != "ok"
+                         and label not in report["fail_to_pass"] and label not in new_api)
+    settled = not report.get("incomplete") and not unexplained
+    names = ", ".join(sorted({name for found in new_api.values() for name in found}))
+    tests = ", ".join(sorted(new_api))
+    report["request_intent"] = intent or "unstated"
+    if report["fail_to_pass"]:
+        category = {"feature": "new_feature", "refactor": "refactor"}.get(intent, "bug_fix")
+        if category == "refactor":
+            report["warnings"] = ["Requested as behavior-preserving, but changed tests failed on the original source "
+                                  "and passed on the candidate: " + ", ".join(report["fail_to_pass"])]
+    elif new_api and intent != "fix":
+        category = "new_feature"
+        explanation = (f"{tests} use {names}, which only the candidate defines. The original source has no "
+                       "comparable behavior, so fail-before evidence does not apply; these tests passed on the candidate.")
+        if settled:
+            report["status"] = "not_applicable"
+            report["reason"] = explanation + (" If this change corrects existing behavior, a test through an entry point "
+                                              "the original already has would demonstrate the fix." if intent is None else "")
+        else:
+            report["reason"] = explanation + " Not demonstrated for the remaining changed tests: " + (
+                ", ".join(unexplained) or report["reason"])
+    elif new_api:
+        category = "bug_fix"
+        if not report.get("incomplete"):
+            report["reason"] = (f"{tests} depend on {names}, which only the candidate defines, so they cannot run on "
+                                "the original source or show the fix. Assert the corrected behavior through an entry "
+                                "point the original already has.")
+    elif intent == "refactor":
+        category = "refactor"
+        report["regression"] = list(regression)
+        warnings = [f"{run['check']}: the original source failed (exit {run['baseline']['code']})"
+                    for run in regression if run["baseline"]["code"] != 0]
+        warnings += [f"{run['check']}: the candidate ran fewer tests ({run['candidate']['tests_run']}) than the "
+                     f"original ({run['baseline']['tests_run']})" for run in regression
+                     if (run["candidate"]["tests_run"] or 0) < (run["baseline"]["tests_run"] or 0)]
+        warnings += [f"Changed test did not pass on the original source: {label}" for label in unexplained]
+        if warnings:
+            report["warnings"] = warnings
+        if settled:
+            report["status"] = "not_applicable"
+            def count(run):
+                return "an unreported number of" if run["tests_run"] is None else run["tests_run"]
+
+            report["reason"] = ("A behavior-preserving refactor is not expected to fail before. " + (
+                "Regression evidence: " + "; ".join(
+                    f"{run['check']} ran {count(run['baseline'])} tests on the original source "
+                    f"(exit {run['baseline']['code']}) and {count(run['candidate'])} on the candidate "
+                    f"(exit {run['candidate']['code']})" for run in regression) + "."
+                if regression else "No baseline regression run is configured; only the candidate's checks passed."))
+    else:
+        category = "new_feature" if intent == "feature" else "bug_fix"
+        if category == "new_feature" and report["pass_on_both"] and settled:
+            report["reason"] = "The changed tests also pass on the original source, so they do not show the new behavior."
+    report["category"] = category
+    return report
+
+
 def _run_problem(before, after):
     for side, run, codes in (("baseline", before, (0, 1)), ("candidate", after, (0,))):
         # Evidence errors guard regression checks. A baseline whose changed tests all skip is still an observation.
@@ -184,7 +334,7 @@ def _run_problem(before, after):
     return ""
 
 
-def compare_tests(engine, repo, record, tree, paths, checks, cases):
+def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
     report = {"status": "not_demonstrated", "comparisons": [], "fail_to_pass": [], "pass_on_both": []}
     if not cases:
         report["reason"] = "No identifiable new or modified unittest methods."
@@ -218,6 +368,7 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases):
         return report
     baseline_import_error = unattributed = False
     incomplete, errored, compared = [], [], set()
+    additions = _additions(diff)
     for check, found in eligible:
         for path in sorted({case[0] for case in cases.values()}):
             command = module_command(found, path)
@@ -240,6 +391,12 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases):
             if "Failed to import test module" in before["output"]:
                 baseline_import_error = True
             attributed = errors_attributed(before["output"], previous)
+            blocks = {}
+            for name, owner, body in _BLOCK.findall(before["output"]):
+                blocks.setdefault(_test_id(name, owner), []).append(body)
+            # Import and class-fixture failures prevent the tests from being reported at all.
+            shared = [body for key, bodies in blocks.items() for body in bodies
+                      if "_FailedTest" in key or key.rpartition(".")[2] in ("setUpClass", "setUpModule")]
             for label, (case_path, cls, method) in sorted(cases.items()):
                 if case_path != path:
                     continue
@@ -251,6 +408,12 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases):
                     comparison["cases"][label]["baseline_failures"] = was["failures"]
                 if now != "ok":
                     continue
+                if was["status"] in ("ERROR", "not_reported") and not was["failures"]:
+                    # Only when every baseline error names an API the diff adds and no assertion failed.
+                    bodies = blocks.get(key) or (shared if was["status"] == "not_reported" else [])
+                    found = [_candidate_only(body, additions) for body in bodies]
+                    if found and all(found):
+                        comparison["cases"][label]["candidate_only"] = sorted({name for names in found for name in names})
                 if was["status"] == "FAIL" and not attributed:
                     unattributed = True
                 elif application_changed and was["status"] == "FAIL" and before["code"] == 1:
@@ -286,11 +449,14 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases):
     return report
 
 
+def run_counts(run):
+    return {"code": run["code"], "tests_run": run["tests_run"]}
+
+
 def proof_summary(report):
     summary = {k: v for k, v in report.items() if k != "comparisons"}
     runs = [{"check": item["check"], "module": item.get("module"),
-             "baseline": {k: item["baseline_with_tests"][k] for k in ("code", "tests_run")},
-             "candidate": {k: item["candidate"][k] for k in ("code", "tests_run")},
+             "baseline": run_counts(item["baseline_with_tests"]), "candidate": run_counts(item["candidate"]),
              "cases": item.get("cases", {})} for item in report.get("comparisons", [])]
     if runs:
         summary["runs"] = runs

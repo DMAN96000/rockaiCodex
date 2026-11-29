@@ -17,10 +17,18 @@ def setup(path, *, require_model=True):
     return project(path.resolve(), model=require_model)
 
 
+CATEGORIES = {
+    "bug_fix": "bug fix: fail-before/pass-after expected",
+    "refactor": "behavior-preserving refactor: no fail-before expected",
+    "new_feature": "new feature",
+}
+
+
 def show_proof(state):
     proof = state.get("proof_of_fix")
     if proof:
-        print("Proof of fix: " + proof["status"])
+        category = CATEGORIES.get(proof.get("category"))
+        print("Proof of fix: " + proof["status"] + (f" ({category})" if category else ""))
         failures = {name: case["baseline_failures"] for run in proof.get("runs", [])
                     for name, case in run.get("cases", {}).items() if case.get("baseline_failures")}
         for label, key in (("Failed on baseline, passed on candidate", "fail_to_pass"),
@@ -37,6 +45,8 @@ def show_proof(state):
             print("  Not run by a selected unittest discovery: " + ", ".join(proof["not_discovered"]))
         if proof.get("reason"):
             print("  " + proof["reason"])
+        for warning in proof.get("warnings", []):
+            print("  Warning: " + warning)
 
 
 def show_change(engine, state):
@@ -44,6 +54,8 @@ def show_change(engine, state):
     print(f"Record: {engine.status_path(state['id'])}")
     if state["status"] == "ready":
         print(f"Branch: {state['branch']}  Commit: {state['commit']}")
+        if state.get("commit_message"):
+            print("Commit message: " + state["commit_message"].splitlines()[0])
         print(f"Verification: {state['verification']}")
         show_proof(state)
     if state["status"] == "analyzed":
@@ -197,14 +209,27 @@ def show_weekly(engine, state):
     return 0 if state["status"] == "reviewed" and not pending and not state.get("deferred_findings") else 2
 
 
+def console():
+    """Installed `rockflow` command."""
+    # `python -m rockflow` run from the RockFlow checkout, as documented, can import private
+    # adapters and environment providers placed beside the package. Keep that root importable,
+    # but never the caller's directory: the command may run inside an untrusted checkout.
+    root = str(Path(__file__).resolve().parents[1])
+    if root not in sys.path:
+        sys.path.append(root)
+    return main()
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path)
+    prog = "python -m rockflow" if Path(sys.argv[0]).name == "__main__.py" else "rockflow"
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
+    parser.add_argument("--config", type=Path, metavar="PATH",
+                        help="Project configuration. Global: put it before the subcommand (register writes it)")
     parser.add_argument("--session", type=Path, default=Path.home() / ".rockflow" / "conversation",
                         help="Trusted conversation directory (talk only)")
     commands = parser.add_subparsers(dest="command", required=True)
     from .onboarding import add_register, register
-    add_register(commands)
+    add_register(commands, prog)
     talk = commands.add_parser("talk", help="Give an objective, follow up, or show the current result")
     talk.add_argument("message", nargs="?")
     talk.add_argument("--new", action="store_true", help="Start an independent objective")
