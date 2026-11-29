@@ -25,8 +25,10 @@ from rockflow.git import GitRepo
 
 ROOT = Path(rockflow.__file__).resolve().parents[1]
 
-# Run inside a venv: what PEP 517 editable builds need from its setuptools. 64 to 70.0 build
-# PEP 660 editables through bdist_wheel, which only the separate wheel package provides there.
+# Run inside a venv: what PEP 517 editable installs need from its setuptools. Before 70.1 the
+# bdist_wheel command comes only from the separate wheel package, and the PEP 517 hooks need it:
+# the dist_info command behind prepare_metadata_for_build_wheel (setuptools 58.1.0, for example), and
+# editable_wheel behind build_editable (PEP 660) in 64 to 70.0.
 TOOLS_PROBE = """import json, sysconfig
 tools = {"purelib": sysconfig.get_paths()["purelib"]}
 try:
@@ -129,25 +131,58 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(shown.getvalue().startswith("usage: rockflow "))
 
     def provide_bdist_wheel(self, python, env):
-        """Give the venv the bdist_wheel its setuptools needs for PEP 660, offline.
+        """Give the venv the bdist_wheel that its setuptools' PEP 517 hooks need, offline.
 
-        The documented install runs first in the venv exactly as created. Only when setuptools
-        builds editables but lacks bdist_wheel is the wheel distribution that the running
+        The documented install runs first in the venv exactly as created. Only when the venv's
+        setuptools cannot resolve bdist_wheel is the wheel distribution that the running
         interpreter already has copied into the venv. The running environment is only read.
         """
         tools = packaging_tools(python, env)
-        if not tools.get("build_editable") or tools.get("bdist_wheel"):
+        if tools.get("bdist_wheel"):
             return tools
         try:
             dist = importlib.metadata.distribution("wheel")
         except importlib.metadata.PackageNotFoundError:
-            self.fail(f"setuptools {tools['setuptools']} in the test venv builds PEP 660 editables through "
-                      f"bdist_wheel, which needs the wheel package, and {sys.executable} has none to copy offline")
+            self.fail(f"setuptools {tools.get('setuptools')} in the test venv has no bdist_wheel, which its PEP 517 "
+                      f"hooks need, and {sys.executable} has no wheel package to copy offline: {tools}")
         copy_distribution(dist, tools["purelib"])
         tools = packaging_tools(python, env)
         self.assertTrue(tools.get("bdist_wheel"),
                         f"wheel {dist.version} copied from {sys.executable} gave the venv no bdist_wheel: {tools}")
         return tools
+
+    def test_bdist_wheel_is_provided_for_setuptools_without_build_editable(self):
+        """Setuptools 58 (a Python 3.9 venv) needs bdist_wheel for PEP 517 metadata, not only for PEP 660."""
+        try:
+            importlib.metadata.distribution("wheel")
+        except importlib.metadata.PackageNotFoundError:
+            self.skipTest(f"{sys.executable} has no wheel distribution")
+        with tempfile.TemporaryDirectory() as tmp:
+            venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(Path(tmp) / "env")
+            python = Path(tmp, "env", "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
+            env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}
+            # Stands in for setuptools 58: no build_editable hook, and bdist_wheel only via an installed
+            # distutils.commands entry point, which is how setuptools resolves it.
+            fake = Path(packaging_tools(python, env)["purelib"], "setuptools")
+            fake.mkdir()
+            (fake / "__init__.py").write_text("__version__ = '58.1.0'\n")
+            (fake / "build_meta.py").write_text("")
+            (fake / "dist.py").write_text(
+                "import importlib.metadata\n\n\nclass Distribution:\n"
+                "    def get_command_class(self, command):\n"
+                "        for dist in importlib.metadata.distributions():\n"
+                "            for entry in dist.entry_points:\n"
+                "                if entry.group == 'distutils.commands' and entry.name == command:\n"
+                "                    return entry\n"
+                "        raise RuntimeError('invalid command %r' % command)\n")
+            before = packaging_tools(python, env)
+            self.assertEqual((before["build_editable"], before["bdist_wheel"]), (False, False), before)
+
+            tools = self.provide_bdist_wheel(python, env)
+
+            self.assertEqual((tools["setuptools"], tools["build_editable"], tools["bdist_wheel"]),
+                             ("58.1.0", False, True), tools)
+            self.assertTrue(list(Path(tools["purelib"]).glob("wheel-*.dist-info")))
 
     def test_installed_wheel_copies_into_a_venv_that_uses_it_on_its_own(self):
         """The copy is a working wheel install in the venv, independent of the running environment."""
@@ -251,13 +286,17 @@ class PackagingTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return result.stdout
 
-            # The documented command, then PEP 660 as newer pip uses, which exposes only the rockflow package.
+            # The documented command, then the PEP 517 path as newer pip uses. Setuptools 64+ installs it
+            # through PEP 660, which exposes only the rockflow package. Older setuptools has no
+            # build_editable hook, so pip 22 takes metadata from the PEP 517 hook, then runs setup.py develop.
             for number, mode in enumerate(([], ["--use-pep517"])):
                 with self.subTest(mode=mode or "documented"):
                     if mode:
                         tools = self.provide_bdist_wheel(python, env)
                     run(python, "-m", "pip", "uninstall", "-y", "-q", "rockflow")
-                    run(python, "-m", "pip", "install", "-q", "--no-build-isolation", *mode, "-e", project)
+                    installed = run(python, "-m", "pip", "install", "--no-build-isolation", *mode, "-e", project)
+                    if mode:
+                        self.assertIn("metadata (pyproject.toml)", installed, "--use-pep517 did not use the PEP 517 hooks")
                     if mode and tools["build_editable"]:
                         self.assertTrue(list(Path(tools["purelib"]).glob("__editable__.rockflow-*.pth")),
                                         f"--use-pep517 did not make a PEP 660 install with setuptools {tools['setuptools']}")
