@@ -239,16 +239,24 @@ def main():
         with st.container(key=f"you-{key}"):
             st.markdown(md(text))
 
-    def options_block(turn, latest):
+    def options_block(turn, latest, tradeoffs_in_tooltip=False, key_prefix="do"):
+        """The options with their Do buttons. In the conversation each tradeoff sits in the native help
+        tooltip beside its heading; the details panel shows every tradeoff in full."""
         analysis = turn["run"]["analysis"]
         choices = [analysis["recommendation"], *analysis.get("alternatives", [])]
+        tradeoffs = analysis.get("tradeoffs", [])
         for number, text in enumerate(choices, 1):
-            st.markdown(f"**Option {number}**" + (" :gray[recommended]" if number == 1 else "") + f"  \n{md(text)}")
-            tradeoffs = analysis.get("tradeoffs", [])
-            if number <= len(tradeoffs):
-                st.caption(md(tradeoffs[number - 1]))
+            heading = f"**Option {number}**" + (" :gray[recommended]" if number == 1 else "")
+            tradeoff = md(tradeoffs[number - 1]) if number <= len(tradeoffs) else None
+            if tradeoffs_in_tooltip:
+                st.markdown(heading, help=tradeoff)
+                st.markdown(md(text))
+            else:
+                st.markdown(heading + f"  \n{md(text)}")
+                if tradeoff:
+                    st.caption(tradeoff)
             if latest:
-                st.button(f"Do option {number}", key=f"do-{turn['id']}-{number}", disabled=bool(RUNNER.active()),
+                st.button(f"Do option {number}", key=f"{key_prefix}-{turn['id']}-{number}", disabled=bool(RUNNER.active()),
                           on_click=start, args=(f"Implement recommendation {number}",))
 
     def reply(turn, latest, live, current=None):
@@ -261,7 +269,7 @@ def main():
         if key == "answered" and run.get("analysis"):
             st.markdown(md(run["analysis"]["summary"]))
             st.caption(f"Read {V.plural(len(run.get('inspected_files', [])), 'file')}. No tests ran.")
-            options_block(turn, latest)
+            options_block(turn, latest, tradeoffs_in_tooltip=True)
         elif key == "needs_answer":
             st.html(f'<div class="rf-question">{escape(status.get("question", ""))}</div>')
             if latest:
@@ -597,7 +605,7 @@ def main():
             st.markdown(f"- {md(finding['claim'])} :gray[{md(finding['qualification'])}]  \n  "
                         + " ".join(f"`{path}`" for path in finding["evidence"]))
         label("Options")
-        options_block(turn, latest)
+        options_block(turn, latest, key_prefix="panel-do")  # The conversation has its own Do buttons.
         if analysis.get("open_questions"):
             label("Still open")
             st.markdown("\n".join(f"- {md(q)}" for q in analysis["open_questions"]))

@@ -246,6 +246,29 @@ class DashboardAppTests(unittest.TestCase):
         self.assertFalse(composer().disabled)
         self.assertIn("**Answered**", self.header())
 
+    def test_option_tradeoffs_sit_in_tooltips_in_the_conversation_and_in_full_in_the_panel(self):
+        self.say(scripted.ASK)
+        analysis = self.ws.view(self.ws.conversations("pantry-planner")[0]["id"])["turns"][-1]["run"]["analysis"]
+        tradeoffs = analysis["tradeoffs"]
+        plain = lambda value: value.replace("\\", "")  # noqa: E731
+        headings = [m for m in self.at.markdown if m.value.startswith("**Option ")]
+        self.assertEqual([plain(m.proto.help) for m in headings], tradeoffs)  # Native help tooltip per option.
+        self.assertEqual([c.value for c in self.at.caption if plain(c.value) in tradeoffs], [])  # No visible tradeoff text.
+        options = [analysis["recommendation"], *analysis["alternatives"]]
+        shown = [plain(m.value) for m in self.at.markdown]
+        self.assertTrue(all(option in shown for option in options))  # Descriptions stay visible.
+        self.assertEqual([b.label for b in self.buttons("do-")], [f"Do option {n}" for n in range(1, len(options) + 1)])
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        panel = [plain(c.value) for c in self.at.caption]
+        self.assertTrue(all(t in panel for t in tradeoffs), panel)  # The panel keeps every tradeoff in full.
+        self.assertTrue(all(f["claim"] in plain(self.page()) for f in analysis["findings"]))
+        self.assertTrue(all(option in plain(self.page()) for option in options))
+        self.assertEqual(len(self.buttons("panel-do-")), len(options))  # Both places offer the same choice.
+        self.buttons("panel-do-")[1].click().run()
+        self.wait()
+        self.assertIn("**Candidate ready**", self.header())
+
     # ------------------------------------------------------------------ tasks, evidence and acceptance
     def test_options_follow_up_and_acceptance_through_the_dialog(self):
         self.say(scripted.ASK)
