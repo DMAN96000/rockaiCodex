@@ -20,7 +20,7 @@ MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, Liberation Mono, monospac
 # rule/rule2: hairlines and control borders; ok/attn/stop/warn: status; add/del: diff backgrounds.
 PRESETS = {
     "light": {"label": "Light", "dark": False, "paper": "#f6f3ed", "paper2": "#efebe3", "surface": "#fffdf9",
-              "ink": "#23201b", "ink2": "#5d574d", "ink3": "#8b8478", "rule": "#e3ddd2", "rule2": "#cfc7b8",
+              "ink": "#23201b", "ink2": "#5d574d", "ink3": "#6f6a60", "rule": "#e3ddd2", "rule2": "#cfc7b8",
               "ok": "#2e6a43", "attn": "#8a5a10", "stop": "#8e3a2e", "warn": "#8a5a10",
               "add": "#e7f1e3", "del": "#f6e4df"},
     "dark": {"label": "Dark", "dark": True, "paper": "#1b1a18", "paper2": "#232220", "surface": "#272623",

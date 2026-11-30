@@ -77,9 +77,10 @@ native theme and the other presets are CSS over native elements, using `data-tes
 
 Not restyled: Streamlit's own tooltip bubbles (dark on every preset, readable), its toolbar menu
 and its spinners. A candidate's HTML preview keeps the candidate's own styling. On a full page load
-the native Light theme can show for a moment before the stylesheet arrives. Light's muted label
-color (`#8b8478`, 3.3:1 on the page) is kept exactly as approved for Concept A; the new presets'
-muted text is at least 4.5:1.
+the native Light theme can show for a moment before the stylesheet arrives. Muted text is at least
+4.5:1 on every background of every preset. For Light, Concept A's muted label color `#8b8478`
+(3.3:1 on the page) was darkened in the same hue to `#6f6a60` (4.85:1 on the page, 4.52:1 on
+the soft panel, 5.29:1 on inputs); the native theme values in `config.toml` are unchanged.
 
 Not exercised: a real model runner, a private adapter's `capabilities()` and model resolution,
 real provider output capacities, and the integration host's Streamlit setup.

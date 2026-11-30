@@ -111,10 +111,10 @@ class AppearanceTests(Base):
                     self.assertGreaterEqual(theme.contrast(colors["accent"], colors["surface"]), 4.5)
                     for status in ("ok", "warn", "stop"):
                         self.assertGreaterEqual(theme.contrast(colors[status], colors["surface"]), 4.5)
-                    if preset != "light":
-                        self.assertGreaterEqual(theme.contrast(colors["ink3"], colors["paper"]), 4.5)
-        # Concept A's muted label color is kept exactly as approved (3.3:1); it is reported, not changed.
-        self.assertEqual(theme.PRESETS["light"]["ink3"], "#8b8478")
+                    for background in ("paper", "paper2", "surface"):  # Muted labels and helper text too.
+                        self.assertGreaterEqual(theme.contrast(colors["ink3"], colors[background]), 4.5)
+                    self.assertGreater(theme.contrast(colors["ink2"], colors["paper"]),
+                                       theme.contrast(colors["ink3"], colors["paper"]))  # Still the quieter tone.
 
     def test_choice_persists_across_restarts_and_never_touches_streamlit_config(self):
         self.assertEqual(configure.appearance(self.home), {"preset": "light", "accent": "teal", "error": None})
