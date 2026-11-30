@@ -16,7 +16,8 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/model.py`, `rockflow/subprocess_adapter.py` | Model roles and the host-neutral runner adapter |
 | `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |
 | `rockflow/workspace.py` | Dashboard API: project and model lists, conversation index, task status, background runner |
-| `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` is the only Streamlit import; its `main()` is the entry point), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags and `.streamlit/config.toml`) |
+| `rockflow/configure.py` | Settings layer: appearance, project registration and edits (through `onboarding`), model list and Model Test, with backups and atomic writes |
+| `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` and `settings_page.py` are the only Streamlit imports; `app.main()` is the entry point), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags, `.streamlit/config.toml` and the live presets), `style.css` and `appearance.css` |
 | `example/dashboard/` | Fictional dashboard projects and the scripted model used by its tests and `--demo` |
 
 ## Rules
@@ -41,6 +42,11 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
   success through public entry points. Update `VERIFICATION.md` with observed results.
 - After changing `rockflow/dashboard/theme.py`, run `python -m rockflow.dashboard --write-config .`
   so the checkout's `.streamlit/config.toml` matches; a test fails until it does.
+- Keep every palette color in `theme.py`. `style.css` and `appearance.css` use its `--rf-*`
+  variables and Streamlit's `data-testid`, `data-baseweb` and `st-key-*` hooks, never generated
+  class names. `appearance.css` also matches Streamlit 1.50.0's own colored-text values, which a
+  test checks against the installed Streamlit. After a Streamlit upgrade, recheck the presets in a
+  browser.
 - Keep Streamlit out of the engine, CLI and `rockflow/workspace.py`. The
   dashboard's AppTest tests (`tests/test_dashboard_app.py`) skip without
   Streamlit; after dashboard changes, run them in an environment that has it.

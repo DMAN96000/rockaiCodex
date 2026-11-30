@@ -17,6 +17,24 @@ from .verification import change_intent, changed_cases, classify, compare_tests,
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, ROLES, bind_model, finish_reason, model_object,
                     model_selection, response_shape, usage_counts)
 
+SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
+# The settings a run or conversation turn was recorded under, by group, with the words used to explain a
+# change. Records keep one digest per group (no values), so a change can be named without storing options.
+CONTEXT_GROUPS = (
+    ("repository", ("repo",), "the repository"),
+    ("storage", ("storage",), "the run storage location"),
+    ("base", ("base",), "the base branch"),
+    ("permissions", ("read", "write", "local_read"), "the read or write scope"),
+    ("checks", ("checks",), "the checks"),
+    ("model", ("adapter", "model_options"), "the model connection"),
+    ("limits", ("corrections", "budgets"), "the correction or model-call limits"),
+    ("weekly", ("lookback_days", "max_weekly_repairs"), "the weekly review settings"),
+)
+
+
+def _digest(value):
+    return sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
+
 
 class Engine:
     def __init__(self, settings, model, runner=None, repository=GitRepo):
@@ -42,13 +60,23 @@ class Engine:
                                    ("exclusive_group", ""), ("baseline", False), ("failure_report", ""), ("protect_baseline_tests", False)):
                 if check[field] == default:
                     del check[field]
+        # The built-in runner's api_types only declares which API types its runner accepts for a named model
+        # (each run records the one it used), so declaring them changes no execution policy.
+        if settings.adapter == SUBPROCESS_ADAPTER:
+            policy["model_options"].pop("api_types", None)
         identity = json.dumps(policy, default=str, sort_keys=True)
         self.policy = sha256(identity.encode()).hexdigest()
         # Only the built-in runner defines this option as an output budget.
         # A private adapter can assign different semantics to the same key.
-        if settings.adapter == "rockflow.subprocess_adapter:SubprocessModel":
+        if settings.adapter == SUBPROCESS_ADAPTER:
             policy["model_options"].pop("max_output_tokens", None)
         self.recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
+        # The project's stable identity: its repository and run storage. Editing its base branch, checks or
+        # scope keeps it, so its notes stay with it. It grants nothing: continuing recorded work still
+        # requires the execution policy above, unchanged.
+        self.identity = _digest({"repo": str(settings.repo), "storage": str(settings.storage)})
+        self.context = {key: _digest({name: policy.get(name) for name in names})[:16]
+                        for key, names, _ in CONTEXT_GROUPS}
 
     @contextmanager
     def using_model(self, selection):
@@ -70,6 +98,24 @@ class Engine:
     def matches_policy(self, state):
         return (state.get("policy") == self.policy or
                 state.get("recovery_policy", state.get("policy")) == self.recovery_policy)
+
+    def changed_settings(self, state):
+        """Why a record cannot continue under the current settings, in plain words. Empty when it can.
+
+        Explanation only: whether work continues is still decided by matches_policy alone. A record
+        written before execution_context existed can only say that the settings changed.
+        """
+        if self.matches_policy(state):
+            return []
+        recorded = state.get("execution_context")
+        if not isinstance(recorded, dict):
+            return ["the project settings"]
+        return [label for key, _, label in CONTEXT_GROUPS if recorded.get(key) != self.context[key]] or [
+            "the project settings"]
+
+    def recorded_context(self):
+        """Fields added to new run and conversation records: the identity and the per-group settings digests."""
+        return {"project_identity": self.identity, "execution_context": dict(self.context)}
 
     def _explorer(self, repo, record, request, **revision):
         return Explorer(repo, record, self.cfg.read, request, excluded=self.hidden_paths,
@@ -508,6 +554,7 @@ class Engine:
                 "model": self.model.label, "request": request,
                 "status": "running", "base": base, "repo": str(self.cfg.repo), "kind": "analysis",
                 "created": now(), "answers": list(answers), "attempts": [], "retry_of": retry_of, "previous_candidate": prior,
+                **self.recorded_context(),
             }
             if selection:
                 state["model_selection"] = selection
@@ -779,6 +826,7 @@ class Engine:
                 "status": "running", "base": base, "branch": "rockflow/" + key,
                 "checkout": str(checkout), "created": now(), "trigger": trigger,
                 "forced_checks": list(forced), "answers": list(answers), "attempts": [],
+                **self.recorded_context(),
             })
             if selection:
                 record.state["model_selection"] = selection

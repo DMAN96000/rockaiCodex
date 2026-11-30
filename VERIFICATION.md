@@ -1,5 +1,89 @@
 # Verification record
 
+## Dashboard Stage 2: Settings (appearance, projects, models) and stable project identity
+
+Base: `dd21f07` (Stage 1 cleanup). At `dd21f07` the suite ran 248 tests: on Python 3.9.25 / Git
+2.25.1 without Streamlit 201 passed and 47 skipped; with Streamlit 1.50.0, 246 passed and 2
+skipped. All model replies are scripted, with fictional projects, models and identifiers; the
+dashboard fixture's model and the subprocess runner are test doubles.
+
+| Setup | `python -m unittest discover -s tests -v` |
+| --- | --- |
+| Python 3.9.25, Git 2.25.1, isolated `HOME`, no Streamlit | 308 run: 246 passed, 0 failed, 62 skipped |
+| Python 3.9.25 venv with Streamlit 1.50.0, Git 2.25.1, isolated `HOME` | 308 run: 306 passed, 0 failed, 2 skipped |
+| Python 3.13.18, Git 2.43.0, no Streamlit | 308 run: 245 passed, 0 failed, 63 skipped |
+
+Without Streamlit, the 60 dashboard UI tests skip by design; the other skips are the existing
+packaging skips. On Python 3.9.25 / Git 2.25.1 these all exited 0 and left the checkout
+unchanged: `python -m rockflow demo`, `python -m rockflow demo --weekly`,
+`python -m example.conversations.demo`, `./offline_smoke.sh --check` and `./offline_smoke.sh`.
+
+The 60 new tests cover: every preset and accent loading, contrast in every combination, colors
+defined only in `theme.py`, appearance persisting across a restart without touching any Streamlit
+configuration; registering with a preview, all problems reported together, inconclusive detection
+inventing no command, pytest detection, edits with backups, CLI registrations edited in place and
+still usable by the CLI, unregistering deleting nothing and registering again restoring the
+history; model add, edit, remove, default and Automatic; duplicate, invalid and undeclared entries
+rejected together; removed and edited models kept by waiting tasks; Model Test success and failure
+without records; overrides reaching every role including review, and old behavior when unset;
+backups, atomic writes, rollback of a failed second write, no rewrite of a broken list, writes
+refused while a task runs; stable identity, notes kept across edits, explained read-only
+conversations, blocked acceptance after a base change, and old records still readable. The
+Streamlit tests drive Settings from the gear through each section, both from the app file and from
+the notebook entry point, and one checks `appearance.css`'s colored-text values against the
+installed Streamlit.
+
+Fail-before, through public behavior present at `dd21f07` and on this change:
+
+| Behavior | `dd21f07` | This change |
+| --- | --- | --- |
+| Project notes after a hand edit of the checks | `[]` (orphaned under the old policy) | the decision recorded before the edit |
+| Answering a waiting CLI conversation after a write-scope edit | refused: "configuration changed" | refused, naming "the read or write scope" |
+| Dashboard status of a conversation after a checks edit | "Started under earlier settings" | the same, plus "Since then the checks changed" |
+| `api_types` in the subprocess adapter's options | refused as an unknown option | accepted; policy unchanged |
+| A model choice with a `timeout` override | refused | accepted; the bound adapter uses it |
+
+Continuing a conversation is still decided by the unchanged policy comparison in both versions.
+
+Real browser (Chromium via Playwright, Python 3.9.25, Streamlit 1.50.0, Git 2.25.1, the launcher's
+`--demo`, scripted delay 1.5 s per model call, plus one new fictional repository): 11 of 11
+checks passed.
+1. Settings opens from the gear at the end of the top bar.
+2. Back to conversation restores the same conversation with its details panel open.
+3. Dark applies at once (background `#f6f3ed` to `#1b1a18`) and survives a reload.
+4. A project is previewed, registered, edited, unregistered and registered again; the repository's
+   commit and status were unchanged afterwards.
+5. A model is added, and another removed.
+6. Configuring Automatic's questions model changed the next answer's header to that model.
+7. Model Test passed for a served identifier and failed with the runner's refusal for another.
+8. While a task ran, Settings said why, Unregister and Test were disabled, and Appearance was not.
+9. A clarification, acceptance through the dialog and the sandboxed preview still worked.
+10. No horizontal scrolling in four presets, in the conversation and in Settings, at 1280, 1440
+    and 1920 px.
+
+Neither server logged a page error or made a request beyond the local server, and nothing was
+written to the user's home. Screenshots of every preset (conversation, panel, diff, previews,
+menus, drop-downs, dialogs, Settings forms with problems, keyboard focus) were reviewed by eye.
+
+Streamlit 1.50.0 reads its native theme once, at server start, so Light (Concept A) stays the
+native theme and the other presets are CSS over native elements, using `data-testid`,
+`data-baseweb` and `st-key-*` hooks only. Found and handled in the browser:
+- Colored text (`:green[●]`, `:gray[…]`) carries an inline color from Streamlit's light palette.
+  It is matched by those values, which are specific to 1.50.0; a test compares them with the
+  installed Streamlit, and if they change, colored text keeps Streamlit's own colors.
+- The help-icon stroke and a chat-input wrapper are painted by Streamlit with more specific rules
+  or without a test id; they needed `!important` and a child selector.
+- Dialogs and drop-down menus render outside the app container, so their rules are not scoped to it.
+
+Not restyled: Streamlit's own tooltip bubbles (dark on every preset, readable), its toolbar menu
+and its spinners. A candidate's HTML preview keeps the candidate's own styling. On a full page load
+the native Light theme can show for a moment before the stylesheet arrives. Light's muted label
+color (`#8b8478`, 3.3:1 on the page) is kept exactly as approved for Concept A; the new presets'
+muted text is at least 4.5:1.
+
+Not exercised: a real model runner, a private adapter's `capabilities()` and model resolution,
+real provider output capacities, and the integration host's Streamlit setup.
+
 ## Stage 1 final cleanup: short evidence, proof categories, response diagnostics, notebook copy
 
 Base: `rockflow-dashboard-stage1` at `034a810` (219 tests). All model replies are scripted, with

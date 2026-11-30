@@ -187,12 +187,18 @@ def scenario(ctx):
 class PantryModel:
     """Scripted roles for the fictional pantry-planner and reading-room projects."""
     label = "scripted dashboard demo (test double)"
+    # The fictional identifiers this scripted "runner" serves, and what it declares for named models.
+    SERVED = ("birch-std-r4", "birch-xl-r4", "birch-mini-r3", "birch-std-r5")
+    CAPABILITIES = {"api_types": ["dialogue-v1", "dialogue-v2"], "max_output_tokens": [1, 64000], "timeout": [1, 900]}
 
     def __init__(self, options=None, entry=None):
         self.entry = entry
         if entry:
             self.label = f"{entry['name']} (scripted test double)"
         self.last_call = None
+
+    def capabilities(self):
+        return {key: list(value) for key, value in self.CAPABILITIES.items()}
 
     def for_model(self, entry):
         return PantryModel(None, dict(entry))
@@ -201,8 +207,24 @@ class PantryModel:
         # Optional pause per call (ROCKFLOW_DEMO_DELAY seconds) so the live status can be watched.
         time.sleep(min(float(os.environ.get("ROCKFLOW_DEMO_DELAY") or 0), 10))
         LOG.append((role, self.entry["name"] if self.entry else None))
-        self.last_call = {"role": role, "category": "ok"}
+        self.last_call = {"role": role, "category": "ok", "elapsed_seconds": 0.01}
+        if self.entry:
+            self.last_call.update(model_label=self.entry["deployment"], api_type=self.entry["api_type"])
+            for option in ("max_output_tokens", "timeout"):
+                if option in self.entry:
+                    self.last_call[option] = self.entry[option]
+        if ctx.get("connection_test"):
+            return self._connection_test(ctx)
         return getattr(self, "_" + role)(ctx)
+
+    def _connection_test(self, ctx):
+        """The Settings model test: a served identifier echoes the value; any other is refused, as a runner would."""
+        if self.entry["deployment"] not in self.SERVED:
+            self.last_call["category"] = "model_unavailable"
+            raise Stop(f"The scripted runner does not serve model identifier {self.entry['deployment']}",
+                       category="model_unavailable")
+        self.last_call["provider_model"] = self.entry["deployment"] + "-2026-11"
+        return {"reply": ctx["reply_with"]}
 
     # ------------------------------------------------------------------ routing and questions
     @staticmethod

@@ -115,6 +115,21 @@ with the same diff and check evidence. `SubprocessModel.for_model` sends the
 deployment as `model_label` and adds `api_type`. A task with a selected model
 stops before anything is recorded when the adapter has no `for_model`.
 
+The entry may also carry `max_output_tokens` and `timeout`, the model's
+optional overrides. The engine passes them only to an adapter that declares
+them with an optional `capabilities()` method, which returns any of
+`{"api_types": [...], "max_output_tokens": [lowest, highest], "timeout":
+[lowest, highest]}`. A selection that uses an undeclared override, an override
+outside the declared range, or an API type missing from a declared
+`api_types` stops before anything is recorded. Without overrides, `for_model`
+receives exactly `name`, `api_type` and `deployment`, as before. An adapter
+that applies an override uses it for every role of that task, ahead of its own
+configured value. `SubprocessModel` declares both ranges and, when its options
+list `api_types`, those types. The dashboard's Model Test calls the bound
+adapter's `complete("intake", ...)` once with a short prompt and checks the
+reply and the adapter's `last_call` (`model_label` and `api_type`); see
+[Named models](SUBPROCESS_RUNNER.md#named-models).
+
 ## Repository and checkout
 
 Supply an approved clone with the configured base branch already available.
@@ -231,8 +246,39 @@ and run records stay authoritative. The home adds `projects.json`,
 `TaskRunner` runs one `send` at a time on a background thread, so a UI can poll
 the records while a task runs. When a project's settings change, its
 conversations stay listed and readable. Their tasks report that they started
-under earlier settings, because the engine does not continue a run under a
-different policy.
+under earlier settings, and which settings changed, because the engine does not
+continue a run under a different policy. Its `exclusive()` holds off a new task
+during a settings write and refuses the write while a task runs.
+
+`rockflow.configure` is the settings layer behind the dashboard's Settings
+page. It never imports Streamlit.
+
+| Call | Result |
+| --- | --- |
+| `appearance(home)`, `save_appearance(home, preset, accent)` | The saved appearance, or the default with the reason a file could not be used |
+| `check_project(ws, form)`, `register_project(ws, form)` | Every problem, or a preview of exactly what registering saves; then the registration, through `onboarding`'s validation and never-replace file creation |
+| `check_edit(ws, id, form)`, `save_edit(ws, id, form)` | The changes and their effect on existing conversations; then the edit, with the project's notes carried to its identity first |
+| `unregister_summary`, `unregister_project`, `restore_project` | What unregistering keeps; removal from the list only; registering it again with its history |
+| `check_model`, `save_model`, `remove_model`, `set_default`, `set_automatic` | The model list, validated against what the registered projects' adapters declare |
+| `run_model_test(ws, name, project)` | One connection test through that project's adapter, kept in `model-tests.json` only |
+
+Each write validates the whole new file first, copies the replaced file to
+`backups/` in the dashboard home and replaces it atomically, keeping its
+permissions. A second dependent write that fails puts the first file back.
+Project and model writes go through `TaskRunner.exclusive()`.
+
+Records add three fields, without changing existing ones. Run records and
+conversation turn records written now carry `project_identity` (a digest of the
+repository and run storage, which project edits keep) and `execution_context`
+(one short digest per group of execution settings: repository, storage, base
+branch, read and write scope, checks, model connection, limits and weekly
+review). `Engine.changed_settings(record)` names the groups that changed, for
+explanation only: whether a record can continue is still `matches_policy`, the
+existing policy comparison. Older records carry neither field and are explained
+as "the project settings". Project notes are now kept in
+`project-notes-<identity>.json`; notes written before are read from their
+policy-named file until the first write copies them, and that file is never
+changed.
 
 A successful `Engine.accept(run, commit)` now records `acceptance` in
 `run.json`: `status` (`accepted`), `time`, `commit`, `branch`, `previous` and

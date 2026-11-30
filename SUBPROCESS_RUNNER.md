@@ -58,12 +58,10 @@ booleans to be true and preserves strict model JSON parsing after removing
 at most one whole JSON fence.
 
 When the dashboard runs a task with a model from its model list, the adapter's
-`for_model()` sends that entry's `deployment` as `model_label` for every role,
-including review, and adds `api_type` from the same entry. Without a selected
-model, `api_type` is never sent and the configured role labels apply as before.
-Rename the field with `request_fields` like any other request field. Confirm
-in the integration environment that the runner accepts `api_type` and routes
-each listed deployment, or leave the dashboard's model list without that entry.
+`for_model()` sends that entry's model identifier as `model_label` for every
+role, including review, and adds `api_type` from the same entry. Without a
+selected model, `api_type` is never sent and the configured role labels apply as
+before. [Named models](#named-models) describes the full contract.
 
 Save approved options as a local JSON object. Set `interpreter`, `runner`,
 and `config_path` to absolute file paths and `models` to all four verified
@@ -77,6 +75,7 @@ environment. The live template requires the hook explicitly.
 | `request_fields`, `response_fields` | Objects mapping supported field names to replacement field names |
 | `timeout` | 240 seconds |
 | `max_output_tokens` | Omitted by default. Optional integer or per-role map. |
+| `api_types` | Omitted by default. The API types the runner accepts for a [named model](#named-models). |
 | `max_context_bytes` | 340,000 bytes in the serialized main file |
 | `max_request_bytes` | 384,000 combined main-file and request JSON bytes |
 | `max_response_bytes` | 1,000,000 bytes in the response envelope |
@@ -103,6 +102,7 @@ The runner writes one JSON object to the response file. Rename any field with
 | `finish_reason` | Optional. Compared case-insensitively. `length`, `max_tokens`, `max_output_tokens` and `model_length` mean the output limit was reached. `stop`, `end_turn` and `stop_sequence` mean a normal finish. `content_filter`, `tool_use`, `tool_calls` and `refusal` are also recognized. |
 | `usage` | Optional token counts: an object, or a JSON string holding one. Read as input tokens: `input_tokens`, `prompt_tokens`, `inputTokens`, `promptTokens`, `promptTokenCount`. Read as output tokens: `output_tokens`, `completion_tokens`, `outputTokens`, `completionTokens`, `candidatesTokenCount`. Read as total tokens: `total_tokens`, `totalTokens`, `totalTokenCount`. Values are whole numbers, digit strings or whole floats. |
 | `error`, `status_code`, `retry_after` | Optional failure details, used for rate limits, quota and context-window errors. |
+| `provider_model` | Optional. The model name the provider reports, shown by Model Test. |
 
 Anything RockFlow cannot read is reported rather than dropped. The run's
 model diagnostics and `talk show` list:
@@ -137,6 +137,87 @@ How a reply that cannot be used is handled:
 smoke scripts populate its `model_options` and write the runnable project
 JSON into the disposable directory. To see the fully resolved offline
 example, run the offline smoke and open `project.json` there.
+
+## Named models
+
+The dashboard's model list (Settings, Models) names models the operator can
+choose in the composer, or that Automatic uses for questions and for changes.
+Each entry has a display name, a model identifier, an API type and two optional
+overrides. The engine passes the entry to the adapter's `for_model()`; the
+subprocess adapter turns it into these request fields, for **every role of the
+task**: `intake`, `analysis`, `plan`, `implement`, `review` and `weekly`. Review
+stays a separate, fresh call with the actual diff and check results.
+
+| Request field | When a named model is selected |
+| --- | --- |
+| `model_label` | The entry's model identifier (stored as `deployment` in `models.json`), unchanged. |
+| `api_type` | The entry's API type, such as `messages`, `responses` or `chatcompletions`. Sent only for a named model. |
+| `max_output_tokens` | The entry's output capacity override, for every role. Without one, the adapter's configured `max_output_tokens` applies as before, or the field is omitted. |
+| `prompt`, `main_file` | As for any call. `main_file` holds `{"role": ..., "context": ...}`; the role tells the runner which call this is. |
+
+The entry's timeout override replaces the adapter's `timeout` for that task's
+runner processes. Precedence, for a task that uses a named model: the entry's
+override, then the adapter's configured value, then the runner's own default.
+A task that uses the project's own models (Automatic without configured
+defaults, or the CLI) never sees a per-model value. The run records the
+selection it used, overrides included, in `model_selection`, and keeps it when
+it is answered or continued, even if the entry is edited or removed later.
+
+A model identifier is whatever the runner expects: a provider's model name, an
+endpoint name, a deployment name or another identifier. RockFlow never assumes
+it is a deployment UUID. A private runner may map a configured identifier to the
+name the provider accepts, and it must reject an identifier it is not configured
+or authorized to use, with `success: false` and an error. The runner keeps
+authentication: no credential, token or endpoint secret belongs in a model
+entry, the request or the adapter options.
+
+### Declaring what the runner supports
+
+Settings offers only the API types the project's model connection declares. Add
+them to the adapter options; for this adapter, declaring them changes no
+execution policy, so existing conversations stay continuable:
+
+```json
+{"interpreter": "/approved/python", "runner": "/approved/runner.py",
+ "config_path": "/approved/runner-config.json",
+ "models": {"plan": "birch-std-r4", "implement": "birch-std-r4", "review": "birch-xl-r4", "weekly": "birch-std-r4"},
+ "api_types": ["messages", "responses"]}
+```
+
+The adapter accepts an output capacity override from 1 to 2,000,000 and a
+timeout from 1 to 900 seconds. These are its own validation ranges, not a
+provider's limits, and Settings does not guess a model's capacity from its name.
+Leave the override empty to let the runner resolve the model's actual output
+capacity. A task whose model names an undeclared API type, or an override the
+adapter does not accept, stops before anything is recorded.
+
+### Model Test
+
+Settings, Models, **Test** sends one small call through the selected project's
+adapter: an `intake` call with the entry's identifier, API type and overrides,
+and a short prompt asking for `{"reply": "<random value>"}`. It passes only when
+the reply is that exact JSON and the adapter reports that it sent the entry's
+identifier and API type. No task, run record, conversation or repository is
+created or touched. The result, without any reply text, is kept in the dashboard
+home's `model-tests.json`, and it stops counting once the entry or the project's
+adapter options change. Errors show the adapter's own sanitized message, never
+the runner's output or environment.
+
+### Response contract for named models
+
+The [response contract](#response-contract) is unchanged. Report
+`finish_reason` and token `usage` in the shapes listed there, so output limits
+and usage are diagnosed rather than guessed. A runner may also report the model
+the provider says answered as `provider_model` (rename it with
+`response_fields`); it is kept only as a plain name of at most 120 characters,
+otherwise only its type. Fields RockFlow does not read are reported by name
+only, never by value. A fictional successful reply:
+
+```json
+{"success": true, "complete": true, "text": "{\"reply\": \"5f1e2d3c\"}",
+ "finish_reason": "stop", "usage": {"input_tokens": 41, "output_tokens": 9},
+ "provider_model": "birch-std-r4-2026-11"}
+```
 
 ## Run the portable checks in the integration environment
 

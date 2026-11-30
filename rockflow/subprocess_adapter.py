@@ -19,7 +19,12 @@ from .model import (JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, 
 
 
 REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens", "api_type")
-RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code", "usage", "retry_after", "finish_reason")
+RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code", "usage", "retry_after", "finish_reason",
+                   "provider_model")
+# The ranges this adapter accepts for max_output_tokens and timeout, also as per-model overrides.
+OUTPUT_TOKEN_RANGE = (1, 2000000)
+TIMEOUT_RANGE = (1, 900)
+_PROVIDER_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,119}")
 RATE_LIMIT = re.compile(r"\b(?:429|\w*RateLimitError|rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded))?)\b", re.IGNORECASE)
 
 
@@ -31,6 +36,7 @@ class SubprocessModel:
         object_keys(options, ("interpreter", "runner", "config_path", "models"), (
             "request_argument", "response_argument", "timeout", "max_output_tokens", "max_context_bytes",
             "max_request_bytes", "max_response_bytes", "request_fields", "response_fields", "environment_provider",
+            "api_types",
         ))
         self.interpreter = self._path(options, "interpreter")
         if not os.access(self.interpreter, os.X_OK):
@@ -47,14 +53,24 @@ class SubprocessModel:
             self.models.setdefault(role, self.models["plan"])
         if any(not label.isprintable() for label in self.models.values()):
             raise Stop("Model labels must contain only printable characters")
-        self.timeout = number(options.get("timeout", 240), 1, 900, "Runner timeout")
+        self.timeout = number(options.get("timeout", 240), *TIMEOUT_RANGE, "Runner timeout")
         limits = options.get("max_output_tokens", {})
         if isinstance(limits, dict):
             object_keys(limits, (), ROLES)
-            self.tokens = {role: number(limit, 1, 2000000, "Runner output tokens")
+            self.tokens = {role: number(limit, *OUTPUT_TOKEN_RANGE, "Runner output tokens")
                            for role, limit in limits.items()}
         else:
-            self.tokens = dict.fromkeys(ROLES, number(limits, 1, 2000000, "Runner output tokens"))
+            self.tokens = dict.fromkeys(ROLES, number(limits, *OUTPUT_TOKEN_RANGE, "Runner output tokens"))
+        # Optional: the API types the configured runner accepts for a named model. Without it, the dashboard
+        # cannot offer API types for this connection and the adapter forwards whatever an entry names.
+        self.api_types = None
+        if "api_types" in options:
+            types = options["api_types"]
+            if (not isinstance(types, list) or not 1 <= len(types) <= 20 or len(set(map(str, types))) != len(types)
+                    or any(not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}", item)
+                           for item in types)):
+                raise Stop("api_types must list 1 to 20 distinct API type names")
+            self.api_types = list(types)
         self.context_limit = number(options.get("max_context_bytes", 340000), 1, 10000000, "Context byte limit")
         self.request_limit = number(options.get("max_request_bytes", 384000), 1, 10000000, "Combined request byte limit")
         self.response_limit = number(options.get("max_response_bytes", 1000000), 1, 10000000, "Response byte limit")
@@ -67,15 +83,29 @@ class SubprocessModel:
         self.last_call = None
         self.api_type = None
 
-    def for_model(self, entry):
-        """An adapter that sends one user-selected deployment for every role.
+    def capabilities(self):
+        """What a named model may set here: the declared API types, and the override ranges this adapter accepts."""
+        declared = {"max_output_tokens": list(OUTPUT_TOKEN_RANGE), "timeout": list(TIMEOUT_RANGE)}
+        if self.api_types is not None:
+            declared["api_types"] = list(self.api_types)
+        return declared
 
-        The runner receives the deployment as model_label and, only for a selected model, the
-        entry's api_type. The prompts, roles and the separate review call are unchanged.
+    def for_model(self, entry):
+        """An adapter that sends one user-selected model identifier for every role.
+
+        The runner receives the identifier (the entry's `deployment`) as model_label and, only for a
+        selected model, the entry's api_type. An entry's max_output_tokens or timeout replaces the
+        configured value for every role of tasks with this model; without them the configured values
+        apply unchanged. The prompts, roles and the separate review call are unchanged.
         """
         bound = copy.copy(self)
         bound.models = dict.fromkeys(self.models, entry["deployment"])
         bound.api_type = entry["api_type"]
+        if "max_output_tokens" in entry:
+            bound.tokens = dict.fromkeys(ROLES, number(entry["max_output_tokens"], *OUTPUT_TOKEN_RANGE,
+                                                       "Output capacity override"))
+        if "timeout" in entry:
+            bound.timeout = number(entry["timeout"], *TIMEOUT_RANGE, "Timeout override")
         bound.label = f"{entry['name']} via subprocess model runner"
         bound.call_count, bound.last_call = 0, None
         return bound
@@ -237,6 +267,11 @@ class SubprocessModel:
                 raw_reply = data.get(self.response_fields["text"])
                 if isinstance(raw_reply, str):
                     metadata["response"] = response_shape(raw_reply)
+                provider_model = data.get(self.response_fields["provider_model"])
+                if provider_model is not None:  # The model name the provider reports; a plain name only.
+                    metadata["provider_model"] = (provider_model if isinstance(provider_model, str)
+                                                  and _PROVIDER_MODEL.fullmatch(provider_model)
+                                                  else f"<{type(provider_model).__name__}>")
                 success = data.get(self.response_fields["success"]) is True
                 error_info = (error.get("code", "") if isinstance(error, dict) else error) or ""
                 if isinstance(error_info, str) and error_info in (
@@ -280,6 +315,8 @@ class SubprocessModel:
                 "call_count": self.call_count, "elapsed_seconds": round(time.monotonic() - started, 3),
                 "category": category, **metadata,
             }
+            if self.api_type:
+                self.last_call["api_type"] = self.api_type
 
     def _response(self, path, fail):
         try:

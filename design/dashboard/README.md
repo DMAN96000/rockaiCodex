@@ -4,8 +4,9 @@
 > rail with a top bar: **RockFlow | project | Chats | History | Notes**. Chats and History are
 > drop-down lists, Notes opens in the side panel, and the conversation is centered at a reading
 > width and grows with the page instead of sitting in a fixed frame. The sheet, its summary
-> rows, the status line, the accept dialog and the typography below are unchanged. The Settings
-> page shown here is Stage 2 and is not built.
+> rows, the status line, the accept dialog and the typography below are unchanged. Stage 2 built
+> the Settings page behind a gear at the end of that top bar, with Appearance, Projects and Models
+> as its sections; the README's dashboard section describes it.
 
 `dashboard.html` is a clickable, self-contained mockup of the everyday interface: Concept A
 (conversation plus artifact sheet), refined, with a Settings page. Open it by double-clicking.

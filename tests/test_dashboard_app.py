@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,9 @@ from unittest.mock import patch
 import urllib.request
 
 from example.dashboard import fixture, scripted
+from rockflow import configure
 from rockflow.core import load, save
+from rockflow.dashboard import theme
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, Workspace
 
@@ -123,7 +126,10 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual([p.proto.popover.label for p in self.at.get("popover")], ["Chats", "History"])
         self.assertEqual([b.key for b in self.in_popover("Chats", "new-conversation")], ["new-conversation"])
         self.assertTrue(self.button("Notes", key="open-notes"))
-        self.assertEqual([b.label for b in self.at.button if "ettings" in (b.label or "")], [])  # Stage 2.
+        gear = self.button(key="open-settings")  # Stage 2: a small gear, the last item of the top bar.
+        self.assertEqual((gear.label, gear.proto.icon, gear.help), ("", ":material/settings:", "Settings"))
+        self.assertEqual([b.key for b in self.blocks(self.keyed("topnav")[0]) if getattr(b, "type", "") == "button"
+                          ][-1:], ["open-settings"])
 
     def test_project_selection_and_conversations_resume(self):
         project = self.at.selectbox(key="project")
@@ -421,6 +427,165 @@ class DashboardAppTests(unittest.TestCase):
         self.run_app()  # No exception: the page says what is wrong.
         self.assertIn("Expected fields id, config", "\n".join(e.value for e in self.at.error).replace("\\", ""))
 
+    # ------------------------------------------------------------------ settings
+    def styles(self):
+        return "\n".join(m.value for m in self.at.markdown if m.value.startswith("<style>"))
+
+    def open_settings(self, section=None):
+        self.click(key="open-settings")
+        if section:
+            self.click(key=f"settings-tab-{section}")
+
+    def notices(self):
+        shown = [*self.at.success, *self.at.error, *self.at.info, *self.at.warning]
+        return "\n".join(e.value for e in shown).replace("\\", "")
+
+    def test_settings_open_from_the_gear_and_back_restores_the_workspace(self):
+        self.say(scripted.ASK)
+        self.click(key="toggle-details")
+        conversation = self.at.session_state["conversation"]
+        self.open_settings()
+        self.assertIn("Settings", self.titles())
+        self.assertEqual([c.key for c in self.at.chat_input], [])  # Settings replace the conversation area.
+        self.assertEqual([b.key for b in self.buttons("settings-tab-")],
+                         ["settings-tab-appearance", "settings-tab-projects", "settings-tab-models"])
+        self.click(key="settings-back")
+        self.assertEqual((self.at.session_state["conversation"], self.at.session_state["sheet"]), (conversation, "task"))
+        self.assertIn("**Answered**", self.header())
+        self.assertEqual(self.button(key="toggle-details").label, "Hide details")  # The panel is still open.
+        self.open_settings()
+        self.click(key="open-settings")  # The gear also closes Settings.
+        self.assertIn("**Answered**", self.header())
+
+    def test_appearance_applies_at_once_and_survives_a_restart(self):
+        self.assertNotIn("Live appearance", self.styles())  # Concept A is the native theme: no override CSS.
+        self.assertIn("--rf-paper: #f6f3ed;", self.styles())
+        self.open_settings("appearance")
+        self.click(key="preset-red")
+        self.click(key="accent-amber")
+        self.assertEqual(load(self.home / "appearance.json"), {"preset": "red", "accent": "amber"})
+        self.assertIn("Live appearance", self.styles())
+        self.assertIn("--rf-paper: #62181c;", self.styles())
+        self.assertIn(f"--rf-accent: {theme.ACCENTS['amber']['dark']};", self.styles())
+        self.assertEqual(self.button(key="preset-red").proto.type, "primary")
+        restarted = self.make_app()
+        restarted.run()
+        self.assertIn("--rf-paper: #62181c;", "\n".join(m.value for m in restarted.markdown))
+        self.click(key="preset-light")
+        self.click(key="accent-teal")
+        self.assertNotIn("Live appearance", self.styles())
+
+    def test_projects_are_added_edited_unregistered_and_registered_again(self):
+        app = self.root / "seed-tracker"
+        shutil.copytree(self.root / "reading-room", app, ignore=shutil.ignore_patterns(".git"))
+        repo = GitRepo(app)
+        repo.init("main")
+        repo.git("config", "user.name", "Fictional")
+        repo.git("config", "user.email", "fictional@example.invalid")
+        repo.git("add", ".")
+        repo.git("commit", "-m", "Fictional start")
+        self.open_settings("projects")
+        self.click(key="project-add")
+        self.at.text_input(key="pf_repo").input(str(app)).run()
+        self.click(key="project-check")
+        self.assertIn("Name the project.", self.notices())
+        self.at.text_input(key="pf_name").input("Seed tracker").run()
+        self.click(key="project-check")
+        page = self.page().replace("\\", "")
+        for row in ("Repository", "Base branch", "Read and write scope", "Checks", "Configuration", "Run records"):
+            self.assertIn(f"**{row}**", page)
+        self.assertFalse((self.home / "projects" / "seed-tracker.json").exists())
+        self.click(key="project-register")
+        self.assertIn("Registered Seed tracker", self.notices())
+        self.assertIn("Seed tracker", self.at.selectbox(key="project").options)  # Options show display names.
+        self.click(key="project-edit-seed-tracker")
+        self.at.text_input(key="pf_name").input("Seeds").run()
+        self.click(key="project-check")
+        self.assertIn("Name: Seed tracker → **Seeds**", self.page().replace("\\", ""))
+        self.click(key="project-save")
+        self.assertIn("Saved Seeds", self.notices())
+        self.click(key="project-unregister-seed-tracker")
+        self.assertIn("Nothing is deleted", self.page())
+        self.click(key="unregister-confirm")
+        self.assertNotIn("Seeds", self.at.selectbox(key="project").options)
+        self.assertTrue((self.home / "projects" / "seed-tracker.json").exists())
+        self.click(key="project-restore-seed-tracker")
+        self.assertIn("Registered Seeds again", self.notices())
+        self.assertIn("Seeds", self.at.selectbox(key="project").options)
+
+    def test_models_are_added_tested_defaulted_routed_and_removed(self):
+        self.open_settings("models")
+        self.click(key="model-add")
+        self.at.text_input(key="mf_name").input("Birch Next").run()
+        self.at.text_input(key="mf_identifier").input("birch-std-r5").run()
+        self.assertEqual(self.at.selectbox(key="mf_api").options, ["dialogue-v1", "dialogue-v2"])
+        self.at.selectbox(key="mf_api").set_value("dialogue-v2").run()
+        self.at.text_input(key="mf_timeout").input("1200").run()
+        self.click(key="model-save")
+        self.assertIn("The timeout override must be from 1 to 900", self.notices())
+        self.at.text_input(key="mf_timeout").input("300").run()
+        self.click(key="model-save")
+        self.assertIn("Added Birch Next", self.notices())
+        self.click(key="model-test-3")
+        self.assertIn("Passed", "\n".join(c.value for c in self.at.caption))
+        self.assertIn("using birch-std-r5 with API type dialogue-v2", "\n".join(c.value for c in self.at.caption)
+                      .replace("\\", ""))
+        self.click(key="model-default-3")
+        self.assertEqual(load(self.home / "models.json")["default"], "Birch Next")
+        self.click(key="automatic-edit")
+        self.at.selectbox(key="auto_questions").set_value("Birch Next").run()
+        self.click(key="automatic-save")
+        self.assertEqual(load(self.home / "models.json")["automatic"], {"questions": "Birch Next", "changes": "Birch"})
+        self.click(key="model-remove-0")
+        self.click(key="remove-confirm")
+        self.assertIn("Automatic uses Birch for changes. Choose another model there first.", self.notices())
+        self.click(key="model-remove-1")
+        self.click(key="remove-confirm")
+        self.assertIn("Removed Birch Large", self.notices())
+        self.click(key="settings-back")
+        self.assertEqual(self.at.selectbox(key="model_pick").value, "Birch Next")  # The new default.
+        self.assertNotIn("Birch Large", self.at.selectbox(key="model_pick").options)
+
+    def test_settings_writes_wait_while_a_task_runs(self):
+        gate, entered = threading.Event(), threading.Event()
+        original = scripted.PantryModel._intake
+
+        def slow(ctx):
+            entered.set()
+            gate.wait(30)
+            return original(ctx)
+
+        with patch.object(scripted.PantryModel, "_intake", staticmethod(slow)):
+            self.at.chat_input(key="composer").set_value(scripted.ASK).run()
+            self.assertTrue(entered.wait(30))
+            self.open_settings("projects")
+            self.assertIn("RockFlow is working on a task", self.notices())
+            self.assertTrue(self.button(key="project-unregister-pantry-planner").disabled)
+            self.click(key="settings-tab-models")
+            self.assertTrue(all(b.disabled for b in self.buttons("model-test-") + self.buttons("model-remove-")))
+            self.click(key="settings-tab-appearance")
+            self.assertFalse(self.button(key="preset-dark").disabled)  # How the page looks never affects a task.
+            gate.set()
+            self.assertTrue(RUNNER.wait(60))
+        self.click(key="settings-tab-projects")
+        self.assertFalse(self.button(key="project-unregister-pantry-planner").disabled)
+
+    def test_a_waiting_task_explains_that_it_keeps_a_removed_model(self):
+        self.at.selectbox(key="model_pick").set_value("Birch Large").run()
+        self.say(scripted.REPEATS)
+        configure.remove_model(self.ws, "Birch Large")
+        self.run_app()
+        self.assertIn("no longer in your model list. It keeps that model",
+                      "\n".join(c.value for c in self.at.caption).replace("\\", ""))
+        self.assertEqual([s.options for s in self.at.selectbox if s.disabled and s.label == "Model"], [["Birch Large"]])
+
+    def test_without_projects_settings_offer_to_add_one(self):
+        save(self.home / "projects.json", {"projects": []})
+        self.run_app()
+        self.assertIn("Open Settings with the gear", self.notices())
+        self.click(key="open-settings")
+        self.assertTrue(self.button(key="project-add"))
+
     def test_records_from_before_these_additions_still_display(self):
         conversation = self.ws.create_conversation("pantry-planner")["id"]
         self.ws.send(conversation, scripted.MOCKUPS)
@@ -485,6 +650,24 @@ class EntryPointTests(unittest.TestCase):
         result = self.run_python(code, ROOT)
         loaded = json.loads(result.stdout.strip().splitlines()[-1])
         self.assertEqual(loaded, options())
+
+
+@unittest.skipUnless(HAS_STREAMLIT, "the optional dashboard needs Streamlit (developed against 1.50.0)")
+class AppearanceCouplingTests(unittest.TestCase):
+    def test_colored_text_rules_match_the_installed_streamlit_palette(self):
+        """appearance.css recolors Streamlit's colored text by its inline light-base color: fail loudly if it moves."""
+        import streamlit
+        bundle = "".join(p.read_text(encoding="utf-8", errors="replace")
+                         for p in (Path(streamlit.__file__).parent / "static" / "static" / "js").glob("index.*.js"))
+        css = (ROOT / "rockflow" / "dashboard" / "appearance.css").read_text(encoding="utf-8")
+        for name, hex_value in (("green90", "#158237"), ("orange95", "#e2660c"), ("red90", "#bd4043"),
+                                ("blue90", "#0054a3"), ("gray85", "#31333F")):
+            self.assertIn(f'{name}:"{hex_value}"', bundle)
+            rgb = ", ".join(str(int(hex_value[i:i + 2], 16)) for i in (1, 3, 5))
+            self.assertIn(f"rgb{'a' if name == 'gray85' else ''}({rgb}", css)
+        for color, shade in (("green", "green90"), ("orange", "orange95"), ("red", "red90"), ("blue", "blue90")):
+            self.assertIn(f"{color}TextColor:colors$2.{shade}", bundle)
+        self.assertIn("grayTextColor:transparentize(colors$2.gray85", bundle)
 
 
 @unittest.skipUnless(HAS_STREAMLIT, "the optional dashboard needs Streamlit (developed against 1.50.0)")

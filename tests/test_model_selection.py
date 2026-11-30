@@ -213,6 +213,36 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(ready["answers"][0]["answer"], "Zero is valid.")
         self.assertEqual(ready["model_selection"]["name"], "Birch")
 
+    def test_a_models_overrides_go_with_it_to_every_role_including_review(self):
+        calls = []
+
+        class Declaring(Choosable):
+            """A scripted adapter that declares per-model overrides and records what each call ran with."""
+
+            def capabilities(self):
+                return {"max_output_tokens": [1, 64000], "timeout": [1, 900]}
+
+            def for_model(self, entry):
+                self.script.bindings += 1
+                return Declaring(self.script, dict(entry))
+
+            def complete(self, role, system, ctx):
+                calls.append((role, self.entry.get("max_output_tokens"), self.entry.get("timeout")))
+                return super().complete(role, system, ctx)
+
+        self.adapter = Declaring(self.script)
+        choice = {"mode": "manual", **BIRCH, "max_output_tokens": 32000, "timeout": 300}
+        state = self.send("Correct the boundary", choice)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual({role for role, *_ in calls}, {"intake", "plan", "implement", "review"})
+        self.assertEqual({tuple(rest) for _, *rest in calls}, {(32000, 300)})
+        self.assertEqual(state["attempts"][-1]["review"]["verdict"], "pass")  # Review still ran, separately.
+        self.assertEqual(state["model_selection"], choice)
+        self.assertEqual(self.turn()["model_choice"], choice)
+        self.adapter = Choosable(self.script)  # Without declared overrides, nothing is recorded or run.
+        with self.assertRaisesRegex(Stop, "does not accept a per-model output capacity override"):
+            self.send("Correct the boundary again", choice)
+
     def test_invalid_choices_are_refused(self):
         bad = [
             {"mode": "manual", "name": "Birch", "api_type": "dialogue-v2"},

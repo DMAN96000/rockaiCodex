@@ -40,6 +40,11 @@ _NOT_DEMONSTRATED = {
 }
 
 
+def md(value):
+    """Model and operator text is shown literally: no markdown links, images or HTML."""
+    return re.sub(r"([\\`*_{}\[\]()#+\-.!|>~<$:])", r"\\\1", str(value))
+
+
 def plural(count, one, many=None):
     return f"{count} {one if count == 1 else (many or one + 's')}"
 
@@ -216,6 +221,39 @@ def model_used(view):
     if choice:
         return choice["name"] if choice["mode"] == "manual" else "Automatic"
     return run.get("model") or "Project default"
+
+
+_MODEL_FIELDS = ("api_type", "deployment", "max_output_tokens", "timeout")
+
+
+def model_note(view, entries):
+    """For a task waiting on the operator: why its recorded model differs from the model list now. Or "".
+
+    A task keeps the model it started with, so nothing is switched; the operator is told instead.
+    """
+    run = view.get("run") or {}
+    choice = view["turn"].get("model_choice") or {}
+    if run.get("model_selection"):
+        used = [run["model_selection"]]
+    elif choice.get("mode") == "manual":
+        used = [choice]
+    else:
+        used = [choice.get("questions") or {}, choice.get("changes") or {}]
+    listed = {entry["name"]: entry for entry in entries}
+    for entry in used:
+        name = entry.get("name")
+        if not name:
+            continue
+        current = listed.get(name)
+        sent = f"{entry.get('deployment', '')} with API type {entry.get('api_type', '')}"
+        if current is None:
+            return (f"This task started with {name}, which is no longer in your model list. It keeps that model: "
+                    f"answering or Continue still sends {sent}. If the model connection no longer accepts it, "
+                    "start a new conversation.")
+        if any(current.get(field) != entry.get(field) for field in _MODEL_FIELDS):
+            return (f"{name} was changed in Settings after this task started. The task keeps the settings it "
+                    f"started with ({sent}); new tasks use the current ones.")
+    return ""
 
 
 def clip(value, limit=150):

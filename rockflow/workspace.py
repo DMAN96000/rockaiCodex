@@ -8,13 +8,17 @@ answer, check, review and acceptance shown to the user is read from the engine's
 Layout of the home directory (default ~/.rockflow/dashboard, or ROCKFLOW_DASHBOARD_HOME):
 
     projects.json        {"projects": [{"id", "config", "name"?}]}        config relative to home or absolute
-    models.json          {"models": [{"name", "api_type", "deployment"}],
+    models.json          {"models": [{"name", "api_type", "deployment", "max_output_tokens"?, "timeout"?}],
                           "automatic": {"questions": name, "changes": name}?, "default": "Automatic" | name?}
     conversations.json   index written by this module
     sessions/<id>/       one engine conversation session per dashboard conversation
 
+Settings (rockflow.configure) adds appearance.json, unregistered.json, model-tests.json, projects/ for
+configs it registers and backups/ for the previous version of every file it replaces.
+
 This module never imports Streamlit.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -40,6 +44,28 @@ STATUS_LABELS = {
     "checking": "Checking", "review_blocked": "Review blocked", "ready": "Candidate ready", "accepted": "Accepted",
     "stopped": "Stopped", "answered": "Answered", "no_change": "Nothing to change",
 }
+
+
+def parse_models(data):
+    """A validated model list: {"models", "automatic", "default"}. Raises Stop for the first problem."""
+    object_keys(data, ("models",), ("automatic", "default"))
+    if not isinstance(data["models"], list) or len(data["models"]) > 50:
+        raise Stop("models must be a list of at most 50 entries")
+    entries = [model_entry(item) for item in data["models"]]
+    names = [entry["name"].casefold() for entry in entries]
+    if len(set(names)) != len(names) or AUTOMATIC.casefold() in names:
+        raise Stop(f"Model names must be unique and cannot be {AUTOMATIC}")
+    by_name = {entry["name"]: entry for entry in entries}
+    automatic = data.get("automatic")
+    if automatic is not None:
+        object_keys(automatic, ("questions", "changes"))
+        missing = [value for value in automatic.values() if value not in by_name]
+        if missing:
+            raise Stop("automatic names models that are not in the list: " + ", ".join(map(str, missing)))
+    default = data.get("default", AUTOMATIC)
+    if default != AUTOMATIC and default not in by_name:
+        raise Stop(f"default must be {AUTOMATIC} or a model in the list")
+    return {"models": entries, "automatic": automatic, "default": default}
 
 
 def default_home():
@@ -129,7 +155,11 @@ def task_status(view, *, live=False, eligibility=None):
         return found
 
     if view.get("settings_changed"):
-        return result("stopped", "Started under earlier settings for this project. You can read it; "
+        changes = view.get("settings_changes") or []
+        why = (" Since then " + (changes[0] if len(changes) == 1 else ", ".join(changes[:-1]) + " and " + changes[-1])
+               + " changed, so RockFlow cannot continue this work safely.") if changes and changes != [
+            "the project settings"] else ""
+        return result("stopped", "Started under earlier settings for this project." + why + " You can read it; "
                                  "start a new conversation to continue.")
     if live and status in ("routing", "dispatched", "running", "finalizing", None):
         key, detail = live_stage(state, view.get("run_directory") if state else None, view.get("directory"))
@@ -181,18 +211,45 @@ class TaskRunner:
     If the process stops, the records keep the task and Continue resumes it.
     """
 
+    BUSY = ("RockFlow is working on a task. Project and model settings can be saved when it finishes, so the "
+            "running task keeps the settings it started with.")
+
     def __init__(self):
         self._guard = threading.Lock()
         self._thread = None
         self._job = None
+        self._testing = 0
         self.errors = {}
 
     def active(self):
         with self._guard:
             return dict(self._job) if self._thread and self._thread.is_alive() else None
 
+    @contextmanager
+    def exclusive(self):
+        """Hold off new tasks during a settings write, and refuse the write while a task runs."""
+        with self._guard:
+            if self._thread and self._thread.is_alive():
+                raise Stop(self.BUSY, category="busy")
+            yield
+
+    @contextmanager
+    def testing(self):
+        """Mark a model test as running: no task starts meanwhile, and none may be running now."""
+        with self._guard:
+            if self._thread and self._thread.is_alive():
+                raise Stop("RockFlow is working on a task. Test the model when it finishes.", category="busy")
+            self._testing += 1
+        try:
+            yield
+        finally:
+            with self._guard:
+                self._testing -= 1
+
     def start(self, workspace, conversation_id, message, model=AUTOMATIC):
         with self._guard:
+            if self._testing:
+                raise Stop("A model test is running. Try again in a moment.")
             if self._thread and self._thread.is_alive():
                 raise Stop("RockFlow is already working on a task. One task runs at a time.")
             self.errors.pop(conversation_id, None)
@@ -281,27 +338,9 @@ class Workspace:
         if not path.exists():
             return result
         try:
-            data = load(path)
-            object_keys(data, ("models",), ("automatic", "default"))
-            if not isinstance(data["models"], list) or len(data["models"]) > 50:
-                raise Stop("models must be a list of at most 50 entries")
-            entries = [model_entry(item) for item in data["models"]]
-            names = [entry["name"].casefold() for entry in entries]
-            if len(set(names)) != len(names) or AUTOMATIC.casefold() in names:
-                raise Stop(f"Model names must be unique and cannot be {AUTOMATIC}")
-            by_name = {entry["name"]: entry for entry in entries}
-            automatic = data.get("automatic")
-            if automatic is not None:
-                object_keys(automatic, ("questions", "changes"))
-                missing = [value for value in automatic.values() if value not in by_name]
-                if missing:
-                    raise Stop("automatic names models that are not in the list: " + ", ".join(map(str, missing)))
-            default = data.get("default", AUTOMATIC)
-            if default != AUTOMATIC and default not in by_name:
-                raise Stop(f"default must be {AUTOMATIC} or a model in the list")
+            return dict(parse_models(load(path)), error=None)
         except (Stop, OSError, ValueError) as exc:
             return dict(result, error=f"{path}: {exc}")
-        return {"models": entries, "automatic": automatic, "default": default, "error": None}
 
     def model_options(self):
         """Labels for the composer's picker and the index of the configured default."""
@@ -465,11 +504,12 @@ class Workspace:
                     break
                 earlier.insert(0, older)
                 previous = older.get("trigger") or {}
+            changes = engine.changed_settings(turn) if engine else []
             views.append({
                 "id": directory.name, "directory": directory, "turn": turn, "run": run, "earlier": earlier,
                 "run_directory": (Path(storage) / "runs" / run["id"]) if run else None,
                 "message": turn.get("message", ""), "title": task_title(turn.get("message", ""), run),
-                "settings_changed": bool(engine) and not engine.matches_policy(turn),
+                "settings_changed": bool(changes), "settings_changes": changes,
             })
         return views
 
@@ -566,7 +606,10 @@ class Workspace:
             except (OSError, ValueError):
                 continue
             if isinstance(data, dict):
-                earlier.append({"file": path.name, "notes": {key: list(data.get(key, [])) for key in FIELDS}})
+                notes = {key: list(data.get(key, [])) for key in FIELDS}
+                # A file whose notes were all carried into the current notes adds nothing; it stays on disk.
+                if any(item not in current.get(key, []) for key, items in notes.items() for item in items):
+                    earlier.append({"file": path.name, "notes": notes})
         return {"current": current, "earlier": earlier}
 
     def history(self, project_id):

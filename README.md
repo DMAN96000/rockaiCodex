@@ -197,7 +197,7 @@ testing. Keep the address local: the dashboard has no sign-in and can move the
 target branch.
 
 The page is one conversation at a readable width under a top bar:
-**RockFlow | project | Chats | History | Notes**. Chats lists the project's
+**RockFlow | project | Chats | History | Notes | ⚙**. Chats lists the project's
 conversations and starts a new one. History lists every task with its status,
 time and conversation, and opens a task with its details. Both lists close when
 you click elsewhere or press Escape. Notes shows the read-only project notes in
@@ -284,14 +284,17 @@ named by `--home` or `ROCKFLOW_DASHBOARD_HOME`. List trusted project configs in
 {"projects": [{"id": "pantry-planner", "config": "/trusted/configs/pantry.json", "name": "Pantry planner"}]}
 ```
 
-The optional `models.json` lists the models the composer offers. These names
-and deployments are fictional.
+The optional `models.json` lists the models the composer offers. Settings
+writes it; it can also be edited by hand. These names and identifiers are
+fictional. `deployment` holds the model identifier the model connection
+expects, whatever form that takes.
 
 ```json
 {
   "models": [
-    {"name": "Birch", "api_type": "dialogue-v2", "deployment": "birch-std-r4"},
-    {"name": "Birch Mini", "api_type": "dialogue-v1", "deployment": "birch-mini-r3"}
+    {"name": "Birch", "api_type": "messages", "deployment": "birch-std-r4"},
+    {"name": "Birch Mini", "api_type": "responses", "deployment": "birch-mini-r3",
+     "max_output_tokens": 16000, "timeout": 300}
   ],
   "automatic": {"questions": "Birch Mini", "changes": "Birch"},
   "default": "Automatic"
@@ -302,7 +305,9 @@ and deployments are fictional.
 `changes` model to implement, as intake routes the message. Without
 `automatic`, it uses the project adapter's own models, as the CLI does. A named
 model answers every role of the task, including the independent review, which
-is still a separate fresh request. A task keeps its model through answers and
+is still a separate fresh request. Its optional `max_output_tokens` and
+`timeout` replace the model connection's configured values for tasks that use
+that model; without them the configured values apply as before. A task keeps its model through answers and
 Continue, and the task header shows the model it used. A named model needs an
 adapter with `for_model()`, such as the subprocess adapter. The list has no
 credential fields. Authentication stays with the adapter and its environment.
@@ -315,10 +320,51 @@ candidate's HTML files are shown in a sandboxed frame after scripts, embedded
 content, links and external URLs are removed, under a policy that blocks
 network access.
 
-One task runs at a time per dashboard process. There is no settings page yet:
-edit `projects.json` and `models.json` by hand. Notes and history are
-read-only. A conversation that started under earlier project settings stays
-readable. Start a new conversation to continue that work.
+One task runs at a time per dashboard process. Notes and history are
+read-only.
+
+### Settings
+
+The gear at the end of the top bar opens Settings in place of the
+conversation; **Back to conversation** returns to the same conversation, panel
+and model choice. Settings has three sections:
+
+- **Appearance**: Light (the Concept A theme), Dark, Grey and Red background,
+  and an accent color. A choice applies at once and is kept in
+  `appearance.json` in the dashboard home. Streamlit's own configuration is not
+  changed: the presets are CSS over the native theme, so a few native details
+  stay in Streamlit's colors (see VERIFICATION.md).
+- **Projects**: the registered projects with their repository, base branch and
+  checks. **Add project** asks for the repository, a name, the base branch, the
+  read and write scope and the regression checks (reuse another project's,
+  detect them from the repository, or enter a test command), then shows exactly
+  what will be saved before anything is written. Registration uses the same
+  validation as `rockflow register`, reports every problem at once, writes the
+  configuration to `projects/` in the dashboard home and never changes the
+  repository. **Edit** changes the name, base branch or checks after a preview
+  of each change and its effect on existing conversations. **Unregister**
+  removes a project from the list only; its repository, configuration, run
+  records, conversations, notes and task branches stay, and **Register again**
+  brings it back with its history.
+- **Models**: the models the composer offers, each with a display name, the
+  model identifier its model connection expects, and an API type chosen from
+  those the connection declares. **Test** sends one small request through the
+  selected project's connection and reports what came back. **Set default**,
+  **Configure** (which models Automatic uses for questions and for changes),
+  **Edit** and **Remove** are there too. An optional **Advanced** part sets an
+  output capacity or timeout override for one model.
+
+A project keeps its identity, notes and conversations when its settings change.
+A conversation continues only while the project's execution settings are the
+ones it was recorded under. After a change to the base branch, checks, scope or
+another execution setting it stays readable, says which setting changed, and a
+new conversation continues the work. A task keeps the model and model settings
+it started with, even after that model is edited or removed in Settings.
+
+Project and model changes wait while a task runs, so the running task keeps the
+settings it started with. Every change keeps the previous file in `backups/` in
+the dashboard home (the newest 20 per file) and replaces the file atomically.
+A list with a mistake in it is reported, never rewritten.
 
 ## Run against a project
 

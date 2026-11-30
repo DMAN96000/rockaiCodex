@@ -10,11 +10,12 @@ rockflow.workspace, and acceptance happens only in the confirmation dialog.
 from datetime import datetime
 from html import escape
 from pathlib import Path
-import re
 
 import streamlit as st
 
+from rockflow.configure import appearance
 from rockflow.core import Stop
+from rockflow.dashboard import settings_page, theme
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
 from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, task_status
@@ -26,9 +27,7 @@ NAV_TITLE_LIMIT = 64
 
 
 # ------------------------------------------------------------------------- pure helpers
-def md(value):
-    """Model and operator text is shown literally: no markdown links, images or HTML."""
-    return re.sub(r"([\\`*_{}\[\]()#+\-.!|>~<$:])", r"\\\1", str(value))
+md = V.md  # Model and operator text is shown literally: no markdown links, images or HTML.
 
 
 def label(text):
@@ -67,16 +66,25 @@ def tab_row(options, selected, on_click, key_prefix, names=None):
 
 
 # ------------------------------------------------------------------------- navigation callbacks
+def open_settings():
+    """Settings replace the conversation area. The conversation, its panel and the model choice stay as they were."""
+    S["view"] = None if S.get("view") == "settings" else "settings"
+
+
+def close_settings():
+    S["view"] = None
+
+
 def choose_conversation(key):
-    S["conversation"], S["sheet"], S["detail"] = key, None, None
+    S["conversation"], S["sheet"], S["detail"], S["view"] = key, None, None, None
 
 
 def new_conversation():
-    S["conversation"], S["sheet"], S["detail"] = None, None, None
+    S["conversation"], S["sheet"], S["detail"], S["view"] = None, None, None, None
 
 
 def open_sheet(kind, task=None, detail=None):
-    S["sheet"], S["sheet_task"], S["detail"] = kind, task, detail
+    S["sheet"], S["sheet_task"], S["detail"], S["view"] = kind, task, detail, None
 
 
 def toggle_details(task):
@@ -126,10 +134,17 @@ def main():
     session; nothing session-specific is kept at module level.
     """
     st.set_page_config(page_title="RockFlow", layout="wide", initial_sidebar_state="collapsed")
-    # st.html sanitizes away <style> and <iframe>; markdown with unsafe_allow_html is Streamlit's way to add CSS.
-    st.markdown("<style>" + Path(__file__).with_name("style.css").read_text(encoding="utf-8") + "</style>",
-                unsafe_allow_html=True)
     ws = Workspace()
+    # st.html sanitizes away <style> and <iframe>; markdown with unsafe_allow_html is Streamlit's way to add CSS.
+    # The saved appearance is read on every run, so a change in Settings applies on the next rerun.
+    look = appearance(ws.home)
+    sheets = [theme.css_variables(look["preset"], look["accent"]),
+              Path(__file__).with_name("style.css").read_text(encoding="utf-8")]
+    if not theme.is_native(look["preset"], look["accent"]):
+        sheets.append(Path(__file__).with_name("appearance.css").read_text(encoding="utf-8"))
+    if S.get("view") == "settings":
+        sheets.append(theme.swatch_css())
+    st.markdown("<style>" + "\n".join(sheets) + "</style>", unsafe_allow_html=True)
 
     def start(message, model=None):
         """Hand one message to the background runner. One task runs at a time."""
@@ -150,17 +165,25 @@ def main():
             start(message)
 
     # --------------------------------------------------------------------- top navigation
+    def gear():
+        st.button("", icon=":material/settings:", key="open-settings", help="Settings",
+                  type="secondary" if S.get("view") == "settings" else "tertiary", on_click=open_settings)
+
     try:
         projects, problem = ws.projects(), None
     except Stop as exc:  # A hand-edited project list with a mistake: say what is wrong instead of failing.
         projects, problem = [], str(exc)
     if not projects:
-        st.html('<span class="rf-brand">RockFlow</span>')
+        with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
+            st.html('<span class="rf-brand">RockFlow</span>')
+            if not problem:
+                gear()
         if problem:
             st.error(md(problem))
+        elif S.get("view") == "settings":
+            settings_page.render(ws, [], None, close_settings)
         else:
-            st.info(f"No projects are registered yet. Add one to {md(ws.home / 'projects.json')}. "
-                    "See the dashboard section of the README.")
+            st.info("No projects are registered yet. Open Settings with the gear above to add one.")
         st.stop()
     ids = [p["id"] for p in projects]
     if S.get("project") not in ids:
@@ -203,9 +226,13 @@ def main():
         with st.popover("History"):
             history_menu()
         st.button("Notes", key="open-notes", type="tertiary", on_click=open_sheet, args=("notes",))
+        gear()
 
     if S.get("flash"):
         st.toast(S.pop("flash"))
+    if S.get("view") == "settings":
+        settings_page.render(ws, projects, project, close_settings)
+        return
 
     # --------------------------------------------------------------------- conversation
     def latest_status(view):
@@ -355,8 +382,10 @@ def main():
     def composer(view):
         labels, default = ws.model_options()
         # Streamlit drops a widget's state on runs where it is not shown, so the choice lives in its own key.
-        if S.get("model_saved") not in labels:
+        # Until the operator picks a model in this session, the picker follows the default set in Settings.
+        if S.get("model_saved") not in labels or (not S.get("model_chosen") and S["model_saved"] != labels[default]):
             S["model_saved"] = labels[default]
+            S["model_pick"] = S["model_saved"]
         if S.get("model_pick") not in labels:
             S["model_pick"] = S["model_saved"]
         turn = view["turns"][-1] if view and view["turns"] else None
@@ -380,12 +409,16 @@ def main():
                            else "Say which option to do, or ask something else…")
         else:
             placeholder = "Ask about this work, or describe the next change…"
+        note = V.model_note(turn, ws.models()["models"]) if pending and (
+            status["key"] == "needs_answer" or status.get("continuable")) else ""
+        if note:
+            st.caption(":orange[●] " + md(note))
         with st.container(horizontal=True, key="composer-row", vertical_alignment="bottom", gap="small"):
             if pending:
                 st.selectbox("Model", [V.model_used(turn)], disabled=True, width=170)
             else:
                 st.selectbox("Model", labels, key="model_pick", disabled=bool(busy), width=170,
-                             on_change=lambda: S.update(model_saved=S["model_pick"]))
+                             on_change=lambda: S.update(model_saved=S["model_pick"], model_chosen=True))
             disabled = bool(busy) or bool(turn and turn.get("settings_changed")) or bool(project["error"])
             st.chat_input(placeholder, key="composer", disabled=disabled, on_submit=submit_message)
 

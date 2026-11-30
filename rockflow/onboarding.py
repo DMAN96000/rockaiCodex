@@ -40,7 +40,27 @@ def add_register(commands, prog="rockflow"):
     cmd.add_argument("--preview", action="store_true")
 
 
-def _problems(args):
+# How problems name each input. The CLI names its options; the dashboard passes its own field labels.
+CLI_LABELS = {"repo": "REPO", "model_config": "--model-config", "checks_from": "--checks-from", "python": "--python"}
+
+
+def check_problems(checks, source, label):
+    """Every problem in a list of raw checks, each prefixed with where it came from."""
+    if not isinstance(checks, list):
+        return [f"{label} {source} must be a project config with a checks list."]
+    problems = []
+    for check in checks:
+        try:
+            Check.parse(check)
+        except Stop as exc:
+            problems.append(f"{label} {source}: {exc}")
+    names = [check.get("name") for check in checks if isinstance(check, dict)]
+    if len(set(map(str, names))) != len(names):
+        problems.append(f"{label} {source}: Check names must be unique")
+    return problems
+
+
+def _problems(args, labels=CLI_LABELS):
     """Validate every register argument before Git or disk changes and return all conflicts."""
     problems = []
     late = getattr(args, "register_config", None)
@@ -58,36 +78,37 @@ def _problems(args):
         try:
             model = load(args.model_config)
         except (OSError, ValueError) as exc:
-            problems.append(f"--model-config {args.model_config} could not be read: {exc}")
+            problems.append(f"{labels['model_config']} {args.model_config} could not be read: {exc}")
         else:
             if not isinstance(model, dict) or not model.get("adapter"):
-                problems.append(f"--model-config {args.model_config} requires a trusted adapter setting.")
+                problems.append(f"{labels['model_config']} {args.model_config} requires a trusted adapter setting.")
     if args.checks_from and args.suite:
         problems.append("--checks-from and --suite both select checks. Use --checks-from to reuse a trusted "
                         "project's checks, or --suite to generate one.")
     interpreter = (args.python or Path(sys.executable)).absolute()
     if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
-        problems.append(f"--python {args.python} is not an executable interpreter." if args.python
-                        else "Select an executable project interpreter with --python.")
+        problems.append(f"{labels['python']} {args.python} is not an executable interpreter." if args.python
+                        else f"Select an executable project interpreter with {labels['python']}.")
     if args.checks_from:
         try:
             checks = load(args.checks_from)
             checks = checks.get("checks") if isinstance(checks, dict) else None
         except (OSError, ValueError) as exc:
             checks = None
-            problems.append(f"--checks-from {args.checks_from} could not be read: {exc}")
+            problems.append(f"{labels['checks_from']} {args.checks_from} could not be read: {exc}")
         else:
             if not isinstance(checks, list):
-                problems.append(f"--checks-from {args.checks_from} must be a project config with a checks list.")
+                problems.append(f"{labels['checks_from']} {args.checks_from} must be a project config with a checks list.")
         for check in checks if isinstance(checks, list) else ():
             try:
                 Check.parse(check)
             except Stop as exc:
-                problems.append(f"--checks-from {args.checks_from}: {exc}")
+                problems.append(f"{labels['checks_from']} {args.checks_from}: {exc}")
         if args.python and isinstance(checks, list) and checks and not any(
                 "{python}" in check.get("argv", ()) for check in checks if isinstance(check, dict)):
-            problems.append(f"--python has no effect with --checks-from {args.checks_from}: those checks already "
-                            "name their interpreter. Remove --python, or use {python} in the trusted checks.")
+            problems.append(f"{labels['python']} has no effect with {labels['checks_from']} {args.checks_from}: "
+                            f"those checks already name their interpreter. Remove {labels['python']}, or use "
+                            "{python} in the trusted checks.")
     local = {"local_read": args.local_read} if args.local_read else {}
     try:
         Settings.parse(dict(repo="repo", storage="storage", base="main", read=args.read or ["*"],
@@ -99,7 +120,7 @@ def _problems(args):
             repo = GitRepo(args.repo.resolve())
             repo.resolve(args.base or repo.output("symbolic-ref", "--short", "HEAD"))
         except Stop as exc:
-            problems.append(f"REPO {args.repo}: {exc}")
+            problems.append(f"{labels['repo']} {args.repo}: {exc}")
         else:
             output = (args.config or late)
             if output and (repo.root == output.resolve() or repo.root in output.resolve().parents):
@@ -109,34 +130,82 @@ def _problems(args):
     return problems
 
 
-def register(args):
-    problems = _problems(args)
-    if problems:
-        raise Stop("Registration not saved. Resolve every problem below:\n" + "\n".join("- " + p for p in problems))
+def scan(repo, head):
+    """Tracked files at head, its Python files, its test files, and whether it has pytest's own config files."""
+    files = sorted(p for p, mode in repo.entries(head).items() if mode in ("100644", "100755") and scoped(p, ["*"]))
+    python_files = [p for p in files if p.endswith(".py")]
+    tests = [p for p in python_files if Path(p).name.startswith("test_") or Path(p).name.endswith("_test.py")]
+    pytest = any(p in files for p in ("pytest.ini", "conftest.py")) or any(p.endswith("/conftest.py") for p in files)
+    return files, python_files, tests, pytest
+
+
+def regression_check(interpreter, suite, files, tests):
+    """The check `register` generates for a unittest or pytest suite."""
+    argv = [str(interpreter), "-m", suite]
+    if suite == "unittest":
+        argv += ["discover", "-s", "tests" if tests and all(p.startswith("tests/") for p in tests) else "."]
+    return dict(name="regression", argv=argv, kind="behavioral", baseline=True, visibility="visible",
+                purpose="Run the project's test suite.", applies_when="Every implementation change.",
+                failure_report="Report discovery count, failing test names and the failure excerpt.",
+                protect_baseline_tests=True, protected_paths=sorted(set(tests) | {p for p in files if p.startswith("tests/")}))
+
+
+_PYTEST_SECTIONS = {"pyproject.toml": "[tool.pytest.ini_options]", "setup.cfg": "[tool:pytest]", "tox.ini": "[pytest]"}
+
+
+def detect(repo, head, interpreter):
+    """(check, evidence) when the repository's own files show how its tests run; (None, reason) otherwise.
+
+    Stricter than `register`'s fallback, which generates a unittest check for any Python project: here a
+    check is offered only with evidence, and nothing is run. Used by the dashboard.
+    """
+    files, _, tests, pytest = scan(repo, head)
+    for name, section in _PYTEST_SECTIONS.items():
+        if not pytest and name in files:
+            try:
+                pytest = section in repo.git("cat-file", "blob", f"{head}:{name}", max_stdout=200000).decode(
+                    "utf-8", "replace")
+            except Stop:
+                pass
+    if pytest:
+        return regression_check(interpreter, "pytest", files, tests), "pytest is configured in the repository"
+    if not tests:
+        return None, "No test files (test_*.py or *_test.py) or pytest configuration were found"
+    unittest_files = 0
+    for path in tests[:50]:
+        try:
+            source = repo.git("cat-file", "blob", f"{head}:{path}", max_stdout=400000).decode("utf-8", "replace")
+        except Stop:
+            continue
+        unittest_files += "unittest" in source
+    if not unittest_files:
+        return None, (f"{len(tests)} test file(s) were found, but none uses unittest and pytest is not configured, "
+                      "so the runner is unclear")
+    return regression_check(interpreter, "unittest", files, tests), (
+        f"{unittest_files} of {len(tests)} test file(s) use unittest")
+
+
+def build(args):
+    """The configuration register would write, from validated arguments, plus what it found. Writes nothing.
+
+    args.checks, when given (the dashboard), is the exact list of raw checks to use.
+    """
     output = args.config.absolute()
     repo = GitRepo(args.repo.resolve())
     base = args.base or repo.output("symbolic-ref", "--short", "HEAD")
     head = repo.resolve(base)
-    entries = repo.entries(head)
-    files = sorted(p for p, mode in entries.items() if mode in ("100644", "100755") and scoped(p, ["*"]))
-    python_files = [p for p in files if p.endswith(".py")]
-    tests = [p for p in python_files if Path(p).name.startswith("test_") or Path(p).name.endswith("_test.py")]
+    files, python_files, tests, pytest = scan(repo, head)
     interpreter = (args.python or Path(sys.executable)).absolute()
     checks = []
     if args.checks_from:
         checks = load(args.checks_from)["checks"]
         for check in checks:
             check["argv"] = [str(interpreter) if arg == "{python}" else arg for arg in check["argv"]]
+    elif getattr(args, "checks", None) is not None:
+        checks = [dict(check, argv=[str(interpreter) if arg == "{python}" else arg for arg in check["argv"]])
+                  for check in args.checks]
     elif args.suite or python_files:
-        suite = args.suite or ("pytest" if any(p in files for p in ("pytest.ini", "conftest.py")) or
-                               any(p.endswith("/conftest.py") for p in files) else "unittest")
-        argv = [str(interpreter), "-m", suite]
-        if suite == "unittest":
-            argv += ["discover", "-s", "tests" if tests and all(p.startswith("tests/") for p in tests) else "."]
-        checks.append(dict(name="regression", argv=argv, kind="behavioral", baseline=True, visibility="visible",
-                           purpose="Run the project's test suite.", applies_when="Every implementation change.",
-                           failure_report="Report discovery count, failing test names and the failure excerpt.",
-                           protect_baseline_tests=True, protected_paths=sorted(set(tests) | {p for p in files if p.startswith("tests/")})))
+        checks.append(regression_check(interpreter, args.suite or ("pytest" if pytest else "unittest"), files, tests))
     model = load(args.model_config)
     raw = dict(repo=str(repo.root), base=base, storage=str(output.with_name(output.name + ".runs")),
                read=args.read or ["*"], write=args.write or ["*"], checks=checks,
@@ -144,7 +213,26 @@ def register(args):
     if args.local_read:
         raw["local_read"] = args.local_read
     Settings.parse(raw, output.parent)
-    print(f"Repository {repo.root} at {base} ({head})")
+    return raw, {"head": head, "root": repo.root, "base": base}
+
+
+def write_new(output, raw):
+    """Create a configuration file. Never replaces one, and never exposes adapter settings while creating it."""
+    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(raw, stream, indent=2)
+        stream.write("\n")
+
+
+def register(args):
+    problems = _problems(args)
+    if problems:
+        raise Stop("Registration not saved. Resolve every problem below:\n" + "\n".join("- " + p for p in problems))
+    output = args.config.absolute()
+    raw, found = build(args)
+    checks = raw["checks"]
+    print(f"Repository {found['root']} at {found['base']} ({found['head']})")
     print("Read patterns:", raw["read"], "\nWrite patterns:", raw["write"])
     for check in checks:
         print(check["name"], json.dumps(check["argv"]))
@@ -152,11 +240,7 @@ def register(args):
         print("No behavioral check discovered. Use --checks-from to supply project checks.")
     if args.preview:
         return 0
-    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Do not replace an existing registration or expose adapter settings during creation.
-    fd = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump(raw, stream, indent=2)
-        stream.write("\n")
+    write_new(output, raw)
     print("Registered", output)
     return 0

@@ -9,7 +9,7 @@ import re
 import shutil
 import tempfile
 
-from .core import Stop, TemporaryFailure, capture, number, object_keys, text
+from .core import Stop, TemporaryFailure, capture, number, object_keys, strings, text
 
 
 JSON_FENCE = re.compile(r"\A[ \t\r\n]*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t\r\n]*\Z", re.IGNORECASE | re.DOTALL)
@@ -238,19 +238,36 @@ def model_object(value, *, allow_fence=True, max_chars=200000):
 
 
 MODEL_ENTRY_FIELDS = ("name", "api_type", "deployment")
+# Optional one-time properties of a named model. Absent means the adapter's configured value applies, as before.
+MODEL_OPTION_FIELDS = ("max_output_tokens", "timeout")
+# Sanity bounds only. The adapter declares the range it accepts; these never stand in for a provider's limits.
+_OPTION_BOUNDS = {"max_output_tokens": (1, 1000000000, "Output capacity override"),
+                  "timeout": (1, 86400, "Timeout override")}
 
 
 def model_entry(value):
-    """One user-managed model: a display name, the adapter's API type and the deployment it sends."""
-    object_keys(value, MODEL_ENTRY_FIELDS)
+    """One user-managed model: a display name, the adapter's API type and the model identifier it sends.
+
+    The identifier is stored as `deployment` for compatibility. It is whatever the adapter expects: a model
+    name, an endpoint name or a deployment ID. Optional max_output_tokens and timeout override the adapter's
+    configured values for tasks that use this model.
+    """
+    object_keys(value, MODEL_ENTRY_FIELDS, MODEL_OPTION_FIELDS)
     entry = {}
     for field, label, limit in (("name", "Model name", 80), ("api_type", "API type", 80),
-                                ("deployment", "Deployment ID", 200)):
+                                ("deployment", "Model identifier", 200)):
         item = text(value[field], label, limit)
         if item != item.strip() or not item.isprintable():
             raise Stop(f"{label} must be printable text without surrounding spaces")
         entry[field] = item
+    for field in MODEL_OPTION_FIELDS:
+        if field in value:
+            entry[field] = number(value[field], *_OPTION_BOUNDS[field])
     return entry
+
+
+def _fields(value):
+    return {field: value[field] for field in MODEL_ENTRY_FIELDS + MODEL_OPTION_FIELDS if field in value}
 
 
 def model_selection(value):
@@ -259,13 +276,14 @@ def model_selection(value):
         return None
     if not isinstance(value, dict) or value.get("mode") not in ("manual", "automatic"):
         raise Stop("A model selection needs mode manual or automatic")
-    object_keys(value, ("mode", *MODEL_ENTRY_FIELDS), ("purpose",) if value["mode"] == "automatic" else ())
+    object_keys(value, ("mode", *MODEL_ENTRY_FIELDS),
+                MODEL_OPTION_FIELDS + (("purpose",) if value["mode"] == "automatic" else ()))
     selection = {"mode": value["mode"]}
     if value["mode"] == "automatic":
         if value.get("purpose") not in ("questions", "changes"):
             raise Stop("An automatic model selection names its purpose: questions or changes")
         selection["purpose"] = value["purpose"]
-    selection.update(model_entry({field: value[field] for field in MODEL_ENTRY_FIELDS}))
+    selection.update(model_entry(_fields(value)))
     return selection
 
 
@@ -276,8 +294,8 @@ def model_choice(value):
     if not isinstance(value, dict) or value.get("mode") not in ("manual", "automatic"):
         raise Stop("A model choice needs mode manual or automatic")
     if value["mode"] == "manual":
-        object_keys(value, ("mode", *MODEL_ENTRY_FIELDS))
-        return {"mode": "manual", **model_entry({field: value[field] for field in MODEL_ENTRY_FIELDS})}
+        object_keys(value, ("mode", *MODEL_ENTRY_FIELDS), MODEL_OPTION_FIELDS)
+        return {"mode": "manual", **model_entry(_fields(value))}
     object_keys(value, ("mode", "questions", "changes"))
     return {"mode": "automatic", "questions": model_entry(value["questions"]), "changes": model_entry(value["changes"])}
 
@@ -289,22 +307,167 @@ def choice_selection(choice, purpose):
     if purpose not in ("questions", "changes"):
         raise Stop("Model purpose must be questions or changes")
     if choice["mode"] == "manual":
-        return {"mode": "manual", **{field: choice[field] for field in MODEL_ENTRY_FIELDS}}
+        return {"mode": "manual", **_fields(choice)}
     return {"mode": "automatic", "purpose": purpose, **choice[purpose]}
 
 
+OVERRIDE_LABELS = {"max_output_tokens": "output capacity", "timeout": "timeout"}
+
+
+def adapter_capabilities(model):
+    """What an adapter declares for named models, validated. {} when it declares nothing.
+
+    An adapter may provide capabilities() returning any of: "api_types", the API types its runner accepts
+    for a named model; "max_output_tokens" and "timeout", each [lowest, highest] accepted as a per-model
+    override. Nothing here is inferred from model names.
+    """
+    declare = getattr(model, "capabilities", None)
+    if not callable(declare):
+        return {}
+    try:
+        raw = declare()
+    except Stop:
+        raise
+    except Exception as exc:
+        raise Stop(f"Model adapter capabilities() failed ({type(exc).__name__})") from None
+    object_keys(raw, (), ("api_types", *MODEL_OPTION_FIELDS))
+    result = {}
+    if "api_types" in raw:
+        types = strings(raw["api_types"], "Declared API type", 50)
+        if len(set(types)) != len(types) or any(item != item.strip() or not item.isprintable() or len(item) > 80
+                                                for item in types):
+            raise Stop("Declared API types must be unique printable names of at most 80 characters")
+        result["api_types"] = list(types)
+    for field in MODEL_OPTION_FIELDS:
+        if field in raw:
+            span = raw[field]
+            if not isinstance(span, (list, tuple)) or len(span) != 2:
+                raise Stop(f"Declared {field} range must be [lowest, highest]")
+            low, high = (number(item, 1, _OPTION_BOUNDS[field][1], f"Declared {field} range") for item in span)
+            if low > high:
+                raise Stop(f"Declared {field} range must be [lowest, highest]")
+            result[field] = [low, high]
+    return result
+
+
+def selection_problems(capabilities, entry):
+    """Every reason an adapter with these capabilities cannot run this model entry, in plain words."""
+    problems = []
+    types = capabilities.get("api_types")
+    if types is not None and entry["api_type"] not in types:
+        problems.append(f"API type {entry['api_type']} is not one this model connection supports "
+                        f"({', '.join(types) or 'none declared'}).")
+    for field in MODEL_OPTION_FIELDS:
+        if field not in entry:
+            continue
+        span = capabilities.get(field)
+        if span is None:
+            problems.append(f"This model connection does not accept a per-model {OVERRIDE_LABELS[field]} override.")
+        elif not span[0] <= entry[field] <= span[1]:
+            problems.append(f"The {OVERRIDE_LABELS[field]} override must be from {span[0]} to {span[1]} "
+                            "for this model connection.")
+    return problems
+
+
 def bind_model(model, selection):
-    """Return the adapter that answers every role for this selection. Roles and review are unchanged."""
+    """Return the adapter that answers every role for this selection. Roles and review are unchanged.
+
+    Per-model overrides reach the adapter only when it declares them, and a declared list of API types is
+    enforced, so a model the adapter cannot run stops here before anything is recorded.
+    """
     selection = model_selection(selection)
     choose = getattr(model, "for_model", None)
     if not callable(choose):
         raise Stop("The project's model adapter cannot run a selected model. "
                    "Choose Automatic without configured defaults, or use an adapter that provides for_model().")
-    bound = choose({field: selection[field] for field in MODEL_ENTRY_FIELDS})
+    entry = {field: selection[field] for field in MODEL_ENTRY_FIELDS + MODEL_OPTION_FIELDS if field in selection}
+    problems = selection_problems(adapter_capabilities(model), entry)
+    if problems:
+        raise Stop(f"Model {entry['name']} cannot run with this project's model adapter: " + " ".join(problems))
+    bound = choose(entry)
     if not callable(getattr(bound, "complete", None)):
         raise Stop("Model adapter for_model() must return an adapter with complete(role, system, context)")
     text(getattr(bound, "label", None), "Adapter label", 120)
     return bound
+
+
+PROBE_ROLE = "intake"
+PROBE_SYSTEM = ("RockFlow connection test. This is not a task. Reply with only this JSON object, with the value "
+                "copied exactly from reply_with in the context, and nothing else: {\"reply\": \"VALUE\"}")
+
+
+def _safe_metadata(metadata):
+    """Transport details safe to show: categories, counts and short labels only, never text or values."""
+    if not isinstance(metadata, dict):
+        return {}
+    kept = {}
+    for key in ("category", "status_code", "finish_reason", "finish_reason_unrecognized", "provider_code",
+                "elapsed_seconds", "unrecognized_fields", "usage_unrecognized"):
+        if key in metadata:
+            kept[key] = metadata[key]
+    counts, _ = usage_counts(metadata.get("usage"))
+    if counts:
+        kept["usage"] = counts
+    for key in ("model_label", "api_type", "provider_model"):
+        value = metadata.get(key)
+        if isinstance(value, str) and value.isprintable() and len(value) <= 200:
+            kept[key] = value
+    return kept
+
+
+def probe_model(model, entry, *, nonce):
+    """Send one small connection-test request to a named model through the project's adapter.
+
+    Nothing is recorded and no repository is touched. Passing needs an actual reply that is the requested
+    JSON with the nonce, and the adapter's own report that it sent this entry's identifier and API type.
+    Errors are the adapter's operator messages, or only an exception's type: never its text.
+    """
+    entry = model_entry(entry)
+    result = {"ok": False, "name": entry["name"], "identifier": entry["deployment"], "api_type": entry["api_type"],
+              "summary": "", "details": {}, "adapter": getattr(model, "label", "")}
+    try:
+        bound = bind_model(model, {"mode": "manual", **entry})
+    except Stop as exc:
+        return dict(result, summary=str(exc))
+    result["adapter"] = getattr(bound, "label", "")
+    try:
+        reply = bound.complete(PROBE_ROLE, PROBE_SYSTEM, {"connection_test": True, "reply_with": nonce})
+    except Stop as exc:
+        result.update(summary=f"The model call failed: {str(exc)[:600]}")
+    except Exception as exc:
+        result.update(summary=f"The model adapter failed ({type(exc).__name__}).")
+    else:
+        try:
+            value = model_object(reply, allow_fence=True, max_chars=20000)
+        except Stop as exc:
+            value, result["summary"] = None, ("The model replied, but not with the requested JSON object "
+                                              f"({exc.category}). RockFlow needs strict JSON replies.")
+        if value is not None and value.get("reply") != nonce:
+            result["summary"] = "The model replied with JSON, but not with the requested test value."
+        elif value is not None:
+            result["replied"] = True
+    finally:
+        result["details"] = _safe_metadata(getattr(bound, "last_call", None))
+    if not result.get("replied"):
+        return result
+    sent = result["details"]
+    unconfirmed = [label for key, label, expected in (("model_label", "identifier", entry["deployment"]),
+                                                       ("api_type", "API type", entry["api_type"]))
+                   if sent.get(key) != expected]
+    if unconfirmed:
+        reported = [f"{label} {sent[key]}" for key, label in (("model_label", "identifier"), ("api_type", "API type"))
+                    if key in sent]
+        result["summary"] = ("The model replied, but the adapter did not report sending this model's "
+                             + " and ".join(unconfirmed)
+                             + (f" (it reported {', '.join(reported)})" if reported else "") + ", so the test is not "
+                             "confirmed.")
+        return result
+    seconds = sent.get("elapsed_seconds")
+    result.update(ok=True, summary="Replied" + (f" in {seconds:.2f} s" if isinstance(seconds, (int, float)) else "")
+                  + f" using {entry['deployment']} with API type {entry['api_type']}"
+                  + (f"; the provider reported model {sent['provider_model']}" if sent.get("provider_model") else "")
+                  + ".")
+    return result
 
 
 def load_model(reference, options):

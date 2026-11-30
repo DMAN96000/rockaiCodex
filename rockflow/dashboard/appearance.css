@@ -1,0 +1,117 @@
+/* Live appearance: recolors native Streamlit elements for any preset or accent other than the native
+   Concept A theme, which Streamlit reads once at server start. Loaded only for those appearances.
+   Every color is an --rf-* variable from theme.py. Selectors use Streamlit's data-testid attributes,
+   the data-baseweb attributes of its widget library and documented st-key classes: never generated
+   class names, which change between releases. */
+
+:root { color-scheme: var(--rf-scheme); }
+
+/* Page, header and the bottom area. */
+.stApp, [data-testid="stApp"], [data-testid="stHeader"], [data-testid="stMain"], [data-testid="stBottom"],
+[data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] { background: var(--rf-paper); color: var(--rf-ink); }
+[data-testid="stSidebar"] { background: var(--rf-paper2); }
+[data-testid="stHeader"] button, [data-testid="stToolbar"] button { color: var(--rf-ink2); }
+[data-testid="stDecoration"] { display: none; }
+
+/* Text. */
+.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5, .stApp h6, .stApp p, .stApp li, .stApp label,
+.stApp td, .stApp th, [data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"],
+[data-testid="stWidgetLabel"] p, [role="dialog"], [data-testid="stPopoverBody"] { color: var(--rf-ink); }
+[data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p { color: var(--rf-ink2); }
+.stApp a { color: var(--rf-accent); }
+.stApp table, .stApp td, .stApp th { border-color: var(--rf-rule); }
+.stApp hr { border-color: var(--rf-rule); background: var(--rf-rule); }
+[data-testid="stMarkdownContainer"] code, [data-testid="stCaptionContainer"] code { color: var(--rf-ink); background: var(--rf-paper2); }
+
+/* Buttons: secondary on the surface, primary in the accent, tertiary as text. */
+[data-testid="stBaseButton-secondary"], [data-testid="stBaseButton-secondaryFormSubmit"],
+[data-testid="stPopoverButton"], [data-testid="stBaseButton-segmented_control"] {
+  background: var(--rf-surface); color: var(--rf-ink); border-color: var(--rf-rule2); }
+[data-testid="stBaseButton-secondary"]:hover, [data-testid="stPopoverButton"]:hover,
+[data-testid="stBaseButton-segmented_control"]:hover { border-color: var(--rf-accent); color: var(--rf-accent); }
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"],
+[data-testid="stBaseButton-segmented_controlActive"] {
+  background: var(--rf-accent); border-color: var(--rf-accent); color: var(--rf-on-accent); }
+[data-testid="stBaseButton-primary"]:hover, [data-testid="stBaseButton-primaryFormSubmit"]:hover {
+  background: var(--rf-accent-hover); border-color: var(--rf-accent-hover); color: var(--rf-on-accent); }
+[data-testid="stBaseButton-tertiary"] { color: var(--rf-ink); background: transparent; }
+[data-testid="stBaseButton-tertiary"]:hover { color: var(--rf-accent); }
+[data-testid^="stBaseButton-"] [data-testid="stMarkdownContainer"], [data-testid^="stBaseButton-"] p,
+[data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"], [data-testid="stPopoverButton"] p { color: inherit; }
+[data-testid^="stBaseButton-"]:disabled, [data-testid^="stBaseButton-"]:disabled:hover {
+  background: var(--rf-paper2); border-color: var(--rf-rule); color: var(--rf-ink3); opacity: 1; }
+[data-testid="stBaseButton-tertiary"]:disabled { background: transparent; }
+
+/* Focus: a ring in the accent on every control, visible on every preset. */
+[data-testid^="stBaseButton-"]:focus-visible, [data-testid="stPopoverButton"]:focus-visible, .stApp summary:focus-visible,
+.stApp a:focus-visible { outline: 2px solid var(--rf-accent); outline-offset: 2px; box-shadow: none; }
+
+/* Inputs, selects and text areas. */
+[data-baseweb="input"], [data-baseweb="base-input"], [data-baseweb="textarea"], [data-baseweb="select"] > div {
+  background: var(--rf-surface); border-color: var(--rf-rule2); color: var(--rf-ink); }
+[data-baseweb="input"]:focus-within, [data-baseweb="textarea"]:focus-within, [data-baseweb="select"] > div:focus-within {
+  border-color: var(--rf-accent); box-shadow: 0 0 0 1px var(--rf-accent); }
+.stApp input, .stApp textarea, [role="dialog"] input, [role="dialog"] textarea {
+  color: var(--rf-ink); -webkit-text-fill-color: var(--rf-ink); caret-color: var(--rf-ink); background: transparent; }
+.stApp input::placeholder, .stApp textarea::placeholder { color: var(--rf-ink3); -webkit-text-fill-color: var(--rf-ink3); }
+[data-baseweb="select"] div, [data-baseweb="select"] span { color: var(--rf-ink); }
+[data-baseweb="select"] svg, [data-baseweb="input"] svg { color: var(--rf-ink2); fill: var(--rf-ink2); }
+[data-testid="stChatInput"], [data-testid="stChatInput"] > div { background: var(--rf-surface); border-color: var(--rf-rule2); }
+[data-testid="stChatInput"] > div { border-radius: inherit; }
+[data-testid="stChatInput"]:focus-within { border-color: var(--rf-accent); }
+[data-testid="stChatInputSubmitButton"] { color: var(--rf-accent); background: transparent; }
+[data-testid="stChatInputSubmitButton"]:disabled { color: var(--rf-ink3); }
+
+/* Menus, drop-down lists and popovers, which Streamlit renders at the end of the page. */
+[data-baseweb="popover"] > div, [data-baseweb="menu"], [data-testid="stSelectboxVirtualDropdown"],
+ul[role="listbox"], [data-testid="stPopoverBody"] { background: var(--rf-surface); color: var(--rf-ink); }
+[data-testid="stPopoverBody"] { border: 1px solid var(--rf-rule2); }
+li[role="option"], li[role="option"] div { color: var(--rf-ink); background: transparent; }
+li[role="option"]:hover, li[role="option"][aria-selected="true"] { background: var(--rf-paper2); }
+
+/* Dialogs. */
+[role="dialog"] { background: var(--rf-surface); border: 1px solid var(--rf-rule2); }
+[role="dialog"] button[aria-label="Close"] { color: var(--rf-ink2); }
+
+/* Expanders and bordered containers. */
+[data-testid="stExpander"] details { border-color: var(--rf-rule2); background: transparent; }
+[data-testid="stExpander"] summary, [data-testid="stExpander"] summary p { color: var(--rf-ink); }
+[data-testid="stExpander"] summary:hover, [data-testid="stExpander"] summary:hover p { color: var(--rf-accent); }
+[data-testid="stExpander"] summary svg { color: var(--rf-ink2); fill: var(--rf-ink2); }
+[data-testid="stVerticalBlockBorderWrapper"], [data-testid="stVerticalBlock"][height] { border-color: var(--rf-rule2); }
+
+/* Code and diffs. */
+[data-testid="stCode"] pre, [data-testid="stCode"] code { background: var(--rf-paper2); color: var(--rf-ink); }
+[data-testid="stCode"] .token.inserted { color: var(--rf-ok); }
+[data-testid="stCode"] .token.deleted { color: var(--rf-stop); }
+[data-testid="stCode"] .token.comment, [data-testid="stCode"] .token.prolog, [data-testid="stCode"] .token.coord { color: var(--rf-ink3); }
+[data-testid="stCode"] .token.keyword, [data-testid="stCode"] .token.builtin { color: var(--rf-accent); }
+[data-testid="stCode"] .token.string, [data-testid="stCode"] .token.number, [data-testid="stCode"] .token.boolean { color: var(--rf-warn); }
+[data-testid="stCode"] .token.function, [data-testid="stCode"] .token.class-name,
+[data-testid="stCode"] .token.punctuation, [data-testid="stCode"] .token.operator { color: var(--rf-ink); }
+[data-testid="stCode"] button { color: var(--rf-ink2); background: var(--rf-surface); }
+
+/* Messages: readable text on the surface, with the status color as a rule. */
+[data-testid="stAlertContainer"] { background: var(--rf-surface); color: var(--rf-ink); border: 1px solid var(--rf-rule2);
+  border-left-width: 4px; }
+[data-testid="stAlertContainer"] p, [data-testid="stAlertContainer"] li { color: var(--rf-ink); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]) { border-left-color: var(--rf-ok); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]) { border-left-color: var(--rf-warn); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]) { border-left-color: var(--rf-stop); }
+[data-testid="stAlertContainer"]:has([data-testid="stAlertContentInfo"]) { border-left-color: var(--rf-accent); }
+[data-testid="stAlertContainer"] svg { color: var(--rf-ink2); fill: var(--rf-ink2); }
+[data-testid="stToast"] { background: var(--rf-ink); color: var(--rf-paper); }
+[data-testid="stToast"] p, [data-testid="stToast"] button { color: var(--rf-paper); }
+[data-testid="stSpinner"], [data-testid="stSpinner"] p { color: var(--rf-ink2); }
+[data-testid="stTooltipIcon"] svg, [data-testid="stTooltipHoverTarget"] svg { color: var(--rf-ink2); stroke: var(--rf-ink2) !important; }
+
+/* Colored text (:green[●], :gray[...] and so on) carries an inline color from Streamlit's light palette.
+   The values below are Streamlit 1.50.0's text colors for its light base; each maps to this preset's own
+   status color. This is the one rule tied to Streamlit's internal values: tests/test_dashboard_app.py
+   checks them against the installed Streamlit, and if a release changes them, colored text falls back
+   to Streamlit's own colors. */
+.stMarkdownColoredText[style*="rgb(21, 130, 55)"] { color: var(--rf-ok) !important; }
+.stMarkdownColoredText[style*="rgb(226, 102, 12)"] { color: var(--rf-attn) !important; }
+.stMarkdownColoredText[style*="rgb(189, 64, 67)"] { color: var(--rf-stop) !important; }
+.stMarkdownColoredText[style*="rgb(0, 84, 163)"] { color: var(--rf-accent) !important; }
+.stMarkdownColoredText[style*="rgba(49, 51, 63, 0.6)"] { color: var(--rf-ink2) !important; }

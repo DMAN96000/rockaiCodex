@@ -89,6 +89,13 @@ def main():
         output.update(success=False, error="sdk.errors.RateLimitError: " + secret)
     elif mode == "provider_meta":
         output.update(options["fields"])
+    elif mode == "probe":  # A runner that serves only the identifiers it is configured for, as a private one would.
+        if request["model_label"] not in options.get("serves", ()):
+            output.update(success=False, error=f"model_not_found {secret}", text="")
+        else:
+            output.update(text=options.get("reply") or json.dumps({"reply": context["context"]["reply_with"]}),
+                          finish_reason="stop", usage={"input_tokens": 41, "output_tokens": 9},
+                          **options.get("fields", {}))
     elif mode == "fenced":
         output.update(text=" " + chr(96) * 3 + 'json\n{"ok":true}\n' + chr(96) * 3 + "\n")
     elif mode == "inline":
