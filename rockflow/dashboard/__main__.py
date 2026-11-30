@@ -13,6 +13,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # Run as a file rather than with -m: import the theme from this checkout.
     sys.path.insert(1, str(ROOT))
+from rockflow.dashboard.notebook import write_notebook  # noqa: E402
 from rockflow.dashboard.theme import THEME, write_config  # noqa: E402
 
 # Local only and quiet: no usage statistics, no file watcher, no browser prompt.
@@ -38,10 +39,25 @@ def main(argv=None):
     source.add_argument("--write-config", type=Path, metavar="DIR",
                         help="Write DIR/.streamlit/config.toml with the dashboard theme and exit. Use the directory "
                              "a host starts Streamlit in, such as a notebook Preview App's working directory.")
+    source.add_argument("--write-notebook", type=Path, metavar="DIR",
+                        help="Write an untracked working copy of the notebook entry point "
+                             "(rockflow_dashboard.local.ipynb) and the theme config to DIR, then exit. Open that copy "
+                             "in a notebook platform so saving it never changes the tracked notebook.")
     parser.add_argument("--port", type=int, default=8501)
     parser.add_argument("--address", default="127.0.0.1",
                         help="Bind address (default 127.0.0.1). The dashboard can move branches, so keep it local.")
     args = parser.parse_args(argv)
+    if args.write_notebook:
+        try:
+            notebook, created = write_notebook(args.write_notebook)
+            config, changed = write_config(args.write_notebook)
+        except (OSError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(f"{'Wrote' if created else 'Kept your existing'} {notebook}")
+        print(f"{'Wrote' if changed else 'Already current:'} {config}")
+        print("Open the notebook copy in the platform and start its Preview App from that directory.")
+        return 0
     if args.write_config:
         try:
             target, changed = write_config(args.write_config)

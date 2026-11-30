@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 
 from rockflow.dashboard import __main__ as launcher
+from rockflow.dashboard.notebook import TRACKED, WORKING_COPY, notebook_text
 from rockflow.dashboard.theme import MARKER, THEME, config_toml, options, write_config
+from rockflow.git import GitRepo
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -103,6 +105,38 @@ class ThemeConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "global configuration"):
                 write_config(tmp)
             self.assertFalse((Path(tmp) / ".streamlit").exists())
+
+    def test_the_tracked_notebook_is_exactly_the_generated_entry_point(self):
+        self.assertEqual((ROOT / TRACKED).read_text(encoding="utf-8"), notebook_text())
+
+    def test_a_notebook_working_copy_keeps_the_checkout_clean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp) / "checkout"
+            checkout.mkdir()
+            for name in (".gitignore", TRACKED):
+                (checkout / name).write_text((ROOT / name).read_text(encoding="utf-8"), encoding="utf-8")
+            repo = GitRepo(checkout)
+            repo.init("main")
+            repo.git("config", "user.name", "Notebook Test")
+            repo.git("config", "user.email", "notebook@example.invalid")
+            repo.git("add", ".")
+            repo.git("commit", "-m", "Start")
+            with patch("builtins.print"):
+                self.assertEqual(launcher.main(["--write-notebook", str(checkout)]), 0)
+            copy = checkout / WORKING_COPY
+            cell, = json.loads(copy.read_text(encoding="utf-8"))["cells"]
+            self.assertEqual([line for line in "".join(cell["source"]).splitlines() if line.strip()],
+                             ["from rockflow.dashboard.app import main", "main()"])
+            self.assertEqual((checkout / ".streamlit" / "config.toml").read_text(encoding="utf-8"), config_toml())
+            # A notebook platform saves execution counts, outputs and metadata into the copy it opened.
+            saved = json.loads(copy.read_text(encoding="utf-8"))
+            saved["cells"][0].update(execution_count=3, outputs=[{"output_type": "stream", "text": ["ok"]}])
+            saved["metadata"]["platform"] = {"preview": True}
+            copy.write_text(json.dumps(saved), encoding="utf-8")
+            self.assertEqual(repo.git("status", "--porcelain", "--", WORKING_COPY, TRACKED).strip(), b"")
+            with patch("builtins.print"):
+                self.assertEqual(launcher.main(["--write-notebook", str(checkout)]), 0)
+            self.assertEqual(json.loads(copy.read_text(encoding="utf-8")), saved)  # The saved copy is kept.
 
     def test_the_notebook_holds_only_the_two_line_entry_point(self):
         notebook = json.loads((ROOT / "rockflow_dashboard.ipynb").read_text(encoding="utf-8"))

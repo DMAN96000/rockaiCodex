@@ -239,14 +239,15 @@ def main():
         with st.container(key=f"you-{key}"):
             st.markdown(md(text))
 
-    def options_block(turn, latest, tradeoffs_in_tooltip=False, key_prefix="do"):
+    def options_block(turn, latest, tradeoffs_in_tooltip=False, key_prefix="do", actions=True):
         """The options with their Do buttons. In the conversation each tradeoff sits in the native help
-        tooltip beside its heading; the details panel shows every tradeoff in full."""
+        tooltip beside its heading; the details panel shows every tradeoff in full. Without actions (an
+        explanation-only question) the options are listed for discussion, with no buttons or recommendation."""
         analysis = turn["run"]["analysis"]
         choices = [analysis["recommendation"], *analysis.get("alternatives", [])]
         tradeoffs = analysis.get("tradeoffs", [])
         for number, text in enumerate(choices, 1):
-            heading = f"**Option {number}**" + (" :gray[recommended]" if number == 1 else "")
+            heading = f"**Option {number}**" + (" :gray[recommended]" if number == 1 and actions else "")
             tradeoff = md(tradeoffs[number - 1]) if number <= len(tradeoffs) else None
             if tradeoffs_in_tooltip:
                 st.markdown(heading, help=tradeoff)
@@ -255,9 +256,12 @@ def main():
                 st.markdown(heading + f"  \n{md(text)}")
                 if tradeoff:
                     st.caption(tradeoff)
-            if latest:
+            if latest and actions:
                 st.button(f"Do option {number}", key=f"{key_prefix}-{turn['id']}-{number}", disabled=bool(RUNNER.active()),
                           on_click=start, args=(f"Implement recommendation {number}",))
+        if latest and not actions:
+            st.caption("You asked for an explanation only, so nothing here changes the code. To go ahead with one, "
+                       "say so, for example “Implement recommendation 2”.")
 
     def reply(turn, latest, live, current=None):
         """RockFlow's side of one task, from its records. Status itself is shown only in the header."""
@@ -269,7 +273,7 @@ def main():
         if key == "answered" and run.get("analysis"):
             st.markdown(md(run["analysis"]["summary"]))
             st.caption(f"Read {V.plural(len(run.get('inspected_files', [])), 'file')}. No tests ran.")
-            options_block(turn, latest, tradeoffs_in_tooltip=True)
+            options_block(turn, latest, tradeoffs_in_tooltip=True, actions=not V.read_only(turn))
         elif key == "needs_answer":
             st.html(f'<div class="rf-question">{escape(status.get("question", ""))}</div>')
             if latest:
@@ -297,13 +301,11 @@ def main():
                             f"`{run['commit'][:12]}`." if run.get("acceptance") else "Accepted.")
             if previews:
                 st.markdown(f"{V.plural(len(previews), 'HTML preview')} to look at. Say which one to continue with.")
-            copy = V.proof_copy(run)
-            lines = [f"**Checks** {md(V.checks_summary(run))}", f"**Review** {md(V.review_summary(run))}"]
-            note = V.reviewer_note(run)
-            if note:
-                lines.append(f":gray[{md(note)}]")
-            if copy:
-                lines.append(f"**Proof** :{copy[1]}[●] {md(copy[0])}" + (f". :gray[{md(copy[2])}]" if copy[1] == "orange" else ""))
+            # One line each; the reviewer's full summary, findings and caveats are in Details.
+            lines = [f"**{name}** " + (f":{tone}[●] " if tone else "") + md(text) for name, text, tone in V.evidence_lines(run)]
+            hint = V.caveat_hint(run)
+            if hint:
+                lines.append(f":gray[{md(hint)}]")
             st.markdown("  \n".join(lines))
             if latest:
                 st.button("Open the previews" if previews else ("Details" if key == "accepted" else
@@ -374,7 +376,8 @@ def main():
         elif status["key"] in ("review_blocked", "stopped"):
             placeholder = "Say “continue” to retry, or start a new conversation…"
         elif status["key"] == "answered":
-            placeholder = "Say which option to do, or ask something else…"
+            placeholder = ("Ask a follow-up question…" if V.read_only(turn)
+                           else "Say which option to do, or ask something else…")
         else:
             placeholder = "Ask about this work, or describe the next change…"
         with st.container(horizontal=True, key="composer-row", vertical_alignment="bottom", gap="small"):

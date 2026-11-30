@@ -141,6 +141,64 @@ def response_shape(value):
     return {"characters": len(value), "head_shape": mask(value[:80]), "tail_shape": mask(value[-80:])}
 
 
+# Finish reasons, compared in lowercase. An output-limit finish means more output could not fit: an
+# identical request cannot succeed. A normal finish means a cut-off-looking reply is malformed, not truncated.
+OUTPUT_LIMIT_FINISHES = ("length", "max_tokens", "max_output_tokens", "model_length")
+NORMAL_FINISHES = ("stop", "end_turn", "stop_sequence")
+KNOWN_FINISHES = OUTPUT_LIMIT_FINISHES + NORMAL_FINISHES + ("content_filter", "tool_use", "tool_calls", "refusal")
+# Token counts in the shapes common runners and SDKs report, mapped to RockFlow's three names.
+USAGE_ALIASES = {
+    "input_tokens": ("input_tokens", "prompt_tokens", "inputTokens", "promptTokens", "promptTokenCount"),
+    "output_tokens": ("output_tokens", "completion_tokens", "outputTokens", "completionTokens", "candidatesTokenCount"),
+    "total_tokens": ("total_tokens", "totalTokens", "totalTokenCount"),
+}
+_LABEL = re.compile(r"[A-Za-z0-9_.:-]{1,40}")
+
+
+def diagnostic_label(value):
+    """A provider enum value or field name, kept only when short and plain; otherwise its type."""
+    return value if isinstance(value, str) and _LABEL.fullmatch(value) else f"<{type(value).__name__}>"
+
+
+def finish_reason(value):
+    """(known reason in lowercase or None, safe label of an unrecognized one or None)."""
+    if value is None:
+        return None, None
+    key = value.strip().lower() if isinstance(value, str) else None
+    return (key, None) if key in KNOWN_FINISHES else (None, diagnostic_label(value))
+
+
+def usage_counts(usage):
+    """(counts, unrecognized): input, output and total tokens, or a description of a usage value with none.
+
+    Counts are whole non-negative numbers; digit strings and whole floats are accepted. Values are never
+    kept in the description, only the type and up to twelve key names.
+    """
+    if usage is None:
+        return {}, None
+    if isinstance(usage, str) and len(usage) <= 4096:
+        try:
+            usage = json.loads(usage)
+        except ValueError:
+            return {}, {"type": "str"}
+    if not isinstance(usage, dict):
+        return {}, {"type": type(usage).__name__}
+    counts = {}
+    for name, aliases in USAGE_ALIASES.items():
+        for alias in aliases:
+            value = usage.get(alias)
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            elif isinstance(value, str) and value.isdigit() and len(value) <= 12:
+                value = int(value)
+            if type(value) is int and value >= 0:
+                counts[name] = value
+                break
+    if counts:
+        return counts, None
+    return {}, {"type": "dict", "keys": sorted(diagnostic_label(key) for key in list(usage)[:12])}
+
+
 def json_object(value, *, max_chars=200000):
     def unique(pairs):
         result = {}

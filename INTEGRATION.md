@@ -75,6 +75,11 @@ It can inspect the candidate tree independently of the implementer's rationale.
 Use the same approved model for several roles if that is how the host is
 configured. The reviewer still receives a separate request, with the staged
 diff and check outcomes. Same-model review can share implementation blind spots.
+An adapter may expose its last call's transport details as a `last_call`
+dictionary. The engine reads its `finish_reason` and `usage` in the shapes the
+[runner response contract](SUBPROCESS_RUNNER.md#response-contract) lists. A
+reply whose JSON was cut off at a reported output limit gets one shorter
+attempt, and an identical invalid reply is never requested again.
 An adapter may raise `TemporaryFailure` for a confirmed safe-to-retry
 transport failure. Keep rate limits and authorization failures actionable
 for the operator. Ordinary adapter errors stop the model call sequence.

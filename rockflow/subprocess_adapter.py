@@ -14,7 +14,8 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .core import Stop, TemporaryFailure, capture, number, object_keys, text
-from .model import JSON_FENCE, ROLES, json_object, response_shape
+from .model import (JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
+                    response_shape, usage_counts)
 
 
 REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens", "api_type")
@@ -207,21 +208,22 @@ class SubprocessModel:
                     raise
                 error = data.get(self.response_fields["error"])
                 code = data.get(self.response_fields["status_code"])
-                usage = data.get(self.response_fields["usage"])
-                if isinstance(usage, dict):
-                    counts = {}
-                    for key, alias in (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"),
-                                       ("total_tokens", "total_tokens")):
-                        count = usage.get(key, usage.get(alias))
-                        if type(count) is int and count >= 0:
-                            counts[key] = count
-                    if counts:
-                        metadata["usage"] = counts
+                # Diagnostics in a shape RockFlow does not read are reported by name, never silently dropped.
+                unknown = sorted(set(data) - set(self.response_fields.values()))
+                if unknown:
+                    metadata["unrecognized_fields"] = [diagnostic_label(key) for key in unknown[:12]]
+                counts, odd_usage = usage_counts(data.get(self.response_fields["usage"]))
+                if counts:
+                    metadata["usage"] = counts
+                if odd_usage:
+                    metadata["usage_unrecognized"] = odd_usage
                 if type(code) in (str, int) and re.fullmatch(r"[1-5]\d\d", str(code)):
                     metadata["status_code"] = int(code)
-                reason = data.get(self.response_fields["finish_reason"])
-                if reason in ("length", "max_tokens", "stop", "end_turn", "stop_sequence", "content_filter"):
+                reason, odd_reason = finish_reason(data.get(self.response_fields["finish_reason"]))
+                if reason:
                     metadata["finish_reason"] = reason
+                if odd_reason:
+                    metadata["finish_reason_unrecognized"] = odd_reason
                 delay = data.get(self.response_fields["retry_after"])
                 if type(delay) in (str, int, float) and re.fullmatch(r"\d{1,7}(?:\.\d{1,6})?", str(delay)):
                     metadata["retry_at"] = (datetime.now(timezone.utc) + timedelta(seconds=float(delay))).isoformat()
@@ -253,12 +255,17 @@ class SubprocessModel:
                     fail("context_limit", "Provider rejected the request for exceeding its context window.")
                 if result.code != 0:
                     fail("process", f"Model runner exited with code {result.code}")
-                if metadata.get("finish_reason") in ("length", "max_tokens"):
-                    fail("output_limit", "Provider reported that the model output token limit was reached.")
+                if reason in OUTPUT_LIMIT_FINISHES:
+                    # Not retried: the same request cannot fit more output. Nothing here raises the limit.
+                    fail("output_limit", f"Provider reported that the model output token limit was reached "
+                                         f"(finish_reason {reason}). Ask for a smaller step, or raise the output "
+                                         "limit in the runner's own configuration if the provider allows it.")
                 if not success:
                     fail("runner_failure", "Model runner reported failure")
                 if data.get(self.response_fields["complete"]) is not True:
-                    fail("incomplete", "Model runner did not report complete output")
+                    fail("incomplete", "Model runner did not report complete output" + (
+                        f" (finish_reason {odd_reason} is not one RockFlow recognizes)" if odd_reason else
+                        "" if reason else "; it reported no finish_reason, so the cause is unknown"))
                 reply = data.get(self.response_fields["text"])
                 if not isinstance(reply, str) or not reply.strip():
                     fail("response", "Model runner returned empty or non-text output")

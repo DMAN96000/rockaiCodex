@@ -193,13 +193,22 @@ def module_command(found, path):
     return found["prefix"] + directories + found["options"] + ("-p", module.name.replace("[", "[[]"), "-v"), name
 
 
-_FIX = re.compile(r"\b(?:fix\w*|bugs?|broken|defects?|regressions?|incorrect(?:ly)?|wrong(?:ly)?|crash\w*|repair\w*|correct)\b", re.I)
+_FIX = re.compile(r"\b(?:fix\w*|bugs?|broken|defects?|regressions?|incorrect(?:ly)?|wrong(?:ly)?|crash\w*|repair\w*|correct"
+                  r"|(?:doesn'?t|does not|isn'?t|is not|no longer|stopped) work(?:s|ing)?|not working)\b", re.I)
 _PRESERVE = re.compile(r"\bwithout chang\w* (?:\w+ ){0,2}(?:behaviou?r|output|results?|functionality)\b"
                        r"|\bbehaviou?r[- ]preserving\b|\bno (?:functional|behaviou?r(?:al)?) changes?\b", re.I)
-_REFACTOR = re.compile(r"\b(?:refactor\w*|restructur\w*|reorganiz\w*|renam\w*|extract\w*|clean(?:s|ed|ing)?[ -]?up"
-                       r"|simplif\w*|deduplicat\w*|tidy)\b", re.I)
+_REFACTOR = re.compile(r"\b(?:refactor\w*|restructur\w*|reorganiz\w*|renam\w*|extract\w*|deduplicat\w*)\b", re.I)
+# Words that can mean code cleanup or a simpler interface; an improvement word decides between them.
+_CLEANUP = re.compile(r"\b(?:clean(?:s|ed|ing)?[ -]?up|simplif\w*|tidy)\b", re.I)
+# A change to how something looks or reads is an improvement, not a defect correction.
+_IMPROVE = re.compile(r"\b(?:improv\w*|enhanc\w*|redesign\w*|restyl\w*|polish\w*|refin(?:e|es|ed|ing)|shorten\w*"
+                      r"|declutter\w*|reword\w*|presentation|layout|appearance|look and feel|user interface|ui|ux"
+                      r"|tooltips?|readab\w*|usabilit\w*|visual\w*)\b", re.I)
 _FEATURE = re.compile(r"\b(?:add|adds|adding|implement\w*|introduc\w*|support\w*|new|creat\w*|features?|allow\w*"
                       r"|enable\w*|expose\w*)\b", re.I)
+# Markup and style files: a candidate that changes only these changes presentation, not program behavior.
+PRESENTATION_SUFFIXES = (".css", ".scss", ".sass", ".less", ".html", ".htm", ".svg", ".jinja", ".jinja2", ".j2",
+                         ".mustache", ".hbs")
 # Errors that name something the original source lacks.
 _MISSING = re.compile(
     r"ImportError: cannot import name '(?P<name>\w+)' from '[\w.]+'"
@@ -212,15 +221,26 @@ _BLOCK = re.compile(r"^={70}\r?\n(?:FAIL|ERROR): (\w+) \(([\w.]+)\)[^\n]*\n(.*?)
 
 
 def change_intent(request, *, repair=False):
-    """What the request says it is: fix, refactor or feature; None when its wording does not say."""
+    """What the request says it is: fix, refactor or feature; None when its wording does not say.
+
+    Defect wording wins, so a fix keeps its fail-before/pass-after bar. An improvement to how something
+    looks or reads is a feature: it changes behavior on purpose and is not a failed bug fix.
+    """
     if repair:
         return "fix"
     if _PRESERVE.search(request):
         return "refactor"
-    for intent, pattern in (("fix", _FIX), ("refactor", _REFACTOR), ("feature", _FEATURE)):
+    for intent, pattern in (("fix", _FIX), ("refactor", _REFACTOR), ("feature", _IMPROVE), ("refactor", _CLEANUP),
+                            ("feature", _FEATURE)):
         if pattern.search(request):
             return intent
     return None
+
+
+def presentation_only(paths):
+    """True when every changed non-test file is markup or style."""
+    changed = [path for path in paths if not test_module(path) and "tests" not in PurePosixPath(path).parts[:-1]]
+    return bool(changed) and all(path.lower().endswith(PRESENTATION_SUFFIXES) for path in changed)
 
 
 def _additions(diff):
@@ -273,13 +293,20 @@ def _candidate_only(text, additions):
     return sorted(found)
 
 
-def classify(report, intent, regression=()):
+def classify(report, intent, regression=(), paths=()):
     """Infer the change category from the request wording, the diff and the paired evidence.
 
     bug_fix expects fail-before/pass-after. A behavior-preserving refactor and a feature whose
     tests need candidate-only APIs cannot fail before, so they are not_applicable, and only when
     every observed changed test is explained. Proof is never added; fix requests keep their bar.
+    When the wording is silent, a candidate that changes only markup and style is a presentation
+    change (new_feature), not an unproven bug fix. Only the category changes: its status is the same.
     """
+    report["request_intent"] = intent or "unstated"
+    report["intent_source"] = "request" if intent else "none"
+    if intent is None and presentation_only(paths):
+        intent = "feature"
+        report["intent_source"] = "presentation_only_diff"
     cases = {}
     for run in report["comparisons"]:
         for label, case in run.get("cases", {}).items():
@@ -290,7 +317,6 @@ def classify(report, intent, regression=()):
     settled = not report.get("incomplete") and not unexplained
     names = ", ".join(sorted({name for found in new_api.values() for name in found}))
     tests = ", ".join(sorted(new_api))
-    report["request_intent"] = intent or "unstated"
     if report["fail_to_pass"]:
         category = {"feature": "new_feature", "refactor": "refactor"}.get(intent, "bug_fix")
         if category == "refactor":

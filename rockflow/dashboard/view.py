@@ -3,12 +3,22 @@
 Wording is chosen from structured fields only: status, category and reason_code. The engine's
 own explanatory reason is shown verbatim beside it, never parsed.
 """
+import re
+
+from rockflow.conversation import analysis_only
+
 TONES = {"investigating": "blue", "implementing": "blue", "checking": "blue", "needs_answer": "orange",
          "review_blocked": "orange", "ready": "green", "accepted": "green", "stopped": "red",
          "answered": "gray", "no_change": "gray"}
 
 PROOF_LABELS = {"demonstrated": "Fix demonstrated", "not_applicable": "No before/after test expected",
                 "not_demonstrated": "Not demonstrated"}
+# A new feature or a behavior-preserving change is never worded as a bug fix.
+CATEGORY_LABELS = {("demonstrated", "new_feature"): "New behavior demonstrated",
+                   ("demonstrated", "refactor"): "Behavior changed",
+                   ("not_demonstrated", "new_feature"): "New behavior not demonstrated"}
+_GAP = {"bug_fix": "Proof of fix is not demonstrated.", "new_feature": "No before/after test shows the new behavior.",
+        "refactor": "Unchanged behavior is not established."}
 
 _NOT_DEMONSTRATED = {
     "no_changed_tests": "No test was added or changed that could show a difference.",
@@ -103,13 +113,16 @@ def proof_copy(run):
     if not proof:
         return None
     status, category, code = proof.get("status"), proof.get("category"), proof.get("reason_code")
+    label = CATEGORY_LABELS.get((status, category), PROOF_LABELS.get(status, "Not demonstrated"))
     if status == "demonstrated":
         count = len(proof.get("fail_to_pass", []))
         both = len(proof.get("pass_on_both", []))
         sentence = f"{plural(count, 'test')} failed on the original code and pass with the change."
         if both:
             sentence += f" {plural(both, 'other changed test')} passed on both."
-        return PROOF_LABELS[status], "green", sentence
+        if category == "refactor":  # Asked to keep behavior, but the tests show it changed.
+            return label, "orange", sentence + " The request asked to keep behavior the same."
+        return label, "green", sentence
     if status == "not_applicable":
         if category == "refactor" or code == "behavior_preserving_refactor":
             runs = proof.get("regression") or []
@@ -121,15 +134,16 @@ def proof_copy(run):
         return PROOF_LABELS[status], "gray", ("This is new behavior, so there is no earlier version to compare with. "
                                               "Its tests run on the new code, and they pass.")
     sentence = _NOT_DEMONSTRATED.get(code, _NOT_DEMONSTRATED["insufficient_behavioral_evidence"])
-    return PROOF_LABELS.get(status, "Not demonstrated"), "orange", sentence + " The checks themselves pass."
+    return label, "orange", sentence + " The checks themselves pass."
 
 
 def caveats(run):
     """Things worth knowing before accepting, from structured fields only."""
     out = []
     copy = proof_copy(run)
-    if copy and copy[0] == PROOF_LABELS["not_demonstrated"]:
-        out.append("Proof of fix is not demonstrated. " + copy[2])
+    proof = (run or {}).get("proof_of_fix") or {}
+    if copy and proof.get("status") not in ("demonstrated", "not_applicable"):
+        out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
     attempt = last_with(run, "checks")
     for row in (attempt or {}).get("checks", []):
         if row.get("tests_skipped"):
@@ -140,6 +154,37 @@ def caveats(run):
         out.append("Behavior is unverified: no behavioral check ran.")
     out.extend((run.get("proof_of_fix") or {}).get("warnings", []))
     return out
+
+
+# Display only: wording that asks for an explanation and no changes, beyond the engine's own routing rule.
+_READ_ONLY = re.compile(r"\bread[ -]only\b|\b(?:just|only) (?:explain|describe|investigate|trace)\b|\bexplain only\b"
+                        r"|\b(?:do not|don[’']t) (?:change|touch)(?: anything| any (?:code|files))?(?: yet)?\s*(?:[.!?,;]|$)"
+                        r"|\bwithout (?:changing|modifying|editing|touching) anything\b|\bno code changes\b", re.I)
+
+
+def read_only(view):
+    """True when an answered question explicitly asked for an explanation only, not a change."""
+    run = view.get("run") or {}
+    message = run.get("request") or view.get("message") or view["turn"].get("message", "")
+    return analysis_only(message) or bool(_READ_ONLY.search(message))
+
+
+def evidence_lines(run):
+    """The conversation's short evidence: (name, text, tone) for Checks, Review and Proof.
+
+    One line each. The reviewer's full summary, findings, caveats and test output stay in Details.
+    """
+    lines = [("Checks", checks_summary(run), None), ("Review", review_summary(run), None)]
+    copy = proof_copy(run)
+    if copy:
+        lines.append(("Proof", copy[0], copy[1]))
+    return lines
+
+
+def caveat_hint(run):
+    """A short pointer when there are things worth knowing before accepting; empty when there are none."""
+    count = len(caveats(run))
+    return f"{plural(count, 'thing')} worth knowing in Details" if count else ""
 
 
 def diff_files(diff):

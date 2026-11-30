@@ -151,6 +151,13 @@ def inspect_turn(engine, state):
         print("  Category: " + diagnostic["category"])
         print("  Finish reason: " + str(diagnostic.get("finish_reason", "unreported")))
         print("  Output tokens: " + str(diagnostic.get("usage", {}).get("output_tokens", "unreported")))
+        if diagnostic.get("finish_reason_unrecognized"):
+            print("  Unrecognized finish reason: " + str(diagnostic["finish_reason_unrecognized"]))
+        if diagnostic.get("usage_unrecognized"):
+            odd = diagnostic["usage_unrecognized"]
+            print("  Unrecognized usage shape: " + odd["type"] + (" with keys " + ", ".join(odd["keys"]) if odd.get("keys") else ""))
+        if diagnostic.get("unrecognized_fields"):
+            print("  Unmapped runner fields: " + ", ".join(diagnostic["unrecognized_fields"]))
         if diagnostic.get("response"):
             shape = diagnostic["response"]
             print(f"  Characters: {shape['characters']}  Redacted start/end: {shape['head_shape']} … {shape['tail_shape']}")

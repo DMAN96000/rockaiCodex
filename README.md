@@ -207,6 +207,15 @@ Decision, each opening its full evidence, and the conversation narrows beside
 it until you close it. The composer and its model picker follow the latest
 message.
 
+A finished change reads as one line each in the conversation: checks, review
+verdict and proof, plus a pointer when there are things worth knowing. The
+reviewer's full note, findings, caveats and test output are in Details. Proof is
+worded by kind of change. A new feature or interface improvement is never shown
+as a failed bug fix, and a bug fix still needs a test that fails before and
+passes after. A question that explicitly asks only for an explanation, such as
+"Analysis only" or "don't change anything", lists its options without
+buttons to run them. Say "Implement recommendation 2" to go ahead with one.
+
 ### Other ways to start the dashboard
 
 `python -m rockflow.dashboard` passes the Concept A theme to Streamlit as
@@ -248,12 +257,24 @@ from rockflow.dashboard.app import main
 main()
 ```
 
-Open the notebook and start the platform's Preview App. Importing `main` shows
-nothing by itself. The notebook carries no configuration, so the three
-prerequisites above come from the environment. If the platform starts Streamlit
-somewhere other than the checkout root, run `--write-config` for that
-directory. The dashboard still works without the file, but in Streamlit's
-default colors and fonts.
+Notebook platforms save execution counts, outputs and metadata into the
+notebook they open. To keep the checkout unchanged, open a working copy rather
+than the tracked file. This command writes `rockflow_dashboard.local.ipynb`,
+with the same two lines, and the theme config into the directory you name:
+
+```sh
+python -m rockflow.dashboard --write-notebook /directory/the/platform/opens
+```
+
+Inside the checkout, `*.local.ipynb` is ignored by Git, so
+`python -m rockflow.dashboard --write-notebook .` is also safe. Running the
+command again keeps an existing working copy, including anything the platform
+saved into it; delete the copy to start fresh. Open the copy and start the
+platform's Preview App. Importing `main` shows nothing by itself. The notebook
+carries no configuration, so the three prerequisites above come from the
+environment. If the platform starts Streamlit somewhere other than the
+notebook's directory, run `--write-config` for that directory. Without the
+file, the dashboard still works, but in Streamlit's default colors and fonts.
 
 The dashboard keeps its files in `~/.rockflow/dashboard`, or in the directory
 named by `--home` or `ROCKFLOW_DASHBOARD_HOME`. List trusted project configs in

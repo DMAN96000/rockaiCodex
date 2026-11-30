@@ -269,6 +269,49 @@ class DashboardAppTests(unittest.TestCase):
         self.wait()
         self.assertIn("**Candidate ready**", self.header())
 
+    def reply_text(self, turn_id):
+        """Only RockFlow's reply in the conversation, not the panel or dialog."""
+        reply, = self.keyed(f"rf-{turn_id}")
+        return "\n".join(b.value for b in self.blocks(reply) if getattr(b, "type", "") in ("markdown", "caption"))
+
+    def latest_turn(self):
+        return self.ws.view(self.ws.conversations("pantry-planner")[0]["id"])["turns"][-1]
+
+    def test_review_is_one_line_in_the_conversation_and_complete_in_details(self):
+        self.say(scripted.ASK)
+        self.click("Do option 2")
+        self.wait()
+        turn = self.latest_turn()
+        text = self.reply_text(turn["id"]).replace("\\", "")
+        for line in ("**Checks** 8 tests passed, 1 skipped", "**Review** Passed",
+                     "**Proof** :gray[●] No before/after test expected", "1 thing worth knowing in Details"):
+            self.assertIn(line, text)
+        note = turn["run"]["attempts"][-1]["review"]["summary"]
+        self.assertNotIn("Two things to know", text)  # The reviewer's explanation is not in the chat.
+        self.click(key="toggle-details")
+        self.click(key="tab-review")
+        self.assertIn(note.split(".")[0], self.page().replace("\\", ""))  # It is complete in Details.
+        self.click(key="tab-decision")
+        self.click(prefix="accept-open")
+        self.assertIn("Reviewer's note", self.page())  # And in the acceptance dialog's caveats.
+
+    def test_an_explanation_only_question_offers_no_implementation_buttons(self):
+        self.say(scripted.EXPLAIN)
+        self.assertIn("**Answered**", self.header())
+        turn = self.latest_turn()
+        text = self.reply_text(turn["id"]).replace("\\", "")
+        self.assertEqual(self.buttons("do-"), [])
+        self.assertNotIn("recommended", text)
+        self.assertIn("Add scale_recipe() in a new pantry/scaling.py", text)  # The options are still there to discuss.
+        self.assertIn("“Implement recommendation 2”", text)
+        self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        self.assertEqual(len(self.buttons("panel-do-")), 3)  # Details keep every option and its action.
+        self.say("Implement recommendation 2")  # Implementation is one message away.
+        self.assertIn("**Candidate ready**", self.header())
+        self.assertTrue(self.latest_turn()["title"].startswith("Option 2: Add scale_recipe()"))
+
     # ------------------------------------------------------------------ tasks, evidence and acceptance
     def test_options_follow_up_and_acceptance_through_the_dialog(self):
         self.say(scripted.ASK)

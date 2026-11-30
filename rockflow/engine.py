@@ -14,7 +14,8 @@ from .core import (
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
-from .model import COMMON, ROLES, bind_model, model_object, model_selection, response_shape
+from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, ROLES, bind_model, finish_reason, model_object,
+                    model_selection, response_shape, usage_counts)
 
 
 class Engine:
@@ -93,6 +94,7 @@ class Engine:
         delivered_source = bool(delivered_paths) and not patch_requires_read
         error = ""
         invalid = 0
+        failed_replies, output_limits = set(), 0  # Consecutive invalid replies: identical ones cannot succeed.
         notes = {k: v[-6:] for k, v in read_notes(self).items() if v}
         while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, budgets.context_bytes // 8):
             field = max(notes, key=lambda k: len(json.dumps(notes[k])))
@@ -172,12 +174,11 @@ class Engine:
             finally:
                 metadata = getattr(self.model, "last_call", None)
                 if isinstance(metadata, dict):
-                    usage = metadata.get("usage")
-                    if isinstance(usage, dict):
+                    counts, _ = usage_counts(metadata.get("usage"))
+                    if counts:
                         totals = record.state.setdefault("token_usage", {})
-                        for key in ("input_tokens", "output_tokens", "total_tokens"):
-                            if type(usage.get(key)) is int and usage[key] >= 0:
-                                totals[key] = totals.get(key, 0) + usage[key]
+                        for key, count in counts.items():
+                            totals[key] = totals.get(key, 0) + count
                     if metadata.get("retry_at") and metadata.get("category") == "rate_limit":
                         record.state["retry_at"] = metadata["retry_at"]
                     record.note("model_transport", **metadata)
@@ -229,26 +230,39 @@ class Engine:
                             record.state["verify_checkpoint"] = False
                         raise
             except Stop as exc:
+                repeated = False
                 if isinstance(reply, str):
                     diagnostic = dict(metadata) if isinstance(metadata, dict) else {}
-                    if exc.category == "likely_truncation" and diagnostic.get("finish_reason") in (
-                            "stop", "end_turn", "stop_sequence"):
+                    finish, _ = finish_reason(diagnostic.get("finish_reason"))
+                    if exc.category in ("likely_truncation", "malformed_json") and finish in OUTPUT_LIMIT_FINISHES:
+                        exc = Stop(f"The reply reached the model's output token limit (finish_reason {finish}) "
+                                   "before its JSON was complete", category="output_limit")
+                    elif exc.category == "likely_truncation" and finish in NORMAL_FINISHES:
                         exc = Stop("Invalid JSON despite a reported normal finish", category="malformed_json")
                     shape = diagnostic.get("response", response_shape(reply))
                     diagnostic.update(role=role, category=exc.category, response=shape)
                     record.state["model_diagnostic"] = diagnostic
                     record.note("response_diagnostic", role=role, category=exc.category, **shape)
+                    if exc.category in ("likely_truncation", "malformed_json", "output_limit"):
+                        digest = sha256(reply.encode("utf-8", "replace")).hexdigest()
+                        repeated = digest in failed_replies
+                        failed_replies.add(digest)
+                        output_limits += exc.category == "output_limit"
                 invalid += 1
                 error = str(exc)
+                if exc.category in ("likely_truncation", "output_limit"):
+                    error += ". Return a shorter, complete JSON object: fewer or smaller items and no repeated text."
                 if exc.category == "budget":
                     record.note("inspection_budget", role=role, error=error)
                 else:
                     record.note("invalid_response", role=role, error=error, category=exc.category)
-                if invalid >= budgets.invalid_responses:
+                if invalid >= budgets.invalid_responses or repeated or output_limits >= 2:
                     if exc.category == "budget":
                         raise Stop(f"{role} exhausted its inspection budget", category="budget") from exc
-                    raise Stop(f"{role} returned invalid responses: {error}", category=(
-                        exc.category if exc.category in ("policy", "malformed_json", "likely_truncation", "response_size") else "invalid_response"
+                    raise Stop(f"{role} returned invalid responses: {str(exc).rstrip('.')}." + self._invalid_cause(
+                        exc.category, record.state.get("model_diagnostic", {}), repeated), category=(
+                        exc.category if exc.category in ("policy", "malformed_json", "likely_truncation", "response_size",
+                                                         "output_limit") else "invalid_response"
                     )) from exc
                 continue
             if "inspect" in value:
@@ -269,10 +283,28 @@ class Engine:
                 observations.append(observation)
                 error = ""
                 invalid = 0
+                failed_replies, output_limits = set(), 0
                 continue
             record.note("model_result", role=role, files=sorted(explorer.seen) if explorer else [])
             return validated
         raise Stop(f"{role} exhausted its model call budget", category="budget")
+
+    @staticmethod
+    def _invalid_cause(category, diagnostic, repeated):
+        """Why the model's replies could not be used, from the recorded diagnostics only."""
+        cause = " The model returned the same reply again, so another identical call cannot succeed." if repeated else ""
+        if category == "output_limit":
+            return cause + (" The reply needs more output than the model is allowed. Ask for a smaller step, or raise "
+                            "the output limit in the model runner's own configuration if the provider allows it.")
+        if category == "likely_truncation":
+            odd = diagnostic.get("finish_reason_unrecognized")
+            return cause + (f" The JSON ended early and the runner reported finish_reason {odd}, which RockFlow does "
+                            "not recognize; map it to a known reason in the runner." if odd else
+                            " The JSON ended early and the runner reported no finish_reason, so an output limit "
+                            "could not be confirmed. Check the runner's output limit and have it report finish_reason.")
+        if category == "malformed_json" and finish_reason(diagnostic.get("finish_reason"))[0] in NORMAL_FINISHES:
+            return cause + " The runner reported a normal finish, so the reply was invalid JSON rather than cut off."
+        return cause
 
     def _plan(self, value, forced=()):
         if "question" in value or "no_change" in value:
@@ -1013,7 +1045,8 @@ class Engine:
             recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
             classify(proof, change_intent(request + "\n" + recommendation, repair=bool(state["forced_checks"])), [
                 {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}
-                for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline])
+                for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline],
+                paths=paths)
             attempt["proof"] = proof
             subjects = list(cases)
             for path in paths:

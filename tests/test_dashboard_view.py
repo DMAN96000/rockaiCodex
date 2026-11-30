@@ -136,6 +136,50 @@ class WordingTests(unittest.TestCase):
         self.assertIn("No test was seen failing", sentence)  # Not inferred from the reason text.
         self.assertIsNone(V.proof_copy(ready_run(proof_of_fix=None)))
 
+    def test_features_and_refactors_are_never_worded_as_bug_fixes(self):
+        def copy(status, category, code):
+            return V.proof_copy(ready_run(proof_of_fix={"status": status, "category": category, "reason_code": code,
+                                                        "fail_to_pass": ["t.py::A.test_x"] if status == "demonstrated"
+                                                        else [], "pass_on_both": []}))
+        self.assertEqual(copy("demonstrated", "new_feature", "fail_before_pass_after")[:2],
+                         ("New behavior demonstrated", "green"))
+        self.assertEqual(copy("not_demonstrated", "new_feature", "no_changed_tests")[:2],
+                         ("New behavior not demonstrated", "orange"))
+        changed = copy("demonstrated", "refactor", "fail_before_pass_after")
+        self.assertEqual(changed[:2], ("Behavior changed", "orange"))  # Asked to keep behavior; it changed.
+        self.assertEqual(copy("not_demonstrated", "bug_fix", "no_changed_tests")[:2], ("Not demonstrated", "orange"))
+        feature = ready_run(proof_of_fix={"status": "not_demonstrated", "category": "new_feature",
+                                          "reason_code": "no_changed_tests", "fail_to_pass": [], "pass_on_both": []})
+        gaps = [c for c in V.caveats(feature) if "test skipped" not in c]
+        self.assertEqual(len(gaps), 1)
+        self.assertTrue(gaps[0].startswith("No before/after test shows the new behavior."), gaps)
+        self.assertNotIn("fix", gaps[0].lower())
+
+    def test_the_conversation_gets_one_line_each_and_a_pointer_to_caveats(self):
+        run = ready_run()
+        self.assertEqual(V.evidence_lines(run), [("Checks", "4 tests passed, 1 skipped", None),
+                                                 ("Review", "Passed", None), ("Proof", "Fix demonstrated", "green")])
+        self.assertEqual(V.caveat_hint(run), "1 thing worth knowing in Details")  # The skipped test.
+        clean = ready_run(attempts=[dict(ready_run()["attempts"][0], checks=[check()])])
+        self.assertEqual(V.caveat_hint(clean), "")
+        self.assertNotIn("zero is untested", str(V.evidence_lines(run)))  # The reviewer's note stays in Details.
+        self.assertIn("zero is untested", dict((r[0], r[2]) for r in V.summary_rows(
+            dict(turn_view(run), status={"key": "ready"}), DIFF))["review"])
+
+    def test_explanation_only_questions_are_recognized_from_their_wording(self):
+        def asked(message):
+            return V.read_only(turn_view({"request": message}, message=message))
+        for message in ("Analysis only. Trace how blockers are shown.", "Read-only: how are totals rounded?",
+                        "Explain how the planner picks dinners. Don't change anything.",
+                        "Just explain the export flow", "How are totals rounded? Do not implement anything.",
+                        "Walk me through checkout without changing anything"):
+            with self.subTest(message):
+                self.assertTrue(asked(message))
+        for message in ("How could I scale a recipe? Give me three options.", "Which of these is safest to change?",
+                        "Don't change the API, but make saving faster."):
+            with self.subTest(message):
+                self.assertFalse(asked(message))
+
     def test_caveats_come_from_structured_fields(self):
         run = ready_run(proof_of_fix={"status": "not_demonstrated", "category": "bug_fix", "reason_code": "baseline_errors",
                                       "fail_to_pass": [], "pass_on_both": [], "warnings": ["Requested as behavior-preserving"]},

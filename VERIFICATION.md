@@ -1,5 +1,58 @@
 # Verification record
 
+## Stage 1 final cleanup: short evidence, proof categories, response diagnostics, notebook copy
+
+Base: `rockflow-dashboard-stage1` at `034a810` (219 tests). All model replies are scripted, with
+fictional projects and requests.
+
+| Setup | `python -m unittest discover -s tests -v` |
+| --- | --- |
+| Python 3.9.25, Git 2.25.1, isolated `HOME`, no Streamlit | 248 run: 201 passed, 0 failed, 47 skipped |
+| Python 3.9.25 venv with Streamlit 1.50.0, Git 2.25.1, isolated `HOME` | 248 run: 246 passed, 0 failed, 2 skipped |
+| Python 3.13.18, Git 2.43.0, no Streamlit | 248 run: 202 passed, 0 failed, 46 skipped |
+
+Skips are the 45 dashboard UI tests without Streamlit plus the existing packaging skips. On
+Python 3.9.25 / Git 2.25.1 these all exited 0 and left the checkout unchanged:
+`python -m rockflow demo`, `python -m rockflow demo --weekly`,
+`python -m example.conversations.demo`, `./offline_smoke.sh --check` and `./offline_smoke.sh`.
+
+Fail-before, through behavior present at `034a810` and on this change:
+
+| Behavior | `034a810` | This change |
+| --- | --- | --- |
+| Intent of "Shorten reviewer explanations in the conversation" | unstated, so `bug_fix` | `feature` |
+| Stylesheet-only candidate, wording silent | `bug_fix` | `new_feature`, `intent_source` `presentation_only_diff`, status unchanged |
+| Identical cut-off JSON reply, `invalid_responses` 5 | 5 plan calls, no cause named | 2 calls, "same reply again" and the missing `finish_reason` named |
+| Cut-off JSON with `finish_reason` `length`, budget 5 | 5 calls, `likely_truncation` | 2 calls, `output_limit` |
+| Runner usage `{"inputTokens", "outputTokens"}` and an extra `stop_reason` field | dropped silently | counted; `stop_reason` reported as unmapped |
+| Runner `finish_reason` `MAX_TOKENS` | accepted as a normal reply | stopped as `output_limit` |
+| Conversation after a passing review | reviewer's full paragraph in the chat | one line each, plus "1 thing worth knowing in Details" |
+| "… Explain the options only. Don't change anything." | three Do option buttons | none; how to go ahead is shown |
+
+"Improve how implementation options appear" was already a feature at `034a810`, because
+"implementation" matches the existing feature wording. A recoverable timeout is still retried.
+An output limit reported by the runner itself was already a single call, and still is.
+
+Real browser (Chromium via Playwright, Python 3.9.25, Streamlit 1.50.0, Git 2.25.1):
+- `python -m rockflow.dashboard --demo`: 14 of 14 checks passed.
+  - The conversation showed "Checks 8 tests passed, 1 skipped / Review Passed / Proof ● No
+    before/after test expected / 1 thing worth knowing in Details" and not the reviewer's
+    paragraph, which was complete in the Review detail.
+  - The explanation-only question showed no Do buttons or "recommended" tag, kept the options
+    and their tooltips, and changed the placeholder to "Ask a follow-up question…". A typed
+    "Implement recommendation 2" produced a ready candidate.
+  - There was no horizontal scrolling.
+- Notebook working copy written by `--write-notebook` into a directory outside the checkout,
+  with its cell run by the plain `streamlit run` command from that directory: 2 of 2 passed,
+  with the Concept A theme from the config written beside it.
+
+Neither server logged a page error or made a request beyond the local server. A simulated
+platform save of outputs and metadata into a working copy inside a Git checkout left
+`git status` clean.
+
+Not exercised: a real model runner's usage and finish-reason shapes, and a real notebook
+platform's save behavior.
+
 ## Dashboard Stage 1 revision: full-width layout, notebook entry point, generated theme config
 
 Base: `rockflow-dashboard-stage1` at `3242c3a`. Only `rockflow/dashboard/`, tests and docs changed;

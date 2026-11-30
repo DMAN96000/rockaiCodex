@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ipynb_checkpoints/
+# Working copies of the notebook entry point that a notebook platform may save into
+*.local.ipynb
 
 # Local tool state
 .ignore

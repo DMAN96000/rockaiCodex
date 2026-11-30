@@ -17,11 +17,19 @@ def options(analysis):
     return [analysis["recommendation"], *analysis.get("alternatives", [])]
 
 
+ANALYSIS_ONLY = re.compile(r"(?:^|[.!?]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
+                           r"|\b(?:do not|don’t|don't) (?:edit|implement|make changes|modify)"
+                           r"(?: anything| any files)?(?: yet)?\s*(?:[.!?]|$)", re.I)
+
+
+def analysis_only(message):
+    """The operator explicitly asked for an assessment and no changes; intake is not consulted."""
+    return bool(ANALYSIS_ONLY.search(message or ""))
+
+
 def route(engine, record, assessment):
     state = record.state
-    if re.search(r"(?:^|[.!?]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
-                 r"|\b(?:do not|don’t|don't) (?:edit|implement|make changes|modify)"
-                 r"(?: anything| any files)?(?: yet)?\s*(?:[.!?]|$)", state["message"], re.I):
+    if analysis_only(state["message"]):
         return {"action": "analysis"}
     choices = options(assessment["analysis"]) if assessment else []
     same_project = assessment and assessment["repo"] == str(engine.cfg.repo)

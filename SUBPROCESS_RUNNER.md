@@ -91,6 +91,48 @@ rate-limit error code, or error text naming rate limiting, including an SDK
 exception name ending in `RateLimitError`. The adapter reports a sanitized
 rate-limit failure so the operator can retry when allowed.
 
+### Response contract
+
+The runner writes one JSON object to the response file. Rename any field with
+`response_fields`.
+
+| Field | Meaning |
+| --- | --- |
+| `success`, `complete` | Both must be `true` for the reply to be used. |
+| `text` | The model's reply: one JSON object, optionally in a single JSON fence. |
+| `finish_reason` | Optional. Compared case-insensitively. `length`, `max_tokens`, `max_output_tokens` and `model_length` mean the output limit was reached. `stop`, `end_turn` and `stop_sequence` mean a normal finish. `content_filter`, `tool_use`, `tool_calls` and `refusal` are also recognized. |
+| `usage` | Optional token counts: an object, or a JSON string holding one. Read as input tokens: `input_tokens`, `prompt_tokens`, `inputTokens`, `promptTokens`, `promptTokenCount`. Read as output tokens: `output_tokens`, `completion_tokens`, `outputTokens`, `completionTokens`, `candidatesTokenCount`. Read as total tokens: `total_tokens`, `totalTokens`, `totalTokenCount`. Values are whole numbers, digit strings or whole floats. |
+| `error`, `status_code`, `retry_after` | Optional failure details, used for rate limits, quota and context-window errors. |
+
+Anything RockFlow cannot read is reported rather than dropped. The run's
+model diagnostics and `talk show` list:
+
+- **Unmapped runner fields:** envelope fields with no mapping, such as a
+  `stop_reason` that needs `"finish_reason": "stop_reason"` in `response_fields`.
+- **Unrecognized usage shape:** usage that holds none of the names above, as its
+  type and key names.
+- **Unrecognized finish reason:** a finish reason outside the list above.
+
+Only names and short enum values are kept, never field values or reply text.
+
+How a reply that cannot be used is handled:
+
+- **Output limit reported by the runner** (`finish_reason` is an output-limit
+  reason): the call stops at once with `output_limit`. The same request cannot
+  fit more output, so it is not repeated. RockFlow never raises the limit
+  itself; ask for a smaller step, or raise it in the runner's own configuration.
+- **Reply cut off without such a report:** the reply is invalid JSON. The next
+  attempt carries the error and asks for a shorter, complete object.
+  - The role stops early if the model sends the identical reply again.
+  - It also stops after two replies that hit a confirmed output limit, from an
+    adapter that reports the limit without failing.
+  - Otherwise it stops when the configured `invalid_responses` budget is spent.
+  - The final error names the likely cause: no `finish_reason` reported, an
+    unrecognized one, or a normal finish, which means malformed JSON rather than
+    truncation.
+- **Timeouts and other temporary failures** are still retried within
+  `temporary_retries`.
+
 `example/smoke-project.json` supplies the actual CLI project format. The
 smoke scripts populate its `model_options` and write the runnable project
 JSON into the disposable directory. To see the fully resolved offline

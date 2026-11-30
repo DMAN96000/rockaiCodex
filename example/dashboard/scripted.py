@@ -14,6 +14,7 @@ from rockflow.core import Stop
 
 HERE = Path(__file__).resolve().parent
 ASK = "How could I scale a recipe to a different number of servings? Give me three options."
+EXPLAIN = "How could I scale a recipe to a different number of servings? Explain the options only. Don't change anything."
 REPEATS = "Don't plan the same dinner twice in one week."
 CRASH = "The planner crashes when a recipe has no servings value. Fix it."
 MOCKUPS = "Create three HTML mockups of the recipe card that show prep time. Don't change the app yet."
@@ -229,8 +230,8 @@ class PantryModel:
         paths = ctx["repository"]["paths"]
         pantry = "pantry/recipes.py" in paths
         if not ctx["observations"]:
-            return read("pantry/recipes.py", "pantry/shopping.py") if pantry and ctx["request"] == ASK else read("README.md")
-        if pantry and ctx["request"] == ASK:
+            return read("pantry/recipes.py", "pantry/shopping.py") if pantry and ctx["request"] in (ASK, EXPLAIN) else read("README.md")
+        if pantry and ctx["request"] in (ASK, EXPLAIN):
             return dict(
                 summary="A recipe stores one servings number and a list of ingredient amounts. Scaling means "
                         "multiplying every amount by new servings over old servings. The real choice is where "
