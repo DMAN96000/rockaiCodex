@@ -1,0 +1,1971 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RockFlow</title>
+<style>/* Every color is a variable. Theme and accent are applied by setting these on :root
+   (see applyAppearance), so the whole page switches live. System fonts only: nothing is fetched. */
+:root{
+  --paper:#f6f3ed; --paper2:#efebe3; --surface:#fffdf9; --ink:#23201b; --ink2:#5d574d; --ink3:#8b8478;
+  --rule:#e3ddd2; --rule2:#cfc7b8; --shade:rgba(35,32,27,.06); --shadow:rgba(35,32,27,.16); --backdrop:rgba(35,32,27,.42);
+  --add:#e7f1e3; --del:#f6e4df;
+  --ok:#2e6a43; --attn:#c08a20; --stop:#8e3a2e; --warn:#8a5a10;
+  --accent:#2b5c58; --accent-hover:#244e4a; --on-accent:#ffffff;
+  --accent-wash:color-mix(in srgb,var(--accent) 13%,var(--surface));
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--paper);color:var(--ink);font:15px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+h1,h2,h3{font-family:var(--serif);font-weight:600;letter-spacing:-.005em;margin:0}
+p{margin:0 0 .7em}
+ul,ol{margin:0 0 .7em;padding-left:1.25em}
+code,pre,.sha{font-family:var(--mono);font-size:.86em}
+code{background:var(--shade);padding:.05em .3em;border-radius:3px;word-break:break-word}
+.sha{word-break:break-all;background:none;padding:0}
+.sha.strong{background:var(--accent-wash);padding:2px 5px;border-radius:3px}
+a{color:var(--accent);text-underline-offset:2px}
+.muted{color:var(--ink3)} .small{font-size:12.5px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+button{font:inherit;color:inherit}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+
+/* buttons and inputs */
+.btn{border:1px solid var(--rule2);background:var(--surface);color:var(--ink);padding:6px 12px;border-radius:5px;cursor:pointer;line-height:1.3}
+.btn:hover{border-color:var(--ink3)}
+.btn-primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn-primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.btn-small{padding:3px 9px;font-size:13px}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.link{background:none;border:0;padding:0;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px}
+.link[disabled]{opacity:.4;cursor:not-allowed;text-decoration:none}
+.link.danger{color:var(--stop)}
+input[type=text],textarea,select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--rule2);border-radius:5px;padding:7px 10px}
+textarea{resize:none;width:100%}
+select{padding:5px 8px;font-size:13.5px}
+input[type=text]{width:100%}
+input[type=radio],input[type=checkbox]{accent-color:var(--accent)}
+
+/* status dots */
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ink3);margin-right:7px;vertical-align:1px;flex:none}
+.dot-ok{background:var(--ok)} .dot-attention{background:var(--attn)} .dot-stop{background:var(--stop)}
+.dot-work{background:var(--accent);animation:pulse 1.6s ease-in-out infinite}
+.dot-neutral{background:var(--ink3)}
+@keyframes pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.dot-work{animation:none}*{transition:none!important}}
+.status-line{display:inline}
+.st-detail::before{content:"·";margin:0 .5em}
+
+/* artifacts */
+.lead{font-size:15.5px}
+.art-sec{margin:18px 0 0}
+.art-sec h4{font:600 11.5px/1.2 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3);margin:0 0 7px}
+.plain{padding-left:1.15em} .plain li{margin-bottom:.35em}
+.files{list-style:none;padding:0} .files li{margin-bottom:3px}
+.cite{margin-top:2px}
+.tag{font-size:11px;border:1px solid var(--rule2);border-radius:3px;padding:0 4px;color:var(--ink2);margin-left:4px;font-family:var(--sans)}
+.grid{width:100%;border-collapse:collapse;font-size:14px}
+.grid th{font:600 11.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink3);text-align:left;padding:4px 8px 4px 0;border-bottom:1px solid var(--rule)}
+.grid td{padding:7px 8px 7px 0;border-bottom:1px solid var(--rule)}
+.bad{color:var(--stop)} .ok-text{color:var(--ok)}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0 0 14px;font-size:14px}
+.kv dt{color:var(--ink3)} .kv dd{margin:0;min-width:0}
+.kv.big dd{font-size:14.5px}
+details.file{border:1px solid var(--rule);border-radius:5px;margin:0 0 8px;background:var(--surface)}
+details.file>summary{cursor:pointer;padding:7px 10px;display:flex;gap:8px;align-items:baseline;list-style:none}
+details.file>summary::-webkit-details-marker{display:none}
+details.file>summary::before{content:"";width:6px;height:6px;border-right:1.5px solid var(--ink3);border-bottom:1.5px solid var(--ink3);transform:rotate(-45deg);margin-right:4px;flex:none;align-self:center;transition:transform .12s}
+details.file[open]>summary::before{transform:rotate(45deg)}
+details.file>summary .delta{margin-left:auto;font-family:var(--mono);font-size:12px;white-space:nowrap}
+.delta .a{color:var(--ok)} .delta .d{color:var(--stop)}
+pre.diff,pre.out{margin:0;border-top:1px solid var(--rule);overflow:auto;font-size:12.5px;line-height:1.5;max-height:420px}
+pre.diff .l{display:block;padding:0 10px;white-space:pre}
+pre.diff .add{background:var(--add)} pre.diff .del{background:var(--del)} pre.diff .hunk{color:var(--ink3);background:var(--paper2)}
+pre.out{padding:8px 10px;white-space:pre-wrap;color:var(--ink2)}
+.verdict{font:600 12px var(--sans);letter-spacing:.07em;text-transform:uppercase;margin:4px 0 6px}
+.verdict.pass{color:var(--ok)} .verdict.block{color:var(--warn)}
+.who{color:var(--ink3);font-size:13px}
+.findings{list-style:none;padding:0}
+.findings li{border-left:2px solid var(--rule2);padding:2px 0 2px 12px;margin-bottom:10px}
+.findings p{margin:2px 0 0}
+.options{list-style:none;padding:0}
+.options li{border-top:1px solid var(--rule);padding:10px 0}
+.options li:first-child{border-top:0;padding-top:0}
+.options p{margin:2px 0 6px}
+.options.inline{margin:8px 0} .options.inline li{padding:8px 0}
+.question{font-family:var(--serif);font-size:17px;line-height:1.45}
+.links{font-size:13.5px;margin:6px 0 8px}
+.timeline{list-style:none;padding:0;margin:0;border-left:1px solid var(--rule2);margin-left:4px}
+.timeline li{position:relative;padding:0 0 14px 16px}
+.timeline li::before{content:"";position:absolute;left:-4.5px;top:7px;width:8px;height:8px;border-radius:50%;background:var(--paper);border:1.5px solid var(--ink3)}
+.timeline li>b{display:block;font-size:12.5px;color:var(--ink2)}
+.timeline li>div{font-size:14px}
+.seg{display:inline-flex;border:1px solid var(--rule2);border-radius:5px;overflow:hidden;margin-bottom:10px;flex-wrap:wrap}
+.seg button{background:var(--surface);border:0;border-right:1px solid var(--rule2);padding:5px 12px;cursor:pointer;font-size:13px}
+.seg button:last-child{border-right:0}
+.seg button.on{background:var(--accent);color:var(--on-accent)}
+.frame{border:1px solid var(--rule2);border-radius:5px;background:#fff;overflow:hidden}
+.frame iframe{display:block;width:100%;height:340px;border:0;background:#fff}
+.note{border-left:3px solid var(--rule2);padding:6px 12px;background:var(--paper2);border-radius:0 4px 4px 0}
+.ok-note{border-left-color:var(--ok)}
+.worth{border:1px solid var(--rule);border-radius:5px;padding:10px 14px;margin:12px 0;background:var(--surface)}
+.worth h5{font:600 11.5px var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3);margin:0 0 5px}
+.worth p:last-child,.worth ul:last-child{margin-bottom:0}
+.proof-label{display:flex;align-items:center;margin-bottom:6px}
+.note-group{margin-bottom:10px}
+.result{display:grid;grid-template-columns:58px 1fr;gap:5px 12px;margin:8px 0 4px;font-size:14px}
+.result dt{color:var(--ink3);font-size:12.5px;padding-top:1px} .result dd{margin:0;min-width:0}
+.rnote{color:var(--ink2);margin-top:1px}
+.hist{list-style:none;padding:0;margin:0}
+.hrow{display:grid;gap:1px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--rule);padding:10px 0;cursor:pointer}
+.hrow:hover .tt{text-decoration:underline}
+.hrow .tt{font-weight:600;font-size:14.5px;line-height:1.35} .hrow .oc{font-size:13px;color:var(--ink2)}
+
+dialog{border:1px solid var(--rule2);border-radius:8px;background:var(--surface);color:var(--ink);padding:0;max-width:calc(100vw - 32px)}
+dialog::backdrop{background:var(--backdrop)}
+.dlg{padding:22px 26px}
+.dlg h2{font-size:21px;margin-bottom:12px}
+.dlg-actions{display:flex;gap:10px;justify-content:flex-end;margin-top:16px;align-items:center}
+.problems{border:1px solid var(--stop);border-left-width:3px;border-radius:5px;padding:10px 14px;margin:12px 0;background:var(--surface)}
+.problems h5{font:600 12px var(--sans);color:var(--stop);margin:0 0 4px}
+.problems ul{margin:0;padding-left:1.15em}
+</style>
+<style>
+body{overflow:hidden}
+.app{height:100vh;display:grid;grid-template-columns:268px minmax(0,1fr) 0}
+.app.sheet-open{grid-template-columns:268px minmax(0,1fr) 480px}
+@media (max-width:1100px){.app{grid-template-columns:224px minmax(0,1fr) 0}.app.sheet-open{grid-template-columns:224px minmax(0,1fr) 400px}}
+
+/* rail */
+.rail{background:var(--paper2);border-right:1px solid var(--rule);display:flex;flex-direction:column;min-height:0}
+.proj{position:relative;padding:16px 14px 10px}
+.proj-btn{width:100%;text-align:left;background:var(--surface);border:1px solid var(--rule2);border-radius:6px;padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center}
+.proj-btn b{font-family:var(--serif);font-size:16px}
+.chev{width:7px;height:7px;border-right:1.5px solid var(--ink3);border-bottom:1.5px solid var(--ink3);transform:rotate(45deg);margin-top:-3px}
+.menu{position:absolute;left:14px;right:14px;top:58px;z-index:20;background:var(--surface);border:1px solid var(--rule2);border-radius:6px;box-shadow:0 6px 18px var(--shadow);display:none}
+.menu.open{display:block}
+.menu button{display:block;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--rule);padding:9px 12px;cursor:pointer}
+.menu button:first-child{border-top:0} .menu button:hover{background:var(--paper)}
+.menu small{display:block;color:var(--ink3);font-size:12.5px}
+.rail-h{display:flex;justify-content:space-between;align-items:baseline;padding:8px 18px 4px;font:600 11.5px var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3)}
+.rail-h .link{font:13px var(--sans);letter-spacing:0;text-transform:none}
+.convs{list-style:none;margin:0;padding:0 8px;flex:1;overflow:auto}
+.convs button{width:100%;text-align:left;background:none;border:0;border-radius:6px;padding:8px 10px;cursor:pointer;display:block}
+.convs button:hover{background:var(--shade)}
+.convs button[aria-current=true]{background:var(--surface);box-shadow:inset 0 0 0 1px var(--rule2)}
+.convs .t{display:block;font-weight:600;font-size:14.5px;line-height:1.3}
+.convs .s{display:block;font-size:12.5px;color:var(--ink3);margin-top:1px}
+.rail-foot{border-top:1px solid var(--rule);padding:8px 14px 10px 18px;display:flex;gap:18px;font-size:14px;align-items:center}
+.gear{margin-left:auto;background:none;border:0;padding:5px;border-radius:5px;cursor:pointer;color:var(--ink3);display:flex}
+.gear:hover{color:var(--ink);background:var(--shade)}
+.gear svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+
+/* conversation */
+.chat{display:flex;flex-direction:column;min-width:0;min-height:0}
+.th{padding:14px 28px 12px;border-bottom:1px solid var(--rule);flex:none}
+.th .crumb{font-size:12.5px;color:var(--ink3);margin-bottom:2px}
+.th-row{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.th h1{font-size:21px;line-height:1.3}
+.th-status{margin-top:3px;font-size:14px}
+.scroll{flex:1;overflow:auto;padding:22px 28px 8px}
+.col{max-width:700px;margin:0 auto}
+.msg{margin:0 0 20px}
+.msg.you .body{background:var(--paper2);border-radius:10px;padding:9px 14px;margin-left:auto;max-width:88%;width:fit-content}
+.msg.you .body p{margin:0}
+.msg .who-l{font:600 11.5px var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3);margin-bottom:3px}
+.msg.you .who-l{text-align:right}
+.past{border:1px solid var(--rule);border-radius:8px;margin:0 0 20px;background:var(--surface)}
+.past>summary{cursor:pointer;padding:9px 14px;list-style:none;display:flex;gap:10px;align-items:baseline}
+.past>summary::-webkit-details-marker{display:none}
+.past>summary .tt{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;font-size:14.5px}
+.past .inner{padding:4px 14px 0;border-top:1px solid var(--rule)}
+.empty{text-align:center;color:var(--ink3);padding:60px 0}
+.empty h2{color:var(--ink);font-size:22px;margin-bottom:6px}
+.composer-wrap{padding:6px 28px 18px;flex:none}
+.composer{border:1px solid var(--rule2);border-radius:10px;background:var(--surface);padding:8px 10px 8px 12px}
+.composer:focus-within{border-color:var(--accent)}
+.composer textarea{border:0;padding:2px 0;background:none;outline:none}
+.composer-row{display:flex;align-items:center;gap:10px;margin-top:4px}
+.composer-row label{font-size:13px;color:var(--ink3);display:flex;align-items:center;gap:6px}
+.composer-row .sp{flex:1}
+
+/* sheet: a second column, so the chat narrows when it opens and widens when it closes */
+.sheet{background:var(--surface);border-left:1px solid var(--rule2);display:flex;flex-direction:column;min-height:0;overflow:hidden;visibility:hidden}
+.app.sheet-open .sheet{visibility:visible}
+.sheet-h{padding:14px 20px 10px;flex:none;display:flex;gap:10px;justify-content:space-between;align-items:flex-start;border-bottom:1px solid var(--rule)}
+.sheet-h h2{font-size:18px;line-height:1.3}
+.x{background:none;border:0;font-size:22px;line-height:1;color:var(--ink3);cursor:pointer;padding:0 4px}
+.sheet-b{flex:1;overflow:auto;padding:6px 20px 30px}
+.srow{display:grid;grid-template-columns:62px 1fr auto;gap:2px 12px;padding:11px 0;border-bottom:1px solid var(--rule);align-items:baseline}
+.srow .sl{font:600 11.5px var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3)}
+.srow .stx{font-size:14px;min-width:0}
+.srow .stx.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.srow .link{font-size:13px}
+.srow .act{grid-column:2 / 4;margin-top:6px}
+.detail-h{font:600 11.5px var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3);margin:18px 0 8px}
+.detail{border-top:1px solid var(--rule);margin-top:2px;padding-top:6px}
+.detail-t{font:600 17px var(--serif);margin:10px 0 2px}
+
+/* accept dialog */
+#acceptDlg{width:min(720px,calc(100vw - 32px));max-height:calc(100vh - 40px)}
+#acceptDlg .dlg{display:flex;flex-direction:column;max-height:calc(100vh - 42px);padding:0}
+#acceptDlg .dlg-h{padding:20px 26px 8px;flex:none} #acceptDlg .dlg-h h2{margin:0 0 2px}
+#acceptDlg .dlg-b{padding:4px 26px 8px;overflow:auto;flex:1}
+#acceptDlg .dlg-f{padding:14px 26px 18px;border-top:1px solid var(--rule);flex:none;background:var(--paper)}
+.cmd{font-size:12.5px;color:var(--ink3);margin-top:8px;text-align:right}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:8px 14px;border-radius:6px;font-size:13.5px;z-index:60}
+
+/* settings */
+.settings{height:100vh;overflow:auto;display:none}
+body.in-settings .app{display:none}
+body.in-settings .settings{display:block}
+.sw{max-width:800px;margin:0 auto;padding:26px 28px 70px}
+.sw-top{display:flex;align-items:baseline;gap:16px;margin-bottom:6px}
+.sw-top h1{font-size:26px}
+.stabs{display:flex;gap:4px;border-bottom:1px solid var(--rule);margin:14px 0 6px}
+.stabs button{background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;cursor:pointer;color:var(--ink2);font-size:15px}
+.stabs button[aria-selected=true]{border-bottom-color:var(--accent);color:var(--ink);font-weight:600}
+.sw h3{font-size:17px;margin:24px 0 10px}
+.themes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.swatch{border:1px solid var(--rule2);border-radius:8px;background:var(--surface);padding:8px;cursor:pointer;text-align:left}
+.swatch[aria-checked=true]{outline:2px solid var(--accent);outline-offset:1px}
+.swatch .pv{height:58px;border-radius:5px;padding:9px 10px;border:1px solid rgba(0,0,0,.12)}
+.swatch .pv i{display:block;height:6px;border-radius:3px;margin-bottom:6px}
+.swatch span{display:block;margin-top:6px;font-size:14px}
+.accents{display:flex;gap:14px;flex-wrap:wrap}
+.acc{background:none;border:0;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;color:var(--ink2);padding:2px}
+.acc i{width:30px;height:30px;border-radius:50%;display:block;border:2px solid var(--surface);box-shadow:0 0 0 1px var(--rule2)}
+.acc[aria-checked=true] i{box-shadow:0 0 0 2px var(--ink)}
+.acc[aria-checked=true]{color:var(--ink);font-weight:600}
+.prow{display:grid;grid-template-columns:1fr auto;gap:2px 16px;padding:14px 0;border-bottom:1px solid var(--rule);align-items:start}
+.prow .nm{font:600 17px var(--serif)}
+.prow .meta{font-size:13.5px;color:var(--ink2)}
+.prow .acts{display:flex;gap:14px;font-size:14px;grid-row:1 / 3;grid-column:2;align-items:center}
+.form{border:1px solid var(--rule2);border-radius:8px;background:var(--surface);padding:16px 18px;margin:12px 0}
+.form h4{font:600 17px var(--serif);margin:0 0 12px}
+.field{margin:0 0 14px}
+.field>label,.field>.lab{display:block;font-size:13px;color:var(--ink2);margin-bottom:4px}
+.field .hint{font-size:12.5px;color:var(--ink3);margin-top:3px}
+.field.row{display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.radio{display:flex;gap:8px;align-items:center;margin:4px 0}
+.form-actions{display:flex;gap:10px;margin-top:6px;align-items:center}
+.saved{border-left:3px solid var(--ok);background:var(--paper2);padding:6px 12px;border-radius:0 4px 4px 0;font-size:14px;margin:10px 0}
+.mrow{display:grid;grid-template-columns:1fr auto;gap:2px 16px;padding:13px 0;border-bottom:1px solid var(--rule);align-items:start}
+.mrow .nm{font-weight:600;font-size:15.5px}
+.mrow .meta{font-size:13.5px;color:var(--ink2)}
+.mrow .acts{display:flex;gap:14px;font-size:14px;grid-row:1 / 4;grid-column:2;flex-wrap:wrap;justify-content:flex-end;max-width:260px}
+.mrow .res{font-size:13.5px;margin-top:3px}
+.mrow .res.bad-res{color:var(--stop)}
+.mrow .res.ok-res{color:var(--ok)}
+.tag-default{font-weight:400;color:var(--ink3);font-size:13px;margin-left:8px}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="rail" aria-label="Projects and conversations">
+    <div class="proj">
+      <button class="proj-btn" id="projBtn" aria-haspopup="true" aria-expanded="false"><span><b id="projName"></b></span><span class="chev"></span></button>
+      <div class="menu" id="projMenu" role="menu"></div>
+    </div>
+    <div class="rail-h"><span>Conversations</span><button class="link" id="newConv">New</button></div>
+    <ul class="convs" id="convs"></ul>
+    <div class="rail-foot"><button class="link" data-act="panel" data-panel="notes">Notes</button><button class="link" data-act="panel" data-panel="history">History</button>
+      <button class="gear" data-act="settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button></div>
+  </aside>
+
+  <main class="chat">
+    <header class="th" id="th"></header>
+    <div class="scroll" id="scroll"><div class="col" id="thread"></div></div>
+    <div class="composer-wrap"><div class="col">
+      <div class="composer">
+        <label class="sr" for="input">Message RockFlow</label>
+        <textarea id="input" rows="2"></textarea>
+        <div class="composer-row"><label>Model <select id="model"></select></label><span class="sp"></span><button class="btn btn-primary btn-small" id="sendBtn">Send</button></div>
+      </div>
+    </div></div>
+  </main>
+
+  <aside class="sheet" id="sheet" aria-label="Task details"></aside>
+</div>
+
+<div class="settings" id="settings"></div>
+
+<dialog id="acceptDlg" aria-labelledby="acceptTitle"></dialog>
+<dialog id="confirmDlg"><div class="dlg" id="confirmBody"></div></dialog>
+
+<script>/* Three fictional recipe-card layouts, as RockFlow would add them to the target project.
+   Plain HTML + inline CSS only: no scripts, no network. */
+const MOCKUP_FILES = {
+  a: {
+    path: "design/recipe-card/a-classic.html", label: "A · Classic card",
+    html: `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Recipe card A</title>
+<style>
+  body{margin:0;padding:20px;background:#f3efe7;font:15px/1.45 Georgia,serif;color:#2b2a26}
+  .card{width:300px;background:#fff;border:1px solid #ddd5c4;border-radius:6px;overflow:hidden}
+  .pic{height:110px;background:#d9c9a3}
+  .body{padding:14px 16px 16px}
+  h1{font-size:19px;margin:0 0 6px}
+  .meta{font:12px system-ui,sans-serif;color:#6b6558;margin-bottom:10px}
+  .meta b{color:#2b2a26}
+  ul{margin:0 0 12px;padding-left:18px;font-size:13.5px}
+  a{font:13px system-ui,sans-serif;color:#2f5d50}
+</style></head><body>
+<div class="card"><div class="pic"></div><div class="body">
+  <h1>Lemon chickpea stew</h1>
+  <div class="meta"><b>Prep 15 min</b> · Cook 30 min · Serves 4</div>
+  <ul><li>2 cans chickpeas</li><li>1 lemon</li><li>1 onion</li></ul>
+  <a href="#">View recipe</a>
+</div></div></body></html>`
+  },
+  b: {
+    path: "design/recipe-card/b-compact.html", label: "B · Compact row",
+    html: `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Recipe card B</title>
+<style>
+  body{margin:0;padding:20px;background:#f3efe7;font:15px/1.4 system-ui,sans-serif;color:#2b2a26}
+  .row{display:flex;align-items:center;gap:12px;width:340px;background:#fff;border:1px solid #ddd5c4;border-radius:6px;padding:10px 12px;margin-bottom:8px}
+  .pic{width:44px;height:44px;border-radius:4px;background:#d9c9a3;flex:none}
+  .t{flex:1;min-width:0}
+  .t b{display:block;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .t span{font-size:12px;color:#6b6558}
+  .prep{font-size:12.5px;font-weight:600;color:#2f5d50;background:#e2eee9;border-radius:99px;padding:3px 9px;white-space:nowrap}
+</style></head><body>
+<div class="row"><div class="pic"></div><div class="t"><b>Lemon chickpea stew</b><span>Serves 4 · 6 ingredients</span></div><div class="prep">15 min</div></div>
+<div class="row"><div class="pic"></div><div class="t"><b>Roast squash and sage pasta</b><span>Serves 2 · 8 ingredients</span></div><div class="prep">25 min</div></div>
+<div class="row"><div class="pic"></div><div class="t"><b>Green shakshuka</b><span>Serves 3 · 7 ingredients</span></div><div class="prep">10 min</div></div>
+</body></html>`
+  },
+  c: {
+    path: "design/recipe-card/c-detail.html", label: "C · Detail split",
+    html: `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Recipe card C</title>
+<style>
+  body{margin:0;padding:20px;background:#f3efe7;font:14px/1.45 system-ui,sans-serif;color:#2b2a26}
+  .card{width:360px;background:#fff;border:1px solid #ddd5c4;border-radius:6px;padding:16px;display:grid;grid-template-columns:92px 1fr;gap:16px}
+  .time{border-right:1px solid #e8e1d1;padding-right:12px}
+  .time big{display:block;font:600 34px/1 Georgia,serif;color:#2f5d50}
+  .time small{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#6b6558}
+  .time p{margin:12px 0 0;font-size:12px;color:#6b6558}
+  h1{font:600 17px/1.25 Georgia,serif;margin:0 0 8px}
+  ol{margin:0;padding-left:18px;font-size:13px;color:#4a463d}
+</style></head><body>
+<div class="card">
+  <div class="time"><big>15</big><small>min prep</small><p>Cook 30 min<br>Serves 4</p></div>
+  <div><h1>Lemon chickpea stew</h1><ol><li>Soften the onion</li><li>Add chickpeas and stock</li><li>Simmer, finish with lemon</li></ol></div>
+</div></body></html>`
+  }
+};
+</script>
+<script>/* Fictional data. Two made-up projects. Run records mirror the engine's run.json fields
+   (request, status, plan, attempts[].checks/proof/review, proof_of_fix, branch, commit, ...).
+   Fields marked "ui:" are NOT in the engine's records and are assumptions the design makes. */
+
+const H = {   // fictional 40-hex commits
+  ppHead:  "c3f0a91e5b7d4c2a8e1f6a0b9d3c7e5412af8b60",
+  ppOld:   "5d81e2f0a4c6b9731e8d02f5a6c4b7e91d3a0f28",
+  t3:      "7be3d5c0f1a94e2b8c6d3a5f07e1b9c42d8a6f13",
+  t4:      "e19a60b4d7c25f8031a9be4c6d0f7a2385b1c964",
+  t5:      "4c07d9e2b81f35a6c0e7d2149fa8b3560e1c7d95",
+  t6:      "92d6a3f18c5e0b47d9a1e6c3f20b84d5a7c19e30",
+  t7:      "0f58b2c7a9d4e1636b0c8f3a52d7e94b1a6c0d87",
+  rrHead:  "81c4e7a0d5b2963f1e8a4c07b6d9f23e5a0c8b41",
+  rrOld:   "2a9e6f03b1d84c57e0a3d96f1b7c42e8a5d0f319",
+  t10:     "b6d13f9a02e75c48a1f0d7e3c92b5a86d4e17f03",
+  t8:      "d70a2e5b9c1f48630a7e5d2c8b14f9a6e3d07c52",
+};
+
+const check = (name, code, run, skipped, out, extra) => Object.assign({
+  name, kind: "behavioral", code, tests_run: run, tests_skipped: skipped, error: "", output: out,
+  verification_evidence: "unittest", evidence_error: ""
+}, extra || {});
+
+const REGRESSION = {   // selected check contract
+  name: "regression", kind: "behavioral", mandatory: true,
+  purpose: "Run the project's test suite.", visibility: "visible"
+};
+
+const DATA = {
+  today: "Mon 30 Nov",
+  /* Dashboard-owned model list (assumed models.json). Fictional names and deployment ids. */
+  apiTypes: ["Dialogue v1", "Dialogue v2", "Local runner"],
+  modelList: [
+    { name: "Birch", api: "Dialogue v2", deployment: "birch-std-r4", isDefault: true },
+    { name: "Birch Large", api: "Dialogue v2", deployment: "birch-xl-r4", isDefault: false },
+    { name: "Birch Mini", api: "Dialogue v1", deployment: "birch-mini-r2", isDefault: false }
+  ],
+  /* What a one-token test call returns, by deployment id. Anything else is "not found". */
+  modelTests: {
+    "birch-std-r4": { ok: true, ms: 840 }, "birch-xl-r4": { ok: true, ms: 1310 },
+    "birch-mini-r2": { ok: false, error: "Deployment \"birch-mini-r2\" was retired on 2026-11-15 (HTTP 410). Use \"birch-mini-r3\"." },
+    "birch-mini-r3": { ok: true, ms: 520 }
+  },
+  /* A pretend filesystem for the Add project form. */
+  fs: {
+    "~/projects/pantry-planner": { git: true, branches: ["main", "release-2026"], detect: "python -m unittest discover -s tests" },
+    "~/projects/reading-room": { git: true, branches: ["main"], detect: "python -m unittest discover -s tests" },
+    "~/projects/seed-swap": { git: true, branches: ["main", "develop"], detect: "python -m unittest discover -s tests" },
+    "~/projects/lantern-docs": { git: true, branches: ["main"], detect: null },
+    "~/projects/notes-scratch": { git: false, branches: [], detect: null }
+  },
+
+  projects: [
+  /* ───────────────────────────── pantry-planner ───────────────────────────── */
+  {
+    id: "pantry-planner", name: "pantry-planner", path: "~/projects/pantry-planner",
+    about: "Weekly meal planner and shopping list", base: "main", head: H.ppHead,
+    tests: "python -m unittest discover -s tests", python: "~/venvs/pantry-planner/bin/python",
+    notes: {   // same six fields as rockflow/memory.py FIELDS
+      preferences: ["Small, readable functions. No new dependencies.", "Tests use unittest."],
+      user_decisions: [
+        "Which shopping lines should merge? — Same ingredient and same unit only. Different units stay separate. (Fri 27 Nov)"
+      ],
+      rejected_approaches: ["Merging only at display time: stored lists would stay inconsistent with what is shown."],
+      known_issues: ["Unicode fractions such as ½ are not parsed in ingredient amounts."],
+      verified_facts: ["Run 20261127-135520-9b41c7e0d2 produced candidate c3f0a91e5b7d from main with verification behavioral."],
+      hypotheses: ["Analysis 20261125-101244-7a3d90be11: shopping lines were grouped by the raw ingredient text (read from build_list(); not run)."]
+    },
+    conversations: [
+      /* ── Scaling recipes: options -> "do option 2" -> candidate ready -> accept ── */
+      { id: "c-scaling", title: "Scaling recipes", updated: "Today 13:20",
+        tasks: [
+          { id: "t1", kind: "analysis", when: "Today 13:20", model: "Birch",
+            message: "How could I scale a recipe to a different number of servings? Give me three options.",
+            run: {
+              id: "20261130-132044-1d90e6a7c3", kind: "analysis", status: "analyzed", model: "Birch",
+              request: "How could I scale a recipe to a different number of servings? Give me three options.",
+              base: H.ppHead, verification: "source_inspection", behavioral_checks: "not_run",
+              inspected_files: ["pantry/recipes.py", "pantry/shopping.py", "pantry/cli.py", "pantry/units.py"],
+              analysis: {
+                summary: "A recipe stores one servings number and a list of ingredient amounts. Scaling means multiplying every amount by new servings over old servings. The real choice is where that happens, and what the rest of the app sees.",
+                findings: [
+                  { claim: "Ingredient amounts are stored as plain numbers next to a servings value.", evidence: ["pantry/recipes.py"], qualification: "Read from the Recipe class; no tests were run." },
+                  { claim: "The shopping list reads amounts straight from stored recipes, so anything that changes amounts has to happen before build_list().", evidence: ["pantry/shopping.py"], qualification: "Observed in build_list(); callers outside the CLI were not checked." },
+                  { claim: "Nothing in the app rounds amounts to practical measures.", evidence: ["pantry/units.py"], qualification: "Absence of rounding code. The product intent is not recorded anywhere." }
+                ],
+                recommendation: "Scale only when showing a recipe: add a --servings option to the show command and leave stored recipes alone.",
+                alternatives: [
+                  "Add scale_recipe() in a new scaling.py that returns a scaled copy of a recipe, and use it from show and from the shopping list.",
+                  "Store a scale factor on each day of the plan and apply it when the shopping list is built."
+                ],
+                tradeoffs: [
+                  "Option 1 is the smallest change, but the shopping list will not reflect the scaled amounts.",
+                  "Option 2 touches more files but gives every part of the app one way to scale.",
+                  "Option 3 keeps recipes untouched, but spreads the factor across the plan model."
+                ],
+                open_questions: ["Should scaled amounts be rounded to practical measures, for example 1.5 eggs?"],
+                verification: "Tests that scale up, scale down and leave the original recipe unchanged."
+              }
+            }
+          }
+        ]
+      },
+      /* ── Shopping list: accepted history ── */
+      { id: "c-shopping", title: "Shopping list", updated: "Fri 27 Nov",
+        tasks: [
+          { id: "t2", kind: "change", when: "Fri 27 Nov 13:55", model: "Birch",
+            message: "Merge duplicate ingredients on the shopping list. Same ingredient and unit should be one line; different units stay separate.",
+            accepted: { when: "Fri 27 Nov 14:10", into: "main" },
+            run: {
+              id: "20261127-135520-9b41c7e0d2", kind: "change", status: "ready", model: "Birch",
+              request: "Merge duplicate ingredients on the shopping list. Same ingredient and unit should be one line; different units stay separate.",
+              base: H.ppOld, branch: "rockflow/20261127-135520-9b41c7e0d2", commit: H.ppHead, verification: "behavioral",
+              commit_message: "Group shopping lines by normalised name and unit\n", answers: [], model_calls: 9,
+              plan: {
+                summary: "Group shopping lines by ingredient name and unit, adding quantities when both match.",
+                steps: ["Trace build_list() from the CLI to the grouping step.", "Group by lower-cased name and canonical unit.", "Add tests for same-unit merges, case differences and mixed units."],
+                paths: ["pantry/shopping.py", "tests/test_shopping.py"], checks: ["regression"]
+              },
+              selected_checks: [REGRESSION],
+              baseline_checks: { regression: check("regression", 0, 38, 0, "Ran 38 tests in 0.29s\n\nOK") },
+              attempts: [
+                { number: 1, summary: "Group shopping lines by name and unit", tree: "f6e0", paths: ["pantry/shopping.py", "tests/test_shopping.py"],
+                  checks: [check("regression", 1, 41, 0, "FAIL: test_name_case_is_ignored (tests.test_shopping.MergeTest)\nAssertionError: 2 != 1\n\nFAIL: test_same_unit_is_one_line (tests.test_shopping.MergeTest)\nAssertionError: 3 != 2\n\nRan 41 tests in 0.33s\n\nFAILED (failures=2)")] },
+                { number: 2, summary: "Lower-case ingredient names before grouping", tree: "a2c4", paths: ["pantry/shopping.py", "tests/test_shopping.py"],
+                  checks: [check("regression", 0, 41, 0, "Ran 41 tests in 0.32s\n\nOK")],
+                  review: { verdict: "pass", summary: "The grouping matches the request: same name and unit merge, different units stay separate. Existing callers still receive the same list shape plus a unit field.", findings: [] } }
+              ],
+              proof_of_fix: {
+                status: "demonstrated", category: "bug_fix", request_intent: "fix",
+                fail_to_pass: ["tests.test_shopping.MergeTest.test_name_case_is_ignored", "tests.test_shopping.MergeTest.test_same_unit_is_one_line"],
+                pass_on_both: ["tests.test_shopping.MergeTest.test_different_units_stay_separate"],
+                runs: [{ check: "regression", module: "tests.test_shopping", baseline: { code: 1, tests_run: 3 }, candidate: { code: 0, tests_run: 3 },
+                         cases: { "tests.test_shopping.MergeTest.test_name_case_is_ignored": { baseline_failures: 1 }, "tests.test_shopping.MergeTest.test_same_unit_is_one_line": { baseline_failures: 1 } } }]
+              },
+              diff: `diff --git a/pantry/shopping.py b/pantry/shopping.py
+index 3a1f0c2..8e47b9d 100644
+--- a/pantry/shopping.py
++++ b/pantry/shopping.py
+@@ -1,10 +1,16 @@
+ """Build a shopping list from a week of planned recipes."""
++from .units import canonical_unit
++
++
++def _key(item):
++    return (item["name"].strip().lower(), canonical_unit(item["unit"]))
+
+
+ def build_list(plan):
+-    lines = {}
++    merged = {}
+     for recipe in plan.recipes:
+         for item in recipe.ingredients:
+-            lines[item["text"]] = lines.get(item["text"], 0) + item["qty"]
+-    return [{"text": text, "qty": qty} for text, qty in lines.items()]
++            key = _key(item)
++            merged[key] = merged.get(key, 0) + item["qty"]
++    return [{"name": name, "unit": unit, "qty": qty}
++            for (name, unit), qty in merged.items()]
+diff --git a/tests/test_shopping.py b/tests/test_shopping.py
+index 61b0d44..c92e1a0 100644
+--- a/tests/test_shopping.py
++++ b/tests/test_shopping.py
+@@ -12,3 +12,22 @@ class ShoppingTest(unittest.TestCase):
+         self.assertEqual(len(build_list(plan)), 4)
++
++
++class MergeTest(unittest.TestCase):
++    def test_same_unit_is_one_line(self):
++        plan = make_plan(("eggs", "each", 2), ("eggs", "each", 3))
++        self.assertEqual(build_list(plan), [{"name": "eggs", "unit": "each", "qty": 5}])
++
++    def test_name_case_is_ignored(self):
++        plan = make_plan(("Flour", "g", 200), ("flour", "g", 100))
++        self.assertEqual(len(build_list(plan)), 1)
++
++    def test_different_units_stay_separate(self):
++        plan = make_plan(("milk", "ml", 250), ("milk", "cup", 1))
++        self.assertEqual(len(build_list(plan)), 2)
+`
+            }
+          }
+        ]
+      },
+      /* ── Weekly plan: clarification question ── */
+      { id: "c-weekly", title: "Weekly plan", updated: "Today 11:02",
+        tasks: [
+          { id: "t4", kind: "change", when: "Today 11:02", model: "Birch", sim: "t4",
+            message: "Don't plan the same dinner twice in one week.",
+            run: {
+              id: "20261130-110214-c5a8e3d192", kind: "change", status: "needs_input", model: "Birch",
+              request: "Don't plan the same dinner twice in one week.",
+              base: H.ppHead, branch: "rockflow/20261130-110214-c5a8e3d192", verification: undefined, stage: "model_call",
+              question: "Should leftovers count as a repeat? For example, if Monday is chili, is chili burritos on Tuesday allowed?",
+              answers: [], attempts: []
+            }
+          }
+        ]
+      },
+      /* ── Missing servings: review blocked, then recovers ── */
+      { id: "c-servings", title: "Missing servings", updated: "Today 09:48",
+        tasks: [
+          { id: "t5", kind: "change", when: "Today 09:48", model: "Birch", sim: "t5",
+            message: "The planner crashes when a recipe has no servings value. Fix it.",
+            run: {
+              id: "20261130-094810-2e7f41b0a6", kind: "change", status: "blocked", failure_category: "budget", model: "Birch",
+              request: "The planner crashes when a recipe has no servings value. Fix it.",
+              base: H.ppHead, branch: "rockflow/20261130-094810-2e7f41b0a6", stage: "reviewed", answers: [], model_calls: 13,
+              error: "Correction limit reached. See the last verification or review in the run record.",
+              plan: {
+                summary: "Guard the per-serving calculation so a recipe with no servings value uses the whole recipe.",
+                steps: ["Find where per-serving amounts are computed.", "Handle a missing servings value without dividing.", "Add a regression test."],
+                paths: ["pantry/recipes.py", "tests/test_recipes.py"], checks: ["regression"]
+              },
+              selected_checks: [REGRESSION],
+              baseline_checks: { regression: check("regression", 0, 45, 0, "Ran 45 tests in 0.30s\n\nOK") },
+              attempts: [
+                { number: 1, summary: "Return the whole recipe when servings is None", tree: "b81e", paths: ["pantry/recipes.py", "tests/test_recipes.py"],
+                  checks: [check("regression", 0, 46, 0, "Ran 46 tests in 0.31s\n\nOK")],
+                  review: { verdict: "block", summary: "The fix handles None but not zero, and the new test would not notice.",
+                            findings: [
+                              { path: "pantry/recipes.py", issue: "per_serving() still divides by servings when it is 0, so a recipe saved with servings 0 raises ZeroDivisionError." },
+                              { path: "tests/test_recipes.py", issue: "The new test only passes None. It would still pass if the zero case crashed." }
+                            ] } },
+                { number: 2, summary: "Treat zero like a missing servings value", tree: "6f2d", paths: ["pantry/recipes.py", "tests/test_recipes.py"],
+                  checks: [check("regression", 0, 47, 0, "Ran 47 tests in 0.31s\n\nOK")],
+                  review: { verdict: "block", summary: "Zero is now handled, but the new tests only check that nothing is raised.",
+                            findings: [
+                              { path: "tests/test_recipes.py", issue: "The new tests assert no exception is raised but not what is returned, so returning an empty list would pass." }
+                            ],
+                            assessments: [
+                              { id: "F1", resolved: true, evidence: "per_serving() returns the ingredients unchanged when servings is falsy, so zero no longer divides." },
+                              { id: "F2", resolved: true, evidence: "A zero-servings test was added alongside the missing-servings one." }
+                            ] } }
+              ],
+              blocking_findings: [
+                { id: "F1", path: "pantry/recipes.py", issue: "per_serving() still divides by servings when it is 0, so a recipe saved with servings 0 raises ZeroDivisionError." },
+                { id: "F2", path: "tests/test_recipes.py", issue: "The new test only passes None. It would still pass if the zero case crashed." },
+                { id: "F3", path: "tests/test_recipes.py", issue: "The new tests assert no exception is raised but not what is returned, so returning an empty list would pass." }
+              ],
+              files_modified: ["pantry/recipes.py", "tests/test_recipes.py"],
+              diff: `diff --git a/pantry/recipes.py b/pantry/recipes.py
+index 77a21c3..d09be41 100644
+--- a/pantry/recipes.py
++++ b/pantry/recipes.py
+@@ -38,6 +38,8 @@ class Recipe:
+ def per_serving(recipe):
+-    return [dict(i, qty=i["qty"] / recipe.servings) for i in recipe.ingredients]
++    if not recipe.servings:
++        return [dict(i) for i in recipe.ingredients]
++    return [dict(i, qty=i["qty"] / recipe.servings) for i in recipe.ingredients]
+diff --git a/tests/test_recipes.py b/tests/test_recipes.py
+index 0c3d8e2..5ab61f7 100644
+--- a/tests/test_recipes.py
++++ b/tests/test_recipes.py
+@@ -20,3 +20,13 @@ class RecipeTest(unittest.TestCase):
+         self.assertEqual(len(per_serving(recipe)), 3)
++
++
++class PerServingTest(unittest.TestCase):
++    def test_missing_servings_does_not_crash(self):
++        per_serving(make_recipe(servings=None))
++
++    def test_zero_servings_does_not_crash(self):
++        per_serving(make_recipe(servings=0))
+`
+            }
+          }
+        ]
+      },
+      /* ── Recipe cards: HTML previews ── */
+      { id: "c-cards", title: "Recipe cards", updated: "Today 08:30",
+        tasks: [
+          { id: "t6", kind: "change", when: "Today 08:30", model: "Birch", sim: "t7",
+            message: "Mock up three layouts for the recipe card that show prep time. Don't touch the app yet.",
+            previews: ["a", "b", "c"],
+            run: {
+              id: "20261130-083012-a40c9be6f5", kind: "change", status: "ready", model: "Birch",
+              request: "Mock up three layouts for the recipe card that show prep time. Don't touch the app yet.",
+              base: H.ppHead, branch: "rockflow/20261130-083012-a40c9be6f5", commit: H.t6, verification: "behavioral",
+              commit_message: "Add three recipe card layout mockups\n", answers: [], model_calls: 8,
+              plan: {
+                summary: "Add three standalone HTML mockups of the recipe card under design/recipe-card/.",
+                steps: ["Read the current card markup and styles.", "Write three self-contained mockups with fictional sample data.", "Leave application code unchanged."],
+                paths: ["design/recipe-card/a-classic.html", "design/recipe-card/b-compact.html", "design/recipe-card/c-detail.html"], checks: ["regression"]
+              },
+              selected_checks: [REGRESSION],
+              baseline_checks: { regression: check("regression", 0, 45, 0, "Ran 45 tests in 0.30s\n\nOK") },
+              attempts: [
+                { number: 1, summary: "Add three recipe card mockups", tree: "91ab", paths: ["design/recipe-card/a-classic.html", "design/recipe-card/b-compact.html", "design/recipe-card/c-detail.html"],
+                  checks: [check("regression", 0, 45, 0, "Ran 45 tests in 0.30s\n\nOK")],
+                  review: { verdict: "pass", summary: "Three self-contained mockups, no application files touched. The reviewer read the HTML but could not render it, so how each layout looks is for you to judge.", findings: [] } }
+              ],
+              proof_of_fix: {
+                status: "not_demonstrated", category: "new_feature", request_intent: "feature",
+                fail_to_pass: [], pass_on_both: [], reason: "No identifiable new or modified unittest methods."
+              },
+              files_modified: ["design/recipe-card/a-classic.html", "design/recipe-card/b-compact.html", "design/recipe-card/c-detail.html"],
+              diff: "@@MOCKUP_DIFF@@"
+            }
+          }
+        ]
+      }
+    ]
+  },
+
+  /* ───────────────────────────── reading-room ───────────────────────────── */
+  {
+    id: "reading-room", name: "reading-room", path: "~/projects/reading-room",
+    about: "Community library catalogue and loans", base: "main", head: H.rrHead,
+    tests: "python -m unittest discover -s tests", python: "~/venvs/reading-room/bin/python",
+    notes: {
+      preferences: ["Keep the public search functions importable from reading_room.catalogue."],
+      user_decisions: [],
+      rejected_approaches: [],
+      known_issues: ["Loan due dates ignore public holidays."],
+      verified_facts: [],
+      hypotheses: []
+    },
+    conversations: [
+      { id: "c-search", title: "Catalogue search", updated: "Sat 28 Nov",
+        tasks: [
+          { id: "t8", kind: "change", when: "Sat 28 Nov 16:12", model: "Birch",
+            message: "Move catalogue search into its own module. No behavior changes.",
+            run: {
+              id: "20261128-161207-6b03d8f4e1", kind: "change", status: "ready", model: "Birch",
+              request: "Move catalogue search into its own module. No behavior changes.",
+              base: H.rrHead, branch: "rockflow/20261128-161207-6b03d8f4e1", commit: H.t8, verification: "behavioral",
+              commit_message: "Move catalogue search into reading_room.search\n", answers: [], model_calls: 7,
+              plan: {
+                summary: "Move the title and author search functions into reading_room/search.py and re-export them from catalogue.py.",
+                steps: ["List every caller of the search functions.", "Move the functions unchanged.", "Re-export them so existing imports keep working."],
+                paths: ["reading_room/search.py", "reading_room/catalogue.py"], checks: ["regression"]
+              },
+              selected_checks: [REGRESSION],
+              baseline_checks: { regression: check("regression", 0, 38, 0, "Ran 38 tests in 0.27s\n\nOK") },
+              attempts: [
+                { number: 1, summary: "Move search functions into search.py", tree: "3d19", paths: ["reading_room/search.py", "reading_room/catalogue.py"],
+                  checks: [check("regression", 0, 38, 0, "Ran 38 tests in 0.28s\n\nOK")],
+                  review: { verdict: "pass", summary: "The functions are moved unchanged and catalogue.py re-exports them, so existing imports keep working. No behavior differences found.", findings: [] } }
+              ],
+              proof_of_fix: {
+                status: "not_applicable", category: "refactor", request_intent: "refactor", fail_to_pass: [], pass_on_both: [],
+                reason: "A behavior-preserving refactor is not expected to fail before. Regression evidence: regression ran 38 tests on the original source (exit 0) and 38 on the candidate (exit 0).",
+                regression: [{ check: "regression", baseline: { code: 0, tests_run: 38 }, candidate: { code: 0, tests_run: 38 } }]
+              },
+              files_modified: ["reading_room/search.py", "reading_room/catalogue.py"],
+              diff: `diff --git a/reading_room/search.py b/reading_room/search.py
+new file mode 100644
+index 0000000..b3e9a17
+--- /dev/null
++++ b/reading_room/search.py
+@@ -0,0 +1,13 @@
++"""Catalogue search: title and author matching."""
++
++
++def search_titles(books, text):
++    needle = text.strip().lower()
++    return [b for b in books if needle in b.title.lower()]
++
++
++def search_authors(books, text):
++    needle = text.strip().lower()
++    return [b for b in books
++            if any(needle in a.lower() for a in b.authors)]
+diff --git a/reading_room/catalogue.py b/reading_room/catalogue.py
+index 4e7a2d0..19c8f55 100644
+--- a/reading_room/catalogue.py
++++ b/reading_room/catalogue.py
+@@ -1,18 +1,5 @@
+ """Catalogue records and lookups."""
++from .search import search_authors, search_titles  # noqa: F401
+
+
+ class Catalogue:
+@@ -25,15 +12,0 @@
+-def search_titles(books, text):
+-    needle = text.strip().lower()
+-    return [b for b in books if needle in b.title.lower()]
+-
+-
+-def search_authors(books, text):
+-    needle = text.strip().lower()
+-    return [b for b in books
+-            if any(needle in a.lower() for a in b.authors)]
+`
+            }
+          }
+        ]
+      },
+      { id: "c-members", title: "Member search", updated: "Fri 27 Nov",
+        tasks: [
+          { id: "t10", kind: "change", when: "Fri 27 Nov 10:20", model: "Birch",
+            message: "Member search ignores accents, so searching for Zoe does not find Zoë. Fix it.",
+            run: {
+              id: "20261127-102011-3c8e5a9d70", kind: "change", status: "ready", model: "Birch",
+              request: "Member search ignores accents, so searching for Zoe does not find Zoë. Fix it.",
+              base: H.rrOld, branch: "rockflow/20261127-102011-3c8e5a9d70", commit: H.t10, verification: "behavioral",
+              commit_message: "Compare member names without accents\n", answers: [], model_calls: 8,
+              plan: {
+                summary: "Fold accents out of both the stored name and the search text before comparing.",
+                steps: ["Find where member names are compared.", "Normalise both sides with unicodedata.", "Add a test for accented and unaccented spellings."],
+                paths: ["reading_room/members.py", "tests/test_members.py"], checks: ["regression"]
+              },
+              selected_checks: [REGRESSION],
+              baseline_checks: { regression: check("regression", 0, 36, 0, "Ran 36 tests in 0.25s\n\nOK") },
+              attempts: [
+                { number: 1, summary: "Compare member names without accents", tree: "7d20", paths: ["reading_room/members.py", "tests/test_members.py"],
+                  checks: [check("regression", 0, 37, 0, "Ran 37 tests in 0.26s\n\nOK")],
+                  review: { verdict: "pass", summary: "Both the stored name and the query are normalised the same way, so Zoe and Zoë match in either direction. No other callers compare names.", findings: [] } }
+              ],
+              proof_of_fix: {
+                status: "demonstrated", category: "bug_fix", request_intent: "fix",
+                fail_to_pass: ["tests.test_members.MemberSearchTest.test_accents_are_ignored"], pass_on_both: [],
+                runs: [{ check: "regression", module: "tests.test_members", baseline: { code: 1, tests_run: 1 }, candidate: { code: 0, tests_run: 1 },
+                         cases: { "tests.test_members.MemberSearchTest.test_accents_are_ignored": { baseline_failures: 1 } } }]
+              },
+              files_modified: ["reading_room/members.py", "tests/test_members.py"],
+              diff: `diff --git a/reading_room/members.py b/reading_room/members.py
+index 6a40c1e..f7d92b3 100644
+--- a/reading_room/members.py
++++ b/reading_room/members.py
+@@ -1,9 +1,15 @@
+ """Look up members by name."""
++import unicodedata
++
++
++def _fold(text):
++    decomposed = unicodedata.normalize("NFD", text.lower())
++    return "".join(c for c in decomposed if not unicodedata.combining(c))
+ 
+ 
+ def find_members(members, text):
+-    needle = text.strip().lower()
+-    return [m for m in members if needle in m.name.lower()]
++    needle = _fold(text.strip())
++    return [m for m in members if needle in _fold(m.name)]
+diff --git a/tests/test_members.py b/tests/test_members.py
+index 2b9e710..c05a4d8 100644
+--- a/tests/test_members.py
++++ b/tests/test_members.py
+@@ -8,3 +8,8 @@ class MemberSearchTest(unittest.TestCase):
+         self.assertEqual(len(find_members(MEMBERS, "ada")), 1)
++
++    def test_accents_are_ignored(self):
++        found = find_members(MEMBERS, "zoe")
++        self.assertEqual([m.name for m in found], ["Zoë Park"])
+`
+            }
+          }
+        ]
+      },
+      { id: "c-overdue", title: "Overdue notices", updated: "Today 12:40",
+        tasks: [
+          { id: "t9", kind: "change", when: "Today 12:40", model: "Birch Large",
+            message: "Add an overdue report: list books more than 7 days late, grouped by member.",
+            run: {
+              id: "20261130-124019-f81d3a5c07", kind: "change", status: "blocked", failure_category: "rate_limit", model: "Birch Large",
+              request: "Add an overdue report: list books more than 7 days late, grouped by member.",
+              base: H.rrHead, branch: "rockflow/20261130-124019-f81d3a5c07", stage: "model_call", answers: [], model_calls: 4,
+              retry_at: "15:20", error: "Provider rate limit: resume after 15:20.",
+              plan: {
+                summary: "Add an overdue_report() function that groups loans more than seven days late by member.",
+                steps: ["Read how loans and due dates are stored.", "Add overdue_report() with a days-late threshold.", "Add tests with fixed dates."],
+                paths: ["reading_room/loans.py", "tests/test_loans.py"], checks: ["regression"]
+              },
+              selected_checks: [REGRESSION],
+              attempts: []
+            }
+          }
+        ]
+      }
+    ]
+  }
+  ],
+
+  /* What happens next for the four interactive tasks. Applied by the prototype's tiny simulator. */
+  sim: {
+    /* "Do option 2" on the scaling analysis -> new task */
+    t3: {
+      id: "t3", kind: "change", message: "Do option 2.",
+      stages: [["implementing", "Writing scaling.py · attempt 1"], ["checking", "Running regression · 1 of 1"], ["reviewing", "Independent review"]],
+      run: {
+        id: "20261130-134203-4d7e1b09a2", kind: "change", status: "ready", model: "Birch",
+        request: "Do option 2.", answers: [],
+        base: H.ppHead, branch: "rockflow/20261130-134203-4d7e1b09a2", commit: H.t3, verification: "behavioral",
+        commit_message: "Add scale_recipe for scaling a recipe to new servings\n", model_calls: 10,
+        trigger: { prior_analysis: { run_id: "20261130-132044-1d90e6a7c3", selected_recommendation: "Add scale_recipe() in a new scaling.py that returns a scaled copy of a recipe, and use it from show and from the shopping list." } },
+        plan: {
+          summary: "Add scale_recipe() in scaling.py and use it from the show command.",
+          steps: ["Add scale_recipe() returning a scaled copy of a recipe.", "Add Recipe.replace() so copies are cheap and the original is untouched.", "Cover scaling up, scaling down, the same size and invalid servings."],
+          paths: ["pantry/scaling.py", "pantry/recipes.py", "tests/test_scaling.py"], checks: ["regression"]
+        },
+        selected_checks: [REGRESSION],
+        baseline_checks: { regression: check("regression", 0, 41, 0, "Ran 41 tests in 0.30s\n\nOK") },
+        attempts: [
+          { number: 1, summary: "Add scale_recipe and Recipe.replace", tree: "c7a0", paths: ["pantry/scaling.py", "pantry/recipes.py", "tests/test_scaling.py"],
+            checks: [check("regression", 0, 46, 1, "Ran 46 tests in 0.34s\n\nOK (skipped=1)")],
+            review: { verdict: "pass",
+              summary: "The change does what was asked: recipes scale by servings and the original is left untouched. Two things to know. Amounts are scaled exactly, so 1.5 eggs is shown as 1.5 rather than rounded to something you can buy. And one test is skipped because Unicode fractions such as ½ are not parsed yet, which the project notes already list.",
+              findings: [] } }
+        ],
+        proof_of_fix: {
+          status: "not_applicable", category: "new_feature", request_intent: "feature", fail_to_pass: [], pass_on_both: [],
+          reason: "tests.test_scaling.ScaleTest.test_scales_up, tests.test_scaling.ScaleTest.test_scales_down use scale_recipe, which only the candidate defines. The original source has no comparable behavior, so fail-before evidence does not apply; these tests passed on the candidate."
+        },
+        files_modified: ["pantry/scaling.py", "pantry/recipes.py", "tests/test_scaling.py"],
+        diff: `diff --git a/pantry/scaling.py b/pantry/scaling.py
+new file mode 100644
+index 0000000..2d5f0c8
+--- /dev/null
++++ b/pantry/scaling.py
+@@ -0,0 +1,14 @@
++"""Scale a recipe to a different number of servings."""
++from fractions import Fraction
++
++
++def scale_recipe(recipe, servings):
++    """Return a copy of recipe with amounts scaled to the new servings."""
++    if servings <= 0:
++        raise ValueError("servings must be positive")
++    factor = Fraction(servings, recipe.servings or 1)
++    scaled = [
++        dict(item, qty=float(Fraction(item["qty"]).limit_denominator(64) * factor))
++        for item in recipe.ingredients
++    ]
++    return recipe.replace(servings=servings, ingredients=scaled)
+diff --git a/pantry/recipes.py b/pantry/recipes.py
+index 77a21c3..b4e90a2 100644
+--- a/pantry/recipes.py
++++ b/pantry/recipes.py
+@@ -12,6 +12,12 @@ class Recipe:
+     def __init__(self, title, servings, ingredients):
+         self.title = title
+         self.servings = servings
+         self.ingredients = ingredients
++
++    def replace(self, **changes):
++        fields = dict(title=self.title, servings=self.servings,
++                      ingredients=list(self.ingredients))
++        fields.update(changes)
++        return Recipe(**fields)
+diff --git a/tests/test_scaling.py b/tests/test_scaling.py
+new file mode 100644
+index 0000000..9a1c3e7
+--- /dev/null
++++ b/tests/test_scaling.py
+@@ -0,0 +1,26 @@
++import unittest
++from pantry.scaling import scale_recipe
++from tests.support import make_recipe
++
++
++class ScaleTest(unittest.TestCase):
++    def test_scales_up(self):
++        scaled = scale_recipe(make_recipe(servings=2, qty=100), 6)
++        self.assertEqual(scaled.ingredients[0]["qty"], 300)
++
++    def test_scales_down(self):
++        scaled = scale_recipe(make_recipe(servings=4, qty=100), 1)
++        self.assertEqual(scaled.ingredients[0]["qty"], 25)
++
++    def test_same_servings_is_unchanged(self):
++        recipe = make_recipe(servings=4, qty=100)
++        self.assertEqual(scale_recipe(recipe, 4).ingredients, recipe.ingredients)
++
++    def test_original_is_untouched(self):
++        recipe = make_recipe(servings=2, qty=100)
++        scale_recipe(recipe, 6)
++        self.assertEqual(recipe.ingredients[0]["qty"], 100)
++
++    def test_rejects_zero_servings(self):
++        with self.assertRaises(ValueError):
++            scale_recipe(make_recipe(servings=2), 0)
++
++    @unittest.skip("Unicode fractions are not parsed yet")
++    def test_unicode_fraction_amounts(self):
++        pass
+`
+      }
+    },
+    /* Answering the leftovers question on the weekly-plan task */
+    t4: {
+      stages: [["implementing", "Writing the change · attempt 1"], ["checking", "Running regression · 1 of 1"], ["reviewing", "Independent review"]],
+      answer_note: "Which dinners count as a repeat? — Only the same recipe. A dish made from leftovers can still appear.",
+      run: {
+        status: "ready", stage: "ready", commit: H.t4, verification: "behavioral",
+        commit_message: "Pick distinct recipes when planning a week\n", model_calls: 11,
+        plan: {
+          summary: "Choose recipes without replacement so a recipe appears at most once per week.",
+          steps: ["Find where plan_week() picks a recipe for each day.", "Pick without replacement instead of sampling each day.", "Raise a clear error when there are fewer recipes than days."],
+          paths: ["pantry/planner.py", "tests/test_planner.py"], checks: ["regression"]
+        },
+        selected_checks: [REGRESSION],
+        baseline_checks: { regression: check("regression", 0, 41, 0, "Ran 41 tests in 0.30s\n\nOK") },
+        attempts: [
+          { number: 1, summary: "Pick recipes without replacement", tree: "e51d", paths: ["pantry/planner.py", "tests/test_planner.py"],
+            checks: [check("regression", 0, 43, 0, "Ran 43 tests in 0.32s\n\nOK")],
+            review: { verdict: "pass",
+              summary: "Each recipe now appears at most once in a week. One behavior change to be aware of: with fewer recipes than days, planning now raises NotEnoughRecipes instead of repeating a recipe. You did not say which you would prefer.",
+              findings: [] } }
+        ],
+        proof_of_fix: {
+          status: "demonstrated", category: "bug_fix", request_intent: "fix",
+          fail_to_pass: ["tests.test_planner.PlanWeekTest.test_no_recipe_repeats_in_a_week"],
+          pass_on_both: ["tests.test_planner.PlanWeekTest.test_returns_one_recipe_per_day"],
+          runs: [{ check: "regression", module: "tests.test_planner", baseline: { code: 1, tests_run: 2 }, candidate: { code: 0, tests_run: 2 },
+                   cases: { "tests.test_planner.PlanWeekTest.test_no_recipe_repeats_in_a_week": { baseline_failures: 1 } } }]
+        },
+        files_modified: ["pantry/planner.py", "tests/test_planner.py"],
+        diff: `diff --git a/pantry/planner.py b/pantry/planner.py
+index 5be08d1..a47c3f0 100644
+--- a/pantry/planner.py
++++ b/pantry/planner.py
+@@ -1,9 +1,16 @@
+ """Plan a week of dinners."""
+
+
++class NotEnoughRecipes(ValueError):
++    pass
++
++
+ def plan_week(recipes, days=7, rng=None):
+-    return [rng.choice(recipes) for _ in range(days)]
++    pool = list(recipes)
++    if len(pool) < days:
++        raise NotEnoughRecipes(f"need {days} recipes, have {len(pool)}")
++    rng.shuffle(pool)
++    return pool[:days]
+diff --git a/tests/test_planner.py b/tests/test_planner.py
+index 9d02e6b..1f8c4a3 100644
+--- a/tests/test_planner.py
++++ b/tests/test_planner.py
+@@ -9,3 +9,10 @@ class PlanWeekTest(unittest.TestCase):
+         self.assertEqual(len(plan_week(RECIPES, rng=Random(1))), 7)
++
++    def test_no_recipe_repeats_in_a_week(self):
++        plan = plan_week(RECIPES, rng=Random(1))
++        self.assertEqual(len(set(r.title for r in plan)), 7)
++
++    def test_returns_one_recipe_per_day(self):
++        self.assertEqual(len(plan_week(RECIPES, days=5, rng=Random(2))), 5)
+`
+      }
+    },
+    /* "Continue" on the review-blocked task */
+    t5: {
+      stages: [["checking", "Restoring the last candidate · running regression"], ["implementing", "Correcting the open findings · attempt 1"], ["reviewing", "Independent review of the correction"]],
+      run: {
+        status: "ready", stage: "ready", commit: H.t5, verification: "behavioral", failure_category: undefined, error: "",
+        commit_message: "Use the whole recipe when servings is missing or zero\n", retry_of: "20261130-094810-2e7f41b0a6", model_calls: 6,
+        attempts: [
+          { number: 1, summary: "Return the whole recipe for a missing or zero servings value, and assert the result", tree: "0aa9", paths: ["pantry/recipes.py", "tests/test_recipes.py"],
+            checks: [check("regression", 0, 47, 0, "Ran 47 tests in 0.32s\n\nOK")],
+            review: { verdict: "pass", summary: "All three earlier findings are resolved: zero is handled, and the tests now assert the returned ingredients for both a missing and a zero servings value.",
+              findings: [],
+              assessments: [
+                { id: "F1", resolved: true, evidence: "per_serving() now returns the ingredients unchanged when servings is falsy, so zero no longer divides (recipes.py line 41)." },
+                { id: "F2", resolved: true, evidence: "test_zero_servings_uses_whole_recipe passes servings=0 and would raise on the previous code." },
+                { id: "F3", resolved: true, evidence: "Both tests compare the returned amounts with the recipe's own, so an empty list would fail." }
+              ] } }
+        ],
+        proof_of_fix: {
+          status: "not_demonstrated", category: "bug_fix", request_intent: "fix", fail_to_pass: [], pass_on_both: [],
+          reason: "Changed tests raised errors on the baseline instead of failing an assertion: tests.test_recipes.PerServingTest.test_missing_servings_uses_whole_recipe, tests.test_recipes.PerServingTest.test_zero_servings_uses_whole_recipe. Exercise behavior that exists on both versions."
+        },
+        files_modified: ["pantry/recipes.py", "tests/test_recipes.py"],
+        diff: `diff --git a/pantry/recipes.py b/pantry/recipes.py
+index 77a21c3..e6b5d08 100644
+--- a/pantry/recipes.py
++++ b/pantry/recipes.py
+@@ -38,3 +38,5 @@ class Recipe:
+ def per_serving(recipe):
+-    return [dict(i, qty=i["qty"] / recipe.servings) for i in recipe.ingredients]
++    if not recipe.servings:
++        return [dict(i) for i in recipe.ingredients]
++    return [dict(i, qty=i["qty"] / recipe.servings) for i in recipe.ingredients]
+diff --git a/tests/test_recipes.py b/tests/test_recipes.py
+index 0c3d8e2..3f71c9a 100644
+--- a/tests/test_recipes.py
++++ b/tests/test_recipes.py
+@@ -20,3 +20,14 @@ class RecipeTest(unittest.TestCase):
+         self.assertEqual(len(per_serving(recipe)), 3)
++
++
++class PerServingTest(unittest.TestCase):
++    def test_missing_servings_uses_whole_recipe(self):
++        recipe = make_recipe(servings=None)
++        self.assertEqual(per_serving(recipe), recipe.ingredients)
++
++    def test_zero_servings_uses_whole_recipe(self):
++        recipe = make_recipe(servings=0)
++        self.assertEqual(per_serving(recipe), recipe.ingredients)
+`
+      }
+    },
+    /* "Continue with B" on the mockups -> new task */
+    t7: {
+      id: "t7", kind: "change", message: "Continue with layout B.",
+      stages: [["implementing", "Building layout B · attempt 1"], ["checking", "Running regression · 1 of 1"], ["reviewing", "Independent review"]],
+      run: {
+        id: "20261130-091533-7d2b60e8c4", kind: "change", status: "ready", model: "Birch",
+        request: "Continue with layout B.", answers: [],
+        base: H.t6, branch: "rockflow/20261130-091533-7d2b60e8c4", commit: H.t7, verification: "behavioral",
+        commit_message: "Show prep time on recipe cards using the compact row layout\n", model_calls: 9,
+        trigger: { prior_change: { id: "20261130-083012-a40c9be6f5", commit: H.t6, request: "Mock up three layouts for the recipe card that show prep time." } },
+        plan: {
+          summary: "Render recipe cards as compact rows with a prep-time pill, following mockup B.",
+          steps: ["Add a prep_minutes field to the card data.", "Render the compact row from the template.", "Test the row for a recipe with and without prep time."],
+          paths: ["pantry/web/cards.py", "pantry/web/templates/card.html", "tests/test_cards.py"], checks: ["regression"]
+        },
+        selected_checks: [REGRESSION],
+        baseline_checks: { regression: check("regression", 0, 45, 0, "Ran 45 tests in 0.30s\n\nOK") },
+        attempts: [
+          { number: 1, summary: "Render recipe cards as compact rows", tree: "5c3e", paths: ["pantry/web/cards.py", "pantry/web/templates/card.html", "tests/test_cards.py"],
+            checks: [check("regression", 0, 47, 0, "Ran 47 tests in 0.33s\n\nOK")],
+            review: { verdict: "pass", summary: "The compact row matches mockup B and a recipe without a prep time shows no pill instead of an empty one.", findings: [] } }
+        ],
+        proof_of_fix: {
+          status: "not_applicable", category: "new_feature", request_intent: "feature", fail_to_pass: [], pass_on_both: [],
+          reason: "tests.test_cards.CardRowTest.test_row_shows_prep_time use card_row, which only the candidate defines. The original source has no comparable behavior, so fail-before evidence does not apply; these tests passed on the candidate."
+        },
+        files_modified: ["pantry/web/cards.py", "pantry/web/templates/card.html", "tests/test_cards.py"],
+        diff: `diff --git a/pantry/web/cards.py b/pantry/web/cards.py
+index 2e90b17..c18a4d5 100644
+--- a/pantry/web/cards.py
++++ b/pantry/web/cards.py
+@@ -4,3 +4,9 @@ from .render import render
++def card_row(recipe):
++    prep = f"{recipe.prep_minutes} min" if recipe.prep_minutes else ""
++    return render("card.html", title=recipe.title, serves=recipe.servings,
++                  count=len(recipe.ingredients), prep=prep)
+diff --git a/pantry/web/templates/card.html b/pantry/web/templates/card.html
+new file mode 100644
+index 0000000..71d3b0e
+--- /dev/null
++++ b/pantry/web/templates/card.html
+@@ -0,0 +1,6 @@
++<div class="row">
++  <div class="t"><b>{{ title }}</b>
++    <span>Serves {{ serves }} · {{ count }} ingredients</span></div>
++  {% if prep %}<div class="prep">{{ prep }}</div>{% endif %}
++</div>
+diff --git a/tests/test_cards.py b/tests/test_cards.py
+new file mode 100644
+index 0000000..5a6e2f1
+--- /dev/null
++++ b/tests/test_cards.py
+@@ -0,0 +1,11 @@
++import unittest
++from pantry.web.cards import card_row
++from tests.support import make_recipe
++
++
++class CardRowTest(unittest.TestCase):
++    def test_row_shows_prep_time(self):
++        self.assertIn("15 min", card_row(make_recipe(prep_minutes=15)))
++
++    def test_row_without_prep_time_has_no_pill(self):
++        self.assertNotIn("prep", card_row(make_recipe(prep_minutes=None)))
+`
+      }
+    }
+  }
+};
+</script>
+<script>/* ============================================================================
+   Shared prototype library. Everything here is fictional and in-memory.
+   Reload the page to reset. No network requests are made.
+   ============================================================================ */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clone = o => JSON.parse(JSON.stringify(o));
+const short = sha => (sha || "").slice(0, 12);
+const plural = (n, one, many) => n + " " + (n === 1 ? one : (many || one + "s"));
+
+/* ---------- state ---------- */
+const S = {
+  projectId: "pantry-planner", convId: "c-scaling", model: DATA.modelList.find(m => m.isDefault).name,
+  det: {},            // open/closed memory for <details>, by data-key
+  clock: 13 * 60 + 42,
+  ui: {},             // concept-specific state
+  busy: false
+};
+const listeners = [];
+const subscribe = fn => listeners.push(fn);
+const emit = () => listeners.forEach(f => f());
+const stamp = () => { const m = S.clock; S.clock += 3; return "Today " + String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); };
+
+const project = () => DATA.projects.find(p => p.id === S.projectId);
+const conv = () => project().conversations.find(c => c.id === S.convId);
+const latestTask = c => c.tasks[c.tasks.length - 1];
+const taskProject = t => DATA.projects.find(p => p.conversations.some(c => c.tasks.includes(t)));
+const taskConv = t => { for (const p of DATA.projects) for (const c of p.conversations) if (c.tasks.includes(t)) return c; };
+const allTasks = p => p.conversations.flatMap(c => c.tasks.map(t => ({ t, c })));
+const findRunTask = id => { for (const p of DATA.projects) for (const { t } of allTasks(p)) if (t.run.id === id) return t; };
+const shortTitle = m => { const s = m.replace(/\s+/g, " ").trim(); const first = s.split(/(?<=[.?!])\s/)[0]; const out = first.length > 3 ? first : s; const t = out.replace(/[.]$/, ""); return t.length > 70 ? t.slice(0, 67).trimEnd() + "…" : t; };
+const taskTitle = t => t.title || shortTitle(t.message);
+
+/* mockup diff: HTML files as new-file diffs */
+function mockupDiff() {
+  return Object.values(MOCKUP_FILES).map(f => {
+    const lines = f.html.split("\n");
+    return `diff --git a/${f.path} b/${f.path}\nnew file mode 100644\nindex 0000000..${Math.random().toString(16).slice(2, 9)}\n--- /dev/null\n+++ b/${f.path}\n@@ -0,0 +1,${lines.length} @@\n` + lines.map(l => "+" + l).join("\n");
+  }).join("\n") + "\n";
+}
+DATA.projects.forEach(p => allTasks(p).forEach(({ t }) => { if (t.run.diff === "@@MOCKUP_DIFF@@") t.run.diff = mockupDiff(); }));
+/* most recently active conversation first */
+const recency = s => { const m = s.match(/Today (\d\d):(\d\d)/); if (m) return 1e6 + (+m[1]) * 60 + +m[2]; const d = s.match(/(\d+) Nov/); return d ? +d[1] * 1000 : 0; };
+DATA.projects.forEach(p => p.conversations.sort((a, b) => recency(b.updated) - recency(a.updated)));
+
+/* ---------- diff ---------- */
+function parseDiff(text) {
+  const files = []; let f = null;
+  (text || "").split("\n").forEach(line => {
+    if (line.startsWith("diff --git ")) { f = { path: line.split(" b/")[1], isNew: false, add: 0, del: 0, lines: [] }; files.push(f); return; }
+    if (!f) return;
+    if (line.startsWith("new file mode")) { f.isNew = true; return; }
+    if (/^(index |--- |\+\+\+ |deleted file)/.test(line)) return;
+    if (line.startsWith("@@")) f.lines.push({ k: "hunk", s: line });
+    else if (line.startsWith("+")) { f.add++; f.lines.push({ k: "add", s: line }); }
+    else if (line.startsWith("-")) { f.del++; f.lines.push({ k: "del", s: line }); }
+    else if (line.length || f.lines.length) f.lines.push({ k: "ctx", s: line });
+  });
+  return files.map(x => { while (x.lines.length && x.lines[x.lines.length - 1].s === "") x.lines.pop(); return x; });
+}
+const diffStats = t => { const fs = parseDiff(t.run.diff); return { files: fs, add: fs.reduce((a, f) => a + f.add, 0), del: fs.reduce((a, f) => a + f.del, 0) }; };
+
+/* ---------- derived facts from a run record ---------- */
+const lastAttempt = r => (r.attempts || [])[(r.attempts || []).length - 1];
+const lastWith = (r, key) => [...(r.attempts || [])].reverse().find(a => a[key]);
+const options = r => [r.analysis.recommendation, ...(r.analysis.alternatives || [])];
+
+function checkOutcome(c) {                     // mirrors rockflow/__main__.py inspect_turn
+  if (c.code === null) return "Could not run";
+  if (c.tests_run === 0) return "No tests found";
+  if (c.error || c.code) return "Failed";
+  return "Passed";
+}
+function checksSummary(t) {
+  const a = lastWith(t.run, "checks"); if (!a) return "Not run yet";
+  const rows = a.checks, bad = rows.filter(c => checkOutcome(c) !== "Passed");
+  const n = rows.reduce((s, c) => s + (c.tests_run || 0), 0), sk = rows.reduce((s, c) => s + (c.tests_skipped || 0), 0);
+  if (bad.length) return plural(bad.length, "check") + " failed";
+  return plural(n, "test") + " passed" + (sk ? ", " + sk + " skipped" : "");
+}
+function openFindings(r) {                      // unresolved findings from the latest review
+  const a = lastWith(r, "review"); if (!a || a.review.verdict !== "block") return [];
+  const known = r.blocking_findings || [];
+  const out = a.review.findings.map(f => Object.assign({ id: (known.find(k => k.path === f.path && k.issue === f.issue) || {}).id }, f));
+  (a.review.assessments || []).filter(x => !x.resolved).forEach(x => { const k = known.find(k => k.id === x.id); if (k) out.push(k); });
+  return out;
+}
+function reviewSummary(t) {
+  const a = lastWith(t.run, "review"); if (!a) return "Not reviewed yet";
+  if (a.review.verdict === "pass") return "Passed";
+  return "Blocked · " + plural(openFindings(t.run).length, "open finding");
+}
+
+/* ---------- plain-English status ---------- */
+const LABEL = { answered: "Answered", investigating: "Investigating", needs_answer: "Needs your answer", implementing: "Implementing",
+  checking: "Checking", reviewing: "Checking", review_blocked: "Review blocked", ready: "Candidate ready", accepted: "Accepted", stopped: "Stopped" };
+
+function permittedBases(t) {                    // mirrors Engine.accept: base plus prior_change bases
+  const s = new Set([t.run.base]); let prior = t.run.trigger && t.run.trigger.prior_change;
+  while (prior) { const pt = findRunTask(prior.id); if (!pt) break; s.add(pt.run.base); prior = pt.run.trigger && pt.run.trigger.prior_change; }
+  return s;
+}
+function acceptability(t) {
+  const p = taskProject(t);
+  if (t.accepted) return { ok: false, reason: "accepted" };
+  if (!permittedBases(t).has(p.head)) return { ok: false, reason: "moved" };
+  return { ok: true };
+}
+function statusOf(t) {
+  const r = t.run;
+  if (t.live) return { key: t.live.key === "reviewing" ? "checking" : t.live.key, label: LABEL[t.live.key], detail: t.live.detail, tone: "work", live: true };
+  if (t.accepted) return { key: "accepted", label: "Accepted", tone: "ok", detail: "main now includes " + short(r.commit) };
+  switch (r.status) {
+    case "analyzed": return { key: "answered", label: "Answered", tone: "neutral", detail: plural(options(r).length, "option") + " to choose from" };
+    case "needs_input": return { key: "needs_answer", label: "Needs your answer", tone: "attention", detail: "One question before it can continue" };
+    case "no_change": return { key: "answered", label: "Nothing to change", tone: "neutral", detail: r.summary };
+    case "blocked": case "interrupted":
+      if (r.failure_category === "budget" && (r.blocking_findings || []).length)
+        return { key: "review_blocked", label: "Review blocked", tone: "attention", detail: plural(openFindings(r).length, "finding") + " still open. Nothing has touched main" };
+      if (r.failure_category === "rate_limit")
+        return { key: "stopped", label: "Stopped", tone: "stop", detail: "The model provider asked RockFlow to wait until " + r.retry_at };
+      return { key: "stopped", label: "Stopped", tone: "stop", detail: r.error || "Interrupted" };
+    case "ready": {
+      const a = acceptability(t);
+      return { key: "ready", label: "Candidate ready", tone: a.ok ? "ok" : "attention", stale: !a.ok && a.reason === "moved",
+        detail: a.ok ? "Checked and reviewed. Nothing has touched main" : "main has moved since this was reviewed" };
+    }
+    default: return { key: "investigating", label: "Investigating", tone: "work", detail: "", live: true };
+  }
+}
+const dot = tone => `<span class="dot dot-${tone}" aria-hidden="true"></span>`;
+const statusLine = t => { const s = statusOf(t); return `<span class="status-line">${dot(s.tone)}<b>${esc(s.label)}</b>${s.detail ? `<span class="muted st-detail">${esc(s.detail)}</span>` : ""}</span>`; };
+
+/* ---------- proof of fix: wording for each outcome ---------- */
+function proofCopy(r) {
+  const p = r.proof_of_fix; if (!p) return null;
+  const n = p.fail_to_pass.length;
+  if (p.status === "demonstrated") return { label: "Fix demonstrated", tone: "ok",
+    body: `${plural(n, "test")} failed on the original code and pass with the change.` + (p.pass_on_both.length ? ` ${plural(p.pass_on_both.length, "other changed test")} passed on both.` : "") };
+  if (p.status === "not_applicable" && p.category === "refactor") {
+    const g = (p.regression || [])[0];
+    return { label: "No before/after test expected", tone: "neutral",
+      body: "This change is meant to leave behavior as it is, so nothing was expected to fail first." + (g ? ` The existing tests ran on both versions: ${g.baseline.tests_run} before, ${g.candidate.tests_run} after, all passing.` : "") };
+  }
+  if (p.status === "not_applicable") return { label: "No before/after test expected", tone: "neutral",
+    body: "This is new behavior, so there is no earlier version to compare with. The new tests only run on the new code, and they pass." };
+  const reason = p.reason || "";
+  let body = "No test was seen failing on the original code and passing with the change. The checks pass, but a test that failed first does not back this up.";
+  if (/raised errors on the baseline/.test(reason)) body = "The new tests crashed on the original code rather than failing an assertion, so the engine cannot count them as before/after evidence. The crash is the bug being fixed, but it is not proven. The checks pass.";
+  if (/No identifiable new or modified unittest/.test(reason)) body = "No test was added or changed that could show a difference, so there is nothing to compare. The existing checks still pass.";
+  return { label: "Not demonstrated", tone: "attention", body };
+}
+const CATEGORY = { bug_fix: "Treated as a bug fix", refactor: "Treated as a behavior-preserving refactor", new_feature: "Treated as a new feature" };
+
+/* ---------- things worth knowing before accepting ---------- */
+function caveats(t) {
+  const r = t.run, out = [], p = r.proof_of_fix;
+  if (p && p.status === "not_demonstrated") out.push("Proof of fix is not demonstrated: " + proofCopy(r).body);
+  const a = lastWith(r, "checks");
+  if (a) a.checks.forEach(c => {
+    if (c.tests_skipped) out.push(`${plural(c.tests_skipped, "test")} skipped in ${c.name}.`);
+    if (c.evidence_error) out.push(c.evidence_error);
+  });
+  if (r.verification && r.verification !== "behavioral") out.push("Behavior is unverified: only static checks ran.");
+  (p && p.warnings || []).forEach(w => out.push(w));
+  return out;
+}
+const reviewNote = t => { const a = lastWith(t.run, "review"); return a && a.review.verdict === "pass" ? a.review.summary : ""; };
+
+/* ---------- artifacts ---------- */
+function artifactsFor(t) {
+  const r = t.run, out = [];
+  if (r.kind === "analysis" && r.analysis) out.push("answer");
+  if (r.plan) out.push("plan");
+  if (r.diff) out.push("changes");
+  if ((r.attempts || []).some(a => a.checks)) out.push("checks");
+  if ((r.attempts || []).some(a => a.review)) out.push("review");
+  if (r.proof_of_fix) out.push("proof");
+  if (t.previews && r.status === "ready") out.push("previews");
+  if (r.status === "ready") out.push("decision");
+  if (r.kind !== "analysis") out.push("process");
+  return out;
+}
+const TAB_LABEL = { answer: "Answer", plan: "Plan", changes: "Changes", checks: "Checks", review: "Review", proof: "Proof", previews: "Previews", decision: "Decision", process: "Process" };
+const ART_LABEL = { answer: "Findings and options", plan: "Plan", changes: "Changes", checks: "Checks", review: "Review", proof: "Proof of fix", previews: "Previews", decision: "Decision", process: "How it went" };
+function artifactSummary(t, id) {
+  const r = t.run;
+  switch (id) {
+    case "answer": return plural((r.analysis.findings || []).length, "finding") + " · " + plural(options(r).length, "option");
+    case "plan": return plural(r.plan.steps.length, "step") + " · " + plural(r.plan.paths.length, "file");
+    case "changes": { const d = diffStats(t); return plural(d.files.length, "file") + " · +" + d.add + " −" + d.del; }
+    case "checks": return checksSummary(t);
+    case "review": return reviewSummary(t);
+    case "proof": return proofCopy(r).label;
+    case "previews": return plural((t.previews || []).length, "layout");
+    case "decision": return t.accepted ? "Accepted · " + short(r.commit) : short(r.commit);
+    case "process": return plural((r.attempts || []).length + ((t.earlier || []).reduce((s, e) => s + (e.attempts || []).length, 0)), "attempt");
+  }
+  return "";
+}
+
+const firstSentence = x => { const m = (x || "").match(/^.*?[.!?](\s|$)/); return m ? m[0].trim() : x || ""; };
+function summaryRows(t) {
+  const r = t.run, have = artifactsFor(t), s = statusOf(t), rows = [];
+  const add = (id, label, text, tab, extra) => rows.push(Object.assign({ id, label, text, tab }, extra || {}));
+  if (have.includes("answer")) { add("findings", "Findings", `${plural(r.analysis.findings.length, "finding")}. ${esc(firstSentence(r.analysis.summary))}`, "answer"); add("options", "Options", `${plural(options(r).length, "option")}, option 1 recommended`, "answer"); }
+  if (s.key === "needs_answer") add("question", "Question", esc(r.question), null);
+  if (have.includes("previews")) add("previews", "Previews", `${plural(t.previews.length, "layout")}: ${t.previews.map(i => MOCKUP_FILES[i].label.split(" · ")[1].toLowerCase()).join(", ")}. Pick one to continue`, "previews");
+  if (have.includes("plan")) add("plan", "Plan", esc(r.plan.summary), "plan");
+  if (have.includes("changes")) { const d = diffStats(t); add("changes", "Changes", `${plural(d.files.length, "file")}, +${d.add} −${d.del}. ${d.files.map(f => `<code>${esc(f.path.split("/").pop())}</code>`).join(" ")}`, "changes"); }
+  if (have.includes("checks")) add("checks", "Checks", esc(checksSummary(t)) + (Object.values(r.baseline_checks || {}).length ? `. On the original code: ${Object.values(r.baseline_checks).map(c => checkOutcome(c).toLowerCase()).join(", ")}` : ""), "checks");
+  if (have.includes("review")) { const a = lastWith(r, "review").review; add("review", "Review", a.verdict === "pass" ? `<b>Passed.</b> ${esc(a.summary)}` : `<b>Blocked.</b> ${plural(openFindings(r).length, "open finding")}`, "review", { clamp: true }); }
+  if (have.includes("proof")) { const c = proofCopy(r); add("proof", "Proof", `${dot(c.tone)}<b>${esc(c.label)}.</b> ${esc(firstSentence(c.body))}`, "proof"); }
+  if (have.includes("decision")) {
+    const a = acceptability(t), n = caveats(t).length;
+    add("decision", "Decision", t.accepted ? `Accepted ${esc(t.accepted.when)}. ${esc(taskProject(t).base)} is at <code>${esc(short(taskProject(t).head))}</code>` :
+      a.ok ? `<code>${esc(short(r.commit))}</code> fast-forwards ${esc(taskProject(t).base)}.${n ? " " + plural(n, "thing") + " worth knowing." : ""}` :
+      `${esc(taskProject(t).base)} has moved since this was reviewed, so it cannot be accepted as it is`, "decision", { accept: a.ok && !t.accepted });
+  }
+  return rows;
+}
+const sec = (title, body) => `<section class="art-sec">${title ? `<h4>${esc(title)}</h4>` : ""}${body}</section>`;
+function answerHTML(t) {
+  const a = t.run.analysis, r = t.run, opts = options(r);
+  const canPick = r.status === "analyzed" && latestTask(taskConv(t)) === t;
+  return `<p class="lead">${esc(a.summary)}</p>` +
+    sec("What was found", `<ul class="plain">${a.findings.map(f => `<li>${esc(f.claim)} <span class="muted">${esc(f.qualification)}</span><div class="cite">${f.evidence.map(e => `<code>${esc(e)}</code>`).join(" ")}</div></li>`).join("")}</ul>`) +
+    sec("Options", `<ol class="options">${opts.map((o, i) => `<li><div class="opt-head"><b>Option ${i + 1}</b>${i === 0 ? ' <span class="muted">recommended</span>' : ""}</div><p>${esc(o)}</p><p class="muted small">${esc(a.tradeoffs[i] || "")}</p>${canPick ? `<button class="btn btn-small" data-act="do-option" data-n="${i + 1}">Do option ${i + 1}</button>` : ""}</li>`).join("")}</ol>`) +
+    (a.open_questions.length ? sec("Still open", `<ul class="plain">${a.open_questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>`) : "") +
+    sec("", `<p class="muted small">Read from source at ${short(r.base)}. No tests were run. Cited files: ${r.inspected_files.map(f => `<code>${esc(f)}</code>`).join(" ")}</p>`);
+}
+function planHTML(t) {
+  const p = t.run.plan;
+  return `<p class="lead">${esc(p.summary)}</p>` +
+    sec("Steps", `<ol class="plain">${p.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>`) +
+    sec("Files it may change", `<ul class="files">${p.paths.map(f => `<li><code>${esc(f)}</code></li>`).join("")}</ul>`) +
+    sec("Checks", `<ul class="plain">${(t.run.selected_checks || []).map(c => `<li><b>${esc(c.name)}</b> <span class="muted">${esc(c.purpose)}</span></li>`).join("")}</ul>`);
+}
+function diffHTML(t, key) {
+  const { files, add, del } = diffStats(t);
+  const total = files.reduce((n, f) => n + f.lines.length, 0);
+  return `<p class="muted small">${plural(files.length, "file")} · +${add} −${del}</p>` + files.map(f => {
+    const k = `diff:${t.id}:${f.path}`; const open = k in S.det ? S.det[k] : total < 90;
+    return `<details class="file" data-key="${esc(k)}" ${open ? "open" : ""}><summary><code>${esc(f.path)}</code>${f.isNew ? ' <span class="tag">new</span>' : ""}<span class="delta"><span class="a">+${f.add}</span> <span class="d">−${f.del}</span></span></summary>` +
+      `<pre class="diff">${f.lines.map(l => `<span class="l ${l.k}">${esc(l.s) || " "}</span>`).join("")}</pre></details>`;
+  }).join("");
+}
+function checksHTML(t) {
+  const r = t.run, withChecks = (r.attempts || []).filter(a => a.checks);
+  const last = withChecks[withChecks.length - 1]; if (!last) return `<p class="muted">No checks have run yet.</p>`;
+  const row = c => `<tr><td><b>${esc(c.name)}</b></td><td class="${checkOutcome(c) === "Passed" ? "" : "bad"}">${checkOutcome(c)}</td><td>${c.tests_run == null ? "–" : plural(c.tests_run, "test") + (c.tests_skipped ? ", " + c.tests_skipped + " skipped" : "")}</td></tr>`;
+  const base = Object.values(r.baseline_checks || {});
+  return `<table class="grid"><thead><tr><th>Check</th><th>Result</th><th>Tests</th></tr></thead><tbody>${last.checks.map(row).join("")}</tbody></table>` +
+    (base.length ? `<p class="muted small">On the original code: ${base.map(c => `${esc(c.name)} ${checkOutcome(c).toLowerCase()}, ${plural(c.tests_run, "test")}`).join("; ")}.</p>` : "") +
+    (withChecks.length > 1 ? sec("Earlier attempts", withChecks.slice(0, -1).map(a => `<details class="file" data-key="chk:${t.id}:${a.number}"><summary>Attempt ${a.number}: ${a.checks.map(c => checkOutcome(c).toLowerCase()).join(", ")}</summary><pre class="out">${esc(a.checks.map(c => c.output).join("\n"))}</pre></details>`).join("")) : "") +
+    (last.checks.some(c => checkOutcome(c) !== "Passed") ? sec("Output", `<pre class="out">${esc(last.checks.map(c => c.output).join("\n"))}</pre>`) : "");
+}
+function reviewHTML(t) {
+  const r = t.run, rv = lastWith(r, "review"); if (!rv) return `<p class="muted">No review yet.</p>`;
+  const v = rv.review, open = openFindings(r);
+  let h = `<p class="who">Reviewed in a separate request from the one that wrote the change.</p>`;
+  h += `<p class="verdict ${v.verdict}">${v.verdict === "pass" ? "Passed" : "Blocked"}</p><p class="lead">${esc(v.summary)}</p>`;
+  if (v.verdict === "block") h += sec(plural(open.length, "open finding"), `<ul class="findings">${open.map(f => `<li><div><b>${esc(f.id || "")}</b> <code>${esc(f.path)}</code></div><p>${esc(f.issue)}</p></li>`).join("")}</ul>`);
+  if (v.assessments && v.assessments.length) h += sec("Earlier findings", `<ul class="findings">${v.assessments.map(a => `<li><div><b>${esc(a.id)}</b> <span class="${a.resolved ? "ok-text" : "bad"}">${a.resolved ? "resolved" : "still open"}</span></div><p>${esc(a.evidence)}</p></li>`).join("")}</ul>`);
+  const earlier = (r.attempts || []).filter(a => a.review && a !== rv);
+  if (earlier.length) h += sec("Earlier reviews", earlier.map(a => `<p class="muted small">Attempt ${a.number}: ${a.review.verdict === "pass" ? "passed" : "blocked, " + plural(a.review.findings.length, "finding")}. ${esc(a.review.summary)}</p>`).join(""));
+  return h;
+}
+function proofHTML(t) {
+  const r = t.run, c = proofCopy(r), p = r.proof_of_fix;
+  let h = `<p class="proof-label">${dot(c.tone)}<b>${esc(c.label)}</b></p><p class="lead">${esc(c.body)}</p>`;
+  if (p.fail_to_pass.length) h += sec("Failed before, pass now", `<ul class="plain">${p.fail_to_pass.map(n => `<li><code>${esc(n.split(".").slice(-2).join("."))}</code></li>`).join("")}</ul>`);
+  if (p.pass_on_both.length) h += sec("Passed on both", `<ul class="plain">${p.pass_on_both.map(n => `<li><code>${esc(n.split(".").slice(-2).join("."))}</code></li>`).join("")}</ul>`);
+  h += `<details class="file" data-key="proof:${t.id}"><summary>Engine details</summary><dl class="kv"><dt>Status</dt><dd><code>${esc(p.status)}</code></dd><dt>Category</dt><dd><code>${esc(p.category)}</code> <span class="muted">${esc(CATEGORY[p.category] || "")}</span></dd>` +
+    (p.reason ? `<dt>Reason</dt><dd>${esc(p.reason)}</dd>` : "") +
+    (p.runs || []).map(x => `<dt>Paired run</dt><dd>${esc(x.check)} on <code>${esc(x.module)}</code>: original source with the new tests ran ${x.baseline.tests_run} (exit ${x.baseline.code}); candidate ran ${x.candidate.tests_run} (exit ${x.candidate.code})</dd>`).join("") + `</dl></details>`;
+  return h;
+}
+function candidateFacts(t) {
+  const r = t.run, p = taskProject(t), d = diffStats(t);
+  return `<dl class="kv"><dt>Commit</dt><dd><code class="sha">${esc(r.commit)}</code></dd>` +
+    `<dt>Message</dt><dd>${esc((r.commit_message || "").split("\n")[0])}</dd>` +
+    `<dt>Branch</dt><dd><code>${esc(r.branch)}</code></dd>` +
+    `<dt>Built on</dt><dd><code>${esc(short(r.base))}</code> ${esc(p.base)} at the time of the request</dd>` +
+    `<dt>Changes</dt><dd>${plural(d.files.length, "file")} · +${d.add} −${d.del}</dd>` +
+    `<dt>Verification</dt><dd>${r.verification === "behavioral" ? "Behavioral checks ran" : r.verification === "static_only" ? "Static checks only. Behavior is unverified" : "No checks ran"}</dd></dl>`;
+}
+function candidateHTML(t) {
+  const a = acceptability(t), r = t.run, p = taskProject(t);
+  let h = candidateFacts(t);
+  if (t.accepted) h += `<p class="note ok-note">Accepted ${esc(t.accepted.when)}. ${esc(p.base)} is at <code>${esc(short(p.head))}</code>.</p>`;
+  else if (!a.ok) h += `<p class="note">${esc(p.base)} has moved on to <code>${esc(short(p.head))}</code> since this was reviewed. RockFlow only fast-forwards, so this candidate cannot be accepted as it is. Ask for the change again on the current ${esc(p.base)}.<br><span class="muted small">Engine: “Destination branch diverged from the reviewed base”.</span></p>`;
+  else h += `<p><button class="btn btn-primary" data-act="accept-open" data-task="${esc(t.id)}">Review and accept…</button></p><p class="muted small">Nothing changes in ${esc(p.base)} until you accept on the next screen.</p>`;
+  return h;
+}
+function processHTML(t) {
+  const runs = (t.earlier || []).concat([t.run]), items = [];
+  items.push(["Request", esc(t.message)]);
+  if (t.run.trigger && t.run.trigger.prior_analysis) items.push(["Built on an earlier answer", "Option chosen: " + esc(t.run.trigger.prior_analysis.selected_recommendation)]);
+  if (t.run.trigger && t.run.trigger.prior_change) items.push(["Built on an earlier candidate", `<code>${esc(short(t.run.trigger.prior_change.commit))}</code> ${esc(t.run.trigger.prior_change.request)}`]);
+  runs.forEach((r, ri) => {
+    if (ri > 0) items.push(["Continued", "RockFlow restored the last candidate and the plan in a fresh checkout, and re-ran the checks. Each earlier finding needs an explicit answer from the reviewer."]);
+    (r.answers || []).forEach(a => items.push(["You were asked", esc(a.question) + `<br><span class="muted">You said:</span> ${esc(a.answer)}`]));
+    if (r.plan && !(ri > 0 && runs[ri - 1].plan && runs[ri - 1].plan.summary === r.plan.summary)) items.push(["Plan", esc(r.plan.summary)]);
+    (r.attempts || []).forEach(a => {
+      const chk = a.checks ? (a.checks.some(c => checkOutcome(c) !== "Passed") ? "Checks failed" : "Checks passed") : "";
+      const rev = a.review ? (a.review.verdict === "pass" ? "Review passed" : "Review blocked (" + plural(a.review.findings.length, "finding") + ")") : "";
+      items.push([`Attempt ${a.number}`, esc(a.summary) + `<div class="muted small">${[chk, rev].filter(Boolean).join(" · ")}</div>`]);
+    });
+    if (ri < runs.length - 1 || r.status === "blocked") items.push(["Stopped", esc(r.error || "")]);
+  });
+  const r = t.run;
+  if (r.status === "ready") items.push(["Candidate", `<code>${esc(short(r.commit))}</code> on <code>${esc(r.branch)}</code>`]);
+  if (t.accepted) items.push(["Accepted", esc(t.accepted.when) + " · fast-forwarded main"]);
+  return `<ol class="timeline">${items.map(([h, b]) => `<li><b>${esc(h)}</b><div>${b}</div></li>`).join("")}</ol>`;
+}
+function previewsHTML(t) {
+  const sel = S.ui["pv:" + t.id] || t.previews[0], f = MOCKUP_FILES[sel];
+  return `<div class="seg" role="tablist">${t.previews.map(id => `<button role="tab" aria-selected="${id === sel}" class="${id === sel ? "on" : ""}" data-act="preview-select" data-task="${esc(t.id)}" data-id="${id}">${esc(MOCKUP_FILES[id].label)}</button>`).join("")}</div>` +
+    `<div class="frame"><iframe title="${esc(f.label)}" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(f.html)}"></iframe></div>` +
+    `<p class="muted small"><code>${esc(f.path)}</code>. Rendered without scripts or network access.</p>` +
+    `<p><button class="btn btn-small" data-act="pick-preview" data-task="${esc(t.id)}" data-id="${sel}">Continue with ${esc(f.label.split(" · ")[0])}</button></p>`;
+}
+function renderArtifact(t, id) {
+  return ({ answer: answerHTML, plan: planHTML, changes: diffHTML, checks: checksHTML, review: reviewHTML, proof: proofHTML, previews: previewsHTML, decision: candidateHTML, process: processHTML })[id](t);
+}
+
+/* accept preview: shared content; each concept supplies its own confirm control */
+function acceptTopHTML(t) {
+  const r = t.run, p = taskProject(t), notes = caveats(t), note = reviewNote(t), pc = proofCopy(r);
+  const base = Object.values(r.baseline_checks || {}).map(c => `${plural(c.tests_run, "test")} ${checkOutcome(c).toLowerCase()} on the original code`).join("; ");
+  return `<dl class="kv big"><dt>Target branch</dt><dd><b>${esc(p.base)}</b> in <code>${esc(p.path)}</code>, fast-forward only</dd>` +
+    `<dt>Moves from</dt><dd><code class="sha">${esc(p.head)}</code></dd>` +
+    `<dt>To exactly</dt><dd><code class="sha strong">${esc(r.commit)}</code></dd>` +
+    `<dt>Tests</dt><dd>${esc(checksSummary(t))}${base ? `<div class="muted small">${esc(base)}</div>` : ""}</dd>` +
+    `<dt>Review</dt><dd>${esc(reviewSummary(t))}</dd>` +
+    `<dt>Proof of fix</dt><dd>${dot(pc.tone)}${esc(pc.label)}</dd></dl>` +
+    ((note || notes.length) ? `<div class="worth"><h5>Caveats</h5>${note ? `<p><span class="muted">Reviewer's note:</span> ${esc(note)}</p>` : ""}${notes.length ? `<ul class="plain">${notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}</div>` : `<div class="worth"><h5>Caveats</h5><p class="muted">None were reported.</p></div>`);
+}
+const acceptCommand = t => `rockflow accept --commit ${t.run.commit}`;
+
+/* ---------- messages in the conversation ---------- */
+function resultHTML(t) {
+  const r = t.run, d = diffStats(t), a = lastAttempt(r), pc = proofCopy(r), note = reviewNote(t);
+  return `<p>${esc(a.summary.replace(/\.$/, ""))}. <span class="muted">${plural(d.files.length, "file")} changed, +${d.add} −${d.del}.</span></p>` +
+    `<dl class="result"><dt>Checks</dt><dd>${esc(checksSummary(t))}</dd>` +
+    `<dt>Review</dt><dd><b>${esc(reviewSummary(t))}</b>${note ? `<div class="rnote">${esc(note)}</div>` : ""}</dd>` +
+    `<dt>Proof</dt><dd>${dot(pc.tone)}<b>${esc(pc.label)}</b>${pc.tone === "attention" ? `<div class="rnote">${esc(pc.body)}</div>` : ""}</dd></dl>`;
+}
+const detailsLink = (t, label, tab) => `<a href="#" data-act="open" data-task="${esc(t.id)}"${tab ? ` data-art="${tab}"` : ""}>${esc(label || "Details")}</a>`;
+function replyHTML(t) {
+  const r = t.run, s = statusOf(t);
+  if (s.live) return "";
+  if (s.key === "answered" && r.analysis) return `<p>${esc(r.analysis.summary)}</p><p class="muted">I read ${r.inspected_files.length} files and ran no tests. ${plural(options(r).length, "option")} below.</p>` +
+    `<ol class="options inline">${options(r).map((o, i) => `<li><b>Option ${i + 1}</b>${i === 0 ? ' <span class="muted">recommended</span>' : ""}<br>${esc(o)}${latestTask(taskConv(t)) === t ? `<br><button class="btn btn-small" data-act="do-option" data-n="${i + 1}">Do option ${i + 1}</button>` : ""}</li>`).join("")}</ol>`;
+  if (s.key === "needs_answer") return `<p class="question">${esc(r.question)}</p>`;
+  if (s.key === "review_blocked") {
+    const f = openFindings(r);
+    return `<p>I stopped. The independent review blocked this after ${plural((r.attempts || []).length, "attempt")}, and I have reached my limit of corrections. Nothing has touched ${esc(taskProject(t).base)}.</p>` +
+      `<ul class="findings">${f.map(x => `<li><div><b>${esc(x.id || "")}</b> <code>${esc(x.path)}</code></div><p>${esc(x.issue)}</p></li>`).join("")}</ul>` +
+      `<p><button class="btn btn-primary btn-small" data-act="continue" data-task="${esc(t.id)}">Continue</button> <span class="muted small">I will restore this candidate, fix the open findings and have it reviewed again.</span></p>`;
+  }
+  if (s.key === "stopped") return `<p>I stopped. ${esc(r.error)} Nothing was changed in ${esc(taskProject(t).base)}.</p>` +
+    `<p><button class="btn btn-small" data-act="continue" data-task="${esc(t.id)}">Continue</button> <span class="muted small">Available after ${esc(r.retry_at || "the provider allows")}.</span></p>`;
+  if (t.previews && (s.key === "ready" || s.key === "accepted")) return `<p>Three layouts are ready to look at. I did not change the application. Say which one to continue with.</p><p class="links">${detailsLink(t, "Open the previews", "previews")}</p>`;
+  if (s.key === "accepted") return `<p>Accepted. ${esc(taskProject(t).base)} is now at <code>${esc(short(r.commit))}</code>.</p><p class="links">${detailsLink(t)}</p>`;
+  if (s.key === "ready") return resultHTML(t) + `<p class="links">${detailsLink(t, s.stale ? "Details" : "Review and accept…")}</p>`;
+  return "";
+}
+function threadOf(t) {
+  const r = t.run, out = [{ who: "you", text: t.message }];
+  (r.answers || []).forEach(a => { out.push({ who: "rf", html: `<p class="question">${esc(a.question)}</p>` }); out.push({ who: "you", text: a.answer }); });
+  out.push({ who: "rf", task: t });
+  (t.extra || []).forEach(x => out.push(x));
+  return out;
+}
+
+/* ---------- actions & simulator ---------- */
+function runStages(t, stages, done) {
+  S.busy = true; let i = 0;
+  const step = () => {
+    if (i >= stages.length) { t.live = null; S.busy = false; done(); emit(); return; }
+    t.live = { key: stages[i][0], detail: stages[i][1] }; i++; emit(); setTimeout(step, 1000);
+  };
+  step();
+}
+function remember(t) {
+  const p = taskProject(t), r = t.run, line = `Run ${r.id} produced candidate ${short(r.commit)} from ${short(r.base)} with verification ${r.verification}.`;
+  if (!p.notes.verified_facts.includes(line)) p.notes.verified_facts.push(line);
+}
+function addExtra(t, who, text, html) { (t.extra = t.extra || []).push({ who, text, html }); }
+
+function answerQuestion(t, text) {
+  const sim = DATA.sim[t.sim], r = t.run;
+  r.answers = [{ question: r.question, answer: text }];
+  // rockflow/memory.py records "question — answer" under user_decisions
+  taskProject(t).notes.user_decisions.push(r.question.slice(0, 500) + " — " + text.slice(0, 600));
+  delete r.question; r.status = "running"; emit();
+  runStages(t, sim.stages, () => { Object.assign(r, clone(sim.run)); remember(t); });
+}
+function continueTask(t) {
+  const r = t.run;
+  if (r.failure_category === "rate_limit") {
+    addExtra(t, "you", "Continue");
+    addExtra(t, "rf", null, `<p>${esc(r.error)}</p><p class="muted small">RockFlow won't retry before then. It is the engine's rule, so the button stays here until the time has passed.</p>`);
+    emit(); return;
+  }
+  const sim = DATA.sim[t.sim];
+  t.earlier = (t.earlier || []).concat([clone(r)]);
+  const keep = { plan: r.plan, selected_checks: r.selected_checks, baseline_checks: r.baseline_checks, base: r.base, id: r.id, request: r.request, kind: r.kind, model: r.model, branch: r.branch, answers: r.answers, blocking_findings: r.blocking_findings };
+  t.run = Object.assign({}, keep, { status: "running", attempts: [] });
+  emit();
+  runStages(t, sim.stages, () => { Object.assign(t.run, clone(sim.run), { attempts: clone(sim.run.attempts) }); remember(t); });
+}
+function startFollowup(c, simKey, message, title) {
+  const sim = DATA.sim[simKey], p = project();
+  const t = { id: sim.id, kind: "change", when: stamp(), model: S.model, message, title, run: { id: sim.run.id, kind: "change", status: "running", request: message, base: sim.run.base || p.head, answers: [], attempts: [] } };
+  if (simKey === "t3") t.title = "Scale a recipe to a new number of servings (option 2)";
+  c.tasks.push(t); c.updated = t.when; S.ui.focusTask = t.id;
+  runStages(t, [["investigating", "Reading the code to plan the change"]].concat(sim.stages), () => { t.run = Object.assign(clone(sim.run), { request: message, model: S.model }); remember(t); S.ui.newReady = t.id; });
+  return t;
+}
+function acceptTask(t) {
+  const p = taskProject(t); if (!acceptability(t).ok) return false;
+  t.accepted = { when: stamp(), into: p.base }; p.head = t.run.commit; emit(); return true;
+}
+function whatChanged(t) {
+  const d = diffStats(t), r = t.run;
+  return `<p>${esc(lastAttempt(r).summary)}. It changed ${plural(d.files.length, "file")}:</p><ul class="plain">${d.files.map(f => `<li><code>${esc(f.path)}</code> +${f.add} −${f.del}${f.isNew ? " (new)" : ""}</li>`).join("")}</ul><p class="muted small">This is a read-only answer from the recorded diff. Nothing was changed.</p>`;
+}
+function send(raw) {
+  const text = (raw || "").trim(); if (!text || S.busy) return;
+  const c = conv(), t = latestTask(c), s = t && statusOf(t);
+  if (t && s.key === "needs_answer") return answerQuestion(t, text);
+  const typed = (who, tx) => t && addExtra(t, who, tx);
+  if (t && (s.key === "review_blocked" || s.key === "stopped")) {
+    if (/^(continue|retry|resume)\b/i.test(text)) return continueTask(t);
+    typed("you", text); addExtra(t, "rf", null, `<p>A turn is still pending. Say “continue” to retry it, or start a new conversation for a separate request.</p>`); return emit();
+  }
+  const opt = text.match(/\b(?:option|recommendation)\s*#?\s*(\d)\b/i) || text.match(/\b(first|second|third)\s+(?:option|recommendation)\b/i);
+  if (t && t.run.status === "analyzed" && opt && /\b(do|implement|go with|use|build)\b/i.test(text)) {
+    const n = isNaN(+opt[1]) ? ["first", "second", "third"].indexOf(opt[1].toLowerCase()) + 1 : +opt[1];
+    if (n === 2 && DATA.sim.t3 && !c.tasks.some(x => x.id === "t3")) return startFollowup(c, "t3", text);
+    typed("you", text); addExtra(t, "rf", null, `<p class="muted">In this prototype only option 2 is wired to a result.</p>`); return emit();
+  }
+  const pv = text.match(/continue with (?:layout |option )?([abc])\b/i);
+  if (t && t.previews && pv) return pickPreview(t, pv[1].toLowerCase(), text);
+  if (t && t.run.diff && /what (has |have )?changed|what did you change/i.test(text)) { typed("you", text); addExtra(t, "rf", null, whatChanged(t)); return emit(); }
+  if (t) { typed("you", text); addExtra(t, "rf", null, `<p class="muted">This is a prototype, so free-text replies are not wired up. Try “What changed?” or use the buttons.</p>`); emit(); }
+}
+function pickPreview(t, id, text) {
+  const c = taskConv(t); if (c.tasks.some(x => x.id === "t7")) return;
+  S.ui.focusTask = "t7";
+  startFollowup(c, "t7", text || `Continue with layout ${id.toUpperCase()}.`, "Show prep time on recipe cards (layout B)");
+}
+
+/* ---------- delegated events shared by every concept ---------- */
+const handlers = {
+  "do-option": el => send("Do option " + el.dataset.n),
+  "continue": el => { const t = findTask(el.dataset.task); S.busy || continueTask(t); },
+  "pick-preview": el => pickPreview(findTask(el.dataset.task), el.dataset.id),
+  "preview-select": el => { S.ui["pv:" + el.dataset.task] = el.dataset.id; emit(); },
+};
+function findTask(id) { for (const p of DATA.projects) for (const { t } of allTasks(p)) if (t.id === id) return t; }
+document.addEventListener("click", e => {
+  const el = e.target.closest("[data-act]"); if (!el) return;
+  const fn = handlers[el.dataset.act]; if (fn) { e.preventDefault(); fn(el, e); }
+});
+document.addEventListener("toggle", e => { const k = e.target.dataset && e.target.dataset.key; if (k) S.det[k] = e.target.open; }, true);
+
+/* helpers for notes and history, used by every concept */
+function notesHTML(p) {
+  const groups = [
+    ["What you have told RockFlow", [["Preferences", "preferences"], ["Decisions", "user_decisions"], ["Approaches you rejected", "rejected_approaches"]]],
+    ["Verified", [["Facts about a specific run or revision", "verified_facts"]]],
+    ["Leads, not yet verified", [["Known issues", "known_issues"], ["Hypotheses", "hypotheses"]]]
+  ];
+  return groups.map(([g, fields]) => `<section class="art-sec"><h4>${esc(g)}</h4>` + fields.map(([lab, key]) => {
+    const items = p.notes[key];
+    return `<div class="note-group"><div class="muted small">${esc(lab)}</div>` + (items.length ? `<ul class="plain">${items.map(i => `<li>${esc(i)}</li>`).join("")}</ul>` : `<p class="muted small">Nothing yet</p>`) + `</div>`;
+  }).join("") + `</section>`).join("") + `<p class="muted small">Notes are a small JSON file for this project. You can edit them by hand.</p>`;
+}
+function historyRows(p) {
+  return allTasks(p).slice().reverse().map(({ t, c }) => ({ t, c, s: statusOf(t) }));
+}
+</script>
+<script>
+const el = id => document.getElementById(id);
+S.ui.sheet = null;     // {kind:'task', task, tab} | {kind:'notes'} | {kind:'history'}
+S.ui.view = "chat";    // 'chat' | 'settings'
+
+/* =============================== appearance =============================== */
+const THEMES = {
+  light: { label: "Light", dark: false, v: { paper: "#f6f3ed", paper2: "#efebe3", surface: "#fffdf9", ink: "#23201b", ink2: "#5d574d", ink3: "#8b8478", rule: "#e3ddd2", rule2: "#cfc7b8", shade: "rgba(35,32,27,.06)", shadow: "rgba(35,32,27,.16)", backdrop: "rgba(35,32,27,.42)", add: "#e7f1e3", del: "#f6e4df", ok: "#2e6a43", attn: "#c08a20", stop: "#8e3a2e", warn: "#8a5a10" } },
+  dark: { label: "Dark", dark: true, v: { paper: "#1b1a18", paper2: "#232220", surface: "#272623", ink: "#ece7dc", ink2: "#b6afa1", ink3: "#8a8275", rule: "#363430", rule2: "#48453f", shade: "rgba(255,255,255,.06)", shadow: "rgba(0,0,0,.5)", backdrop: "rgba(0,0,0,.6)", add: "#1f3324", del: "#3b2220", ok: "#74c48b", attn: "#e0a83c", stop: "#e8907f", warn: "#dcab4a" } },
+  grey: { label: "Grey", dark: false, v: { paper: "#e9ebee", paper2: "#dfe2e6", surface: "#f7f8f9", ink: "#1f2328", ink2: "#515861", ink3: "#808791", rule: "#d3d7dc", rule2: "#bcc2c9", shade: "rgba(31,35,40,.07)", shadow: "rgba(31,35,40,.18)", backdrop: "rgba(31,35,40,.45)", add: "#dfeee3", del: "#f3dfde", ok: "#2b6a42", attn: "#b8801c", stop: "#9a3a30", warn: "#85580f" } },
+  red: { label: "Red", dark: true, v: { paper: "#62181c", paper2: "#561417", surface: "#721f24", ink: "#fcefea", ink2: "#efcdc5", ink3: "#cfa099", rule: "#823036", rule2: "#9a4045", shade: "rgba(255,255,255,.08)", shadow: "rgba(0,0,0,.45)", backdrop: "rgba(20,0,2,.6)", add: "#3f5a3b", del: "#8a2b27", ok: "#a6e3ae", attn: "#ffd47c", stop: "#ffbcae", warn: "#ffd47c" } }
+};
+const ACCENTS = {
+  teal: { label: "Teal", light: "#2b5c58", dark: "#6fc0b6" }, blue: { label: "Blue", light: "#2f5aa8", dark: "#8db4ff" },
+  violet: { label: "Violet", light: "#6a4aa0", dark: "#bba5ee" }, amber: { label: "Amber", light: "#9a6410", dark: "#f0b94f" },
+  red: { label: "Red", light: "#b3362c", dark: "#ff9a8c" }, graphite: { label: "Graphite", light: "#3a3834", dark: "#d8d3c8" }
+};
+const AP = { theme: "light", accent: "teal" };
+try { Object.assign(AP, JSON.parse(localStorage.getItem("rockflow.appearance") || "{}")); } catch (e) {}
+if (!THEMES[AP.theme]) AP.theme = "light"; if (!ACCENTS[AP.accent]) AP.accent = "teal";
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const lum = h => { const [r, g, b] = hex(h).map(v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); }); return .2126 * r + .7152 * g + .0722 * b; };
+const mixHex = (a, b, t) => "#" + hex(a).map((v, i) => Math.round(v + (hex(b)[i] - v) * t).toString(16).padStart(2, "0")).join("");
+function applyAppearance() {
+  const th = THEMES[AP.theme], root = document.documentElement, acc = ACCENTS[AP.accent][th.dark ? "dark" : "light"];
+  Object.entries(th.v).forEach(([k, v]) => root.style.setProperty("--" + k, v));
+  root.style.setProperty("--accent", acc);
+  root.style.setProperty("--accent-hover", th.dark ? mixHex(acc, "#ffffff", .14) : mixHex(acc, "#000000", .16));
+  root.style.setProperty("--on-accent", lum(acc) > .4 ? "#1b1713" : "#ffffff");
+  root.style.setProperty("color-scheme", th.dark ? "dark" : "light");
+  try { localStorage.setItem("rockflow.appearance", JSON.stringify(AP)); } catch (e) {}
+}
+applyAppearance();
+
+/* =============================== main workspace =============================== */
+const headerTask = () => { const st = S.ui.sheet; if (st && st.kind === "task") { const t = findTask(st.task); if (t) return t; } return latestTask(conv()); };
+
+function renderRail() {
+  const p = project();
+  el("projName").textContent = p ? p.name : "No project";
+  el("projMenu").innerHTML = DATA.projects.map(x => `<button role="menuitem" data-act="project" data-id="${x.id}"><b>${esc(x.name)}</b><small>${esc(x.about)}</small></button>`).join("") +
+    `<button role="menuitem" data-act="settings-projects"><small>Add or edit projects in Settings</small></button>`;
+  el("convs").innerHTML = p ? p.conversations.map(c => `<li><button data-act="conv" data-id="${c.id}" aria-current="${c.id === S.convId}"><span class="t">${esc(c.title)}</span><span class="s">${esc(c.updated)}</span></button></li>`).join("") : "";
+}
+function renderHeader() {
+  const p = project(), th = el("th");
+  if (!p) { th.innerHTML = `<h1>No projects registered</h1>`; return; }
+  const c = conv(), t = headerTask(), open = !!S.ui.sheet && S.ui.sheet.kind === "task";
+  th.innerHTML = `<div class="crumb">${esc(c.title)} · ${esc(p.path)}</div>` + (t ?
+    `<div class="th-row"><h1>${esc(taskTitle(t))}</h1><button class="btn btn-small" data-act="toggle-sheet">${open ? "Hide details" : "Details"}</button></div><div class="th-status">${statusLine(t)}</div>` : `<h1>New conversation</h1>`);
+}
+function messageHTML(m) {
+  if (m.who === "you") return `<div class="msg you"><div class="who-l">You</div><div class="body"><p>${esc(m.text)}</p></div></div>`;
+  const body = m.task ? replyHTML(m.task) : (m.html || "<p>" + esc(m.text) + "</p>");
+  return body ? `<div class="msg rf"><div class="who-l">RockFlow</div><div class="body">${body}</div></div>` : "";
+}
+function renderThread() {
+  const p = project(), box = el("thread");
+  if (!p) { box.innerHTML = `<div class="empty"><h2>No projects registered</h2><p>Add one in Settings.</p></div>`; return; }
+  const c = conv();
+  if (!c.tasks.length) { box.innerHTML = `<div class="empty"><h2>${esc(p.name)}</h2><p>What would you like to do?</p></div>`; return; }
+  box.innerHTML = c.tasks.map((t, i) => {
+    if (i === c.tasks.length - 1) return threadOf(t).map(messageHTML).join("");
+    const k = "past:" + t.id;
+    return `<details class="past" data-key="${k}" ${S.det[k] ? "open" : ""}><summary><span class="tt">${esc(taskTitle(t))}</span></summary><div class="inner">${threadOf(t).map(messageHTML).join("")}<p class="links">${detailsLink(t)}</p></div></details>`;
+  }).join("");
+}
+function renderComposer() {
+  const p = project(), c = p && conv(), t = c && latestTask(c), s = t && statusOf(t), inp = el("input");
+  const ph = S.busy ? "RockFlow is working…" : !t ? "What would you like to do" + (p ? " in " + p.name : "") + "?" :
+    s.key === "needs_answer" ? "Answer RockFlow's question…" :
+    s.key === "review_blocked" || s.key === "stopped" ? "Say “continue” to retry, or start a new conversation…" :
+    s.key === "answered" ? "Say which option to do, or ask something else…" :
+    s.key === "ready" ? "Ask about this candidate, or describe the next change…" : "Ask a question or describe a change…";
+  inp.placeholder = ph; inp.disabled = S.busy || !p; el("sendBtn").disabled = S.busy || !p;
+  const names = DATA.modelList.map(m => m.name), def = DATA.modelList.find(m => m.isDefault);
+  if (!names.includes(S.model)) S.model = def ? def.name : names[0];
+  const sel = el("model"), pending = t && ["needs_answer", "review_blocked", "stopped"].includes(s.key);
+  sel.innerHTML = names.map(n => `<option>${esc(n)}</option>`).join("");
+  sel.value = pending && names.includes(t.model) ? t.model : S.model; sel.disabled = S.busy || !!pending;
+  sel.title = pending ? "A task keeps the model it started with" : "Model for the next task";
+}
+
+/* ---- sheet: summary first, then full-detail tabs ---- */
+function historyHTML(p) {
+  return `<ul class="hist">${historyRows(p).map(({ t, c, s }) => `<li><button class="hrow" data-act="goto" data-conv="${c.id}" data-task="${t.id}"><span class="tt">${esc(taskTitle(t))}</span><span class="oc">${dot(s.tone)}${esc(s.label)} · ${esc(t.when)}</span><span class="muted small">${esc(c.title)}</span></button></li>`).join("")}</ul>`;
+}
+function renderSheet() {
+  const sh = el("sheet"), st = S.ui.sheet, app = el("app");
+  app.classList.toggle("sheet-open", !!st);
+  if (!st) { sh.innerHTML = ""; return; }
+  const keep = $(".sheet-b", sh) ? $(".sheet-b", sh).scrollTop : 0, p = project();
+  if (st.kind === "notes" || st.kind === "history") {
+    sh.innerHTML = `<div class="sheet-h"><h2>${st.kind === "notes" ? "Project notes" : "History"} · ${esc(p.name)}</h2><button class="x" data-act="close" aria-label="Close">×</button></div><div class="sheet-b">${st.kind === "notes" ? notesHTML(p) : historyHTML(p)}</div>`;
+    return;
+  }
+  const t = findTask(st.task); if (!t) { S.ui.sheet = null; return renderSheet(); }
+  const tabs = artifactsFor(t);
+  if (st.tab && !tabs.includes(st.tab)) st.tab = null;
+  const rows = summaryRows(t);
+  sh.innerHTML = `<div class="sheet-h"><h2>${esc(taskTitle(t))}</h2><button class="x" data-act="close" aria-label="Close">×</button></div><div class="sheet-b">` +
+    rows.map(r => `<div class="srow"><div class="sl">${esc(r.label)}</div><div class="stx ${r.clamp ? "clamp" : ""}">${r.text}</div>${r.tab ? `<button class="link" data-act="tab" data-art="${r.tab}">Details</button>` : "<span></span>"}` +
+      (r.accept ? `<div class="act"><button class="btn btn-primary btn-small" data-act="accept-open" data-task="${esc(t.id)}">Review and accept…</button></div>` : "") + `</div>`).join("") +
+    `<div class="detail-h">Full detail</div><div class="seg" role="tablist">${tabs.map(a => `<button role="tab" aria-selected="${a === st.tab}" class="${a === st.tab ? "on" : ""}" data-act="tab" data-art="${a}">${esc(TAB_LABEL[a])}</button>`).join("")}</div>` +
+    (st.tab ? `<div class="detail" id="detail"><div class="detail-t">${esc(ART_LABEL[st.tab])}</div>${renderArtifact(t, st.tab)}</div>` : "") + `</div>`;
+  $(".sheet-b", sh).scrollTop = keep;
+}
+
+function render() {
+  const nearBottom = (() => { const s = el("scroll"); return s.scrollHeight - s.scrollTop - s.clientHeight < 140; })();
+  document.body.classList.toggle("in-settings", S.ui.view === "settings");
+  if (S.ui.view === "settings") { renderSettings(); return; }
+  /* a task that has just started takes over the header and, if open, the sheet */
+  if (S.ui.focusTask && S.ui.sheet && S.ui.sheet.kind === "task") S.ui.sheet = { kind: "task", task: S.ui.focusTask, tab: null };
+  renderRail(); renderHeader(); renderThread(); renderComposer(); renderSheet();
+  if (S.ui.focusTask) { S.ui.focusTask = null; el("scroll").scrollTop = el("scroll").scrollHeight; }
+  else if (nearBottom) el("scroll").scrollTop = el("scroll").scrollHeight;
+}
+subscribe(render);
+
+/* ---- interaction ---- */
+function openSheet(taskId, tab) { S.ui.sheet = { kind: "task", task: taskId, tab: tab || null }; emit(); }
+function toast(m) { const d = document.createElement("div"); d.className = "toast"; d.textContent = m; document.body.appendChild(d); setTimeout(() => d.remove(), 2600); }
+Object.assign(handlers, {
+  "open": b => openSheet(b.dataset.task, b.dataset.art),
+  "toggle-sheet": () => { const t = headerTask(); if (S.ui.sheet && S.ui.sheet.kind === "task") S.ui.sheet = null; else if (t) S.ui.sheet = { kind: "task", task: t.id, tab: null }; emit(); },
+  "tab": b => { const st = S.ui.sheet; st.tab = (st.tab === b.dataset.art && b.classList.contains("on")) ? null : b.dataset.art; emit(); const d = el("detail"); if (d) d.scrollIntoView({ block: "nearest" }); },
+  "close": () => { S.ui.sheet = null; emit(); },
+  "panel": b => { S.ui.sheet = { kind: b.dataset.panel }; S.ui.view = "chat"; emit(); },
+  "project": b => { S.projectId = b.dataset.id; S.convId = project().conversations.length ? project().conversations[0].id : null; S.ui.sheet = null; el("projMenu").classList.remove("open"); emit(); el("scroll").scrollTop = el("scroll").scrollHeight; },
+  "conv": b => { S.convId = b.dataset.id; S.ui.sheet = null; emit(); el("scroll").scrollTop = el("scroll").scrollHeight; },
+  "goto": b => { S.convId = b.dataset.conv; S.ui.sheet = { kind: "task", task: b.dataset.task, tab: null }; emit(); },
+  "accept-open": b => openAccept(findTask(b.dataset.task)),
+  "settings": () => { S.ui.view = "settings"; emit(); },
+  "settings-projects": () => { ST.tab = "projects"; S.ui.view = "settings"; el("projMenu").classList.remove("open"); emit(); },
+});
+el("projBtn").addEventListener("click", e => { const m = el("projMenu"); m.classList.toggle("open"); el("projBtn").setAttribute("aria-expanded", m.classList.contains("open")); e.stopPropagation(); });
+document.addEventListener("click", e => { if (!e.target.closest(".proj")) el("projMenu").classList.remove("open"); });
+el("newConv").addEventListener("click", () => {
+  const p = project(); if (!p) return;
+  const c = { id: "c-new" + p.conversations.length, title: "New conversation", updated: "Now", tasks: [] };
+  p.conversations.unshift(c); S.convId = c.id; S.ui.sheet = null; emit(); el("input").focus();
+});
+el("model").addEventListener("change", e => { S.model = e.target.value; });
+function submit() { const v = el("input").value; if (!v.trim()) return; el("input").value = ""; if (!conv().tasks.length) { toast("Prototype: a new conversation is not wired to a result."); return; } send(v); }
+el("sendBtn").addEventListener("click", submit);
+el("input").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); } });
+
+/* ---- accept: target, exact commit, tests, review and caveats first; diff collapsed; one explicit button ---- */
+function openAccept(t) {
+  const dlg = el("acceptDlg"), p = taskProject(t), a = acceptability(t), r = t.run;
+  dlg.innerHTML = `<div class="dlg"><div class="dlg-h"><h2 id="acceptTitle">Accept into ${esc(p.base)}</h2><p class="muted" style="margin:0">${esc(taskTitle(t))}</p></div>` +
+    `<div class="dlg-b">${a.ok ? "" : `<p class="note">${esc(p.base)} has moved on to <code>${esc(short(p.head))}</code> since this was reviewed. RockFlow only fast-forwards, so this cannot be accepted as it is. Ask for the change again on the current ${esc(p.base)}.</p>`}` +
+    acceptTopHTML(t) + `<details class="file" data-key="accdiff:${esc(t.id)}"><summary>Full diff</summary><div style="padding:8px 10px 2px">${diffHTML(t)}</div></details></div>` +
+    `<div class="dlg-f"><div class="dlg-actions" style="margin:0"><button class="btn" id="cancelAccept">${a.ok ? "Cancel" : "Close"}</button>${a.ok ? `<button class="btn btn-primary" id="doAccept">Accept ${esc(short(r.commit))} into ${esc(p.base)}</button>` : ""}</div>${a.ok ? `<div class="cmd">Same as <code>${esc(acceptCommand(t))}</code></div>` : ""}</div></div>`;
+  dlg.showModal();
+  $("#cancelAccept", dlg).addEventListener("click", () => dlg.close());
+  const go = $("#doAccept", dlg);
+  if (go) { go.focus(); go.addEventListener("click", () => { if (acceptTask(t)) { dlg.close(); S.ui.sheet = { kind: "task", task: t.id, tab: null }; emit(); } }); }
+}
+
+/* =============================== settings =============================== */
+const ST = { tab: "appearance", pf: null, mf: null, testing: {}, tests: {}, notice: "", mnotice: "" };
+const stampFile = () => { const m = S.clock; return "20261130-" + String(Math.floor(m / 60)).padStart(2, "0") + String(m % 60).padStart(2, "0"); };
+const problemsHTML = list => list && list.length ? `<div class="problems" role="alert"><h5>${plural(list.length, "problem")} to fix before this can be saved</h5><ul>${list.map(p => `<li>${esc(p)}</li>`).join("")}</ul></div>` : "";
+
+function renderSettings() {
+  const box = el("settings");
+  const tabs = [["appearance", "Appearance"], ["projects", "Projects"], ["models", "Models"]];
+  box.innerHTML = `<div class="sw"><div class="sw-top"><button class="link" data-act="settings-back">← Back to conversations</button></div><h1 style="font-size:26px">Settings</h1>` +
+    `<div class="stabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" aria-selected="${ST.tab === k}" data-act="stab" data-tab="${k}">${l}</button>`).join("")}</div>` +
+    (ST.tab === "appearance" ? appearanceHTML() : ST.tab === "projects" ? projectsHTML() : modelsHTML()) + `</div>`;
+}
+function appearanceHTML() {
+  return `<h3>Theme</h3><div class="themes" role="radiogroup" aria-label="Theme">${Object.entries(THEMES).map(([k, th]) => `<button class="swatch" role="radio" aria-checked="${AP.theme === k}" data-act="theme" data-k="${k}"><div class="pv" style="background:${th.v.paper};color:${th.v.ink}"><i style="background:${th.v.surface};width:70%"></i><i style="background:${th.v.rule2};width:45%"></i><i style="background:${ACCENTS[AP.accent][th.dark ? "dark" : "light"]};width:25%"></i></div><span>${th.label}</span></button>`).join("")}</div>` +
+    `<h3>Accent</h3><div class="accents" role="radiogroup" aria-label="Accent color">${Object.entries(ACCENTS).map(([k, a]) => `<button class="acc" role="radio" aria-checked="${AP.accent === k}" data-act="accent" data-k="${k}"><i style="background:${a[THEMES[AP.theme].dark ? "dark" : "light"]}"></i>${a.label}</button>`).join("")}</div>`;
+}
+
+/* ---- projects ---- */
+function projectsHTML() {
+  const f = ST.pf;
+  return `<h3 style="margin-top:20px">Registered projects</h3>` + (DATA.projects.length ? DATA.projects.map(p => `<div class="prow"><div><div class="nm">${esc(p.name)}</div><div class="meta"><code>${esc(p.path)}</code></div><div class="meta">Base <b>${esc(p.base)}</b> · Tests <code>${esc(p.tests)}</code></div></div><div class="acts"><button class="link" data-act="p-edit" data-id="${p.id}">Edit</button><button class="link danger" data-act="p-unreg" data-id="${p.id}">Unregister</button></div></div>${f && f.mode === "edit" && f.id === p.id ? projectForm() : ""}`).join("") : `<p class="muted">No projects registered.</p>`) +
+    (ST.notice ? `<div class="saved">${esc(ST.notice)}</div>` : "") +
+    (f && f.mode === "add" ? projectForm() : `<p style="margin-top:16px"><button class="btn" data-act="p-add">Add project</button></p>`);
+}
+function projectForm() {
+  const f = ST.pf, add = f.mode === "add", others = DATA.projects.filter(p => p.id !== f.id);
+  const known = Object.keys(DATA.fs).filter(k => !DATA.projects.some(p => p.path === k));
+  const fsr = DATA.fs[f.repo.trim().replace(/\/$/, "")];
+  return `<div class="form"><h4>${add ? "Add a project" : "Edit " + esc(f.name)}</h4>` +
+    (add ? `<div class="field"><label for="pf-repo">Repository</label><input type="text" id="pf-repo" list="repos" data-f="repo" data-form="p" value="${esc(f.repo)}" placeholder="~/projects/your-app" autocomplete="off" spellcheck="false"><datalist id="repos">${Object.keys(DATA.fs).map(k => `<option value="${esc(k)}">`).join("")}</datalist></div>` :
+      `<div class="field"><div class="lab">Repository</div><code>${esc(f.repo)}</code></div>`) +
+    `<div class="field"><label for="pf-base">Base branch</label><input type="text" id="pf-base" list="branches" data-f="base" data-form="p" value="${esc(f.base)}" autocomplete="off" spellcheck="false"><datalist id="branches">${(fsr ? fsr.branches : []).map(b => `<option value="${esc(b)}">`).join("")}</datalist></div>` +
+    (add ? `<div class="field"><div class="lab">Checks</div><div class="radio"><input type="radio" name="pf-checks" id="pf-d" data-f="checks" data-form="p" data-rerender value="detect" ${f.checks === "detect" ? "checked" : ""}><label for="pf-d">Detect them from the repository</label></div>` +
+      `<div class="radio"><input type="radio" name="pf-checks" id="pf-r" data-f="checks" data-form="p" data-rerender value="reuse" ${f.checks === "reuse" ? "checked" : ""}><label for="pf-r">Reuse the checks from</label> <select data-f="reuse" data-form="p" aria-label="Project to reuse checks from" ${f.checks === "reuse" ? "" : "disabled"}>${others.map(p => `<option value="${esc(p.id)}" ${f.reuse === p.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></div></div>` :
+      `<div class="field"><label for="pf-tests">Test command</label><input type="text" id="pf-tests" data-f="tests" data-form="p" value="${esc(f.tests)}" autocomplete="off" spellcheck="false"></div>`) +
+    `<div class="field"><label for="pf-py">Python for the checks <span class="muted">(optional)</span></label><input type="text" id="pf-py" data-f="python" data-form="p" value="${esc(f.python)}" placeholder="~/venvs/your-app/bin/python" autocomplete="off" spellcheck="false"></div>` +
+    problemsHTML(f.problems) + (f.preview ? previewBlock(f) : "") +
+    `<div class="form-actions">${f.preview ? `<button class="btn btn-primary" data-act="p-save" ${f.preview.empty ? "disabled" : ""}>${add ? "Save project" : "Save changes"}</button><button class="btn" data-act="p-recheck">Back to editing</button>` : `<button class="btn btn-primary" data-act="p-preview">${add ? "Check and preview" : "Preview changes"}</button>`}<button class="link" data-act="p-cancel">Cancel</button></div></div>`;
+}
+function previewBlock(f) {
+  const pv = f.preview;
+  return `<div class="worth"><h5>${f.mode === "add" ? "This is exactly what will be saved" : "What will change"}</h5><dl class="kv" style="margin:0">${pv.rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join("")}</dl>` +
+    `<p class="muted small" style="margin:8px 0 0">${esc(pv.foot)}</p></div>`;
+}
+function validateProject(f) {
+  const out = [], add = f.mode === "add", repo = f.repo.trim().replace(/\/$/, ""), base = f.base.trim(), py = f.python.trim();
+  let fsr = null;
+  if (add) {
+    if (!repo) out.push("Name the repository checkout.");
+    else if (!DATA.fs[repo]) out.push(`${repo} was not found. Choose an existing Git checkout.`);
+    else if (!DATA.fs[repo].git) out.push(`${repo} is not a Git checkout.`);
+    else { fsr = DATA.fs[repo]; const dup = DATA.projects.find(p => p.path === repo); if (dup) out.push(`${repo} is already registered as ${dup.name}. Edit that project instead.`); }
+  } else fsr = DATA.fs[f.repo];
+  if (!base) out.push("Name the base branch.");
+  else if (fsr && fsr.branches.length && !fsr.branches.includes(base)) out.push(`Branch “${base}” does not exist in ${add ? repo : f.repo}. Available: ${fsr.branches.join(", ")}.`);
+  if (add) {
+    if (f.checks === "detect" && fsr && !fsr.detect) out.push("No tests could be detected in this repository. Reuse the checks from another project instead.");
+    if (f.checks === "reuse" && !DATA.projects.some(p => p.id === f.reuse)) out.push("Choose the project whose checks to reuse.");
+  } else if (!f.tests.trim()) out.push("Enter the command that runs the tests.");
+  if (py && !/^(\/|~\/)/.test(py)) out.push("The Python path must be absolute, for example ~/venvs/your-app/bin/python.");
+  return out;
+}
+function buildPreview(f) {
+  const add = f.mode === "add";
+  if (add) {
+    const repo = f.repo.trim().replace(/\/$/, ""), name = repo.split("/").pop();
+    const src = f.checks === "reuse" ? DATA.projects.find(p => p.id === f.reuse) : null, cmd = src ? src.tests : DATA.fs[repo].detect;
+    return { name, repo, tests: cmd, rows: [["Name", esc(name)], ["Repository", `<code>${esc(repo)}</code>, read and changed only on RockFlow's own branches`], ["Base branch", `<b>${esc(f.base.trim())}</b>`],
+      ["Checks", `<code>regression</code>: <code>${esc(cmd)}</code> <span class="muted">(${src ? "reused from " + esc(src.name) : "detected"})</span>`], ["Python", f.python.trim() ? `<code>${esc(f.python.trim())}</code>` : "the one RockFlow runs on"],
+      ["Run records", `<code>~/.rockflow/projects/${esc(name)}.runs</code>, outside the repository`]], foot: "Nothing else is written. The repository itself is not touched." };
+  }
+  const p = DATA.projects.find(x => x.id === f.id), rows = [];
+  if (f.base.trim() !== p.base) rows.push(["Base branch", `${esc(p.base)} → <b>${esc(f.base.trim())}</b>`]);
+  if (f.tests.trim() !== p.tests) rows.push(["Test command", `<code>${esc(p.tests)}</code><br>→ <code>${esc(f.tests.trim())}</code>`]);
+  if (f.python.trim() !== (p.python || "")) rows.push(["Python", `${esc(p.python || "default")} → <b>${esc(f.python.trim() || "default")}</b>`]);
+  return { empty: !rows.length, rows: rows.length ? rows : [["Changes", "None"]], foot: "Existing conversations and notes stay with this project." };
+}
+function projectAction(act, b) {
+  const f = ST.pf;
+  if (act === "p-add") { ST.pf = { mode: "add", repo: "", base: "main", checks: "detect", reuse: DATA.projects[0] ? DATA.projects[0].id : "", tests: "", python: "", problems: [], preview: null }; ST.notice = ""; }
+  if (act === "p-edit") { const p = DATA.projects.find(x => x.id === b.dataset.id); ST.pf = { mode: "edit", id: p.id, name: p.name, repo: p.path, base: p.base, tests: p.tests, python: p.python || "", problems: [], preview: null }; ST.notice = ""; }
+  if (act === "p-cancel") ST.pf = null;
+  if (act === "p-recheck") f.preview = null;
+  if (act === "p-preview") { f.problems = validateProject(f); f.preview = f.problems.length ? null : buildPreview(f); }
+  if (act === "p-save") {
+    if (f.mode === "add") {
+      const pv = f.preview, head = Array.from({ length: 40 }, (_, i) => "0123456789abcdef"[(f.repo.length * 7 + i * 5) % 16]).join("");
+      DATA.projects.push({ id: pv.name, name: pv.name, path: pv.repo, about: "Registered just now", base: f.base.trim(), head, tests: pv.tests, python: f.python.trim(), notes: { preferences: [], user_decisions: [], rejected_approaches: [], known_issues: [], verified_facts: [], hypotheses: [] }, conversations: [] });
+      ST.notice = `Registered ${pv.name}. It now appears in the project picker.`;
+    } else { const p = DATA.projects.find(x => x.id === f.id); p.base = f.base.trim(); p.tests = f.tests.trim(); p.python = f.python.trim(); ST.notice = `Saved changes to ${p.name}. Existing conversations and notes stay with it.`; }
+    ST.pf = null;
+  }
+  if (act === "p-unreg") confirmUnregister(DATA.projects.find(x => x.id === b.dataset.id));
+  emit();
+}
+function confirmUnregister(p) {
+  const d = el("confirmDlg"), convs = p.conversations.length, runs = allTasks(p).length;
+  el("confirmBody").innerHTML = `<h2>Unregister ${esc(p.name)}?</h2><p>This removes <b>${esc(p.name)}</b> from the dashboard only.</p><ul class="plain"><li>The repository at <code>${esc(p.path)}</code> is not touched.</li><li>Its ${plural(convs, "conversation")} and ${plural(runs, "run record")} are not deleted.</li></ul><p class="muted small">You can register the same repository again at any time.</p><div class="dlg-actions"><button class="btn" id="cNo">Cancel</button><button class="btn btn-primary" id="cYes">Unregister ${esc(p.name)}</button></div>`;
+  d.showModal(); $("#cNo", d).addEventListener("click", () => d.close());
+  $("#cYes", d).addEventListener("click", () => {
+    d.close(); DATA.projects.splice(DATA.projects.indexOf(p), 1);
+    if (S.projectId === p.id) { const n = DATA.projects[0]; S.projectId = n ? n.id : null; S.convId = n && n.conversations[0] ? n.conversations[0].id : null; S.ui.sheet = null; }
+    if (ST.pf && ST.pf.id === p.id) ST.pf = null;
+    ST.notice = `Unregistered ${p.name}. Its repository, conversations and run records were left as they were.`; emit();
+  });
+}
+
+/* ---- models ---- */
+function modelsHTML() {
+  const f = ST.mf;
+  return `<h3 style="margin-top:20px">Models</h3><p class="muted small" style="margin-top:-6px">These are the models offered in the composer.</p>` +
+    DATA.modelList.map(m => { const tr = ST.tests[m.name];
+      return `<div class="mrow"><div class="nm">${esc(m.name)}${m.isDefault ? '<span class="tag-default">Default</span>' : ""}</div><div class="meta">${esc(m.api)} · <code>${esc(m.deployment)}</code></div>` +
+        `<div class="res ${tr ? (tr.ok ? "ok-res" : "bad-res") : ""}" aria-live="polite">${ST.testing[m.name] ? "Testing…" : tr ? esc(tr.text) : ""}</div>` +
+        `<div class="acts"><button class="link" data-act="m-test" data-n="${esc(m.name)}" ${ST.testing[m.name] ? "disabled" : ""}>Test</button><button class="link" data-act="m-edit" data-n="${esc(m.name)}">Edit</button><button class="link" data-act="m-default" data-n="${esc(m.name)}" ${m.isDefault ? "disabled" : ""}>Set default</button><button class="link danger" data-act="m-remove" data-n="${esc(m.name)}">Remove</button></div></div>` +
+        (f && f.mode === "edit" && f.orig === m.name ? modelForm() : ""); }).join("") +
+    (ST.mnotice ? `<div class="saved">${esc(ST.mnotice)}</div>` : "") +
+    (f && f.mode === "add" ? modelForm() : `<p style="margin-top:16px"><button class="btn" data-act="m-add">Add model</button></p>`) +
+    `<p class="muted small" style="margin-top:22px">Stored in <code>~/.rockflow/models.json</code>. Each save keeps the previous version as a timestamped backup.</p>`;
+}
+function modelForm() {
+  const f = ST.mf;
+  return `<div class="form"><h4>${f.mode === "add" ? "Add a model" : "Edit " + esc(f.orig)}</h4>` +
+    `<div class="field"><label for="mf-name">Name</label><input type="text" id="mf-name" data-f="name" data-form="m" value="${esc(f.name)}" autocomplete="off"></div>` +
+    `<div class="field"><label for="mf-api">API type</label><select id="mf-api" data-f="api" data-form="m"><option value="" ${f.api ? "" : "selected"}>Choose…</option>${DATA.apiTypes.map(a => `<option ${f.api === a ? "selected" : ""}>${esc(a)}</option>`).join("")}</select></div>` +
+    `<div class="field"><label for="mf-dep">Deployment ID</label><input type="text" id="mf-dep" data-f="deployment" data-form="m" value="${esc(f.deployment)}" autocomplete="off" spellcheck="false"></div>` +
+    problemsHTML(f.problems) + `<div class="form-actions"><button class="btn btn-primary" data-act="m-save">Save</button><button class="link" data-act="m-cancel">Cancel</button></div></div>`;
+}
+function validateModel(f) {
+  const out = [], name = f.name.trim(), dep = f.deployment.trim();
+  if (!name) out.push("Give the model a name.");
+  else {
+    if (name.length > 40) out.push("The name can be at most 40 characters.");
+    if (/[\u0000-\u001f]/.test(name)) out.push("The name can only contain printable characters.");
+    if (DATA.modelList.some(m => m.name.toLowerCase() === name.toLowerCase() && m.name !== f.orig)) out.push(`A model named “${name}” already exists.`);
+  }
+  if (!DATA.apiTypes.includes(f.api)) out.push("Choose an API type.");
+  if (!dep) out.push("Enter the deployment ID.");
+  else {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(dep)) out.push("The deployment ID can use letters, numbers, dots, dashes and underscores, 2 to 64 characters, starting with a letter or number.");
+    if (DATA.modelList.some(m => m.deployment === dep && m.api === f.api && m.name !== f.orig)) out.push("Another entry already uses this deployment ID with this API type.");
+  }
+  return out;
+}
+function modelAction(act, b) {
+  const f = ST.mf, list = DATA.modelList;
+  if (act === "m-add") { ST.mf = { mode: "add", orig: null, name: "", api: "", deployment: "", problems: [] }; ST.mnotice = ""; }
+  if (act === "m-edit") { const m = list.find(x => x.name === b.dataset.n); ST.mf = { mode: "edit", orig: m.name, name: m.name, api: m.api, deployment: m.deployment, problems: [] }; ST.mnotice = ""; }
+  if (act === "m-cancel") ST.mf = null;
+  if (act === "m-save") {
+    f.problems = validateModel(f);
+    if (!f.problems.length) {
+      if (f.mode === "add") list.push({ name: f.name.trim(), api: f.api, deployment: f.deployment.trim(), isDefault: !list.length });
+      else { const m = list.find(x => x.name === f.orig); if (S.model === m.name) S.model = f.name.trim(); Object.assign(m, { name: f.name.trim(), api: f.api, deployment: f.deployment.trim() }); delete ST.tests[f.orig]; }
+      ST.mnotice = `Saved. The previous version was kept as models.json.${stampFile()}.bak`; ST.mf = null;
+    }
+  }
+  if (act === "m-default") { list.forEach(m => m.isDefault = m.name === b.dataset.n); S.model = b.dataset.n; ST.mnotice = `${b.dataset.n} is now the default. The previous version was kept as models.json.${stampFile()}.bak`; }
+  if (act === "m-remove") {
+    const m = list.find(x => x.name === b.dataset.n);
+    if (m.isDefault) return confirmInfo(`Remove ${m.name}?`, "This is the default model. Set another model as the default before removing it.");
+    if (list.length === 1) return confirmInfo(`Remove ${m.name}?`, "At least one model must stay in the list.");
+    return confirmRemoveModel(m);
+  }
+  if (act === "m-test") { const m = list.find(x => x.name === b.dataset.n); ST.testing[m.name] = true; delete ST.tests[m.name]; emit();
+    setTimeout(() => { const r = DATA.modelTests[m.deployment] || { ok: false, error: `Deployment “${m.deployment}” was not found for ${m.api} (HTTP 404).` };
+      ST.testing[m.name] = false; ST.tests[m.name] = r.ok ? { ok: true, text: `Replied in ${(r.ms / 1000).toFixed(2)} s.` } : { ok: false, text: r.error }; emit(); }, 800); return; }
+  emit();
+}
+function confirmInfo(title, msg) { const d = el("confirmDlg"); el("confirmBody").innerHTML = `<h2>${esc(title)}</h2><p>${esc(msg)}</p><div class="dlg-actions"><button class="btn" id="cNo">Close</button></div>`; d.showModal(); $("#cNo", d).addEventListener("click", () => d.close()); }
+function confirmRemoveModel(m) {
+  const d = el("confirmDlg"); el("confirmBody").innerHTML = `<h2>Remove ${esc(m.name)}?</h2><p>It will no longer appear in the model picker. Tasks that already ran with it keep their records.</p><div class="dlg-actions"><button class="btn" id="cNo">Cancel</button><button class="btn btn-primary" id="cYes">Remove ${esc(m.name)}</button></div>`;
+  d.showModal(); $("#cNo", d).addEventListener("click", () => d.close());
+  $("#cYes", d).addEventListener("click", () => { d.close(); DATA.modelList.splice(DATA.modelList.indexOf(m), 1); delete ST.tests[m.name]; ST.mnotice = `Removed ${m.name}. The previous version was kept as models.json.${stampFile()}.bak`; emit(); });
+}
+
+/* settings events: typing updates state without re-rendering, so focus is never lost */
+Object.assign(handlers, {
+  "settings-back": () => { S.ui.view = "chat"; emit(); },
+  "stab": b => { ST.tab = b.dataset.tab; emit(); },
+  "theme": b => { AP.theme = b.dataset.k; applyAppearance(); emit(); },
+  "accent": b => { AP.accent = b.dataset.k; applyAppearance(); emit(); },
+});
+["p-add", "p-edit", "p-cancel", "p-recheck", "p-preview", "p-save", "p-unreg"].forEach(a => handlers[a] = b => projectAction(a, b));
+["m-add", "m-edit", "m-cancel", "m-save", "m-default", "m-remove", "m-test"].forEach(a => handlers[a] = b => modelAction(a, b));
+const formOf = e => e.target.dataset.form === "p" ? ST.pf : e.target.dataset.form === "m" ? ST.mf : null;
+document.addEventListener("input", e => { const f = formOf(e); if (f && e.target.dataset.f) { f[e.target.dataset.f] = e.target.value; f.preview = null; } });
+document.addEventListener("change", e => { const f = formOf(e); if (f && e.target.dataset.f) { f[e.target.dataset.f] = e.target.value; f.preview = null; if ("rerender" in e.target.dataset) emit(); } });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && S.ui.view === "settings" && !document.querySelector("dialog[open]")) { S.ui.view = "chat"; emit(); } });
+
+render(); el("scroll").scrollTop = el("scroll").scrollHeight;
+</script>
+</body>
+</html>
