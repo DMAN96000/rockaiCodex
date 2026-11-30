@@ -5,10 +5,10 @@
 The integration environment's test interpreter has pip 22.2.2, a local build of
 setuptools 68.0.0 and wheel 0.41.0. A venv that `venv.EnvBuilder(with_pip=True)`
 creates gets pip 22.2.2 and setuptools 58.1.0 from ensurepip, without wheel
-and without a `bdist_wheel` command. At `113eb2e` and again at `292f339`, the
+and without a `bdist_wheel` command. At `a7132e0` and again at `2389257`, the
 `--use-pep517` case of `test_offline_editable_install_runs_from_any_directory`
 failed there with `invalid command 'bdist_wheel'` (127 passed, 1 failed at
-`292f339`).
+`2389257`).
 
 Cause, read from setuptools 58.1.0: pip 22.2.2 with `--use-pep517` asks the
 backend for metadata through `prepare_metadata_for_build_wheel`. That runs the
@@ -17,7 +17,7 @@ backend for metadata through `prepare_metadata_for_build_wheel`. That runs the
 package provides `bdist_wheel`. Setuptools 58 has no `build_editable` hook, so
 after the metadata step pip 22.2.2 installs through `setup.py develop`.
 Setuptools 64 to 70.0 need `bdist_wheel` for the PEP 660 build instead.
-`292f339` copied wheel only when `build_editable` existed, so it never copied
+`2389257` copied wheel only when `build_editable` existed, so it never copied
 for setuptools 58. Its record of the integration venv having setuptools 68.0.0
 was wrong: that is the test interpreter's version, not the venv's.
 
@@ -39,7 +39,7 @@ setuptools 58.1.0 (as reported for the integration venv) or 68.0.0. Each ran
 the suite from a venv with setuptools 68.0.0 and wheel 0.41.0 (58.1.0 case) or
 wheel 0.41.0 (68.0.0 case), with Git 2.25.1 first on `PATH` and an isolated
 `HOME`. The fresh venv in the 58.1.0 case listed pip 22.2.2 and setuptools
-58.1.0 only, and `bdist_wheel` was an invalid command. At `292f339` the test
+58.1.0 only, and `bdist_wheel` was an invalid command. At `2389257` the test
 failed there with the reported error.
 
 | Setup | `python -m unittest discover -s tests -v` |
@@ -57,7 +57,7 @@ because ensurepip on Python 3.12+ gives a venv no setuptools.
 In the integration-like setup:
 - The documented case used legacy metadata, then `setup.py develop`.
 - The PEP 517 case used the PEP 517 metadata hook, then `setup.py develop`.
-- With `292f339`'s condition restored, the new regression test and the PEP 517
+- With `2389257`'s condition restored, the new regression test and the PEP 517
   case both failed.
 - The packaging tests passed with a wheel whose RECORD was deleted.
 - A test interpreter without wheel failed the PEP 517 case with the explicit
