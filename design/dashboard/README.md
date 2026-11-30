@@ -1,5 +1,12 @@
 # RockFlow dashboard: design mockup (round 2)
 
+> **Stage 1 revision (built, not re-mocked).** The Streamlit dashboard replaces this mockup's left
+> rail with a top bar: **RockFlow | project | Chats | History | Notes**. Chats and History are
+> drop-down lists, Notes opens in the side panel, and the conversation is centered at a reading
+> width and grows with the page instead of sitting in a fixed frame. The sheet, its summary
+> rows, the status line, the accept dialog and the typography below are unchanged. The Settings
+> page shown here is Stage 2 and is not built.
+
 `dashboard.html` is a clickable, self-contained mockup of the everyday interface: Concept A
 (conversation plus artifact sheet), refined, with a Settings page. Open it by double-clicking.
 It makes no network requests and loads no fonts. All content is fictional. This is a design

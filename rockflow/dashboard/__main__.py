@@ -1,6 +1,8 @@
 """Start the RockFlow dashboard locally: python -m rockflow.dashboard [--home DIR | --demo DIR] [--port N]
 
-Streamlit is needed only here. The engine and the CLI work without it.
+Streamlit is needed only to serve the dashboard. The engine and the CLI work without it.
+`--write-config DIR` only writes DIR/.streamlit/config.toml with the theme, for hosts that start
+Streamlit themselves, and needs no Streamlit.
 """
 import argparse
 import os
@@ -9,14 +11,10 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-SERIF = "Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif"
-SANS = "system-ui, -apple-system, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif"
-MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, Liberation Mono, monospace"
-# The approved Concept A palette and typography, applied through Streamlit's native theme.
-THEME = {"base": "light", "primaryColor": "#2b5c58", "backgroundColor": "#f6f3ed",
-         "secondaryBackgroundColor": "#efebe3", "textColor": "#23201b", "linkColor": "#2b5c58",
-         "borderColor": "#e3ddd2", "font": SANS, "headingFont": SERIF, "codeFont": MONO,
-         "baseFontSize": "15", "baseRadius": "6px", "sidebar.backgroundColor": "#efebe3"}
+if str(ROOT) not in sys.path:  # Run as a file rather than with -m: import the theme from this checkout.
+    sys.path.insert(1, str(ROOT))
+from rockflow.dashboard.theme import THEME, write_config  # noqa: E402
+
 # Local only and quiet: no usage statistics, no file watcher, no browser prompt.
 SERVER = {"server.headless": "true", "browser.gatherUsageStats": "false", "server.fileWatcherType": "none",
           "client.toolbarMode": "minimal"}
@@ -25,7 +23,7 @@ SERVER = {"server.headless": "true", "browser.gatherUsageStats": "false", "serve
 def streamlit_argv(home_app, port, address):
     argv = [sys.executable, "-m", "streamlit", "run", str(home_app), "--server.port", str(port),
             "--server.address", address]
-    for key, value in {**SERVER, **{"theme." + k: v for k, v in THEME.items()}}.items():
+    for key, value in {**SERVER, **{"theme." + k: str(v) for k, v in THEME.items()}}.items():
         argv += ["--" + key, value]
     return argv
 
@@ -37,10 +35,21 @@ def main(argv=None):
                                                   "(default: $ROCKFLOW_DASHBOARD_HOME or ~/.rockflow/dashboard)")
     source.add_argument("--demo", type=Path, metavar="DIR", help="Create the fictional demo in a new directory and open it. "
                                                                  "Its model is a scripted test double.")
+    source.add_argument("--write-config", type=Path, metavar="DIR",
+                        help="Write DIR/.streamlit/config.toml with the dashboard theme and exit. Use the directory "
+                             "a host starts Streamlit in, such as a notebook Preview App's working directory.")
     parser.add_argument("--port", type=int, default=8501)
     parser.add_argument("--address", default="127.0.0.1",
                         help="Bind address (default 127.0.0.1). The dashboard can move branches, so keep it local.")
     args = parser.parse_args(argv)
+    if args.write_config:
+        try:
+            target, changed = write_config(args.write_config)
+        except (OSError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(f"{'Wrote' if changed else 'Already current:'} {target}")
+        return 0
     try:
         import streamlit  # noqa: F401
     except ImportError:

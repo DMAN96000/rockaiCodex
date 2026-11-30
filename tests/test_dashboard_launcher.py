@@ -1,4 +1,5 @@
-"""The dashboard launcher, without Streamlit: a stand-in module satisfies its import check."""
+"""The dashboard launcher and theme config, without Streamlit: a stand-in module satisfies its import check."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow.dashboard import __main__ as launcher
+from rockflow.dashboard.theme import MARKER, THEME, config_toml, options, write_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,12 +49,68 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(flags["--browser.gatherUsageStats"], "false")
         self.assertEqual(flags["--server.fileWatcherType"], "none")
 
+    def test_theme_flags_come_from_the_one_theme_definition(self):
+        _, command, _ = self.launch([], {})
+        flags = dict(zip(command[5::2], command[6::2]))
+        self.assertEqual({k[len("--theme."):]: v for k, v in flags.items() if k.startswith("--theme.")},
+                         {k: str(v) for k, v in THEME.items()})
+
     def test_explains_a_missing_streamlit_and_starts_nothing(self):
         with patch.dict(sys.modules, {"streamlit": None}), \
                 patch.object(launcher.subprocess, "call") as call, patch("builtins.print") as shown:
             self.assertEqual(launcher.main([]), 1)
         call.assert_not_called()
         self.assertIn("The engine and the CLI do not", shown.call_args[0][0])
+
+
+class ThemeConfigTests(unittest.TestCase):
+    """The generated .streamlit/config.toml, for hosts that start Streamlit themselves. No Streamlit needed."""
+
+    def parse(self, text):
+        """The flat subset of TOML the generator writes: [section] headers and key = value lines."""
+        values, section = {}, ""
+        for line in text.splitlines():
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1]
+            elif " = " in line and not line.startswith("#"):
+                key, value = line.split(" = ", 1)
+                values[f"{section}.{key}"] = json.loads(value)
+        return values
+
+    def test_the_generated_config_reproduces_the_theme(self):
+        self.assertEqual(self.parse(config_toml()), options())
+        self.assertEqual({k: v for k, v in options().items() if k.startswith("theme.")},
+                         {"theme." + k: v for k, v in THEME.items()})
+
+    def test_the_checkout_config_is_generated_and_current(self):
+        # A notebook Preview App started in the checkout finds this file in its working directory.
+        self.assertEqual((ROOT / ".streamlit" / "config.toml").read_text(encoding="utf-8"), config_toml())
+
+    def test_write_config_creates_updates_and_leaves_other_files_alone(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("builtins.print"):
+            self.assertEqual(launcher.main(["--write-config", tmp]), 0)
+            target = Path(tmp) / ".streamlit" / "config.toml"
+            self.assertEqual(target.read_text(encoding="utf-8"), config_toml())
+            self.assertEqual(write_config(tmp), (target.resolve(), False))  # Already current: untouched.
+            target.write_text(MARKER + "\n[theme]\nprimaryColor = \"#000000\"\n", encoding="utf-8")
+            self.assertEqual(write_config(tmp), (target.resolve(), True))  # An older generated file is refreshed.
+            target.write_text("[theme]\nprimaryColor = \"#ff0000\"\n", encoding="utf-8")
+            self.assertEqual(launcher.main(["--write-config", tmp]), 1)  # Another application's file.
+            self.assertEqual(target.read_text(encoding="utf-8"), "[theme]\nprimaryColor = \"#ff0000\"\n")
+
+    def test_write_config_never_writes_the_global_streamlit_config(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)):
+            with self.assertRaisesRegex(ValueError, "global configuration"):
+                write_config(tmp)
+            self.assertFalse((Path(tmp) / ".streamlit").exists())
+
+    def test_the_notebook_holds_only_the_two_line_entry_point(self):
+        notebook = json.loads((ROOT / "rockflow_dashboard.ipynb").read_text(encoding="utf-8"))
+        self.assertEqual([cell["cell_type"] for cell in notebook["cells"]], ["code"])
+        cell = notebook["cells"][0]
+        self.assertEqual([line for line in "".join(cell["source"]).splitlines() if line.strip()],
+                         ["from rockflow.dashboard.app import main", "main()"])
+        self.assertEqual(cell["outputs"], [])
 
 
 if __name__ == "__main__":

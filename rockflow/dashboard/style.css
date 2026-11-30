@@ -1,18 +1,38 @@
-/* Limited CSS. Colors, fonts, sizes and radii come from the native theme the launcher sets.
-   These rules only use classes Streamlit documents for keyed containers (st-key-<key>) and
-   the few rf-* classes this dashboard writes itself. */
+/* Limited CSS. Colors, fonts, sizes and radii come from the native theme (launcher flags or the
+   generated .streamlit/config.toml). These rules only use classes Streamlit documents for keyed
+   containers (st-key-<key>) and the few rf-* classes this dashboard writes itself. No positioning. */
 
-/* The conversation keeps a readable width when the artifact panel is closed. */
-.st-key-chat-wide { max-width: 800px; margin: 0 auto; }
+/* Less empty space above the page: the top navigation is the first row. */
+[data-testid="stMainBlockContainer"] { padding-top: 2.75rem; padding-bottom: 3rem; }
 
-/* Small-caps labels: YOU, ROCKFLOW, and the summary row names. */
+/* Top navigation: one quiet row with a hairline below it. */
+.st-key-topnav { border-bottom: 1px solid #e3ddd2; padding-bottom: 10px; margin-bottom: 6px; }
+.rf-brand { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; font-size: 20px;
+  font-weight: 600; color: #23201b; margin-right: 10px; white-space: nowrap; }
+
+/* Menu entries in Chats and History: one line each, long titles end in an ellipsis. */
+[class*="st-key-conv-"] button, [class*="st-key-history-"] button, .st-key-new-conversation button {
+  justify-content: flex-start; min-width: 0; max-width: 100%; }
+[class*="st-key-conv-"] button p, [class*="st-key-history-"] button p {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+[class*="st-key-conv-"] button div, [class*="st-key-history-"] button div { min-width: 0; overflow: hidden; }
+
+/* With the panel closed, the conversation keeps a comfortable reading width, centered. */
+.st-key-chat-wide { max-width: 820px; margin: 0 auto; width: 100%; }
+
+/* A restrained task heading: one or two lines, not a page title. */
+.st-key-task-head h3, .st-key-panel-head h3 { font-size: 1.3rem; line-height: 1.35; padding: 0.15rem 0 0.25rem; }
+
+/* Small-caps labels in the artifact panel. */
 .rf-label { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 11.5px;
   font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: #8b8478; }
 
-/* The operator's messages sit to the right on a soft background, as in the approved design. */
-[class*="st-key-you-"] { background: #efebe3; border-radius: 10px; padding: 6px 14px 2px;
-  margin-left: auto; max-width: 88%; width: fit-content; }
-[class*="st-key-you-"] .rf-label { display: block; text-align: right; }
+/* The operator's messages sit to the right on a soft background; RockFlow's replies are plain text. */
+[class*="st-key-you-"] { background: #efebe3; border-radius: 14px; padding: 8px 14px 0;
+  margin-left: auto; max-width: 80%; width: fit-content; }
+
+/* A little air between tasks, without boxes. */
+[class*="st-key-task-"]:not(.st-key-task-head) { padding-top: 0.5rem; }
 
 /* A product question reads as a question. */
 .rf-question { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
@@ -23,10 +43,3 @@
 
 /* Muted helper text. */
 .rf-dim { color: #8b8478; }
-
-/* Conversation titles in the sidebar read as a list, left aligned. */
-[class*="st-key-conv-"] button, [class*="st-key-history-"] button { justify-content: flex-start; text-align: left; }
-[class*="st-key-conv-"] button p, [class*="st-key-history-"] button p { text-align: left; }
-
-/* Less empty space above the page, so the composer stays in view beside an open panel. */
-[data-testid="stMainBlockContainer"] { padding-top: 2.5rem; }

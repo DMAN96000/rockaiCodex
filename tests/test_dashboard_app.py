@@ -1,22 +1,39 @@
 """The Streamlit dashboard, driven headlessly with Streamlit's AppTest on the fictional fixture.
 
-Skipped when Streamlit is not installed: the engine and its tests never need it. Model replies are
-scripted (a test double); Git, checks, review records and acceptance are real.
+Every test runs twice: once from the script file, as `streamlit run rockflow/dashboard/app.py` and the
+module launcher execute it, and once from the notebook's two-line entry point, as a notebook Preview
+App runs it. Skipped when Streamlit is not installed: the engine and its tests never need it. Model
+replies are scripted (a test double); Git, checks, review records and acceptance are real.
 """
 import importlib.util
+import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
+import urllib.request
 
 from example.dashboard import fixture, scripted
 from rockflow.core import load, save
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, Workspace
 
-APP = Path(__file__).resolve().parents[1] / "rockflow" / "dashboard" / "app.py"
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "rockflow" / "dashboard" / "app.py"
+NOTEBOOK = ROOT / "rockflow_dashboard.ipynb"
 HAS_STREAMLIT = importlib.util.find_spec("streamlit") is not None
+LONG = ("Look at how the weekly planner chooses dinners when the pantry is nearly empty and suggest how it "
+        "could prefer recipes that use what is already there")
+
+
+def notebook_source():
+    cells = json.loads(NOTEBOOK.read_text(encoding="utf-8"))["cells"]
+    return "".join(cells[0]["source"])
 
 
 @unittest.skipUnless(HAS_STREAMLIT, "the optional dashboard needs Streamlit (developed against 1.50.0)")
@@ -33,8 +50,12 @@ class DashboardAppTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         scripted.LOG.clear()
         self.AppTest = AppTest
-        self.at = AppTest.from_file(str(APP), default_timeout=60)
+        self.at = self.make_app()
         self.run_app()
+
+    def make_app(self):
+        """The dashboard as `streamlit run rockflow/dashboard/app.py` executes it."""
+        return self.AppTest.from_file(str(APP), default_timeout=60)
 
     # ------------------------------------------------------------------ helpers
     def run_app(self):
@@ -48,6 +69,9 @@ class DashboardAppTests(unittest.TestCase):
     def say(self, text):
         self.at.chat_input(key="composer").set_value(text).run()
         self.wait()
+
+    def buttons(self, prefix):
+        return [b for b in self.at.button if (b.key or "").startswith(prefix)]
 
     def button(self, label=None, key=None, prefix=None):
         found = [b for b in self.at.button if (label is None or b.label == label) and (key is None or b.key == key)
@@ -68,28 +92,161 @@ class DashboardAppTests(unittest.TestCase):
     def header(self):
         return next((m.value for m in self.at.markdown if "●" in m.value and "Model" in m.value), "")
 
-    # ------------------------------------------------------------------ tests
+    def blocks(self, node=None):
+        """Every element below node, in page order."""
+        found = []
+        for child in getattr(node or self.at.main, "children", {}).values():
+            found.append(child)
+            found.extend(self.blocks(child))
+        return found
+
+    def keyed(self, key):
+        """Keyed containers carry their key at the end of their element id."""
+        return [b for b in self.blocks() if getattr(getattr(b, "proto", None), "id", "").endswith("-" + key)]
+
+    def popover(self, name):
+        found = [b for b in self.at.get("popover") if b.proto.popover.label == name]
+        self.assertEqual(len(found), 1, f"popover {name}")
+        return found[0]
+
+    def in_popover(self, name, prefix):
+        return [b for b in self.blocks(self.popover(name))
+                if getattr(b, "type", "") == "button" and (b.key or "").startswith(prefix)]
+
+    def chats(self):
+        return self.in_popover("Chats", "conv-")
+
+    # ------------------------------------------------------------------ navigation
+    def test_top_navigation_replaces_the_sidebar(self):
+        self.assertEqual(self.at.sidebar.children, {})
+        self.assertEqual(len(self.keyed("topnav")), 1)
+        self.assertEqual([p.proto.popover.label for p in self.at.get("popover")], ["Chats", "History"])
+        self.assertEqual([b.key for b in self.in_popover("Chats", "new-conversation")], ["new-conversation"])
+        self.assertTrue(self.button("Notes", key="open-notes"))
+        self.assertEqual([b.label for b in self.at.button if "ettings" in (b.label or "")], [])  # Stage 2.
+
     def test_project_selection_and_conversations_resume(self):
-        self.assertEqual(self.at.sidebar.selectbox[0].value, "pantry-planner")
-        self.assertEqual(self.at.sidebar.selectbox[0].options, ["pantry-planner", "reading-room"])
+        project = self.at.selectbox(key="project")
+        self.assertEqual((project.value, project.options), ("pantry-planner", ["pantry-planner", "reading-room"]))
         self.assertIn("What would you like to do", self.page())
         self.say(scripted.ASK)
         title = "How could I scale a recipe to a different number of servings?"
         self.assertIn("**Answered**", self.header())
-        self.assertTrue(any(b.label == title for b in self.at.sidebar.button))
-        self.at.sidebar.selectbox[0].set_value("reading-room").run()
-        self.assertFalse(any(b.label == title for b in self.at.sidebar.button))
+        self.assertEqual([b.label for b in self.chats()], [title])
+        self.at.selectbox(key="project").set_value("reading-room").run()
+        self.assertEqual(self.chats(), [])
         self.assertIn("What would you like to do", self.page())
-        self.at.sidebar.selectbox[0].set_value("pantry-planner").run()
+        self.assertIn("reading-room", self.at.chat_input(key="composer").placeholder)
+        self.at.selectbox(key="project").set_value("pantry-planner").run()
         self.assertIn("**Answered**", self.header())  # The project's most recent conversation opens again.
-        self.click("New", key="new-conversation")
+        self.click("New conversation", key="new-conversation")
         self.assertEqual(self.header(), "")
+        self.assertIn("What would you like to do", self.titles()[0])
         self.click(title)
         self.assertIn("**Answered**", self.header())
-        reloaded = self.AppTest.from_file(str(APP), default_timeout=60)  # A new browser session resumes it too.
+        reloaded = self.make_app()  # A new browser session resumes it too.
         reloaded.run()
-        self.assertTrue(any(b.label == title for b in reloaded.sidebar.button))
+        self.assertTrue(any(b.label == title for b in reloaded.button if (b.key or "").startswith("conv-")))
 
+    def test_chats_mark_the_current_conversation_and_keep_long_titles_to_one_line(self):
+        first = self.ws.create_conversation("pantry-planner")["id"]
+        self.ws.send(first, LONG)
+        self.say(scripted.ASK)
+        entries = {b.key: b for b in self.chats()}
+        long_entry = entries[f"conv-{first}"]
+        self.assertTrue(long_entry.label.endswith("…") and len(long_entry.label) <= 64, long_entry.label)
+        self.assertTrue(LONG.startswith(long_entry.label[:-1].rstrip()))
+        current = [b for b in self.chats() if b.proto.type == "secondary"]
+        self.assertEqual([b.label for b in current], ["How could I scale a recipe to a different number of servings?"])
+        self.click(key=f"conv-{first}")  # Selecting a conversation shows it.
+        self.assertIn("Look at how the weekly planner", self.page())
+        self.assertEqual([b.key for b in self.chats() if b.proto.type == "secondary"], [f"conv-{first}"])
+
+    def test_new_conversation_starts_empty_and_is_listed_once_named(self):
+        self.say(scripted.ASK)
+        self.click(key="new-conversation")
+        self.assertEqual(self.at.chat_input(key="composer").placeholder, "What would you like to do in pantry-planner?")
+        self.assertEqual(self.keyed("thread"), [])
+        self.say(scripted.MOCKUPS)
+        self.assertEqual(len(self.chats()), 2)
+        self.assertIn("**Candidate ready**", self.header())
+
+    def test_history_lists_tasks_and_opens_one_in_its_conversation(self):
+        self.say(scripted.ASK)
+        self.click("Do option 2")
+        self.wait()
+        self.click(key="new-conversation")
+        self.say(scripted.MOCKUPS)
+        history = self.in_popover("History", "history-")
+        self.assertEqual(len(history), 3)
+        captions = [c.value for c in self.popover("History").children.values() if getattr(c, "type", "") == "caption"]
+        self.assertTrue(all("·" in c for c in captions) and any("Candidate ready" in c for c in captions), captions)
+        self.assertTrue(any("How could I scale a recipe" in c for c in captions))  # The conversation it belongs to.
+        oldest = history[-1]
+        oldest.click().run()  # The first task of the other conversation opens, with its panel.
+        self.assertEqual(self.at.session_state["sheet"], "task")
+        self.assertIn("How could I scale a recipe to a different number of servings?", self.titles())
+        self.assertIn("**Candidate ready**", self.header())  # The header follows that conversation's latest task.
+        self.assertTrue(self.titles()[0].startswith("Option 2: Add scale_recipe()"), self.titles())
+
+    def test_notes_open_in_the_panel_and_closing_restores_the_wide_conversation(self):
+        self.say(scripted.REPEATS)
+        self.say("Only the same recipe counts.")
+        self.assertEqual(len(self.keyed("chat-wide")), 1)
+        self.click("Notes", key="open-notes")
+        self.assertIn("Project notes · pantry-planner", self.titles())
+        self.assertIn("**Decisions**", self.page())
+        self.assertIn("Only the same recipe counts", self.page())
+        self.assertEqual(self.keyed("chat-wide"), [])  # Conversation and panel share the width.
+        self.click(key="close-notes")
+        self.assertEqual((self.at.session_state["sheet"], len(self.keyed("chat-wide"))), (None, 1))
+
+    def test_details_panel_opens_for_the_current_task_and_closes(self):
+        self.say(scripted.ASK)
+        self.click(key="toggle-details")
+        self.assertEqual(self.button(key="toggle-details").label, "Hide details")
+        self.assertEqual(self.keyed("chat-wide"), [])
+        self.assertTrue([b for b in self.blocks() if "-row-" in getattr(getattr(b, "proto", None), "id", "")])
+        self.click(key="close-sheet")
+        self.assertEqual(len(self.keyed("chat-wide")), 1)
+        self.assertEqual(self.buttons("close-sheet"), [])
+
+    def test_the_conversation_grows_with_the_page_without_a_fixed_frame(self):
+        self.say(scripted.ASK)
+        heights = [b.proto.height_config for b in self.blocks() if hasattr(getattr(b, "proto", None), "height_config")]
+        self.assertFalse([h for h in heights if h.HasField("pixel_height")], heights)
+        self.assertEqual(self.keyed("thread"), [])
+        self.assertEqual(len(self.keyed("task-head")), 1)
+
+    def test_composer_follows_the_task_and_locks_while_working(self):
+        composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
+        self.assertEqual(composer().placeholder, "What would you like to do in pantry-planner?")
+        self.say(scripted.REPEATS)
+        self.assertEqual(composer().placeholder, "Answer RockFlow's question…")
+        self.say("Only the same recipe counts.")
+        self.assertEqual(composer().placeholder, "Ask about this work, or describe the next change…")
+        gate, entered = threading.Event(), threading.Event()
+        original = scripted.PantryModel._intake
+
+        def slow(ctx):
+            entered.set()
+            gate.wait(30)
+            return original(ctx)
+
+        with patch.object(scripted.PantryModel, "_intake", staticmethod(slow)):
+            self.at.chat_input(key="composer").set_value(scripted.ASK).run()
+            self.assertTrue(entered.wait(30))
+            self.run_app()
+            self.assertTrue(composer().disabled)
+            self.assertEqual(composer().placeholder, "RockFlow is working…")
+            self.assertTrue(self.at.selectbox(key="model_pick").disabled)
+            self.assertIn("**Investigating**", self.header())
+            gate.set()
+            self.wait()
+        self.assertFalse(composer().disabled)
+        self.assertIn("**Answered**", self.header())
+
+    # ------------------------------------------------------------------ tasks, evidence and acceptance
     def test_options_follow_up_and_acceptance_through_the_dialog(self):
         self.say(scripted.ASK)
         self.click("Do option 2")
@@ -125,6 +282,8 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("**Candidate ready**", self.header())
         self.assertEqual({name for _, name in scripted.LOG}, {"Birch Large"})
         self.assertEqual(self.at.selectbox(key="model_pick").value, "Birch Large")
+        self.click(key="new-conversation")  # The choice is kept for the next conversation too.
+        self.assertEqual(self.at.selectbox(key="model_pick").value, "Birch Large")
 
     def test_review_blocked_then_continue_recovers(self):
         self.say(scripted.CRASH)
@@ -140,11 +299,13 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("**Not demonstrated**", self.page())
         self.assertIn("crashed on the original code", self.page())
 
-    def test_artifact_details_notes_and_history(self):
+    def test_artifact_details_open_from_the_summary(self):
         self.say(scripted.ASK)
         self.click("Do option 2")
         self.wait()
         self.click(key="toggle-details")
+        rows = [r.proto.id.rsplit("-", 1)[-1] for r in self.blocks() if "-row-" in getattr(getattr(r, "proto", None), "id", "")]
+        self.assertEqual(rows, ["plan", "changes", "checks", "review", "proof", "decision"])
         expected = {"plan": "Selected approach", "changes": "scale_recipe", "checks": "| `regression` | Passed |",
                     "review": "Two things to know", "proof": "No before/after test expected",
                     "decision": "Eligible for acceptance now", "process": "**Attempt 1**"}
@@ -156,16 +317,8 @@ class DashboardAppTests(unittest.TestCase):
                 self.assertIn(text, shown)
         self.click(key="tab-process")  # Clicking the open tab closes it.
         self.assertNotIn("**Attempt 1**", self.page())
-        self.click("Notes", key="open-notes")
-        self.assertIn("**Decisions**", self.page())
-        self.click("History", key="open-history")
-        history = [b for b in self.at.button if (b.key or "").startswith("history-")]
-        self.assertEqual(len(history), 2)
-        history[-1].click().run()  # The oldest task opens in the panel; the header stays on the current task.
-        titles = self.titles()
-        self.assertIn("How could I scale a recipe to a different number of servings?", titles)
-        self.assertTrue(titles[0].startswith("Option 2: Add scale_recipe()"), titles)
-        self.assertIn("**Candidate ready**", self.header())
+        self.click(key="detail-btn-proof")  # A summary row opens its detail.
+        self.assertEqual(self.button(key="tab-proof").proto.type, "primary")
 
     def test_previews_render_sandboxed_and_the_choice_continues(self):
         self.say(scripted.MOCKUPS)
@@ -219,5 +372,91 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("reason code `unrecorded`", self.page())
 
 
-if __name__ == "__main__":
-    unittest.main()
+@unittest.skipUnless(HAS_STREAMLIT, "the optional dashboard needs Streamlit (developed against 1.50.0)")
+class NotebookEntryTests(DashboardAppTests):
+    """The same dashboard through the notebook's only cell, as a notebook Preview App runs it."""
+
+    def make_app(self):
+        return self.AppTest.from_string(notebook_source(), default_timeout=60)
+
+
+@unittest.skipUnless(HAS_STREAMLIT, "the optional dashboard needs Streamlit (developed against 1.50.0)")
+class EntryPointTests(unittest.TestCase):
+    def run_python(self, code, home, cwd=ROOT):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("STREAMLIT_")}
+        env.update(ROCKFLOW_DASHBOARD_HOME=str(home), PYTHONPATH=str(ROOT))
+        return subprocess.run([sys.executable, "-c", code], cwd=cwd, env=env, capture_output=True, text=True,
+                              timeout=120)
+
+    def test_importing_main_shows_nothing_and_calling_it_runs_the_dashboard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            code = ("import streamlit as st\ncalls = []\nst.set_page_config = lambda **k: calls.append(k)\n"
+                    "from rockflow.dashboard.app import main\nimport os\n"
+                    "print('after import', calls, os.path.exists(os.environ['ROCKFLOW_DASHBOARD_HOME']))\n"
+                    "try:\n    main()\nexcept Exception as exc:\n    print('stopped', type(exc).__name__)\n"
+                    "print('after main', len(calls), os.path.exists(os.environ['ROCKFLOW_DASHBOARD_HOME']))\n")
+            result = self.run_python(code, home)
+        self.assertIn("after import [] False", result.stdout, result.stderr)
+        self.assertIn("after main 1 True", result.stdout, result.stderr)  # main() set up the page and the home.
+
+    def test_the_dashboard_reads_the_configured_home(self):
+        from streamlit.testing.v1 import AppTest
+        with tempfile.TemporaryDirectory() as tmp:
+            home = fixture.create(Path(tmp) / "demo")
+            entries = load(home / "projects.json")
+            entries["projects"] = [dict(entries["projects"][1], name="Reading room")]
+            save(home / "projects.json", entries)
+            with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(home)}):
+                at = AppTest.from_string(notebook_source(), default_timeout=60)
+                at.run()
+        self.assertEqual(at.selectbox(key="project").options, ["Reading room"])
+
+    def test_the_checkout_theme_is_what_streamlit_loads_from_its_working_directory(self):
+        from rockflow.dashboard.theme import options
+        code = ("import json\nfrom streamlit import config\nconfig.get_config_options(force_reparse=True)\n"
+                f"print(json.dumps({{k: config.get_option(k) for k in {sorted(options())!r}}}))\n")
+        result = self.run_python(code, ROOT)
+        loaded = json.loads(result.stdout.strip().splitlines()[-1])
+        self.assertEqual(loaded, options())
+
+
+@unittest.skipUnless(HAS_STREAMLIT, "the optional dashboard needs Streamlit (developed against 1.50.0)")
+class ServerStartTests(unittest.TestCase):
+    """Both ways of starting a real Streamlit server come up healthy. Pages are checked in a browser separately."""
+
+    def health(self, argv, cwd, env, port):
+        env = dict({k: v for k, v in os.environ.items() if not k.startswith("STREAMLIT_")}, **env)
+        process = subprocess.Popen([*argv], cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=True)  # The launcher starts Streamlit as a child: stop both.
+        try:
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/_stcore/health", timeout=2) as reply:
+                        return reply.status
+                except OSError:
+                    time.sleep(0.5)
+            return None
+        finally:
+            os.killpg(process.pid, 15)
+            process.wait(20)
+
+    def test_module_launcher_from_another_directory(self):
+        port = 8700 + os.getpid() % 150
+        with tempfile.TemporaryDirectory() as tmp:
+            home = fixture.create(Path(tmp) / "demo")
+            status = self.health([sys.executable, "-m", "rockflow.dashboard", "--home", str(home), "--port", str(port)],
+                                 tmp, {"PYTHONPATH": str(ROOT)}, port)
+        self.assertEqual(status, 200)
+
+    def test_streamlit_run_of_the_app_file(self):
+        port = 8850 + os.getpid() % 150
+        with tempfile.TemporaryDirectory() as tmp:
+            home = fixture.create(Path(tmp) / "demo")
+            status = self.health([sys.executable, "-m", "streamlit", "run", "rockflow/dashboard/app.py",
+                                  "--server.headless", "true", "--server.port", str(port)], ROOT,
+                                 {"PYTHONPATH": str(ROOT), "ROCKFLOW_DASHBOARD_HOME": str(home)}, port)
+        self.assertEqual(status, 200)
+
+

@@ -1,5 +1,54 @@
 # Verification record
 
+## Dashboard Stage 1 revision: full-width layout, notebook entry point, generated theme config
+
+Base: `rockflow-dashboard-stage1` at `3242c3a`. Only `rockflow/dashboard/`, tests and docs changed;
+the engine, `rockflow/workspace.py`, model routing, adapters and record formats are untouched.
+All model replies are scripted (fictional fixture).
+
+| Setup | `python -m unittest discover -s tests -v` |
+| --- | --- |
+| Python 3.9.25, Git 2.25.1, isolated `HOME`, no Streamlit | 217 run: 176 passed, 0 failed, 41 skipped |
+| Python 3.9.25 venv with Streamlit 1.50.0, Git 2.25.1, isolated `HOME` | 217 run: 215 passed, 0 failed, 2 skipped |
+| Python 3.13.18, Git 2.43.0, no Streamlit | 217 run: 177 passed, 0 failed, 40 skipped |
+
+Without Streamlit, the 39 dashboard UI tests skip by design. The other skips are the existing
+packaging skips. The 36 new tests run every app test twice, once from the script file (as
+`streamlit run` and the launcher execute it) and once from the notebook's two-line cell. They
+also check that importing `main` shows nothing and calling it runs the page, and that the
+dashboard reads `ROCKFLOW_DASHBOARD_HOME`. Streamlit's own config loader, started in the
+checkout, must return exactly the generated theme. A real server must come up healthy through
+both the module launcher (started from another directory) and `streamlit run
+rockflow/dashboard/app.py`. Without Streamlit they check that the theme flags and the generated
+`config.toml` match `theme.py`, that the checked-in file is current, that `--write-config`
+refuses another application's file and `~/.streamlit/config.toml`, and that the notebook holds
+only the two-line cell.
+
+Real browser (Chromium via Playwright, Python 3.9.25, Streamlit 1.50.0, Git 2.25.1, 0.5 s scripted
+delay), with two servers:
+- `python -m rockflow.dashboard --demo`: 32 of 32 checks passed. No sidebar. The top bar
+  works. The theme matched (background `#f6f3ed`, text `#23201b`, serif headings at 19.5 px).
+  The conversation was centered at 820 px. The composer sat 15 px below a short reply, with no
+  bordered frame taller than 400 px. The panel opened in two columns and closing it restored
+  the centered conversation. Acceptance worked through the dialog. Long Chats titles stayed on
+  one line with an ellipsis. Selecting a chat showed it. Chats closed on an outside click and
+  on Escape. History showed status, time and conversation and opened a task with its panel.
+  Notes opened in the panel. There was no horizontal scrolling at 1280, 1440 and 1920 px. The
+  project switch worked and the model picker sat beside the composer.
+- A notebook Preview App simulation: the notebook's cell written out as a script outside the
+  checkout, started with the plain `streamlit run` command from the checkout root, with the
+  checkout on `PYTHONPATH` and no theme flags. 7 of 7 passed: the same theme values from
+  `.streamlit/config.toml`, no sidebar, the top bar, and a question answered end to end.
+
+Neither server logged a page error or made a request beyond the local server.
+
+Observed limitation: in Streamlit 1.50.0 a popover's open state lives only in the browser
+(trigger click, outside click, Escape). After a selection inside Chats or History, the page
+behind updates but the list stays open until the next click elsewhere.
+
+Not exercised: a real notebook platform's Preview App, its working directory, and how it sets
+environment variables. Also not exercised: a real model runner.
+
 ## Dashboard Stage 1: model choice, recorded acceptance, eligibility, proof reason codes
 
 Base: `main` at `770fa44` plus the approved mockup commit `e978a3e`. At

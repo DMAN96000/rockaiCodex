@@ -196,6 +196,65 @@ off. The page uses system fonts and made no requests beyond the local server in
 testing. Keep the address local: the dashboard has no sign-in and can move the
 target branch.
 
+The page is one conversation at a readable width under a top bar:
+**RockFlow | project | Chats | History | Notes**. Chats lists the project's
+conversations and starts a new one. History lists every task with its status,
+time and conversation, and opens a task with its details. Both lists close when
+you click elsewhere or press Escape. Notes shows the read-only project notes in
+the side panel. **Details** beside the task heading opens the side panel for
+that task. The panel starts with Plan, Changes, Checks, Review, Proof and
+Decision, each opening its full evidence, and the conversation narrows beside
+it until you close it. The composer and its model picker follow the latest
+message.
+
+### Other ways to start the dashboard
+
+`python -m rockflow.dashboard` passes the Concept A theme to Streamlit as
+flags. A host that starts Streamlit itself reads the theme from
+`.streamlit/config.toml` in the **Streamlit server's working directory**, which
+is not necessarily the script's directory. The checkout root contains that
+file, generated from `rockflow/dashboard/theme.py`. To put it in another
+directory, generate it there. The command refuses to overwrite a file it did
+not generate and never writes `~/.streamlit/config.toml`:
+
+```sh
+python -m rockflow.dashboard --write-config /directory/the/server/starts/in
+```
+
+Every way of starting the dashboard needs the same three things:
+
+1. `ROCKFLOW_DASHBOARD_HOME` set in the environment of the Streamlit process,
+   unless the default `~/.rockflow/dashboard` is the home you want.
+2. The checkout importable by that process. The editable install provides that
+   from any directory. Without it, run from the checkout root with the checkout
+   on `PYTHONPATH`.
+3. The generated `.streamlit/config.toml` in the Streamlit server's working
+   directory, for the theme.
+
+With those in place, Streamlit can run the app file directly from the checkout
+root:
+
+```sh
+streamlit run rockflow/dashboard/app.py
+```
+
+`rockflow_dashboard.ipynb` in the checkout root is the notebook entry point for
+platforms whose Preview App turns notebook cells into a Streamlit app. Its only
+cell is:
+
+```python
+from rockflow.dashboard.app import main
+
+main()
+```
+
+Open the notebook and start the platform's Preview App. Importing `main` shows
+nothing by itself. The notebook carries no configuration, so the three
+prerequisites above come from the environment. If the platform starts Streamlit
+somewhere other than the checkout root, run `--write-config` for that
+directory. The dashboard still works without the file, but in Streamlit's
+default colors and fonts.
+
 The dashboard keeps its files in `~/.rockflow/dashboard`, or in the directory
 named by `--home` or `ROCKFLOW_DASHBOARD_HOME`. List trusted project configs in
 `projects.json` there. A relative `config` path is relative to that directory.
