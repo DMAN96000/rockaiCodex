@@ -53,6 +53,16 @@ For an analysis that advances to another source revision, the operator reviews
 the refreshed result before implementation. Workflows that require arbitrary database queries or
 generate previews still need their own approved data and execution interfaces.
 
+`send(message, config, model=choice)` starts a new task with a model choice:
+`{"mode": "manual", "name", "api_type", "deployment"}`, or
+`{"mode": "automatic", "questions": entry, "changes": entry}` with an entry of
+the same three fields. Automatic answers intake and analyses with the questions
+model and changes, follow-ups and revisions with the changes model, as intake
+routes them. A manual choice answers every role. The turn records
+`model_choice`, and each run records its `model_selection`. Answers, `continue`
+and `retry` keep the recorded selection, so a choice sent with an answer is
+ignored. Without `model`, the project adapter's own role models apply as before.
+
 ## Model adapter
 
 Provide `complete(role, system, context)` on an object with a nonempty `label`.
@@ -89,6 +99,16 @@ The variables are supplied by the host. Authentication stays with the existing
 model client. The optional Codex CLI bridge is an example for environments that
 already approve and authenticate that CLI. It uses the installed CLI's configured
 model and tools policy. Prefer a text-only SDK adapter for production isolation.
+
+To run a selected model, the adapter also provides `for_model(entry)`, where
+`entry` has `name`, `api_type` and `deployment`. Return a separate adapter
+object that answers every role with that deployment and has its own `label`
+of at most 120 characters. Leave the original object unchanged. The engine
+binds the returned adapter for one task and restores the project adapter
+afterwards. Review remains a separate fresh call, now to the selected model,
+with the same diff and check evidence. `SubprocessModel.for_model` sends the
+deployment as `model_label` and adds `api_type`. A task with a selected model
+stops before anything is recorded when the adapter has no `for_model`.
 
 ## Repository and checkout
 
@@ -184,6 +204,49 @@ Configured `corrections` permits zero to five corrections after the first
 candidate. A ref/config pair deduplicates recurring invocations. When a run
 needs clarification, surface its question, pass the answer through `resume`,
 and keep the associated run ID.
+
+## Dashboard API
+
+`rockflow.workspace.Workspace(home)` is the Python API behind the optional
+dashboard. It never imports Streamlit, and the engine never imports it. Session
+and run records stay authoritative. The home adds `projects.json`,
+`models.json`, a conversation index and one session directory per conversation.
+
+| Call | Result |
+| --- | --- |
+| `projects()`, `project(id)` | Registered configs with repo, base and storage, or the problem with each entry |
+| `models()`, `model_options()`, `model_choice(label)` | The model list, the picker labels and default, and the engine choice for a label |
+| `create_conversation(project)`, `conversations(project)` | Index entries; each conversation has its own engine session |
+| `send(conversation, message, model)` | One `Conversation.send` with the chosen model; blocks until RockFlow stops |
+| `view(conversation)`, `turns(conversation)` | Each task with its turn, run record, earlier retries and one derived status |
+| `acceptance(project, run)`, `accept(project, run, commit)` | `Engine.acceptance_status`, and `Engine.accept` with the exact full commit |
+| `previews(project, run)` | HTML files read from a ready candidate's commit, unrendered |
+| `notes(project)`, `history(project)` | Read-only notes, including notes kept under earlier settings, and every task newest first |
+
+`TaskRunner` runs one `send` at a time on a background thread, so a UI can poll
+the records while a task runs. When a project's settings change, its
+conversations stay listed and readable. Their tasks report that they started
+under earlier settings, because the engine does not continue a run under a
+different policy.
+
+A successful `Engine.accept(run, commit)` now records `acceptance` in
+`run.json`: `status` (`accepted`), `time`, `commit`, `branch`, `previous` and
+`method` (`fast-forward`), plus `actor` only when the caller passes `actor=`
+with an identity the host has established. The run status stays `ready`, and
+preview and CLI output are unchanged. Immediately before the fast-forward,
+accept holds the run lock, re-reads the record, and rechecks the checked-out
+branch and its head, a clean checkout and no in-progress Git operation.
+
+`Engine.acceptance_status(run)` is read-only. It reports `eligible`, a `state`,
+every blocker as `{code, message}`, the target and its head, the candidate
+commit and the permitted bases. The codes are `not_ready`, `wrong_branch`,
+`candidate_changed`, `target_moved`, `dirty_checkout`, `operation_in_progress`
+and `unavailable`. A candidate already at the target head reports `accepted`.
+The report authorizes nothing, because accept repeats its own checks.
+
+`proof_of_fix` keeps `status`, `category` and `reason`, and adds `reason_code`,
+one of the keys of `rockflow.verification.PROOF_REASON_CODES`. Branch on the
+code and show the reason. Records written before the code existed have none.
 
 ## What to validate in the host environment
 

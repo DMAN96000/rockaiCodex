@@ -1,0 +1,201 @@
+"""The dashboard's Python API and conversation index, on the fictional fixture, without Streamlit.
+
+Model replies come from example.dashboard.scripted (a test double). Git, edits, unittest checks,
+review records and acceptance are real.
+"""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from example.dashboard import fixture, scripted
+from rockflow.core import Stop, load, save
+from rockflow.git import GitRepo
+from rockflow.workspace import AUTOMATIC, RUNNER, Workspace, task_status
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = fixture.create(self.root / "demo")
+        self.ws = Workspace(self.home)
+        scripted.LOG.clear()
+
+    def new(self, project="pantry-planner"):
+        return self.ws.create_conversation(project)["id"]
+
+    def latest(self, conversation):
+        return self.ws.view(conversation)["turns"][-1]
+
+    def test_projects_and_the_model_list(self):
+        projects = self.ws.projects()
+        self.assertEqual([(p["id"], p["error"]) for p in projects], [("pantry-planner", None), ("reading-room", None)])
+        self.assertEqual(projects[0]["base"], "main")
+        self.assertEqual(self.ws.model_options(), ([AUTOMATIC, "Birch", "Birch Large", "Birch Mini"], 0))
+        self.assertEqual(self.ws.model_choice(AUTOMATIC)["questions"]["deployment"], "birch-mini-r3")
+        self.assertEqual(self.ws.model_choice("Birch Large"),
+                         {"mode": "manual", "name": "Birch Large", "api_type": "dialogue-v2", "deployment": "birch-xl-r4"})
+        with self.assertRaisesRegex(Stop, "not in the model list"):
+            self.ws.model_choice("Oak")
+        save(self.home / "models.json", {"models": [{"name": "Birch", "api_type": "dialogue-v2", "deployment": "x"}],
+                                         "automatic": {"questions": "Missing", "changes": "Birch"}})
+        broken = self.ws.models()
+        self.assertIn("not in the list", broken["error"])
+        self.assertEqual(self.ws.model_options(), ([AUTOMATIC], 0))
+        self.assertIsNone(self.ws.model_choice(AUTOMATIC))  # The project adapter's own models, as before.
+        (self.home / "models.json").unlink()
+        self.assertEqual((self.ws.model_options(), self.ws.model_choice(AUTOMATIC)), (([AUTOMATIC], 0), None))
+        entries = load(self.home / "projects.json")
+        entries["projects"].append({"id": "missing", "config": "nowhere.json"})
+        save(self.home / "projects.json", entries)
+        self.assertTrue(self.ws.project("missing")["error"])  # Listed with its problem, not dropped.
+        entries["projects"].append({"id": "no-config"})  # A hand-editing mistake names the file it is in.
+        save(self.home / "projects.json", entries)
+        with self.assertRaisesRegex(Stop, r"Could not read .*projects\.json: Expected fields id, config"):
+            self.ws.projects()
+
+    def test_question_options_follow_up_and_acceptance_are_recorded(self):
+        conversation = self.new()
+        self.ws.send(conversation, scripted.ASK)
+        answered = self.latest(conversation)
+        self.assertEqual(answered["status"]["key"], "answered")
+        self.assertEqual(answered["run"]["model_selection"]["name"], "Birch Mini")
+        self.ws.send(conversation, "Implement recommendation 2")
+        view = self.ws.view(conversation)
+        self.assertEqual([t["message"] for t in view["turns"]], [scripted.ASK, "Implement recommendation 2"])
+        ready = view["turns"][-1]
+        self.assertEqual(ready["status"]["key"], "ready")
+        self.assertTrue(ready["title"].startswith("Option 2: Add scale_recipe()"))
+        self.assertEqual(ready["run"]["model_selection"]["name"], "Birch")
+        entry = self.ws.conversation(conversation)
+        self.assertEqual(entry["title"], "How could I scale a recipe to a different number of servings?")
+        self.assertEqual(len(entry["turns"]), 2)
+        self.assertEqual(entry["runs"], [answered["run"]["id"], ready["run"]["id"]])
+        eligibility = self.ws.acceptance("pantry-planner", ready["run"]["id"])
+        self.assertTrue(eligibility["eligible"])
+        self.ws.accept("pantry-planner", ready["run"]["id"], ready["run"]["commit"])
+        accepted = self.latest(conversation)
+        self.assertEqual(accepted["status"]["key"], "accepted")
+        self.assertEqual(accepted["run"]["acceptance"]["commit"], ready["run"]["commit"])
+        self.assertEqual(GitRepo(self.root / "demo" / "pantry-planner").head("main"), ready["run"]["commit"])
+        self.assertEqual(self.ws.conversation(conversation)["status"], "Accepted")
+        self.assertEqual([t["message"] for t in self.ws.history("pantry-planner")],
+                         ["Implement recommendation 2", scripted.ASK])
+
+    def test_answers_and_review_recovery_keep_the_chosen_model(self):
+        conversation = self.new()
+        self.ws.send(conversation, scripted.REPEATS, "Birch Large")
+        pending = self.latest(conversation)
+        self.assertEqual(pending["status"]["key"], "needs_answer")
+        self.assertIn("leftovers", pending["status"]["question"])
+        self.ws.send(conversation, "Only the same recipe counts.", "Birch Mini")  # A new pick cannot move the task.
+        ready = self.latest(conversation)
+        self.assertEqual((ready["status"]["key"], ready["run"]["proof_of_fix"]["reason_code"]),
+                         ("ready", "fail_before_pass_after"))
+        crash = self.new()
+        self.ws.send(crash, scripted.CRASH, "Birch Large")
+        blocked = self.latest(crash)
+        self.assertEqual(blocked["status"]["key"], "review_blocked")
+        self.assertTrue(blocked["status"]["continuable"])
+        self.ws.send(crash, "continue")
+        recovered = self.latest(crash)
+        self.assertEqual(recovered["status"]["key"], "ready")
+        self.assertEqual(len(recovered["earlier"]), 1)
+        self.assertEqual(recovered["run"]["proof_of_fix"]["reason_code"], "baseline_errors")
+        self.assertEqual({name for _, name in scripted.LOG}, {"Birch Large"})
+        self.assertIn(("review", "Birch Large"), scripted.LOG)
+
+    def test_previews_come_from_the_candidate_commit_and_the_choice_builds_on_it(self):
+        conversation = self.new()
+        self.ws.send(conversation, scripted.MOCKUPS)
+        mockups = self.latest(conversation)
+        files = self.ws.previews("pantry-planner", mockups["run"])
+        self.assertEqual([f["path"] for f in files], ["design/recipe-card/a-classic.html", "design/recipe-card/b-compact.html",
+                                                      "design/recipe-card/c-detail.html"])
+        self.assertIn("Lemon chickpea stew", files[1]["html"])
+        self.assertEqual(self.ws.previews("pantry-planner", dict(mockups["run"], status="blocked")), [])
+        self.ws.send(conversation, "Continue with design/recipe-card/b-compact.html")
+        cards = self.latest(conversation)
+        self.assertEqual(cards["status"]["key"], "ready")
+        self.assertEqual(cards["run"]["trigger"]["prior_change"]["id"], mockups["run"]["id"])
+        self.assertEqual(cards["run"]["base"], mockups["run"]["commit"])
+        self.assertTrue(self.ws.acceptance("pantry-planner", cards["run"]["id"])["eligible"])
+
+    def test_moved_target_and_changed_settings_are_explained(self):
+        first, second = self.new(), self.new()
+        self.ws.send(first, scripted.MOCKUPS)
+        # A different candidate on the same base. Two identical candidates committed in the same second
+        # share one commit, and accepting either one accepts both.
+        self.ws.send(second, scripted.ASK)
+        self.ws.send(second, "Implement recommendation 2")
+        one, two = self.latest(first)["run"], self.latest(second)["run"]
+        self.assertNotEqual(one["commit"], two["commit"])
+        self.ws.accept("pantry-planner", one["id"], one["commit"])
+        eligibility = self.ws.acceptance("pantry-planner", two["id"])
+        self.assertEqual(eligibility["state"], "target_moved")
+        status = task_status(self.latest(second), eligibility=eligibility)
+        self.assertEqual((status["key"], status.get("blocked")), ("ready", True))
+        with self.assertRaisesRegex(Stop, "diverged"):
+            self.ws.accept("pantry-planner", two["id"], two["commit"])
+        config = Path(self.ws.project("pantry-planner")["config"])
+        settings = load(config)
+        settings["read"] = ["*", "README.md"]
+        save(config, settings)
+        changed = self.latest(second)
+        self.assertTrue(changed["settings_changed"])
+        self.assertIn("earlier settings", changed["status"]["detail"])
+        self.assertEqual(changed["run"]["id"], two["id"])  # The history is still readable.
+        self.assertEqual(len(self.ws.history("pantry-planner")), 3)
+        with self.assertRaisesRegex(Stop, "configuration changed"):
+            self.ws.send(second, "continue")
+
+    def test_provider_stop_and_one_task_at_a_time(self):
+        conversation = self.new()
+        self.ws.send(conversation, scripted.EXPORT)
+        stopped = self.latest(conversation)
+        self.assertEqual(stopped["status"]["key"], "stopped")
+        self.assertTrue(stopped["status"]["retry_at"])
+        with self.assertRaisesRegex(Stop, "Provider rate limit: resume after"):
+            self.ws.send(conversation, "continue")
+        gate, entered = threading.Event(), threading.Event()
+        original = scripted.PantryModel._intake
+
+        def slow(ctx):
+            entered.set()
+            gate.wait(30)
+            return original(ctx)
+
+        other = self.new()
+        with patch.object(scripted.PantryModel, "_intake", staticmethod(slow)):
+            RUNNER.start(self.ws, other, scripted.ASK)
+            self.assertTrue(entered.wait(30))
+            self.assertEqual(RUNNER.active()["conversation"], other)
+            live = self.ws.view(other)
+            self.assertTrue(live["live"])
+            self.assertEqual(live["turns"][-1]["status"]["key"], "investigating")
+            self.assertTrue(self.ws.view(conversation)["busy_elsewhere"])
+            with self.assertRaisesRegex(Stop, "One task runs at a time"):
+                RUNNER.start(self.ws, conversation, "continue")
+            gate.set()
+            self.assertTrue(RUNNER.wait(60))
+        self.assertEqual(self.latest(other)["status"]["key"], "answered")
+        RUNNER.start(self.ws, other, "Anything", "Oak")
+        self.assertTrue(RUNNER.wait(30))
+        self.assertIn("not in the model list", self.ws.view(other)["error"])
+
+    def test_read_only_views_need_no_streamlit(self):
+        code = ("import sys, rockflow.workspace, rockflow.dashboard.view, rockflow.dashboard.preview;"
+                "sys.exit(1 if 'streamlit' in sys.modules else 0)")
+        result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

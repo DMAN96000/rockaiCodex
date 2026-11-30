@@ -5,7 +5,7 @@ from pathlib import Path
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
 from .engine import Engine
 from .memory import remember
-from .model import load_model
+from .model import bind_model, choice_selection, load_model, model_choice
 
 
 def project(config, *, model=False):
@@ -109,13 +109,14 @@ class Conversation:
                 decisions.append(item)
         save(memory, decisions[-12:])
 
-    def send(self, message, config=None, *, fresh=False):
-        engine, state = self._send(message, config, fresh=fresh)
+    def send(self, message, config=None, *, fresh=False, model=None):
+        """Send one operator message. model applies only to a message that starts a new task."""
+        engine, state = self._send(message, config, fresh=fresh, model=model)
         if message is not None and state.get("request"):
             remember(engine, state)
         return engine, state
 
-    def _send(self, message, config=None, *, fresh=False):
+    def _send(self, message, config=None, *, fresh=False, model=None):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if message is None and not fresh:
             record = self._record()
@@ -154,7 +155,7 @@ class Conversation:
                     config = Path(old["source"]["config"])
                     engine = project(config, model=True)
                     original = engine.status(old["source"]["id"])
-                    return self._start_turn(config, engine, original["request"], None, analysis=original)
+                    return self._start_turn(config, engine, original["request"], None, analysis=original, model=model)
                 if status in ("select_project", "routing", "route_question", "dispatched", "running",
                               "interrupted", "blocked", "finalizing", "needs_input"):
                     engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
@@ -169,9 +170,13 @@ class Conversation:
                 elif status != "handoff_stopped" and old.get("source") and engine.policy == old_engine.policy:
                     source = old["source"]
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
-            return self._start_turn(config, engine, message, source, candidate=candidate)
+            return self._start_turn(config, engine, message, source, candidate=candidate, model=model)
 
-    def _start_turn(self, config, engine, message, source, analysis=None, candidate=None):
+    def _start_turn(self, config, engine, message, source, analysis=None, candidate=None, model=None):
+        choice = model_choice(model)
+        for purpose in ("questions", "changes") if choice else ():
+            # Refuse an adapter that cannot run the chosen model before anything is recorded.
+            bind_model(engine.model, choice_selection(choice, purpose))
         key = run_id()
         directory = self.directory / key
         directory.mkdir(mode=0o700)
@@ -179,6 +184,8 @@ class Conversation:
             "id": key, "config": str(config), "policy": engine.policy, "recovery_policy": engine.recovery_policy, "message": message,
             "previous_change": candidate, "source": source, "run": run_id(), "answers": analysis["answers"] if analysis else [],
         })
+        if choice:
+            record.state["model_choice"] = choice
         if analysis:
             record.state["decision"] = {"action": "analysis"}
             record.finish("dispatched")
@@ -236,7 +243,8 @@ class Conversation:
         if decision is None:
             assessment = source_engine.status(source["id"]) if source else None
             try:
-                decision = route(engine, record, assessment)
+                with engine.using_model(choice_selection(state.get("model_choice"), "questions")):
+                    decision = route(engine, record, assessment)
             except (Stop, OSError) as exc:
                 record.finish("routing", error=str(exc), failure_category=getattr(exc, "category", "tool"))
                 raise
@@ -251,18 +259,23 @@ class Conversation:
         action = decision["action"]
         message = state["message"]
         candidate_id = (state.get("previous_change") or {}).get("id")
+        choice = state.get("model_choice")
         if action == "analysis":
-            return engine.analyze(message, key=state["run"], answers=state["answers"], from_change=candidate_id)
+            return engine.analyze(message, key=state["run"], answers=state["answers"], from_change=candidate_id,
+                                  model_selection=choice_selection(choice, "questions"))
+        selection = choice_selection(choice, "changes")
         if action in ("revise", "followup"):
             try:
                 if action == "revise":
-                    return engine.change(message, from_change=candidate_id, key=state["run"], answers=state["answers"])
+                    return engine.change(message, from_change=candidate_id, key=state["run"], answers=state["answers"],
+                                         model_selection=selection)
                 return engine.change(message, from_analysis=source["id"], source_settings=source_engine.cfg,
                                      key=state["run"], recommendation=decision["recommendation"],
-                                     require_current=True, from_change=candidate_id, answers=state["answers"])
+                                     require_current=True, from_change=candidate_id, answers=state["answers"],
+                                     model_selection=selection)
             except Stop as exc:
                 record.finish("handoff_stopped", error=str(exc))
                 raise
         same_source = source_engine and source_engine.cfg.repo == engine.cfg.repo and source_engine.policy == engine.policy
         return engine.change(message, key=state["run"], answers=state["answers"],
-                             from_analysis=source["id"] if same_source else None)
+                             from_analysis=source["id"] if same_source else None, model_selection=selection)

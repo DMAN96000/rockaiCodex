@@ -52,7 +52,7 @@ def main():
         Path(options["record"]).write_text(json.dumps({
             "request": str(args.request), "response": str(args.response), "context_file": str(context_file),
             "label": request["model_label"], "context": context,
-            **{k: request[k] for k in ("max_output_tokens",) if k in request},
+            **{k: request[k] for k in ("max_output_tokens", "api_type") if k in request},
         }), encoding="utf-8")
     mode = options["mode"]
     if mode == "needs_provider" and os.environ.get("PILOT_ENV") != "loaded":

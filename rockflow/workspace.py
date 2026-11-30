@@ -1,0 +1,580 @@
+"""A small Python API for the dashboard: projects, conversations, tasks, evidence and acceptance.
+
+The engine's session and run records stay authoritative. A dashboard-owned home keeps only
+what the engine has no place for: the registered project configs, the user's model list, and
+an index of conversations (title, project, session directory, last known status). Every task,
+answer, check, review and acceptance shown to the user is read from the engine's own records.
+
+Layout of the home directory (default ~/.rockflow/dashboard, or ROCKFLOW_DASHBOARD_HOME):
+
+    projects.json        {"projects": [{"id", "config", "name"?}]}        config relative to home or absolute
+    models.json          {"models": [{"name", "api_type", "deployment"}],
+                          "automatic": {"questions": name, "changes": name}?, "default": "Automatic" | name?}
+    conversations.json   index written by this module
+    sessions/<id>/       one engine conversation session per dashboard conversation
+
+This module never imports Streamlit.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import threading
+import time
+
+from .conversation import Conversation, project as open_project
+from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
+from .git import GitRepo
+from .memory import FIELDS, notes_path, read_notes
+from .model import model_entry
+
+AUTOMATIC = "Automatic"
+HOME_VARIABLE = "ROCKFLOW_DASHBOARD_HOME"
+NEW_TITLE = "New conversation"
+PREVIEW_LIMIT = 300000
+_RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{10}")
+_PROJECT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+
+STATUS_LABELS = {
+    "investigating": "Investigating", "needs_answer": "Needs your answer", "implementing": "Implementing",
+    "checking": "Checking", "review_blocked": "Review blocked", "ready": "Candidate ready", "accepted": "Accepted",
+    "stopped": "Stopped", "answered": "Answered", "no_change": "Nothing to change",
+}
+
+
+def default_home():
+    return Path(os.environ.get(HOME_VARIABLE) or Path.home() / ".rockflow" / "dashboard").expanduser()
+
+
+def short_title(message, limit=70):
+    """The first sentence of the first message: the engine records no title, so this is derived."""
+    flat = " ".join(str(message).split())
+    first = re.split(r"(?<=[.?!])\s", flat, maxsplit=1)[0] or flat
+    first = first[:-1] if first.endswith(".") else first
+    return first if len(first) <= limit else first[:limit - 1].rstrip() + "…"
+
+
+def task_title(message, run=None):
+    """A follow-up such as "Implement recommendation 2" is titled by the option it selected."""
+    number = re.match(r"\s*(?:implement|do)\s+(?:the\s+)?(?:recommendation|option)\s*#?\s*(\d+)\b", message or "", re.I)
+    chosen = ((run or {}).get("trigger") or {}).get("prior_analysis", {}).get("selected_recommendation")
+    if number and chosen:
+        return short_title(f"Option {number.group(1)}: {chosen}")
+    return short_title(message)
+
+
+def _tail_events(directory, limit=65536):
+    """Recent events of a run or turn, newest last. A partially written last line is ignored."""
+    path = Path(directory) / "events.jsonl"
+    try:
+        with path.open("rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - limit))
+            raw = stream.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    events = []
+    for line in raw.splitlines()[1 if size > limit else 0:]:
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    return events
+
+
+def live_stage(run, run_directory, turn_directory=None):
+    """Which plain-English stage a running task is in, from its newest recorded events."""
+    for event in reversed(_tail_events(run_directory) if run_directory else []):
+        stage = event.get("stage")
+        attempt = len((run or {}).get("attempts", []))
+        if stage == "model_call":
+            role = event.get("role")
+            if role == "implement":
+                return "implementing", f"Writing the change, attempt {attempt + 1}"
+            if role == "review":
+                return "checking", "Independent review"
+            if role == "plan":
+                return "investigating", "Planning the change"
+            return "investigating", "Reading the code"
+        if stage in ("check_start", "check_result", "verification_progress", "candidate", "verification_failed"):
+            return "checking", "Running the checks"
+        if stage in ("edit_start", "partial_edits", "edits_rejected", "planned", "correction_required", "plan_revised"):
+            return "implementing", f"Writing the change, attempt {max(attempt, 1)}"
+        if stage in ("finalizing", "reviewed"):
+            return "checking", "Saving the reviewed candidate"
+        if stage == "started":
+            return "investigating", "Reading the code"
+    if turn_directory and not run_directory:
+        return "investigating", "Reading your request"
+    return "investigating", "Working"
+
+
+def _last_reviewed(run):
+    return next((a for a in reversed(run.get("attempts", [])) if "review" in a), None)
+
+
+def task_status(view, *, live=False, eligibility=None):
+    """One plain-English status for a task, derived only from its records.
+
+    view is a turn view from Workspace.turns(). live means this dashboard is running the task now.
+    eligibility, when given, is Engine.acceptance_status() for a ready candidate.
+    """
+    turn, run = view["turn"], view.get("run")
+    state = run if (run and turn.get("status") == "dispatched") else None
+    status = (state or turn).get("status")
+
+    def result(key, detail="", **extra):
+        found = dict(key=key, label=STATUS_LABELS[key], detail=detail, live=False, continuable=False)
+        found.update(extra)
+        return found
+
+    if view.get("settings_changed"):
+        return result("stopped", "Started under earlier settings for this project. You can read it; "
+                                 "start a new conversation to continue.")
+    if live and status in ("routing", "dispatched", "running", "finalizing", None):
+        key, detail = live_stage(state, view.get("run_directory") if state else None, view.get("directory"))
+        return result(key, detail, live=True)
+    if status == "route_question" or status == "needs_input":
+        return result("needs_answer", "One question before RockFlow can continue",
+                      question=(state or turn).get("question", ""))
+    if status == "analyzed":
+        return result("answered", "Findings and options are ready")
+    if status == "no_change":
+        return result("no_change", (state or {}).get("summary", ""))
+    if status == "ready":
+        acceptance = state.get("acceptance")
+        if acceptance and acceptance.get("status") == "accepted":
+            return result("accepted", f"{state.get('acceptance', {}).get('branch', '').removeprefix('refs/heads/')} "
+                                      f"now includes {state['commit'][:12]}".strip())
+        if eligibility and eligibility.get("state") == "accepted":
+            return result("accepted", eligibility.get("reason", ""))
+        if eligibility and not eligibility.get("eligible"):
+            moved = eligibility.get("state") == "target_moved"
+            return result("ready", f"{eligibility.get('target', 'The target branch')} has moved since this was reviewed"
+                          if moved else eligibility.get("reason", ""), blocked=True)
+        return result("ready", "Checked and reviewed. Nothing has touched the target branch")
+    if status == "blocked" and state:
+        reviewed = state.get("attempts", [])[-1:] or [{}]
+        if state.get("failure_category") == "budget" and reviewed[0].get("review", {}).get("verdict") == "block":
+            return result("review_blocked", "The independent review did not pass the candidate. Nothing has touched "
+                                            "the target branch", continuable=True)
+        if state.get("failure_category") == "rate_limit":
+            return result("stopped", f"The model provider asked RockFlow to wait until {state.get('retry_at', 'later')}",
+                          continuable=True, retry_at=state.get("retry_at"))
+        return result("stopped", state.get("error") or "The task stopped", continuable=True)
+    if status in ("interrupted", "running"):
+        return result("stopped", "The task was interrupted. Continue picks it up from its records", continuable=True)
+    if status == "finalizing":
+        return result("stopped", "The reviewed candidate was not finalized. Continue completes it", continuable=True)
+    if status == "select_project":
+        return result("stopped", "This request names another project. Start a new conversation in that project")
+    if status == "handoff_stopped":
+        return result("stopped", turn.get("error") or "The hand-off from the earlier answer stopped")
+    error = view.get("worker_error") or turn.get("error")
+    return result("stopped", error or "The request did not start", continuable=True)
+
+
+class TaskRunner:
+    """Runs one task at a time in a background thread so the dashboard stays responsive.
+
+    The engine writes its records as it goes, so the dashboard shows progress by reading them.
+    If the process stops, the records keep the task and Continue resumes it.
+    """
+
+    def __init__(self):
+        self._guard = threading.Lock()
+        self._thread = None
+        self._job = None
+        self.errors = {}
+
+    def active(self):
+        with self._guard:
+            return dict(self._job) if self._thread and self._thread.is_alive() else None
+
+    def start(self, workspace, conversation_id, message, model=AUTOMATIC):
+        with self._guard:
+            if self._thread and self._thread.is_alive():
+                raise Stop("RockFlow is already working on a task. One task runs at a time.")
+            self.errors.pop(conversation_id, None)
+            job = {"conversation": conversation_id, "message": message, "model": model, "started": now()}
+
+            def work():
+                try:
+                    workspace.send(conversation_id, message, model)
+                except Exception as exc:  # Report it to the dashboard; never take the server down.
+                    self.errors[conversation_id] = str(exc) or type(exc).__name__
+
+            self._job = job
+            self._thread = threading.Thread(target=work, name="rockflow-task", daemon=True)
+            self._thread.start()
+            return job
+
+    def wait(self, timeout=None):
+        thread = self._thread
+        if thread:
+            thread.join(timeout)
+        return not (thread and thread.is_alive())
+
+
+RUNNER = TaskRunner()
+
+
+class Workspace:
+    def __init__(self, home=None):
+        self.home = Path(home or default_home()).expanduser().resolve()
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (self.home / "sessions").mkdir(mode=0o700, exist_ok=True)
+
+    # ---------------------------------------------------------------- projects
+    def projects(self):
+        """Registered projects. A broken entry is listed with its error, never silently dropped."""
+        path = self.home / "projects.json"
+        if not path.exists():
+            return []
+        try:
+            data = load(path)
+            object_keys(data, ("projects",))
+            if not isinstance(data["projects"], list) or len(data["projects"]) > 200:
+                raise Stop("projects must be a list of at most 200 entries")
+            listed, seen = [], set()
+            for item in data["projects"]:
+                object_keys(item, ("id", "config"), ("name",))
+                key = text(item["id"], "Project id", 64)
+                if not _PROJECT_ID.fullmatch(key) or key in seen:
+                    raise Stop(f"Project ids must be unique lowercase slugs: {key}")
+                seen.add(key)
+                listed.append((key, text(item.get("name", key), "Project name", 80),
+                               Path(text(item["config"], "Project config", 4096)).expanduser()))
+        except (Stop, OSError, ValueError) as exc:
+            raise Stop(f"Could not read {path}: {exc}") from exc
+        result = []
+        for key, name, config in listed:
+            config = (config if config.is_absolute() else self.home / config).resolve()
+            entry = {"id": key, "name": name, "config": config,
+                     "repo": None, "base": None, "storage": None, "error": None}
+            try:
+                settings = Settings.parse(load(config), config.parent)
+                entry.update(repo=settings.repo, base=settings.base, storage=settings.storage)
+            except (Stop, OSError, ValueError) as exc:
+                entry["error"] = f"{config}: {exc}"
+            result.append(entry)
+        return result
+
+    def project(self, project_id):
+        for entry in self.projects():
+            if entry["id"] == project_id:
+                return entry
+        raise Stop(f"Unknown project {project_id}")
+
+    def engine(self, project_id):
+        """A read-only engine for a project: records, notes and acceptance checks. No model is loaded."""
+        entry = self.project(project_id)
+        if entry["error"]:
+            raise Stop(entry["error"])
+        return open_project(entry["config"])
+
+    # ---------------------------------------------------------------- models
+    def models(self):
+        """The user's model list. Missing file: only Automatic, which uses the project adapter's own models."""
+        path = self.home / "models.json"
+        result = {"models": [], "automatic": None, "default": AUTOMATIC, "error": None}
+        if not path.exists():
+            return result
+        try:
+            data = load(path)
+            object_keys(data, ("models",), ("automatic", "default"))
+            if not isinstance(data["models"], list) or len(data["models"]) > 50:
+                raise Stop("models must be a list of at most 50 entries")
+            entries = [model_entry(item) for item in data["models"]]
+            names = [entry["name"].casefold() for entry in entries]
+            if len(set(names)) != len(names) or AUTOMATIC.casefold() in names:
+                raise Stop(f"Model names must be unique and cannot be {AUTOMATIC}")
+            by_name = {entry["name"]: entry for entry in entries}
+            automatic = data.get("automatic")
+            if automatic is not None:
+                object_keys(automatic, ("questions", "changes"))
+                missing = [value for value in automatic.values() if value not in by_name]
+                if missing:
+                    raise Stop("automatic names models that are not in the list: " + ", ".join(map(str, missing)))
+            default = data.get("default", AUTOMATIC)
+            if default != AUTOMATIC and default not in by_name:
+                raise Stop(f"default must be {AUTOMATIC} or a model in the list")
+        except (Stop, OSError, ValueError) as exc:
+            return dict(result, error=f"{path}: {exc}")
+        return {"models": entries, "automatic": automatic, "default": default, "error": None}
+
+    def model_options(self):
+        """Labels for the composer's picker and the index of the configured default."""
+        models = self.models()
+        labels = [AUTOMATIC] + [entry["name"] for entry in models["models"]]
+        return labels, labels.index(models["default"]) if models["default"] in labels else 0
+
+    def model_choice(self, label):
+        """The engine's model choice for a picker label. None keeps the project adapter's own models."""
+        if label in (None, AUTOMATIC):
+            models = self.models()
+            if not models["automatic"]:
+                return None
+            by_name = {entry["name"]: entry for entry in models["models"]}
+            return {"mode": "automatic", "questions": by_name[models["automatic"]["questions"]],
+                    "changes": by_name[models["automatic"]["changes"]]}
+        for entry in self.models()["models"]:
+            if entry["name"] == label:
+                return {"mode": "manual", **entry}
+        raise Stop(f"Model {label} is not in the model list")
+
+    # ---------------------------------------------------------------- conversation index
+    def _index_path(self):
+        return self.home / "conversations.json"
+
+    def _read_index(self):
+        path = self._index_path()
+        if not path.exists():
+            return {"conversations": []}
+        data = load(path)
+        if not isinstance(data, dict) or not isinstance(data.get("conversations"), list):
+            raise Stop(f"Unreadable conversation index {path}")
+        return data
+
+    def _update_index(self, change):
+        """Apply one change under the index lock. Waits briefly for another writer."""
+        path = self.home / "index.lock"
+        for _ in range(100):
+            try:
+                with lock(path):
+                    data = self._read_index()
+                    result = change(data)
+                    save(self._index_path(), data)
+                    return result
+            except Stop as exc:
+                if "Already active" not in str(exc):
+                    raise
+                time.sleep(0.05)
+        raise Stop("The conversation index is busy. Try again.")
+
+    def conversations(self, project_id=None):
+        entries = [entry for entry in self._read_index()["conversations"]
+                   if project_id is None or entry["project"] == project_id]
+        return sorted(entries, key=lambda entry: entry["updated"], reverse=True)
+
+    def conversation(self, conversation_id):
+        for entry in self._read_index()["conversations"]:
+            if entry["id"] == conversation_id:
+                return entry
+        raise Stop(f"Unknown conversation {conversation_id}")
+
+    def create_conversation(self, project_id):
+        self.project(project_id)
+        key = "c" + run_id()
+        (self.home / "sessions" / key).mkdir(mode=0o700)
+        entry = {"id": key, "project": project_id, "title": NEW_TITLE, "session": f"sessions/{key}",
+                 "created": now(), "updated": now(), "status": "", "turns": [], "runs": []}
+        self._update_index(lambda data: data["conversations"].append(entry))
+        return entry
+
+    def session(self, conversation):
+        return (self.home / conversation["session"]).resolve()
+
+    def _current_turn(self, conversation):
+        pointer = self.session(conversation) / "current.json"
+        try:
+            key = load(pointer)["turn"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return key if isinstance(key, str) and _RUN_ID.fullmatch(key) else None
+
+    def note_turn(self, conversation_id):
+        """Record the order of turns. Run ids alone cannot order two turns started in the same second."""
+        key = self._current_turn(self.conversation(conversation_id))
+
+        def change(data):
+            for entry in data["conversations"]:
+                if entry["id"] == conversation_id and key and key not in entry.setdefault("turns", []):
+                    entry["turns"].append(key)
+        if key:
+            self._update_index(change)
+
+    def refresh_index(self, conversation_id):
+        """Bring the cached title, status and run list up to date from the authoritative records."""
+        try:
+            self.note_turn(conversation_id)
+            views = self.turns(conversation_id)
+        except Stop:
+            return
+        runs = []
+        for view in views:
+            runs.extend(run["id"] for run in view["earlier"])
+            if view.get("run"):
+                runs.append(view["run"]["id"])
+        latest = views[-1] if views else None
+
+        def change(data):
+            for entry in data["conversations"]:
+                if entry["id"] == conversation_id:
+                    if latest and entry["title"] == NEW_TITLE:
+                        entry["title"] = short_title(views[0]["turn"]["message"])
+                    entry.update(updated=now(), runs=runs,
+                                 status=task_status(latest)["label"] if latest else "")
+        self._update_index(change)
+
+    # ---------------------------------------------------------------- reading tasks
+    def _storage(self, project_entry):
+        return project_entry["storage"] if project_entry and not project_entry["error"] else None
+
+    @staticmethod
+    def read_run(storage, key):
+        """A run record exactly as written. Policy is not checked: reading history never needs it."""
+        if not storage or not key or not _RUN_ID.fullmatch(str(key)):
+            return None
+        path = Path(storage) / "runs" / key / "run.json"
+        try:
+            return load(path)
+        except (OSError, ValueError):
+            return None
+
+    def turns(self, conversation_id):
+        """Every task in a conversation, oldest first, read from the session and run records."""
+        conversation = self.conversation(conversation_id)
+        try:
+            entry = self.project(conversation["project"])
+        except Stop:
+            entry = None
+        storage = self._storage(entry)
+        engine = None
+        if entry and not entry["error"]:
+            try:
+                engine = open_project(entry["config"])
+            except (Stop, OSError, ValueError):
+                engine = None
+        session = self.session(conversation)
+        known = conversation.get("turns", [])
+        directories = sorted((p for p in session.iterdir() if p.is_dir() and _RUN_ID.fullmatch(p.name)
+                              and (p / "run.json").exists()) if session.is_dir() else (),
+                             key=lambda p: (known.index(p.name) if p.name in known else len(known), p.name))
+        views = []
+        for directory in directories:
+            try:
+                turn = load(directory / "run.json")
+            except (OSError, ValueError):
+                continue
+            run = self.read_run(storage, turn.get("run"))
+            earlier, previous = [], (run or {}).get("trigger") or {}
+            while previous.get("retry_of") and len(earlier) < 20:
+                older = self.read_run(storage, previous["retry_of"])
+                if not older:
+                    break
+                earlier.insert(0, older)
+                previous = older.get("trigger") or {}
+            views.append({
+                "id": directory.name, "directory": directory, "turn": turn, "run": run, "earlier": earlier,
+                "run_directory": (Path(storage) / "runs" / run["id"]) if run else None,
+                "message": turn.get("message", ""), "title": task_title(turn.get("message", ""), run),
+                "settings_changed": bool(engine) and not engine.matches_policy(turn),
+            })
+        return views
+
+    def view(self, conversation_id, runner=RUNNER):
+        """Everything the dashboard needs for one conversation, in one read."""
+        conversation = self.conversation(conversation_id)
+        turns = self.turns(conversation_id)
+        job = runner.active()
+        live = bool(job and job["conversation"] == conversation_id)
+        error = runner.errors.get(conversation_id)
+        for index, turn in enumerate(turns):
+            latest = index == len(turns) - 1
+            turn["worker_error"] = error if latest else None
+            turn["status"] = task_status(turn, live=live and latest)
+        return {"conversation": conversation, "turns": turns, "live": live, "job": job, "error": error,
+                "busy_elsewhere": bool(job) and not live}
+
+    # ---------------------------------------------------------------- acting
+    def send(self, conversation_id, message, model=AUTOMATIC):
+        """Send one message. Blocks until RockFlow stops; the dashboard calls it through RUNNER."""
+        conversation = self.conversation(conversation_id)
+        entry = self.project(conversation["project"])
+        if entry["error"]:
+            raise Stop(entry["error"])
+        choice = self.model_choice(model)
+        self.note_turn(conversation_id)  # The previous turn keeps its place before a new one starts.
+        if conversation["title"] == NEW_TITLE and not conversation.get("turns"):
+            def name(data):
+                for item in data["conversations"]:
+                    if item["id"] == conversation_id and item["title"] == NEW_TITLE:
+                        item["title"] = short_title(message)
+            self._update_index(name)  # The first message names the conversation while it runs.
+        try:
+            _, state = Conversation(self.session(conversation)).send(message, entry["config"], model=choice)
+        finally:
+            self.refresh_index(conversation_id)
+        return state
+
+    def acceptance(self, project_id, run_key):
+        try:
+            return self.engine(project_id).acceptance_status(run_key)
+        except (Stop, OSError) as exc:
+            return {"run": run_key, "eligible": False, "state": "unavailable", "reason": str(exc), "blockers": [
+                {"code": "unavailable", "message": str(exc)}]}
+
+    def accept(self, project_id, run_key, commit):
+        """Fast-forward the target branch to exactly commit. The engine revalidates everything first."""
+        message = self.engine(project_id).accept(run_key, text(commit, "Commit", 64))
+        for entry in self.conversations(project_id):
+            if run_key in entry.get("runs", []):
+                self.refresh_index(entry["id"])
+        return message
+
+    # ---------------------------------------------------------------- evidence
+    def diff(self, project_id, run_key):
+        storage = self._storage(self.project(project_id))
+        path = Path(storage) / "runs" / run_key / "candidate.diff" if storage and _RUN_ID.fullmatch(run_key) else None
+        try:
+            return path.read_text(encoding="utf-8", errors="replace") if path else ""
+        except OSError:
+            return ""
+
+    def previews(self, project_id, run):
+        """HTML files the reviewed candidate added or changed, read from its commit. Never rendered here."""
+        if not run or run.get("status") != "ready" or not run.get("commit"):
+            return []
+        entry = self.project(project_id)
+        if entry["error"]:
+            return []
+        paths = [p for p in run.get("files_modified", []) if p.lower().endswith((".html", ".htm"))][:12]
+        repo = GitRepo(entry["repo"])
+        found = []
+        for path in paths:
+            try:
+                raw = repo.git("cat-file", "blob", f"{run['commit']}:{path}", max_stdout=PREVIEW_LIMIT + 1)
+            except Stop:
+                continue
+            if len(raw) > PREVIEW_LIMIT:
+                found.append({"path": path, "html": None, "error": "Larger than the preview limit"})
+                continue
+            found.append({"path": path, "html": raw.decode("utf-8", "replace"), "error": None})
+        return found
+
+    def notes(self, project_id):
+        """Project notes for the current settings, plus notes kept under earlier settings. Read-only."""
+        engine = self.engine(project_id)
+        current = read_notes(engine)
+        earlier = []
+        for path in sorted(engine.cfg.storage.glob("project-notes-*.json")):
+            if path == notes_path(engine):
+                continue
+            try:
+                data = load(path)
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                earlier.append({"file": path.name, "notes": {key: list(data.get(key, [])) for key in FIELDS}})
+        return {"current": current, "earlier": earlier}
+
+    def history(self, project_id):
+        """Every task in the project's conversations, newest first."""
+        tasks = []
+        for conversation in self.conversations(project_id):
+            for position, view in enumerate(self.turns(conversation["id"])):
+                view.update(conversation=conversation, position=position, status=task_status(view))
+                tasks.append(view)
+        # Records have one-second times, so a conversation's own order breaks ties.
+        return sorted(tasks, key=lambda view: (view["turn"].get("updated", ""), view["position"]), reverse=True)

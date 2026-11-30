@@ -1,5 +1,66 @@
 # Verification record
 
+## Dashboard Stage 1: model choice, recorded acceptance, eligibility, proof reason codes
+
+Base: `main` at `770fa44` plus the approved mockup commit `e978a3e`. At
+`e978a3e` the suite ran 129 tests on Python 3.9.25 / Git 2.25.1: 127 passed,
+2 skipped. Every model reply in these runs is scripted. The dashboard fixture's
+model is a test double. Git, worktrees, checks, review records and
+fast-forwards are real.
+
+| Setup | `python -m unittest discover -s tests -v` |
+| --- | --- |
+| Python 3.9.25, Git 2.25.1, isolated `HOME`, no Streamlit | 181 run: 170 passed, 0 failed, 11 skipped |
+| Python 3.9.25 venv with Streamlit 1.50.0, Git 2.25.1, isolated `HOME` | 181 run: 179 passed, 0 failed, 2 skipped |
+| Python 3.13.18, Git 2.43.0, no Streamlit | 181 run: 171 passed, 0 failed, 10 skipped |
+
+Without Streamlit, the nine `test_dashboard_app` tests skip by design. The other
+skips are the existing packaging skips described in the next entry: two where
+the interpreter or venv has no wheel to copy, one on Python 3.13. The 52 new
+tests cover model selection, the subprocess `api_type` field, acceptance
+recording and eligibility, proof reason codes, the workspace API, view wording,
+the preview sanitizer, the launcher, and the app through Streamlit's AppTest.
+
+On Python 3.9.25 / Git 2.25.1, each of these exited 0:
+`python -m rockflow demo` (attempt 1 `save-flow=1`, attempt 2 `save-flow=0
+review=pass`), `python -m rockflow demo --weekly`, `python -m
+example.conversations.demo` (three journeys, source branches unchanged),
+`./offline_smoke.sh --check` and `./offline_smoke.sh`.
+
+Fail-before evidence:
+- The new engine tests, run against `e978a3e`: 26 of 39 errored, each on API
+  that does not exist there (`acceptance_status`, `for_model`, `reason_code`,
+  `actor`, the `acceptance` record). That shows the features are new. It is not
+  behavioral proof.
+- Accepting while another process holds the run lock, through `accept()` only:
+  `e978a3e` fast-forwarded `main`. This branch refuses with `Already active`
+  and leaves `main` unchanged.
+- A `projects.json` entry without `config`: the app before the fix raised an
+  uncaught exception. Now the page shows the problem.
+- The launcher before the fix started Streamlit in the caller's directory.
+  `test_runs_from_the_checkout_never_the_callers_directory` failed there.
+- A full run failed once with `'accepted' != 'target_moved'`. Two identical
+  candidates committed in the same second share one commit, so accepting one
+  accepted both. The test now builds different candidates and asserts that.
+
+In a real browser (Chromium via Playwright, viewport 1440×900), the dashboard
+ran from `python -m rockflow.dashboard --demo` with Python 3.9.25, Streamlit
+1.50.0 and Git 2.25.1. It was started from a directory holding decoy `rockflow`
+and `example` packages that abort on import, and neither was imported. 19 of 20
+scripted checks passed. These covered options and follow-up, every detail tab,
+acceptance through the dialog, a clarification with a chosen model, review
+blocked then Continue, sandboxed previews and continuing from one,
+moved-target explanation, notes, and the second project. The failing check
+sampled the header once, 400 ms after Enter. A polling probe with a 0.5 s
+scripted delay then saw `Investigating`, `Checking`, `Implementing`,
+`Checking · Independent review` and `Review blocked`, with the composer
+disabled while live. The page had no script errors and made no requests
+beyond the local server.
+
+Not exercised: a real model runner or private adapter, including `for_model()`,
+real deployments, and a runner's handling of `api_type`. Also not exercised:
+Streamlit on the integration machine, several browsers acting at once, and Windows.
+
 ## Offline editable-install test: PEP 517 case without wheel in the fresh venv
 
 The integration environment's test interpreter has pip 22.2.2, a local build of

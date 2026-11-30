@@ -1,4 +1,5 @@
 """One change engine for direct requests and reproducible weekly findings."""
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -13,7 +14,7 @@ from .core import (
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
-from .model import COMMON, ROLES, model_object, response_shape
+from .model import COMMON, ROLES, bind_model, model_object, model_selection, response_shape
 
 
 class Engine:
@@ -47,6 +48,23 @@ class Engine:
         if settings.adapter == "rockflow.subprocess_adapter:SubprocessModel":
             policy["model_options"].pop("max_output_tokens", None)
         self.recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
+
+    @contextmanager
+    def using_model(self, selection):
+        """Answer every role of one task with its selected model, then restore the project's adapter.
+
+        The selection changes which model answers. It never removes a role: the reviewer is
+        still a separate, fresh call that sees the actual diff and check evidence.
+        """
+        if not selection:
+            yield
+            return
+        project_model = self.model
+        self.model = bind_model(project_model, selection)
+        try:
+            yield
+        finally:
+            self.model = project_model
 
     def matches_policy(self, state):
         return (state.get("policy") == self.policy or
@@ -427,7 +445,7 @@ class Engine:
                 raise Stop("Each finding must cite a source path inspected during this analysis")
         return value
 
-    def analyze(self, request, *, key=None, answers=(), from_change=None):
+    def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None):
         request = text(request, "Analysis request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
         prior = None
@@ -440,9 +458,14 @@ class Engine:
             prior = dict(id=from_change, commit=base, base=change["base"], files=change["files_modified"],
                          summary=attempt["summary"], checks=self._check_context(attempt["checks"]),
                          review=attempt["review"], proof_of_fix=change.get("proof_of_fix"))
-        return self._start_analysis(request, base, key or run_id(), answers, prior=prior)
+        return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection)
 
-    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None):
+    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None):
+        selection = model_selection(selection)
+        with self.using_model(selection):
+            return self._open_analysis(request, base, key, answers, retry_of, prior, selection)
+
+    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection):
         directory = self._run_directory(key)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
@@ -454,6 +477,8 @@ class Engine:
                 "status": "running", "base": base, "repo": str(self.cfg.repo), "kind": "analysis",
                 "created": now(), "answers": list(answers), "attempts": [], "retry_of": retry_of, "previous_candidate": prior,
             }
+            if selection:
+                state["model_selection"] = selection
             record = Record(directory, state)
             record.note("started", base=base, model=self.model.label, kind="analysis")
             try:
@@ -510,14 +535,39 @@ class Engine:
             raise Stop("Run belongs to a different project or configuration")
         return state
 
-    def accept(self, key, commit=None):
-        """Preview or explicitly fast-forward the configured checked-out local branch."""
+    GIT_OPERATIONS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer")
+
+    def _permitted_bases(self, record):
+        """The reviewed base, plus the bases of the reviewed changes this candidate revised."""
+        permitted = {record["base"]}
+        previous = record.get("trigger") or {}
+        while previous.get("prior_change"):
+            parent = self.status(previous["prior_change"]["id"])
+            permitted.add(parent["base"])
+            previous = parent.get("trigger") or {}
+        return permitted
+
+    @staticmethod
+    def _unclean(repo):
+        return bool(repo.git("status", "--porcelain", "--untracked-files=all"))
+
+    def _operation_in_progress(self, repo):
+        return any((repo.root / repo.output("rev-parse", "--git-path", marker)).exists() for marker in self.GIT_OPERATIONS)
+
+    def accept(self, key, commit=None, *, actor=None):
+        """Preview or explicitly fast-forward the configured checked-out local branch.
+
+        A successful fast-forward is recorded in the run as its acceptance. actor is recorded
+        only when the host supplies an identity it has established.
+        """
         record = self.status(key)
         if record["status"] != "ready":
             raise Stop("Acceptance requires a ready, reviewed candidate")
         sha = record["commit"]
         if commit is not None and commit != sha:
             raise Stop("Supply the exact full commit from the candidate preview")
+        if actor is not None:
+            actor = text(actor, "Actor", 200)
         repo = self.repository(self.cfg.repo)
         ref = repo.output("symbolic-ref", "-q", "HEAD")
         if self.cfg.base not in (ref, ref.removeprefix("refs/heads/")):
@@ -527,30 +577,93 @@ class Engine:
             raise Stop("The candidate no longer matches the reviewed tree")
         if current == sha:
             return f"Already accepted {sha}"
-        permitted = {record["base"]}
-        previous = record.get("trigger") or {}
-        while previous.get("prior_change"):
-            parent = self.status(previous["prior_change"]["id"])
-            permitted.add(parent["base"])
-            previous = parent.get("trigger") or {}
-        if current not in permitted:
+        if current not in self._permitted_bases(record):
             raise Stop("Destination branch diverged from the reviewed base")
         preview = f"{ref} {current} -> {sha}\n" + repo.diff(current, sha)
         if commit is None:
             return preview
-        if repo.git("status", "--porcelain", "--untracked-files=all"):
-            raise Stop("Destination checkout has unrelated changes; acceptance requires a clean checkout")
-        for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer"):
-            if (repo.root / repo.output("rev-parse", "--git-path", marker)).exists():
+        directory = self._run_directory(key)
+        with lock(directory / "run.lock"):
+            state = self.status(key)
+            if state["status"] != "ready" or state["commit"] != sha:
+                raise Stop("The candidate record changed. Preview the candidate again before accepting")
+            if self._unclean(repo):
+                raise Stop("Destination checkout has unrelated changes; acceptance requires a clean checkout")
+            if self._operation_in_progress(repo):
                 raise Stop("Finish the in-progress Git operation before acceptance")
-        # Older Git cannot autostash during merge and rejects its negated flag.
-        help_text = repo.git("merge", "-h", ok=(0, 129))
-        autostash = ["--no-autostash"] if b"autostash" in help_text else []
-        repo.git("merge", "--ff-only", *autostash, "--no-overwrite-ignore", sha)
+            # Revalidate the destination immediately before the only command that moves it.
+            if repo.output("symbolic-ref", "-q", "HEAD") != ref or repo.head("HEAD") != current:
+                raise Stop("Destination branch diverged from the reviewed base")
+            # Older Git cannot autostash during merge and rejects its negated flag.
+            help_text = repo.git("merge", "-h", ok=(0, 129))
+            autostash = ["--no-autostash"] if b"autostash" in help_text else []
+            repo.git("merge", "--ff-only", *autostash, "--no-overwrite-ignore", sha)
+            acceptance = {"status": "accepted", "time": now(), "commit": sha, "branch": ref, "previous": current,
+                          "method": "fast-forward"}
+            if actor:
+                acceptance["actor"] = actor
+            state["acceptance"] = acceptance
+            # The event's own time and stage already say when and what; keep them authoritative.
+            Record(directory, state).note("accepted", **{k: v for k, v in acceptance.items() if k not in ("time", "status")})
         return preview + f"\nAccepted {sha}"
 
+    def acceptance_status(self, key):
+        """Whether the candidate can be accepted now, and every reason it cannot.
+
+        Read-only: no ref, index, record or application file changes. accept() repeats its own
+        checks immediately before it moves the branch, so this report never authorizes anything.
+        """
+        state = self.status(key)
+        report = {"run": key, "eligible": False, "state": "", "reason": "", "blockers": [],
+                  "target": self.cfg.base, "target_head": None, "checked_out": None,
+                  "commit": state.get("commit"), "reviewed_base": state.get("base"), "permitted_bases": [],
+                  "acceptance": state.get("acceptance")}
+
+        def block(code, message):
+            report["blockers"].append({"code": code, "message": message})
+
+        def verify(rev):
+            return repo.output("rev-parse", "--verify", "-q", "--end-of-options", rev, ok=(0, 1)) or None
+
+        if state["status"] != "ready":
+            block("not_ready", "Acceptance requires a ready, reviewed candidate")
+        else:
+            repo = self.repository(self.cfg.repo)
+            sha = state["commit"]
+            try:
+                checked_out = repo.output("symbolic-ref", "-q", "HEAD", ok=(0, 1)) or None
+                report["checked_out"] = checked_out
+                if not checked_out or self.cfg.base not in (checked_out, checked_out.removeprefix("refs/heads/")):
+                    block("wrong_branch", "Check out the configured local destination branch before accepting")
+                local = self.cfg.base if self.cfg.base.startswith("refs/heads/") else "refs/heads/" + self.cfg.base
+                target_head = verify(local) if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", self.cfg.base) else None
+                report["target_head"] = target_head
+                tree = verify(sha + "^{tree}")
+                if tree is None:
+                    block("candidate_changed", "The candidate commit is no longer available in the repository")
+                elif tree != state.get("candidate_tree"):
+                    block("candidate_changed", "The candidate no longer matches the reviewed tree")
+                if target_head == sha and tree == state.get("candidate_tree"):
+                    report.update(state="accepted", reason=f"Already accepted {sha}")
+                    return report
+                permitted = self._permitted_bases(state)
+                report["permitted_bases"] = sorted(permitted)
+                if target_head not in permitted:
+                    block("target_moved", "Destination branch diverged from the reviewed base")
+                if self._unclean(repo):
+                    block("dirty_checkout", "Destination checkout has unrelated changes; acceptance requires a clean checkout")
+                if self._operation_in_progress(repo):
+                    block("operation_in_progress", "Finish the in-progress Git operation before acceptance")
+            except (Stop, OSError) as exc:
+                block("unavailable", str(exc)[:2000])
+        if report["blockers"]:
+            report.update(state=report["blockers"][0]["code"], reason=report["blockers"][0]["message"])
+        else:
+            report.update(eligible=True, state="ready", reason="Ready to fast-forward " + self.cfg.base)
+        return report
+
     def change(self, request, *, from_analysis=None, source_settings=None, key=None, recommendation=None,
-               require_current=False, from_change=None, answers=()):
+               require_current=False, from_change=None, answers=(), model_selection=None):
         request = text(request, "Change request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
         trigger = None
@@ -611,9 +724,15 @@ class Engine:
                 "previous_checks": previous["plan"]["checks"],
             })
             base = previous["commit"]
-        return self._start(request, base, trigger=trigger, key=key, answers=answers)
+        return self._start(request, base, trigger=trigger, key=key, answers=answers, selection=model_selection)
 
-    def _start(self, request, base, *, key=None, forced=(), answers=(), trigger=None, recovery=None):
+    def _start(self, request, base, *, key=None, forced=(), answers=(), trigger=None, recovery=None, selection=None):
+        selection = model_selection(selection)
+        with self.using_model(selection):
+            return self._open(request, base, key=key, forced=forced, answers=answers, trigger=trigger,
+                              recovery=recovery, selection=selection)
+
+    def _open(self, request, base, *, key, forced, answers, trigger, recovery, selection):
         fixed_id = key is not None
         key = key or run_id()
         directory = self._run_directory(key)
@@ -629,6 +748,8 @@ class Engine:
                 "checkout": str(checkout), "created": now(), "trigger": trigger,
                 "forced_checks": list(forced), "answers": list(answers), "attempts": [],
             })
+            if selection:
+                record.state["model_selection"] = selection
             if recovery:
                 record.state.update(recovery)
             repo = self.repository(self.cfg.repo, record)
@@ -673,34 +794,38 @@ class Engine:
             raise Stop(f"Unknown run {key}")
         with lock(directory / "run.lock"):
             state = self.status(key)
-            record = Record(directory, state)
-            repo = self.repository(self.cfg.repo, record)
-            try:
-                if state["status"] == "finalizing" and answer is None:
-                    return self._finalize(record, repo)
-                if state["status"] != "needs_input" or answer is None:
-                    raise Stop("Supply an answer for needs_input, or use retry to start from a preserved base")
-                reply = text(answer, "Product answer")
-                state["answers"].append({"question": state.pop("question"), "answer": reply})
-                if state.get("pending_test_conflicts"):
-                    conflicts = state.pop("pending_test_conflicts")
-                    if reply.strip().casefold() == "keep characterization":
-                        state.setdefault("intentional_tests", {})[state["checkpoint"]] = conflicts
-                        state["verify_checkpoint"] = True
-                    else:
-                        state["verify_checkpoint"] = False
-                        self._remember_findings(state, state["attempts"][-1])
-                        state["clarified_correction"] = True
-                if state.get("plan") and state.get("feedback", {}).get("failed_checks"):
-                    state["clarified_plan"] = True
-                record.finish("running", error="")
-                return self._analyze(record, repo) if state.get("kind") == "analysis" else self._advance(record, repo)
-            except KeyboardInterrupt:
-                return self._interrupt(record)
-            except (Stop, OSError, UnicodeError) as exc:
-                if state["status"] in ("running", "finalizing"):
-                    return self._failure(record, exc)
-                raise
+            with self.using_model(state.get("model_selection")):
+                return self._resume(directory, state, answer)
+
+    def _resume(self, directory, state, answer):
+        record = Record(directory, state)
+        repo = self.repository(self.cfg.repo, record)
+        try:
+            if state["status"] == "finalizing" and answer is None:
+                return self._finalize(record, repo)
+            if state["status"] != "needs_input" or answer is None:
+                raise Stop("Supply an answer for needs_input, or use retry to start from a preserved base")
+            reply = text(answer, "Product answer")
+            state["answers"].append({"question": state.pop("question"), "answer": reply})
+            if state.get("pending_test_conflicts"):
+                conflicts = state.pop("pending_test_conflicts")
+                if reply.strip().casefold() == "keep characterization":
+                    state.setdefault("intentional_tests", {})[state["checkpoint"]] = conflicts
+                    state["verify_checkpoint"] = True
+                else:
+                    state["verify_checkpoint"] = False
+                    self._remember_findings(state, state["attempts"][-1])
+                    state["clarified_correction"] = True
+            if state.get("plan") and state.get("feedback", {}).get("failed_checks"):
+                state["clarified_plan"] = True
+            record.finish("running", error="")
+            return self._analyze(record, repo) if state.get("kind") == "analysis" else self._advance(record, repo)
+        except KeyboardInterrupt:
+            return self._interrupt(record)
+        except (Stop, OSError, UnicodeError) as exc:
+            if state["status"] in ("running", "finalizing"):
+                return self._failure(record, exc)
+            raise
 
     def retry(self, key, *, new_key=None):
         directory = self._run_directory(key)
@@ -711,8 +836,10 @@ class Engine:
             self.check_retry_time(state)
             if state["status"] not in ("running", "interrupted", "blocked"):
                 raise Stop("Retry is available for blocked or interrupted runs")
+            selection = state.get("model_selection")
             if state.get("kind") == "analysis":
-                return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key, state.get("previous_candidate"))
+                return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key,
+                                            state.get("previous_candidate"), selection=selection)
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests",
@@ -725,7 +852,7 @@ class Engine:
                     self._remember_findings(recovery, attempt)
             return self._start(
                 state["request"], state["base"], key=new_key, forced=state["forced_checks"], answers=state["answers"],
-                trigger={**(state["trigger"] or {}), "retry_of": key}, recovery=recovery,
+                trigger={**(state["trigger"] or {}), "retry_of": key}, recovery=recovery, selection=selection,
             )
 
     @staticmethod

@@ -11,7 +11,8 @@ reproduces a specific application defect.
 
 Clone the repository and open a terminal in its root directory. Use
 Python 3.9 or later and Git 2.25 or later on PATH. RockFlow has no third-party
-dependencies. Use `py -3` on Windows if that is how you start Python.
+dependencies; only the optional [dashboard](#use-the-dashboard) needs Streamlit.
+Use `py -3` on Windows if that is how you start Python.
 
 ```sh
 python -m rockflow demo
@@ -173,6 +174,71 @@ In an integration environment, supply `--model-config /path/to/approved-project.
 exercise with that config's adapter and model options on the fictional repos.
 The workbook reader in the fixture handles its fixed inline-text template. Use
 the host's actual template and approved spreadsheet reader to validate that integration.
+
+## Use the dashboard
+
+The optional dashboard is a local browser view of the same conversations. It
+needs Streamlit in the Python environment that runs RockFlow; the engine and CLI
+do not. It was developed and tested with Streamlit 1.50.0 on Python 3.9. Run it
+from the checkout or the editable install. A regular install does not include it yet.
+
+```sh
+python -m pip install streamlit==1.50.0
+python -m rockflow.dashboard --demo /fresh/directory
+python -m rockflow.dashboard
+```
+
+`--demo` creates two fictional projects whose model replies are scripted and
+opens them. Git, checks, reviews and acceptance run for real there. The page is
+served at `http://127.0.0.1:8501`; use `--port` and `--address` to change that.
+The launcher runs Streamlit headless with usage statistics and file watching
+off. The page uses system fonts and made no requests beyond the local server in
+testing. Keep the address local: the dashboard has no sign-in and can move the
+target branch.
+
+The dashboard keeps its files in `~/.rockflow/dashboard`, or in the directory
+named by `--home` or `ROCKFLOW_DASHBOARD_HOME`. List trusted project configs in
+`projects.json` there. A relative `config` path is relative to that directory.
+
+```json
+{"projects": [{"id": "pantry-planner", "config": "/trusted/configs/pantry.json", "name": "Pantry planner"}]}
+```
+
+The optional `models.json` lists the models the composer offers. These names
+and deployments are fictional.
+
+```json
+{
+  "models": [
+    {"name": "Birch", "api_type": "dialogue-v2", "deployment": "birch-std-r4"},
+    {"name": "Birch Mini", "api_type": "dialogue-v1", "deployment": "birch-mini-r3"}
+  ],
+  "automatic": {"questions": "Birch Mini", "changes": "Birch"},
+  "default": "Automatic"
+}
+```
+
+`Automatic` uses the `questions` model to investigate and answer and the
+`changes` model to implement, as intake routes the message. Without
+`automatic`, it uses the project adapter's own models, as the CLI does. A named
+model answers every role of the task, including the independent review, which
+is still a separate fresh request. A task keeps its model through answers and
+Continue, and the task header shows the model it used. A named model needs an
+adapter with `for_model()`, such as the subprocess adapter. The list has no
+credential fields. Authentication stays with the adapter and its environment.
+
+A chat message never accepts a candidate. Accepting opens a confirmation that
+shows the target branch, the exact commit, tests, review, proof, caveats and
+current eligibility, with the full diff collapsed. Its one button asks the
+engine to revalidate and fast-forward, and the run records the acceptance. A
+candidate's HTML files are shown in a sandboxed frame after scripts, embedded
+content, links and external URLs are removed, under a policy that blocks
+network access.
+
+One task runs at a time per dashboard process. There is no settings page yet:
+edit `projects.json` and `models.json` by hand. Notes and history are
+read-only. A conversation that started under earlier project settings stays
+readable. Start a new conversation to continue that work.
 
 ## Run against a project
 

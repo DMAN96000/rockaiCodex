@@ -15,6 +15,9 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/git.py` | Task worktrees, scoped reads and edits, check exports, and ref CAS |
 | `rockflow/model.py`, `rockflow/subprocess_adapter.py` | Model roles and the host-neutral runner adapter |
 | `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |
+| `rockflow/workspace.py` | Dashboard API: project and model lists, conversation index, task status, background runner |
+| `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` is the only Streamlit import), preview sanitizer, launcher |
+| `example/dashboard/` | Fictional dashboard projects and the scripted model used by its tests and `--demo` |
 
 ## Rules
 
@@ -36,3 +39,6 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
   `python -m example.conversations.demo` for conversation, memory, or acceptance
   changes and `./offline_smoke.sh` for adapter changes. Exercise failures and
   success through public entry points. Update `VERIFICATION.md` with observed results.
+- Keep Streamlit out of the engine, CLI and `rockflow/workspace.py`. The
+  dashboard's AppTest tests (`tests/test_dashboard_app.py`) skip without
+  Streamlit; after dashboard changes, run them in an environment that has it.

@@ -1,5 +1,6 @@
 """Host-neutral request/response adapter for an approved model runner."""
 from collections.abc import Mapping
+import copy
 from pathlib import Path
 from email.utils import parsedate_to_datetime
 import importlib
@@ -16,7 +17,7 @@ from .core import Stop, TemporaryFailure, capture, number, object_keys, text
 from .model import JSON_FENCE, ROLES, json_object, response_shape
 
 
-REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens")
+REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens", "api_type")
 RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code", "usage", "retry_after", "finish_reason")
 RATE_LIMIT = re.compile(r"\b(?:429|\w*RateLimitError|rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded))?)\b", re.IGNORECASE)
 
@@ -63,6 +64,20 @@ class SubprocessModel:
             self.environment_provider = self._provider(options["environment_provider"])
         self.call_count = 0
         self.last_call = None
+        self.api_type = None
+
+    def for_model(self, entry):
+        """An adapter that sends one user-selected deployment for every role.
+
+        The runner receives the deployment as model_label and, only for a selected model, the
+        entry's api_type. The prompts, roles and the separate review call are unchanged.
+        """
+        bound = copy.copy(self)
+        bound.models = dict.fromkeys(self.models, entry["deployment"])
+        bound.api_type = entry["api_type"]
+        bound.label = f"{entry['name']} via subprocess model runner"
+        bound.call_count, bound.last_call = 0, None
+        return bound
 
     @staticmethod
     def _path(options, key):
@@ -163,6 +178,8 @@ class SubprocessModel:
                 )
                 if role in self.tokens:
                     fields["max_output_tokens"] = self.tokens[role]
+                if self.api_type:
+                    fields["api_type"] = self.api_type
                 payload = json.dumps({self.request_fields[key]: value for key, value in fields.items()},
                                      ensure_ascii=True).encode("utf-8")
                 if len(body) + len(payload) > self.request_limit:

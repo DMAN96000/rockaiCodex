@@ -9,7 +9,7 @@ import re
 import shutil
 import tempfile
 
-from .core import Stop, TemporaryFailure, capture, number, text
+from .core import Stop, TemporaryFailure, capture, number, object_keys, text
 
 
 JSON_FENCE = re.compile(r"\A[ \t\r\n]*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t\r\n]*\Z", re.IGNORECASE | re.DOTALL)
@@ -177,6 +177,76 @@ def model_object(value, *, allow_fence=True, max_chars=200000):
         if match:
             value = match[1]
     return json_object(value, max_chars=max_chars)
+
+
+MODEL_ENTRY_FIELDS = ("name", "api_type", "deployment")
+
+
+def model_entry(value):
+    """One user-managed model: a display name, the adapter's API type and the deployment it sends."""
+    object_keys(value, MODEL_ENTRY_FIELDS)
+    entry = {}
+    for field, label, limit in (("name", "Model name", 80), ("api_type", "API type", 80),
+                                ("deployment", "Deployment ID", 200)):
+        item = text(value[field], label, limit)
+        if item != item.strip() or not item.isprintable():
+            raise Stop(f"{label} must be printable text without surrounding spaces")
+        entry[field] = item
+    return entry
+
+
+def model_selection(value):
+    """The model one task runs with: chosen by the operator, or picked by Automatic for its purpose."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("mode") not in ("manual", "automatic"):
+        raise Stop("A model selection needs mode manual or automatic")
+    object_keys(value, ("mode", *MODEL_ENTRY_FIELDS), ("purpose",) if value["mode"] == "automatic" else ())
+    selection = {"mode": value["mode"]}
+    if value["mode"] == "automatic":
+        if value.get("purpose") not in ("questions", "changes"):
+            raise Stop("An automatic model selection names its purpose: questions or changes")
+        selection["purpose"] = value["purpose"]
+    selection.update(model_entry({field: value[field] for field in MODEL_ENTRY_FIELDS}))
+    return selection
+
+
+def model_choice(value):
+    """What the operator picked for a new task: one model, or Automatic with a questions and a changes model."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("mode") not in ("manual", "automatic"):
+        raise Stop("A model choice needs mode manual or automatic")
+    if value["mode"] == "manual":
+        object_keys(value, ("mode", *MODEL_ENTRY_FIELDS))
+        return {"mode": "manual", **model_entry({field: value[field] for field in MODEL_ENTRY_FIELDS})}
+    object_keys(value, ("mode", "questions", "changes"))
+    return {"mode": "automatic", "questions": model_entry(value["questions"]), "changes": model_entry(value["changes"])}
+
+
+def choice_selection(choice, purpose):
+    """The selection a choice gives for one purpose. Automatic uses the questions model for routing and analysis."""
+    if choice is None:
+        return None
+    if purpose not in ("questions", "changes"):
+        raise Stop("Model purpose must be questions or changes")
+    if choice["mode"] == "manual":
+        return {"mode": "manual", **{field: choice[field] for field in MODEL_ENTRY_FIELDS}}
+    return {"mode": "automatic", "purpose": purpose, **choice[purpose]}
+
+
+def bind_model(model, selection):
+    """Return the adapter that answers every role for this selection. Roles and review are unchanged."""
+    selection = model_selection(selection)
+    choose = getattr(model, "for_model", None)
+    if not callable(choose):
+        raise Stop("The project's model adapter cannot run a selected model. "
+                   "Choose Automatic without configured defaults, or use an adapter that provides for_model().")
+    bound = choose({field: selection[field] for field in MODEL_ENTRY_FIELDS})
+    if not callable(getattr(bound, "complete", None)):
+        raise Stop("Model adapter for_model() must return an adapter with complete(role, system, context)")
+    text(getattr(bound, "label", None), "Adapter label", 120)
+    return bound
 
 
 def load_model(reference, options):

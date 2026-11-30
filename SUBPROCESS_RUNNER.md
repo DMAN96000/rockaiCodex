@@ -57,6 +57,14 @@ where applicable. The default response fields are `success`, `complete`, and
 booleans to be true and preserves strict model JSON parsing after removing
 at most one whole JSON fence.
 
+When the dashboard runs a task with a model from its model list, the adapter's
+`for_model()` sends that entry's `deployment` as `model_label` for every role,
+including review, and adds `api_type` from the same entry. Without a selected
+model, `api_type` is never sent and the configured role labels apply as before.
+Rename the field with `request_fields` like any other request field. Confirm
+in the integration environment that the runner accepts `api_type` and routes
+each listed deployment, or leave the dashboard's model list without that entry.
+
 Save approved options as a local JSON object. Set `interpreter`, `runner`,
 and `config_path` to absolute file paths and `models` to all four verified
 role labels. Set `environment_provider` to the approved host-local hook.

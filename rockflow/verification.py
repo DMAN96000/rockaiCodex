@@ -8,6 +8,28 @@ import re
 from .core import _UNITTEST_SUMMARY, Stop, _python_module
 
 
+# A stable code for every proof outcome, beside its explanatory reason. Readers branch on the code,
+# never on the wording. Codes annotate the evidence; they never change a status.
+PROOF_REASON_CODES = {
+    "fail_before_pass_after": "Changed tests failed on the original code and pass on the candidate.",
+    "no_changed_tests": "No new or modified unittest methods.",
+    "no_comparable_check": "No selected direct unittest discovery command with visible results.",
+    "test_support_differs": "Changed test support files would differ between the two runs.",
+    "comparison_unavailable": "The isolated comparison could not be built.",
+    "incomplete_evidence": "Paired runs did not produce usable evidence.",
+    "baseline_import_failure": "The original code could not import a changed test module.",
+    "unattributed_errors": "Baseline errors could not be attributed to individual tests.",
+    "baseline_errors": "Changed tests raised errors on the original code instead of failing an assertion.",
+    "not_discovered": "No selected discovery runs the changed test modules.",
+    "insufficient_behavioral_evidence": "No changed test failed on the original code and passed on the candidate.",
+    "new_feature": "New behavior: the tests use code only the candidate defines, so no fail-before applies.",
+    "new_feature_partly_unproven": "Some changed tests need new code; the others were not demonstrated.",
+    "candidate_only_api": "The fix's tests depend on code only the candidate defines.",
+    "behavior_preserving_refactor": "A behavior-preserving refactor is not expected to fail before.",
+    "passes_on_both": "The changed tests also pass on the original code.",
+}
+
+
 def test_module(path):
     name = PurePosixPath(path).name
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
@@ -282,15 +304,18 @@ def classify(report, intent, regression=()):
             report["status"] = "not_applicable"
             report["reason"] = explanation + (" If this change corrects existing behavior, a test through an entry point "
                                               "the original already has would demonstrate the fix." if intent is None else "")
+            report["reason_code"] = "new_feature"
         else:
             report["reason"] = explanation + " Not demonstrated for the remaining changed tests: " + (
                 ", ".join(unexplained) or report["reason"])
+            report["reason_code"] = "new_feature_partly_unproven"
     elif new_api:
         category = "bug_fix"
         if not report.get("incomplete"):
             report["reason"] = (f"{tests} depend on {names}, which only the candidate defines, so they cannot run on "
                                 "the original source or show the fix. Assert the corrected behavior through an entry "
                                 "point the original already has.")
+            report["reason_code"] = "candidate_only_api"
     elif intent == "refactor":
         category = "refactor"
         report["regression"] = list(regression)
@@ -313,10 +338,12 @@ def classify(report, intent, regression=()):
                     f"(exit {run['baseline']['code']}) and {count(run['candidate'])} on the candidate "
                     f"(exit {run['candidate']['code']})" for run in regression) + "."
                 if regression else "No baseline regression run is configured; only the candidate's checks passed."))
+            report["reason_code"] = "behavior_preserving_refactor"
     else:
         category = "new_feature" if intent == "feature" else "bug_fix"
         if category == "new_feature" and report["pass_on_both"] and settled:
             report["reason"] = "The changed tests also pass on the original source, so they do not show the new behavior."
+            report["reason_code"] = "passes_on_both"
     report["category"] = category
     return report
 
@@ -337,14 +364,15 @@ def _run_problem(before, after):
 def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
     report = {"status": "not_demonstrated", "comparisons": [], "fail_to_pass": [], "pass_on_both": []}
     if not cases:
-        report["reason"] = "No identifiable new or modified unittest methods."
+        report.update(reason="No identifiable new or modified unittest methods.", reason_code="no_changed_tests")
         return report
     baseline = record.state["base"]
     modules = sorted(path for path in paths if test_module(path))
     eligible = [(c, _discovery(c.argv)) for c in checks if c.kind == "behavioral" and c.visibility != "hidden"]
     eligible = [(check, found) for check, found in eligible if found is not None]
     if not eligible:
-        report["reason"] = "No selected direct unittest discovery command with visible results."
+        report.update(reason="No selected direct unittest discovery command with visible results.",
+                      reason_code="no_comparable_check")
         return report
     try:
         initializers = []
@@ -359,12 +387,13 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
         support = [p for p in paths if "tests" in PurePosixPath(p).parts[:-1]
                    and p not in modules and p not in initializers]
         if support:
-            report["reason"] = "Changed test support would differ between environments: " + ", ".join(support)
+            report.update(reason="Changed test support would differ between environments: " + ", ".join(support),
+                          reason_code="test_support_differs")
             return report
         overlay = repo.overlay_tests(baseline, tree, modules + initializers, record.directory)
         application_changed = overlay != tree
     except (Stop, OSError) as exc:
-        report["reason"] = f"Could not build isolated comparison: {exc}"
+        report.update(reason=f"Could not build isolated comparison: {exc}", reason_code="comparison_unavailable")
         return report
     baseline_import_error = unattributed = False
     incomplete, errored, compared = [], [], set()
@@ -430,22 +459,28 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
     if uncompared:
         report["not_discovered"] = uncompared
     if report["fail_to_pass"]:
-        report["status"] = "demonstrated"
+        report.update(status="demonstrated", reason_code="fail_before_pass_after")
     elif incomplete:
         report["reason"] = "Paired test runs did not produce usable evidence: " + "; ".join(incomplete)
+        report["reason_code"] = "incomplete_evidence"
     elif baseline_import_error:
         report["reason"] = ("Baseline discovery could not import a test module. Exercise an existing public "
                             "entry point and isolate imports of candidate-only APIs in separate tests.")
+        report["reason_code"] = "baseline_import_failure"
     elif unattributed:
         report["reason"] = ("Baseline output did not attribute every reported error to a test, so assertion "
                             "failures could not be separated from errors. Split the changed tests into smaller modules.")
+        report["reason_code"] = "unattributed_errors"
     elif errored:
         report["reason"] = ("Changed tests raised errors on the baseline instead of failing an assertion: "
                             + ", ".join(sorted(set(errored))) + ". Exercise behavior that exists on both versions.")
+        report["reason_code"] = "baseline_errors"
     elif uncompared and not compared:
         report["reason"] = "No selected unittest discovery runs the changed test modules: " + ", ".join(uncompared)
+        report["reason_code"] = "not_discovered"
     else:
         report["reason"] = "No changed test was observed failing on the baseline and passing on the candidate."
+        report["reason_code"] = "insufficient_behavioral_evidence"
     return report
 
 

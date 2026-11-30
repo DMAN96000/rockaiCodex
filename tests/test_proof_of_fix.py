@@ -134,7 +134,7 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual(state["baseline_checks"]["regression"]["tests_run"], 24)
         self.assertEqual(state["attempts"][-1]["checks"][0]["tests_run"], 31)
         failing = sorted(label(name) for name in SUBTEST_CASES)
-        self.assertEqual(proof["status"], "demonstrated")
+        self.assertEqual((proof["status"], proof["reason_code"]), ("demonstrated", "fail_before_pass_after"))
         self.assertEqual(proof["fail_to_pass"], failing)
         self.assertEqual(proof["pass_on_both"], [label("test_plain")])
         comparison, = proof["comparisons"]
@@ -204,12 +204,23 @@ class ProofOfFixTests(unittest.TestCase):
                 HEADER + "    def test_runs(self):\n" + loop + "                self.assertEqual(slugify(title), 'a-b')\n"
                 "        with self.subTest(title='parts'):\n            self.assertEqual(slugs.slug_parts('a b'), ['a', 'b'])\n",
                 with_parts, neutral, "not_demonstrated", "bug_fix", "ERROR", "raised errors on the baseline"),
+            "baseline cannot import a name the diff does not visibly define": (
+                HEADER.replace("from textkit.slugs import slugify", "from textkit.slugs import collapse, slugify")
+                + "    def test_runs(self):\n" + loop + "                self.assertEqual(slugify(title), 'a-b')\n",
+                FIXED + "\n\nglobals()['collapse'] = slugify\n", neutral, "not_demonstrated", "bug_fix", "not_reported",
+                "could not import a test module"),
             "skipped on the baseline": (
                 HEADER + "    @unittest.skipIf(slugify('a  b') != 'a-b', 'separator handling missing')\n"
                 "    def test_runs(self):\n" + loop + "                self.assertEqual(slugify(title), 'a-b')\n",
                 FIXED, neutral, "not_demonstrated", "bug_fix", "skipped 'separator handling missing'",
                 "No changed test was observed"),
         }
+        codes = {"unstated request importing a candidate-only API": "new_feature",
+                 "fix request importing a candidate-only API": "candidate_only_api",
+                 "broken setUp": "baseline_errors", "broken setUpClass": "incomplete_evidence",
+                 "subtest failure mixed with an error": "baseline_errors",
+                 "skipped on the baseline": "insufficient_behavioral_evidence",
+                 "baseline cannot import a name the diff does not visibly define": "baseline_import_failure"}
         for scenario, (source, fixed, request, status, category, baseline, reason) in scenarios.items():
             with self.subTest(scenario):
                 _, proof = self.change(ScriptedModel(source, fixed), request=request)
@@ -217,11 +228,13 @@ class ProofOfFixTests(unittest.TestCase):
                 observed = proof["comparisons"][0]["cases"].get(label("test_runs"))
                 self.assertEqual(observed and observed["baseline"], baseline)
                 self.assertIn(reason, proof["reason"])
+                self.assertEqual(proof["reason_code"], codes[scenario])
         with self.subTest("module the configured discovery does not run"):
             _, proof = self.change(ScriptedModel(subtest_module(), module="tests/slug_edges_test.py"))
             self.assertEqual((proof["status"], proof["fail_to_pass"], proof["comparisons"]), ("not_demonstrated", [], []))
             self.assertEqual(proof["not_discovered"], ["tests/slug_edges_test.py"])
             self.assertIn("No selected unittest discovery runs", proof["reason"])
+            self.assertEqual(proof["reason_code"], "not_discovered")
 
     def test_new_features_without_baseline_behavior_are_not_applicable(self):
         module = HEADER.replace("from textkit import slugs\n", "from textkit.parts import slug_parts\n") + (
@@ -247,6 +260,7 @@ class ProofOfFixTests(unittest.TestCase):
                 self.assertEqual((proof["fail_to_pass"], proof["pass_on_both"]), ([], both))
                 self.assertEqual(proof["comparisons"][0]["cases"][label(test)]["candidate_only"], missing)
                 self.assertIn("fail-before evidence does not apply", proof["reason"])
+                self.assertEqual(proof["reason_code"], "new_feature")
                 shown = io.StringIO()
                 with contextlib.redirect_stdout(shown):
                     show_proof(state)
@@ -263,10 +277,12 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual(proof["regression"], [{"check": "regression", "baseline": {"code": 0, "tests_run": 24},
                                                 "candidate": {"code": 0, "tests_run": 26}}])
         self.assertIn("ran 24 tests on the original source (exit 0) and 26 on the candidate (exit 0)", proof["reason"])
+        self.assertEqual(proof["reason_code"], "behavior_preserving_refactor")
         self.assertNotIn("warnings", proof)
         # A refactor request whose tests fail before and pass after changed behavior: report it, never hide it.
         _, proof = self.change(ScriptedModel(subtest_module()), request="Refactor slugify without changing behavior")
-        self.assertEqual((proof["status"], proof["category"]), ("demonstrated", "refactor"))
+        self.assertEqual((proof["status"], proof["category"], proof["reason_code"]),
+                         ("demonstrated", "refactor", "fail_before_pass_after"))
         self.assertIn("Requested as behavior-preserving", proof["warnings"][0])
 
     def test_documented_error_does_not_take_the_next_tests_failure(self):
@@ -289,6 +305,7 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual(proof["incomplete"], [
             f"regression on {NEW_MODULE}: baseline run error: Timed out after 120 seconds"])
         self.assertIn("did not produce usable evidence", proof["reason"])
+        self.assertEqual(proof["reason_code"], "incomplete_evidence")
         self.assertEqual(proof["comparisons"][0]["cases"], {})
 
     def test_truncated_output_cannot_hide_an_error_behind_a_failure(self):
@@ -303,6 +320,7 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual(proof["status"], "not_demonstrated")
         self.assertEqual(proof["fail_to_pass"], [])
         self.assertIn("did not attribute every reported error", proof["reason"])
+        self.assertEqual(proof["reason_code"], "unattributed_errors")
         # Without errors, the failure listing alone still proves the fix after truncation.
         _, proof = self.change(ScriptedModel(subtest_module()), ProofRunner("truncate"))
         self.assertTrue(proof["comparisons"][0]["baseline_with_tests"]["output"].startswith("[earlier output omitted]"))

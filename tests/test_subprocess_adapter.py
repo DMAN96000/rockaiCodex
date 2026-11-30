@@ -61,6 +61,20 @@ class SubprocessAdapterTests(unittest.TestCase):
         model.complete("analysis", "inspect", {})
         self.assertEqual(self.assert_clean()["label"], "analyst")
 
+    def test_selected_model_sends_its_deployment_for_every_role_and_its_api_type(self):
+        model = self.model("ok")
+        bound = model.for_model({"name": "Birch", "api_type": "dialogue-v2", "deployment": "birch-std-r4"})
+        self.assertEqual(bound.label, "Birch via subprocess model runner")
+        for role in ("intake", "analysis", "plan", "implement", "review"):
+            bound.complete(role, "instructions", {"observations": []})
+            trace = self.assert_clean()
+            self.assertEqual((trace["label"], trace["api_type"]), ("birch-std-r4", "dialogue-v2"), role)
+        model.complete("plan", "instructions", {})
+        trace = self.assert_clean()
+        self.assertEqual(trace["label"], "planner")  # The project's adapter is unchanged.
+        self.assertNotIn("api_type", trace)  # Existing runner requests keep their fields.
+        self.assertEqual(model.label, "subprocess model runner")
+
     def test_intake_defaults_to_plan_model_and_can_be_overridden(self):
         for overrides, expected in (({}, "planner"), ({"intake": "router"}, "router")):
             model = self.model("ok", models={**self.options["models"], **overrides})
