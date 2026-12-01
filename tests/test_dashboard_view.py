@@ -209,6 +209,16 @@ class WordingTests(unittest.TestCase):
         self.assertEqual([name for _, name, _ in rows[:2]], ["Findings", "Options"])
         self.assertIn("3 options", rows[1][2])
 
+    def test_guidance_note_names_what_a_guided_analysis_used(self):
+        guided = ready_run(status="analyzed", kind="analysis", guidance=["methodology-review"])
+        self.assertEqual(V.guidance_note(guided), "Guidance: methodology-review")
+        self.assertEqual(V.guidance_note(dict(guided, guidance=["methodology-review", "second-text"])),
+                         "Guidance: methodology-review, second-text")
+        self.assertEqual(V.guidance_note(dict(guided, guidance="methodology-review")), "Guidance: methodology-review")
+        for run in (ready_run(), ready_run(guidance=[]), ready_run(guidance=7), {}, None):
+            with self.subTest(run=run):
+                self.assertEqual(V.guidance_note(run), "")
+
     def test_model_used_reads_the_record_or_falls_back(self):
         selected = ready_run(model_selection={"mode": "automatic", "purpose": "changes", "name": "Birch",
                                               "api_type": "dialogue-v2", "deployment": "birch-std-r4"})

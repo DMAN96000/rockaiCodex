@@ -1,5 +1,67 @@
 # Verification record
 
+## Specialist guidance for analyses: methodology review
+
+Base: `9b5fefa` (Stage 2). At `9b5fefa` the suite ran 308 tests. This change adds 20. All model
+replies are scripted, with fictional projects and identifiers; the subprocess runner is a test
+double.
+
+| Setup | `python -m unittest discover -s tests -v` |
+| --- | --- |
+| Python 3.9.25, Git 2.43.0, isolated `HOME`, no Streamlit | 328 run: 266 passed, 0 failed, 62 skipped |
+| Python 3.9.25 venv with Streamlit 1.50.0, Git 2.43.0, isolated `HOME` | 328 run: 326 passed, 0 failed, 2 skipped |
+| Python 3.13.18, Git 2.43.0, no Streamlit | 328 run: 267 passed, 0 failed, 61 skipped |
+
+**Not run on Git 2.25.1.** A Git 2.25.1 build could not be used in the environment where this
+change was made, so this record does not establish compatibility with Git 2.25.1. The change
+adds and edits no Git invocation, and `rockflow/git.py` is untouched. Run the suite with Git
+2.25.1 first on `PATH` and an isolated `HOME` before relying on it there.
+
+Without Streamlit, the 60 dashboard UI tests skip by design; the other skips are the existing
+packaging skips. On Python 3.9.25 and on Python 3.13.18, both with Git 2.43.0, these all exited
+0 and left the checkout unchanged: `python -m rockflow demo`, `python -m rockflow demo --weekly`,
+`python -m example.conversations.demo` (now four journeys), `./offline_smoke.sh --check` and
+`./offline_smoke.sh`.
+
+Fail before, pass after, through the public `talk` entry point:
+`test_routing_reply_may_name_guidance_for_an_analysis` fails on `9b5fefa` by assertion, with exit
+status 1 and "Stopped: intake returned invalid responses: Expected fields action with optional
+fields (none)." It passes with the change. The other new tests need the new module or the new
+scripted journey, so on the base they fail to import and are not offered as proof.
+
+The 20 new tests cover: every text within 3,600 bytes, plain ASCII, with no link or command,
+and with a slot for every reply field the analysis validator requires; only registry names
+surviving a reply or an edited record, at most two; the keyword matching "methodology" and not
+the documented "Analysis only. ... Recommend three approaches" request or a question about a code
+method; an unguided analysis sending the same prompt as before and recording nothing new; a
+guided analysis changing only the system prompt, with its size in each `model_call` event and,
+for the same request, a context identical call for call; resume and retry using only the
+recorded names, so a text named by intake survives a clarifying question and an earlier run
+recorded without one gains none; the routing prompt listing the texts only while one is
+registered; a routing reply that names a text on a change, a follow-up or a question being
+handled as before, with the numbered-option guard still firing; an explicit analysis-only
+message making no routing call while the keyword decides; a refreshed assessment keeping its
+text; the full journey from a guided methodology review, with labelled findings and an
+"Experiment 1:" open question saved only as hypotheses, to "Implement the second
+recommendation" as a reviewed candidate with an executed check and an unchanged base branch; a
+longer system prompt reaching the fake runner through the unchanged subprocess adapter with a
+byte-identical context file; and the dashboard's guidance wording.
+
+An independent review of the diff, by a reviewer that did not write it, found nothing blocking.
+Its wording and test findings were applied before these runs. It reproduced the fail-before
+result on an export of `9b5fefa`.
+
+One-off check, not a committed test: the dashboard, driven headlessly with Streamlit 1.50.0 on
+Python 3.9.25, showed "Guidance: methodology-review" in the answer details of a guided analysis
+and no such line for an unguided one. The committed dashboard test covers the wording helper only.
+
+Remaining validation needs a real model and the integration environment: whether the routing
+model names the text for a methodology question that lacks the word "methodology"; whether the
+runner accepts the longer analysis instructions (about 7 KB against at most 3.7 KB before);
+whether a guided answer is better than an unguided one on real source; reply size against output
+limits, including the review step of a change built from a guided analysis; and token use per
+guided review.
+
 ## Dashboard Stage 2: Settings (appearance, projects, models) and stable project identity
 
 Base: `dd21f07` (Stage 1 cleanup). At `dd21f07` the suite ran 248 tests: on Python 3.9.25 / Git

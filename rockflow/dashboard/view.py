@@ -6,6 +6,7 @@ own explanatory reason is shown verbatim beside it, never parsed.
 import re
 
 from rockflow.conversation import analysis_only
+from rockflow.guidance import recorded as recorded_guidance
 
 TONES = {"investigating": "blue", "implementing": "blue", "checking": "blue", "needs_answer": "orange",
          "review_blocked": "orange", "ready": "green", "accepted": "green", "stopped": "red",
@@ -172,6 +173,12 @@ def read_only(view):
     run = view.get("run") or {}
     message = run.get("request") or view.get("message") or view["turn"].get("message", "")
     return analysis_only(message) or bool(_READ_ONLY.search(message))
+
+
+def guidance_note(run):
+    """'Guidance: name' for an analysis that used specialist guidance, from its record. "" otherwise."""
+    names = recorded_guidance(run)
+    return "Guidance: " + ", ".join(names) if names else ""
 
 
 def evidence_lines(run):

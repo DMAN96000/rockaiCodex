@@ -646,6 +646,8 @@ def main():
             label("Still open")
             st.markdown("\n".join(f"- {md(q)}" for q in analysis["open_questions"]))
         st.caption(f"Read from source at `{run['base'][:12]}`. No tests ran.")
+        if V.guidance_note(run):
+            st.caption(md(V.guidance_note(run)))
 
     def panel_head(title, close_key):
         with st.container(key="panel-head"):

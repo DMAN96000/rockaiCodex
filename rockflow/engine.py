@@ -12,6 +12,7 @@ from .core import (
     strings, text,
 )
 from .git import Explorer, GitRepo, edit
+from .guidance import analysis_suffix, known as known_guidance, select as select_guidance
 from .memory import read_notes
 from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, ROLES, bind_model, finish_reason, model_object,
@@ -127,7 +128,8 @@ class Engine:
         if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
             raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
 
-    def _ask(self, role, context, explorer, record, validate, *, inspect=False):
+    def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix=""):
+        """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it."""
         self.check_retry_time(record.state)
         budgets = self.cfg.budgets
         observations = []
@@ -201,10 +203,12 @@ class Engine:
                     delivered_source = bool(delivered_paths)
             if explorer is not None:
                 explorer.delivered_paths = delivered_paths
-            record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)))
+            # The suffix is outside the context budget, so its size is recorded whenever one is sent.
+            record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
+                        **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix else {}))
             record.state.pop("model_diagnostic", None)
             try:
-                reply = self.model.complete(role, COMMON + "\n\n" + ROLES[role], payload)
+                reply = self.model.complete(role, COMMON + "\n\n" + ROLES[role] + suffix, payload)
             except TemporaryFailure as exc:
                 record.note("temporary_failure", role=role, operation="model", error=str(exc),
                             will_retry=bool(temporary_left and progress["calls_remaining"]))
@@ -523,7 +527,8 @@ class Engine:
                 raise Stop("Each finding must cite a source path inspected during this analysis")
         return value
 
-    def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None):
+    def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None, guidance=None):
+        """guidance holds the specialist texts intake named. When it names none, a narrow keyword in the request decides."""
         request = text(request, "Analysis request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
         prior = None
@@ -536,14 +541,15 @@ class Engine:
             prior = dict(id=from_change, commit=base, base=change["base"], files=change["files_modified"],
                          summary=attempt["summary"], checks=self._check_context(attempt["checks"]),
                          review=attempt["review"], proof_of_fix=change.get("proof_of_fix"))
-        return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection)
+        return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection,
+                                    guidance=select_guidance(guidance, request))
 
-    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None):
+    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=()):
         selection = model_selection(selection)
         with self.using_model(selection):
-            return self._open_analysis(request, base, key, answers, retry_of, prior, selection)
+            return self._open_analysis(request, base, key, answers, retry_of, prior, selection, known_guidance(guidance))
 
-    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection):
+    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=()):
         directory = self._run_directory(key)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
@@ -558,6 +564,8 @@ class Engine:
             }
             if selection:
                 state["model_selection"] = selection
+            if guidance:
+                state["guidance"] = list(guidance)
             record = Record(directory, state)
             record.note("started", base=base, model=self.model.label, kind="analysis")
             try:
@@ -592,6 +600,7 @@ class Engine:
             {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
              "source_commit": state["base"], "previous_candidate": prior, **evidence},
             explorer, record, lambda value: self._analysis(value, explorer.delivered_paths), inspect=True,
+            suffix=analysis_suffix(state.get("guidance")),
         )
         if "question" in result:
             return self._question(record, result["question"])
@@ -918,8 +927,10 @@ class Engine:
                 raise Stop("Retry is available for blocked or interrupted runs")
             selection = state.get("model_selection")
             if state.get("kind") == "analysis":
+                # A retry keeps the guidance the original run recorded and never selects any anew.
                 return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key,
-                                            state.get("previous_candidate"), selection=selection)
+                                            state.get("previous_candidate"), selection=selection,
+                                            guidance=state.get("guidance"))
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests",

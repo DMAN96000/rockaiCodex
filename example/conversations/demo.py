@@ -11,7 +11,7 @@ import tempfile
 
 from rockflow.core import load, save
 from rockflow.git import GitRepo
-from .scripted import ASSESS, DIRECT, HISTORY, IMPLEMENT, TRANSFER, UNKNOWN
+from .scripted import ASSESS, DIRECT, HISTORY, IMPLEMENT, METHOD, TRANSFER, UNKNOWN
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -119,9 +119,20 @@ def run(root, live=False, model_config=None):
     assert target["files_modified"] == ["reviewer.py"] and Path(target["checkout"]).joinpath("reviewer.py").is_file()
     unknown = talk(UNKNOWN, "history", fresh=True)
     assert unknown["status"] == "analyzed" and unknown["analysis"]["findings"] == []
+    review = talk(METHOD, "tracker", fresh=True)
+    assert review["status"] == "analyzed"
+    if live or model_config:  # A real model's routing and wording are for the operator to read, not asserted here.
+        print("Guidance used: " + (", ".join(review.get("guidance", [])) or "none"), flush=True)
+    else:
+        assert review["guidance"] == ["methodology-review"]
+        assert all(f["claim"].startswith(("Observed:", "Inferred:", "Assumed:")) for f in review["analysis"]["findings"])
+        assert review["analysis"]["open_questions"][0].startswith("Experiment 1:")
+        compact = talk("Implement the second recommendation")
+        verified(compact, "missing-only")
+        assert compact["trigger"]["prior_analysis"]["run_id"] == review["id"]
     for name, base in bases.items():
         assert GitRepo(root / name).head("main") == base
-    print("Three journeys completed. Source branches remained at their initial commits.")
+    print("Four journeys completed. Source branches remained at their initial commits.")
 
 
 if __name__ == "__main__":

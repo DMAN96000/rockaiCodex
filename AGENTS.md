@@ -11,6 +11,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/engine.py` | One change engine for direct requests, analyses, weekly repairs, and `accept` |
 | `rockflow/conversation.py` | Durable `talk` sessions and project selection |
 | `rockflow/memory.py` | Per-project notes: decisions, rejected approaches, facts, hypotheses |
+| `rockflow/guidance.py` | Short specialist guidance texts for one analysis: the registry, selection by intake name or keyword, and the prompt suffixes |
 | `rockflow/verification.py` | Fail-before/pass-after proof on isolated base and candidate trees |
 | `rockflow/git.py` | Task worktrees, scoped reads and edits, check exports, and ref CAS |
 | `rockflow/model.py`, `rockflow/subprocess_adapter.py` | Model roles and the host-neutral runner adapter |
@@ -35,6 +36,10 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
   host controls.
 - Use the standard library and existing Git operations. Keep integration code
   behind the model, command, and repository interfaces.
+- Keep guidance texts as instruction prose only: no links or commands, each
+  within `guidance.MAX_BYTES`, asking only for the reply fields the analysis
+  validator accepts. A model supplies only a registry name. The text reaches the
+  model as a system suffix and never enters the context.
 - After changing lifecycle behavior, run `python -m unittest discover -s tests -v`,
   `python -m rockflow demo`, and `python -m rockflow demo --weekly`. Add
   `python -m example.conversations.demo` for conversation, memory, or acceptance

@@ -160,7 +160,7 @@ different named project, select its config and say `talk continue`. The default
 subprocess mapping uses the planning model for intake; set `models.intake` to
 override it. Intake has no repository inspection or command tools.
 
-**Replay the three fictional journeys** with Python 3.9+ and Git 2.25+:
+**Replay the four fictional journeys** with Python 3.9+ and Git 2.25+:
 
 ```sh
 python -m example.conversations.demo
@@ -168,8 +168,9 @@ python -m example.conversations.demo
 
 This runs the real CLI in a fresh process for every message, prints the tracker
 view from the reviewed checkout, checks dates in the rule history and tests a
-fixed one-sheet Excel-to-CSV handoff. The default adapter scripts all model
-decisions. Use `--destination /fresh/directory` to retain a known location.
+fixed one-sheet Excel-to-CSV handoff. The last journey is a methodology review
+with specialist guidance, whose second option then becomes a reviewed candidate.
+The default adapter scripts all model decisions. Use `--destination /fresh/directory` to retain a known location.
 In an integration environment, supply `--model-config /path/to/approved-project.json` to repeat the
 exercise with that config's adapter and model options on the fictional repos.
 The workbook reader in the fixture handles its fixed inline-text template. Use
@@ -395,6 +396,21 @@ host data and execution integrations and their own validation. A host can
 supply the resulting evidence through an approved, bounded interface.
 Source citations identify inspected files, while model claims and their
 interpretation still need human review.
+
+**Specialist guidance.** An analysis can carry a short guidance text that the
+engine owns. The first is `methodology-review`, for questions such as whether a
+method is sound, what its weaknesses are and which experiments would test an
+alternative. In a conversation the intake role can name it for a message.
+When it names none, the engine applies the text if the request contains
+"methodology" or another word from that stem. A message that starts with
+"Analysis only." skips intake, so there that word alone decides. The text is added to the analysis
+instructions for that one run. It asks for findings labelled Observed, Inferred
+or Assumed and for proposed experiments, which appear among the open questions
+as "Experiment N:". The reply format, the source citations and the limits above
+are unchanged, and nothing is executed. A finding labelled Assumed still cites
+a file, but the file is where the assumption is relied on, not evidence for it.
+`talk` prints the text's name, the dashboard shows it in the answer details,
+and the run record lists it under `guidance`.
 
 Start RockFlow from the repository root. Keep configuration and run storage
 in trusted locations, with the storage outside the target Git checkout. Paths

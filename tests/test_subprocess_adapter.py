@@ -75,6 +75,32 @@ class SubprocessAdapterTests(unittest.TestCase):
         self.assertNotIn("api_type", trace)  # Existing runner requests keep their fields.
         self.assertEqual(model.label, "subprocess model runner")
 
+    def test_guidance_reaches_the_runner_in_the_prompt_and_the_context_file_is_unchanged(self):
+        from rockflow import subprocess_adapter
+        from rockflow.guidance import analysis_suffix
+        from rockflow.model import COMMON, ROLES
+        real, sent = subprocess_adapter.capture, []
+
+        def spy(argv, *args, **kwargs):  # Read what the runner is given, before the adapter removes its files.
+            request = json.loads(Path(argv[argv.index("--request") + 1]).read_text(encoding="utf-8"))
+            sent.append((request["prompt"], Path(request["main_file"]).read_bytes()))
+            return real(argv, *args, **kwargs)
+
+        plain = COMMON + "\n\n" + ROLES["analysis"]
+        context = {"request": "Review the method.", "observations": []}
+        model = self.model("ok")
+        with patch.object(subprocess_adapter, "capture", spy):
+            model.complete("analysis", plain, context)
+            model.complete("analysis", plain + analysis_suffix(["methodology-review"]), context)
+        (plain_prompt, plain_file), (guided_prompt, guided_file) = sent
+        tail = "\n\nRole: analysis\nRead the JSON context in the main file."
+        self.assertEqual(plain_prompt, plain + tail)
+        self.assertEqual(guided_prompt, plain + analysis_suffix(["methodology-review"]) + tail)
+        self.assertIn("Methodology review.", guided_prompt)
+        self.assertEqual(plain_file, guided_file)
+        self.assertEqual(self.assert_clean()["context"], {"role": "analysis", "context": context})
+        self.assertEqual(model.last_call["category"], "ok")
+
     def test_intake_defaults_to_plan_model_and_can_be_overridden(self):
         for overrides, expected in (({}, "planner"), ({"intake": "router"}, "router")):
             model = self.model("ok", models={**self.options["models"], **overrides})

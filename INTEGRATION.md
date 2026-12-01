@@ -53,6 +53,36 @@ For an analysis that advances to another source revision, the operator reviews
 the refreshed result before implementation. Workflows that require arbitrary database queries or
 generate previews still need their own approved data and execution interfaces.
 
+**Specialist guidance.** `rockflow/guidance.py` holds short instruction texts for analyses.
+It has one today, `methodology-review`. What an adapter and a host see:
+
+- While the registry holds a text, the intake role's `system` ends with the names and one
+  line on when each applies. The intake reply may then add `"guidance": ["name"]` to an
+  analysis. Only registry names are kept, at most two. The key is ignored on any other reply,
+  and the existing routing checks run unchanged.
+- When the reply names none, or intake is not consulted (an explicit analysis-only message,
+  or `Engine.analyze` called directly), a narrow keyword in the request decides. For
+  `methodology-review` it is the word stem "methodolog".
+- For a guided analysis the text is appended to the analysis role's `system` on every call
+  of that run. `methodology-review` adds about 3.6 KB, so the analysis instructions grow from
+  about 3.4 KB to about 7 KB. Pass `system` through unchanged and compare that size with any
+  host prompt limit. `context` gains no key.
+- A host can name a text itself: `Engine.analyze(request, guidance=["methodology-review"])`.
+- The run record lists the names under `guidance`, and `talk` and `talk show` print them.
+  Each `model_call` event of a call that carried a suffix records its size as `suffix_bytes`;
+  that includes intake calls while a text is registered. Resume and retry use only the
+  recorded names, so they never add a text the original run did not have. A refresh is a new
+  analysis: it keeps the recorded names and otherwise selects as a new request would.
+
+A guidance text changes how an analysis investigates and reports. It cannot change the reply
+format, the citation rule or any permission. Notes are unchanged: findings are still saved as
+hypotheses, including those labelled Observed. The text is written for RockFlow and restates
+common review practice. Its ideas were informed by these MIT-licensed skill collections for
+coding agents: K-Dense-AI/scientific-agent-skills (scientific-critical-thinking,
+hypothesis-generation, exploratory-data-analysis, statistical-analysis, statistical-power),
+addyosmani/agent-skills (performance-optimization) and wshobson/agents
+(backtesting-frameworks). No text was copied from them.
+
 `send(message, config, model=choice)` starts a new task with a model choice:
 `{"mode": "manual", "name", "api_type", "deployment"}`, or
 `{"mode": "automatic", "questions": entry, "changes": entry}` with an entry of

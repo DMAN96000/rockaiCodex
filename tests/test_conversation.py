@@ -254,6 +254,160 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(current(self.root)["status"], "analyzed")
         self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
 
+    def test_routing_reply_may_name_guidance_for_an_analysis(self):
+        """Intake picks the specialist text by name. Only registry names are kept, and nothing can be written."""
+        actual = JourneyModel.complete
+        seen = []
+
+        def nominate(model, role, system, context):
+            if role == "intake":
+                return {"action": "analysis", "guidance": ["methodology-review", "not-a-text", 7]}
+            seen.append((system, context))
+            return actual(model, role, system, {**context, "request": ASSESS})
+
+        with patch.object(JourneyModel, "complete", nominate):
+            shown = self.talk("Is the way this tracker reports blockers sound?", "tracker")
+        state = current(self.root)
+        self.assertEqual(state["status"], "analyzed")
+        self.assertEqual(state["guidance"], ["methodology-review"])
+        self.assertIn("Guidance: methodology-review", shown)
+        self.assertTrue(seen and all("Methodology review." in system for system, _ in seen))
+        self.assertTrue(all("guidance" not in context for _, context in seen))  # The context file is unchanged.
+        self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
+
+    def test_methodology_review_is_guided_and_hands_off_through_the_normal_flow(self):
+        from example.conversations.scripted import METHOD
+        from rockflow.conversation import project
+        from rockflow.memory import read_notes
+        repo = GitRepo(self.root / "tracker")
+        base = repo.head("main")
+        shown = self.talk(METHOD, "tracker")
+        review = current(self.root)
+        self.assertEqual((review["status"], review["guidance"]), ("analyzed", ["methodology-review"]))
+        self.assertEqual(review["verification"], "source_inspection")
+        claims = [finding["claim"] for finding in review["analysis"]["findings"]]
+        self.assertTrue(claims and all(claim.startswith(("Observed:", "Inferred:", "Assumed:")) for claim in claims))
+        self.assertTrue(review["analysis"]["open_questions"][0].startswith("Experiment 1:"))
+        for line in ("Guidance: methodology-review", "Recommendation 2: Mark only missing", "Open question: Experiment 1:"):
+            self.assertIn(line, shown)
+        # Notes are unchanged: findings are leads, and source reading alone verifies nothing.
+        notes = read_notes(project(self.configs["tracker"]))
+        self.assertEqual(len(notes["hypotheses"]), len(claims))
+        self.assertTrue(all(claim in note for claim, note in zip(claims, notes["hypotheses"])))
+        self.assertEqual(notes["verified_facts"], [])
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+        # Acting on the review is an ordinary change: isolated candidate, executed check, independent review.
+        self.talk("Implement the second recommendation")
+        change = current(self.root)
+        self.assertEqual((change["status"], change["verification"]), ("ready", "behavioral"))
+        self.assertNotIn("guidance", change)
+        self.assertEqual(change["trigger"]["prior_analysis"]["run_id"], review["id"])
+        self.assertIn("Mark only missing", change["trigger"]["prior_analysis"]["selected_recommendation"])
+        self.assertEqual([(c["name"], c["code"]) for c in change["attempts"][-1]["checks"]], [("missing-only", 0)])
+        self.assertEqual(change["attempts"][-1]["review"]["verdict"], "pass")
+        self.assertEqual(repo.head("main"), base)
+
+    def test_guidance_on_a_routing_reply_never_changes_the_route(self):
+        actual = JourneyModel.complete
+        systems = []
+
+        def decorate(model, role, system, context):
+            reply = actual(model, role, system, context)
+            if role == "intake":
+                return {**reply, "guidance": ["methodology-review"]}
+            systems.append(system)
+            return reply
+
+        with patch.object(JourneyModel, "complete", decorate):
+            self.talk(DIRECT, "tracker")  # A change: the guidance is dropped and the candidate is built as before.
+            change = current(self.root)
+            self.assertEqual((change["status"], change["verification"]), ("ready", "behavioral"))
+            self.assertNotIn("guidance", change)
+            self.assertTrue(systems and not any("Methodology review." in system for system in systems))
+            self.talk(ASSESS, "tracker", fresh=True)
+        # The numbered-option guard still fires on a follow-up reply that also names guidance.
+        wrong = {"action": "followup", "target": "tracker", "recommendation": 1, "guidance": ["methodology-review"]}
+        with patch.object(JourneyModel, "complete", side_effect=lambda *args: dict(wrong)):  # A fresh reply each call.
+            self.assertIn("explicit recommendation", self.talk("Implement the second recommendation", code=1))
+        # A routing question that also names guidance is still just a question.
+        ask = {"question": "Which view do you mean?", "guidance": ["methodology-review"]}
+        with patch.object(JourneyModel, "complete", side_effect=lambda *args: dict(ask)):
+            self.assertIn("Which view do you mean?", self.talk("Tidy the view", "tracker", code=2, fresh=True))
+        # Only the change above made a candidate branch.
+        self.assertEqual(len(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*").splitlines()), 1)
+
+    def test_explicit_analysis_only_makes_no_routing_call_and_the_keyword_decides(self):
+        actual = JourneyModel.complete
+        roles = []
+
+        def misroute(model, role, system, context):
+            roles.append(role)
+            if role == "intake":
+                return {"action": "change", "target": "tracker", "guidance": ["methodology-review"]}
+            return actual(model, role, system, {**context, "request": ASSESS})
+
+        with patch.object(JourneyModel, "complete", misroute):
+            self.talk("Analysis only. Review the methodology behind the blocker view.", "tracker")
+            guided = current(self.root)
+            self.talk("Analysis only. Trace how the tracker shows a blocker. Recommend three approaches and "
+                      "explain their tradeoffs.", "tracker", fresh=True)
+            plain = current(self.root)
+        self.assertEqual(set(roles), {"analysis"})
+        self.assertEqual((guided["status"], guided["guidance"]), ("analyzed", ["methodology-review"]))
+        self.assertEqual(plain["status"], "analyzed")
+        self.assertNotIn("guidance", plain)
+        self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
+
+    def test_refreshed_assessment_keeps_its_guidance(self):
+        actual = JourneyModel.complete
+
+        def nominate(model, role, system, context):
+            reply = actual(model, role, system, context)
+            if role == "intake" and context["message"] == HISTORY:
+                return {**reply, "guidance": ["methodology-review"]}
+            return reply
+
+        with patch.object(JourneyModel, "complete", nominate):
+            self.talk(HISTORY, "history")
+        first = current(self.root)
+        self.assertEqual(first["guidance"], ["methodology-review"])
+        repo = GitRepo(self.root / "history")
+        (self.root / "history" / "history.csv").write_text("withdrawn\n")
+        repo.git("commit", "-am", "Withdraw records")
+        self.assertIn("source revision changed", self.talk(TRANSFER, "tranche", code=1))
+        repo.git("revert", "--no-edit", "HEAD")
+        self.talk("refresh")  # No routing call: the names come from the original run's record.
+        refreshed = current(self.root)
+        self.assertNotEqual(refreshed["id"], first["id"])
+        self.assertEqual((refreshed["request"], refreshed["guidance"]), (HISTORY, ["methodology-review"]))
+
+    def test_routing_prompt_lists_the_guidance_only_while_the_registry_holds_a_text(self):
+        from rockflow import guidance
+        from rockflow.model import COMMON, ROLES
+        actual = JourneyModel.complete
+        seen = []
+
+        def capture(model, role, system, context):
+            seen.append((role, system, sorted(context)))
+            reply = actual(model, role, system, context)
+            return {**reply, "guidance": ["methodology-review"]} if role == "intake" else reply
+
+        plain = COMMON + "\n\n" + ROLES["intake"]
+        with patch.object(JourneyModel, "complete", capture):
+            with patch.dict(guidance.GUIDANCE, clear=True):
+                self.talk(ASSESS, "tracker")
+                self.assertNotIn("guidance", current(self.root))  # Nothing is registered, so nothing can be named.
+            self.talk(ASSESS, "tracker", fresh=True)
+            self.assertEqual(current(self.root)["guidance"], ["methodology-review"])
+        intake = [(system, keys) for role, system, keys in seen if role == "intake"]
+        self.assertEqual([system for system, _ in intake], [plain, plain + guidance.intake_suffix()])
+        # The routing context is the same either way, apart from the notes the first assessment saved.
+        self.assertEqual(intake[0][1], [key for key in intake[1][1] if key != "project_notes"])
+        self.assertFalse([key for _, _, keys in seen for key in keys if "guidance" in key])
+        analysis = [system for role, system, _ in seen if role == "analysis"]
+        plain_analysis = COMMON + "\n\n" + ROLES["analysis"]
+        self.assertEqual(analysis, [plain_analysis] * 2 + [plain_analysis + guidance.analysis_suffix(["methodology-review"])] * 2)
+
     def test_cross_project_intake_gets_only_option_count_before_handoff(self):
         self.talk(HISTORY, "history")
         actual = JourneyModel.complete

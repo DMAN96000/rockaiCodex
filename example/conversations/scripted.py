@@ -1,8 +1,10 @@
-"""Scripted responses for three named fictional journeys. Never a production adapter."""
+"""Scripted responses for four named fictional journeys. Never a production adapter."""
 
 ASSESS = ("Look at how this tracker shows what each implementation is waiting on. "
           "Recommend the most useful improvement for someone running the implementation. "
           "Explain why, show the evidence, and flag meaningful tradeoffs.")
+METHOD = ("Review how this tracker decides what each implementation is waiting on. Is the approach sound, "
+          "what are its weaknesses, and what experiments would show whether a better method improves it?")
 IMPLEMENT = "Implement that recommendation and show me it works."
 DIRECT = "When an open item is reopened, preserve its original creation date and show when it was reopened."
 HISTORY = "Could anything available at intake have flagged the documented dependency earlier?"
@@ -42,6 +44,8 @@ class JourneyModel:
     def complete(self, role, system, context):
         if role == "intake":
             msg = context["message"]
+            if msg == METHOD:
+                return {"action": "analysis", "guidance": ["methodology-review"]}
             if msg in (ASSESS, HISTORY, UNKNOWN):
                 return {"action": "analysis"}
             if msg == DIRECT:
@@ -55,7 +59,32 @@ class JourneyModel:
         request = context["request"]
         if role == "analysis":
             if not context["observations"]:
-                return read("tracker.py", "items.json") if request == ASSESS else read("history.csv")
+                return read("tracker.py", "items.json") if request in (ASSESS, METHOD) else read("history.csv")
+            if request == METHOD:
+                if "Methodology review." not in system:
+                    raise ValueError("The methodology guidance did not reach the analysis role")
+                result = assessment(
+                    "The tracker records one free-text dependency per item and never shows it. The main weakness "
+                    "is that an empty value cannot tell no blocker from a blocker nobody recorded.",
+                    [finding("Observed: The view prints only title and status.", "tracker.py",
+                             "Changes if another view prints the dependency."),
+                     finding("Observed: Harbor rollout records Client sign-off and North rollout records nothing.",
+                             "items.json", "Two sample rows; they do not show how often the value is empty."),
+                     finding("Inferred: An empty value is ambiguous, because create() writes an empty string by default.",
+                             "tracker.py", "Does not hold if another writer always fills the field."),
+                     finding("Assumed: A lead reads this list to decide which dependency to chase next.", "tracker.py",
+                             "If the list is only an archive, the hidden dependency matters less.")],
+                    "Show Waiting on beside each item so the lead can see the next dependency.",
+                    "Every row gets longer, including rows with nothing to chase.",
+                    "Run Experiment 1 on a larger sample of items before choosing a display.")
+                result["alternatives"] = ["Mark only missing dependencies in the list and keep populated rows compact."]
+                result["tradeoffs"].append("A recorded dependency stays hidden, so the lead must open the item to see it.")
+                result["open_questions"] = [
+                    "Experiment 1: Does marking only missing dependencies hide what a lead needs? Compare both displays "
+                    "on the same items. Measure the share of open items whose next dependency is visible. A difference "
+                    "of one item in ten would matter. The repository holds two sample rows, so this needs a larger export.",
+                    "Should an empty dependency mean none, or not recorded?"]
+                return result
             if request == ASSESS:
                 result = assessment(
                     "The tracker stores a dependency but omits it from the implementation view.",
