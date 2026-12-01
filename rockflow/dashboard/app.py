@@ -300,6 +300,8 @@ def main():
         if key == "answered" and run.get("analysis"):
             st.markdown(md(run["analysis"]["summary"]))
             st.caption(f"Read {V.plural(len(run.get('inspected_files', [])), 'file')}. No tests ran.")
+            if V.source_changed(run):  # An answer built on an earlier one says when the source moved underneath it.
+                st.caption(md(V.follow_up_note(run)))
             options_block(turn, latest, tradeoffs_in_tooltip=True, actions=not V.read_only(turn))
         elif key == "needs_answer":
             st.html(f'<div class="rf-question">{escape(status.get("question", ""))}</div>')
@@ -648,6 +650,8 @@ def main():
         st.caption(f"Read from source at `{run['base'][:12]}`. No tests ran.")
         if V.guidance_note(run):
             st.caption(md(V.guidance_note(run)))
+        if V.follow_up_note(run):
+            st.caption(md(V.follow_up_note(run)))
 
     def panel_head(title, close_key):
         with st.container(key="panel-head"):

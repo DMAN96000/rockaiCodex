@@ -7,6 +7,7 @@ from pathlib import Path
 import json
 import re
 
+from . import continuity
 from .core import (
     Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, scoped,
     strings, text,
@@ -138,6 +139,7 @@ class Engine:
         continuation = {}
         omitted = 0
         delivered_paths = set(context.get("candidate_patch_paths", ()))
+        reads = set()  # Files read in this role, as opposed to files a search only matched.
         patch_requires_read = context.get("patch_requires_read", False)
         delivered_source = bool(delivered_paths) and not patch_requires_read
         error = ""
@@ -194,6 +196,7 @@ class Engine:
             for page in observations:
                 read_paths = {item["path"] for item in page["reads"] if "text" in item}
                 delivered_paths.update(read_paths)
+                reads.update(read_paths)
                 if context.get("candidate_patch_paths"):
                     if read_paths.intersection(context["candidate_patch_paths"]):
                         delivered_source = True
@@ -203,6 +206,7 @@ class Engine:
                     delivered_source = bool(delivered_paths)
             if explorer is not None:
                 explorer.delivered_paths = delivered_paths
+                explorer.read_paths = reads
             # The suffix is outside the context budget, so its size is recorded whenever one is sent.
             record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
                         **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix else {}))
@@ -527,8 +531,62 @@ class Engine:
                 raise Stop("Each finding must cite a source path inspected during this analysis")
         return value
 
-    def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None, guidance=None):
-        """guidance holds the specialist texts intake named. When it names none, a narrow keyword in the request decides."""
+    @property
+    def follow_up_limit(self):
+        """The most a follow-up may carry of earlier analyses, in context bytes."""
+        return min(continuity.MAX_BYTES, self.cfg.budgets.context_bytes // 4)
+
+    def prior_analysis(self, key):
+        """A completed analysis of this project, exactly as recorded, for a follow-up to refer to."""
+        state = self.status(key)
+        if (state.get("kind") != "analysis" or state.get("status") != "analyzed"
+                or state.get("repo") != str(self.cfg.repo)):
+            raise Stop("A follow-up needs a completed analysis of this project")
+        self._analysis(state.get("analysis"), set(state.get("inspected_files", [])))
+        return state
+
+    def _follow_up(self, reference, base):
+        """Check a follow-up reference against the recorded analyses and note which cited files differ at base.
+
+        reference is {"anchor": run, "latest": run?, "focus": {"run", "items"}?}, from trusted code. Nothing is
+        recorded here, so a reference that cannot be used stops before a run exists.
+        """
+        object_keys(reference, ("anchor",), ("latest", "focus"))
+        keys = [reference["anchor"]]
+        if reference.get("latest") not in (None, reference["anchor"]):
+            keys.append(reference["latest"])
+        states = [self.prior_analysis(key) for key in keys]
+        link = {"anchor": keys[0]}
+        if len(keys) == 2:
+            link["latest"] = keys[1]
+        focus = continuity.focus(reference.get("focus"), states)
+        if focus:
+            link["focus"] = focus
+        repo = self.repository(self.cfg.repo)
+        link["sources"] = [{"run": state["id"], "commit": state["base"],
+                            "changed_files": self._changed(repo, state["base"], base, continuity.cited(state))}
+                           for state in states]
+        link["source_changed"] = any(state["base"] != base for state in states)
+        return link
+
+    @staticmethod
+    def _changed(repo, old, new, paths):
+        """The given paths that differ between two commits, including ones that no longer exist."""
+        if old == new or not paths:
+            return []
+        try:
+            differing = repo.names("diff", "--name-only", "--no-renames", "-z", old, new, "--", *paths)
+        except Stop:
+            return list(paths)  # The earlier commit cannot be compared, so no cited file can be shown unchanged.
+        return sorted(set(differing).intersection(paths))
+
+    def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None, guidance=None,
+                follow_up=None):
+        """guidance holds the specialist texts intake named. When it names none, a narrow keyword in the request decides.
+
+        follow_up names the earlier analysis of this project that the request continues. A bounded copy of it
+        is supplied as context; see rockflow.continuity.
+        """
         request = text(request, "Analysis request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
         prior = None
@@ -541,15 +599,18 @@ class Engine:
             prior = dict(id=from_change, commit=base, base=change["base"], files=change["files_modified"],
                          summary=attempt["summary"], checks=self._check_context(attempt["checks"]),
                          review=attempt["review"], proof_of_fix=change.get("proof_of_fix"))
+        link = self._follow_up(follow_up, base) if follow_up else None
         return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection,
-                                    guidance=select_guidance(guidance, request))
+                                    guidance=select_guidance(guidance, request), follow_up=link)
 
-    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=()):
+    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=(),
+                        follow_up=None):
         selection = model_selection(selection)
         with self.using_model(selection):
-            return self._open_analysis(request, base, key, answers, retry_of, prior, selection, known_guidance(guidance))
+            return self._open_analysis(request, base, key, answers, retry_of, prior, selection, known_guidance(guidance),
+                                       follow_up)
 
-    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=()):
+    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=(), follow_up=None):
         directory = self._run_directory(key)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
@@ -566,6 +627,8 @@ class Engine:
                 state["model_selection"] = selection
             if guidance:
                 state["guidance"] = list(guidance)
+            if follow_up:
+                state["follow_up"] = follow_up
             record = Record(directory, state)
             record.note("started", base=base, model=self.model.label, kind="analysis")
             try:
@@ -595,13 +658,36 @@ class Engine:
                 evidence["patch_requires_read"] = True
             evidence.update(candidate_patch=patch, candidate_patch_paths=paths)
             record.note("candidate_patch_inspected", base=prior["base"], commit=state["base"], paths=paths)
+        link, instruction, required, changed = state.get("follow_up"), "", set(), {}
+        if link:
+            # Built again from the records on every entry, so a resumed or retried run carries the same context.
+            earlier = [self.prior_analysis(key) for key in (link["anchor"], link.get("latest")) if key]
+            changed = {source["run"]: source["changed_files"] for source in link["sources"]}
+            evidence["follow_up"], facts = continuity.context(earlier, link, changed, state["base"], self.follow_up_limit)
+            link.update(facts)
+            instruction = "\n\n" + continuity.INSTRUCTION
+            required = continuity.reread(earlier, link, changed) & explorer.files
+            record.note("follow_up_context", anchor=link["anchor"], bytes=facts["context_bytes"], omitted=facts["omitted"])
+
+        def validate(value):
+            result = self._analysis(value, explorer.delivered_paths)
+            unread = sorted(required - explorer.read_paths) if "question" not in result else []
+            if unread:
+                raise Stop("Read " + ", ".join(unread[:8]) + " again at the current revision before answering: the earlier "
+                           "finding this request points at cites " + ("it" if len(unread) == 1 else "them")
+                           + ", and the source has changed since")
+            return result
+
         result = self._ask(
             "analysis",
             {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
              "source_commit": state["base"], "previous_candidate": prior, **evidence},
-            explorer, record, lambda value: self._analysis(value, explorer.delivered_paths), inspect=True,
-            suffix=analysis_suffix(state.get("guidance")),
+            explorer, record, validate, inspect=True,
+            suffix=instruction + analysis_suffix(state.get("guidance")),
         )
+        if link:
+            differing = {path for paths in changed.values() for path in paths}
+            link["reread"] = sorted(differing & explorer.read_paths)
         if "question" in result:
             return self._question(record, result["question"])
         if prior:
@@ -928,9 +1014,13 @@ class Engine:
             selection = state.get("model_selection")
             if state.get("kind") == "analysis":
                 # A retry keeps the guidance the original run recorded and never selects any anew.
+                # The follow-up reference is reused as recorded: the same analyses, focus and changed files.
+                link = state.get("follow_up")
+                link = {field: link[field] for field in ("anchor", "latest", "focus", "sources", "source_changed")
+                        if field in link} if link else None
                 return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key,
                                             state.get("previous_candidate"), selection=selection,
-                                            guidance=state.get("guidance"))
+                                            guidance=state.get("guidance"), follow_up=link)
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests",

@@ -160,7 +160,7 @@ different named project, select its config and say `talk continue`. The default
 subprocess mapping uses the planning model for intake; set `models.intake` to
 override it. Intake has no repository inspection or command tools.
 
-**Replay the four fictional journeys** with Python 3.9+ and Git 2.25+:
+**Replay the five fictional journeys** with Python 3.9+ and Git 2.25+:
 
 ```sh
 python -m example.conversations.demo
@@ -168,8 +168,9 @@ python -m example.conversations.demo
 
 This runs the real CLI in a fresh process for every message, prints the tracker
 view from the reviewed checkout, checks dates in the rule history and tests a
-fixed one-sheet Excel-to-CSV handoff. The last journey is a methodology review
+fixed one-sheet Excel-to-CSV handoff. The fourth journey is a methodology review
 with specialist guidance, whose second option then becomes a reviewed candidate.
+The fifth follows up on one finding of such a review.
 The default adapter scripts all model decisions. Use `--destination /fresh/directory` to retain a known location.
 In an integration environment, supply `--model-config /path/to/approved-project.json` to repeat the
 exercise with that config's adapter and model options on the fictional repos.
@@ -396,6 +397,24 @@ host data and execution integrations and their own validation. A host can
 supply the resulting evidence through an approved, bounded interface.
 Source citations identify inspected files, while model claims and their
 interpretation still need human review.
+
+**Follow-ups.** After an analysis, a later message in the same conversation and
+project can build on it: "Challenge finding 3", "Would option 1 break last
+year's comparison?", "Turn Experiment 1 into a concrete evaluation plan", or a
+plain question about what it said. The follow-up is a new read-only analysis.
+It receives a bounded copy of the earlier answer: its numbered findings with
+their qualifications and cited files, its options, tradeoffs, open questions
+and suggested verification. The copy is at most 12,000 bytes. An item that
+does not fit is left out whole and named, never shortened. The follow-up
+still reads the current source and cites only what it reads now. Nothing else
+of the conversation is carried, and notes are unchanged.
+
+When the number you name is not in the earlier analysis, or is in two recent
+ones, RockFlow asks which you mean before any analysis runs. Saying "the
+review's option 1" or "the latest answer's option 1" settles it up front. If
+the source changed since the earlier analysis, `talk` says so and lists the
+cited files that changed, and the follow-up must read those files again before
+it answers about a finding that cites them.
 
 **Specialist guidance.** An analysis can carry a short guidance text that the
 engine owns. The first is `methodology-review`, for questions such as whether a

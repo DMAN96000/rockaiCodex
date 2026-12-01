@@ -1,10 +1,11 @@
-"""Scripted responses for four named fictional journeys. Never a production adapter."""
+"""Scripted responses for five named fictional journeys. Never a production adapter."""
 
 ASSESS = ("Look at how this tracker shows what each implementation is waiting on. "
           "Recommend the most useful improvement for someone running the implementation. "
           "Explain why, show the evidence, and flag meaningful tradeoffs.")
 METHOD = ("Review how this tracker decides what each implementation is waiting on. Is the approach sound, "
           "what are its weaknesses, and what experiments would show whether a better method improves it?")
+FOLLOW = "Challenge finding 3."
 IMPLEMENT = "Implement that recommendation and show me it works."
 DIRECT = "When an open item is reopened, preserve its original creation date and show when it was reopened."
 HISTORY = "Could anything available at intake have flagged the documented dependency earlier?"
@@ -46,7 +47,7 @@ class JourneyModel:
             msg = context["message"]
             if msg == METHOD:
                 return {"action": "analysis", "guidance": ["methodology-review"]}
-            if msg in (ASSESS, HISTORY, UNKNOWN):
+            if msg in (ASSESS, HISTORY, UNKNOWN, FOLLOW):
                 return {"action": "analysis"}
             if msg == DIRECT:
                 return {"action": "change", "target": context["selected_name"]}
@@ -59,7 +60,19 @@ class JourneyModel:
         request = context["request"]
         if role == "analysis":
             if not context["observations"]:
-                return read("tracker.py", "items.json") if request in (ASSESS, METHOD) else read("history.csv")
+                return read("tracker.py", "items.json") if request in (ASSESS, METHOD, FOLLOW) else read("history.csv")
+            if request == FOLLOW:
+                carried = context.get("follow_up") or {}
+                if (carried.get("focus") or {}).get("items") != [{"kind": "finding", "number": 3}]:
+                    raise ValueError("The follow-up did not receive the finding it points at")
+                earlier = carried["analyses"][0]["findings"][2]
+                return assessment(
+                    "Finding 3 of the earlier review still holds: create() writes an empty dependency by default.",
+                    [finding("Observed: create() stores an empty string when no dependency is given.", "tracker.py",
+                             "Read again for this follow-up. The earlier limit still applies: " + earlier["qualification"])],
+                    "Keep finding 3 as it stands until another writer of the field is found.",
+                    "The ambiguity stays in the review until that search is done.",
+                    "Search for other code that sets waiting_on.")
             if request == METHOD:
                 if "Methodology review." not in system:
                     raise ValueError("The methodology guidance did not reach the analysis role")

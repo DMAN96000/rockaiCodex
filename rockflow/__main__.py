@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 
+from .continuity import describe as describe_follow_up
 from .memory import notes_path
 from .core import Settings, Stop, load
 from .conversation import Conversation, options, project
@@ -110,6 +111,8 @@ def show_turn(engine, result):
         print(f"Suggested verification: {report['verification']}")
         if recorded_guidance(result):
             print("Guidance: " + ", ".join(recorded_guidance(result)))
+        for line in describe_follow_up(result):
+            print(line)
         if result.get("inspected_candidate_patch"):
             prior = result["previous_candidate"]
             print(f"Inspected candidate diff {prior['base'][:12]}..{prior['commit'][:12]}. "
@@ -150,6 +153,8 @@ def inspect_turn(engine, state):
             print(f"{field.capitalize()}: {state[field]}")
     if recorded_guidance(state):  # Also for a stopped analysis: a retry keeps the same guidance.
         print("Guidance: " + ", ".join(recorded_guidance(state)))
+    for line in describe_follow_up(state):
+        print(line)
     if state.get("model_diagnostic"):
         diagnostic = state["model_diagnostic"]
         print("Last failed model response (" + diagnostic["role"] + ")")

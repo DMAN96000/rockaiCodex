@@ -5,6 +5,7 @@ own explanatory reason is shown verbatim beside it, never parsed.
 """
 import re
 
+from rockflow.continuity import describe as describe_follow_up
 from rockflow.conversation import analysis_only
 from rockflow.guidance import recorded as recorded_guidance
 
@@ -179,6 +180,17 @@ def guidance_note(run):
     """'Guidance: name' for an analysis that used specialist guidance, from its record. "" otherwise."""
     names = recorded_guidance(run)
     return "Guidance: " + ", ".join(names) if names else ""
+
+
+def follow_up_note(run):
+    """What a follow-up analysis continued, and whether the source it cites has changed since. "" otherwise."""
+    return " ".join(describe_follow_up(run))
+
+
+def source_changed(run):
+    """True when a follow-up's earlier analysis was made on different source."""
+    recorded = (run or {}).get("follow_up")
+    return isinstance(recorded, dict) and recorded.get("source_changed") is True
 
 
 def evidence_lines(run):

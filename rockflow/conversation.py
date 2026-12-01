@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+from . import continuity
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
 from .engine import Engine
 from .guidance import intake_suffix, known as known_guidance
@@ -217,6 +218,10 @@ class Conversation:
             guidance = known_guidance(analysis.get("guidance"))
             if guidance:  # A refreshed assessment keeps the specialist guidance its original run recorded.
                 record.state["decision"]["guidance"] = guidance
+            link = analysis.get("follow_up")
+            if link:  # And what it followed up on. Which cited files changed is worked out again for the new source.
+                record.state["decision"]["follow_up"] = {field: link[field] for field in ("anchor", "latest", "focus")
+                                                         if field in link}
             record.finish("dispatched")
         else:
             record.finish("routing")
@@ -254,6 +259,33 @@ class Conversation:
             record.finish("dispatched")
         return self._dispatch(engine, record)
 
+    @staticmethod
+    def _refer(engine, source_engine, assessment, state, decision):
+        """Give a new analysis the earlier analysis it follows up on. Returns a question when that is unclear.
+
+        Only an analysis of the same project in this conversation is in scope: the latest one and, when that
+        one was itself a follow-up, the analysis it continued. Nothing else of the conversation is carried.
+        """
+        if not assessment or source_engine.cfg.repo != engine.cfg.repo or source_engine.policy != engine.policy:
+            return None
+        try:
+            earlier = [engine.prior_analysis(assessment["id"])]
+        except Stop:
+            return None  # Not a completed analysis that can be continued: the request stands alone, as before.
+        anchor = (earlier[0].get("follow_up") or {}).get("anchor")
+        if isinstance(anchor, str) and anchor != earlier[0]["id"]:
+            try:
+                earlier.insert(0, engine.prior_analysis(anchor))
+            except Stop:
+                pass  # The analysis it continued is gone; the latest answer is still in scope.
+        progress = state.get("reference")
+        answer = state["answers"][-1]["answer"] if progress and progress.get("asked") and state["answers"] else None
+        state["reference"], question = continuity.resolve(state["message"], earlier, progress, answer,
+                                                          limit=engine.follow_up_limit, project=engine.cfg.repo.name)
+        if question is None:
+            decision["follow_up"] = continuity.link(state["reference"], earlier)
+        return question
+
     def _dispatch(self, engine, record):
         state = record.state
         if state.get("retry_of"):
@@ -272,9 +304,15 @@ class Conversation:
         decision = state.get("decision")
         if decision is None:
             assessment = source_engine.status(source["id"]) if source else None
+            # Routing is decided once. A question the engine asks about a reference keeps that decision.
+            decision = state.get("pending_decision")
             try:
-                with engine.using_model(choice_selection(state.get("model_choice"), "questions")):
-                    decision = route(engine, record, assessment)
+                if decision is None:
+                    with engine.using_model(choice_selection(state.get("model_choice"), "questions")):
+                        decision = route(engine, record, assessment)
+                question = None
+                if decision.get("action") == "analysis":
+                    question = self._refer(engine, source_engine, assessment, state, decision)
             except (Stop, OSError) as exc:
                 record.finish("routing", error=str(exc), failure_category=getattr(exc, "category", "tool"))
                 raise
@@ -284,6 +322,9 @@ class Conversation:
                                      error=f"Requested project: {target}. Select its config, then talk continue.")
             if "question" in decision:
                 return record.finish("route_question", question=decision["question"], error="")
+            if question:  # No analysis call is made until the operator says which earlier item is meant.
+                return record.finish("route_question", question=question, pending_decision=decision, error="")
+            state.pop("pending_decision", None)
             state["decision"] = decision
             record.finish("dispatched", error="")
         action = decision["action"]
@@ -293,7 +334,7 @@ class Conversation:
         if action == "analysis":
             return engine.analyze(message, key=state["run"], answers=state["answers"], from_change=candidate_id,
                                   model_selection=choice_selection(choice, "questions"),
-                                  guidance=decision.get("guidance"))
+                                  guidance=decision.get("guidance"), follow_up=decision.get("follow_up"))
         selection = choice_selection(choice, "changes")
         if action in ("revise", "followup"):
             try:

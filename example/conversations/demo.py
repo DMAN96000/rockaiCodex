@@ -11,7 +11,7 @@ import tempfile
 
 from rockflow.core import load, save
 from rockflow.git import GitRepo
-from .scripted import ASSESS, DIRECT, HISTORY, IMPLEMENT, METHOD, TRANSFER, UNKNOWN
+from .scripted import ASSESS, DIRECT, FOLLOW, HISTORY, IMPLEMENT, METHOD, TRANSFER, UNKNOWN
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -130,9 +130,20 @@ def run(root, live=False, model_config=None):
         compact = talk("Implement the second recommendation")
         verified(compact, "missing-only")
         assert compact["trigger"]["prior_analysis"]["run_id"] == review["id"]
+    # A follow-up names one finding of a review. It is a new read-only analysis that carries that review, bounded.
+    second = talk(METHOD, "tracker", fresh=True)
+    assert second["status"] == "analyzed"
+    answer = talk(FOLLOW)
+    assert answer["status"] == "analyzed" and "branch" not in answer
+    if live or model_config:
+        print("Followed up on: " + str(answer.get("follow_up", {}).get("focus", "nothing recorded")), flush=True)
+    else:
+        link = answer["follow_up"]
+        assert link["focus"] == {"run": second["id"], "items": [{"kind": "finding", "number": 3}]}
+        assert link["anchor"] == second["id"] and not link["source_changed"] and link["context_bytes"] <= 12000
     for name, base in bases.items():
         assert GitRepo(root / name).head("main") == base
-    print("Four journeys completed. Source branches remained at their initial commits.")
+    print("Five journeys completed. Source branches remained at their initial commits.")
 
 
 if __name__ == "__main__":

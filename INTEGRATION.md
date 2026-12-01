@@ -53,6 +53,33 @@ For an analysis that advances to another source revision, the operator reviews
 the refreshed result before implementation. Workflows that require arbitrary database queries or
 generate previews still need their own approved data and execution interfaces.
 
+**Follow-up analyses.** When an analysis follows an earlier one in the same conversation and
+project, `rockflow/continuity.py` gives it a bounded copy of that answer. What an adapter and a
+host see:
+
+- The analysis `context` gains one key, `follow_up`, on a follow-up only. It holds one or two
+  earlier analyses (`run_id`, `source_commit`, the request, numbered `findings` with claim,
+  qualification, evidence and the cited files that `changed`, `options`, `tradeoffs`,
+  `open_questions`, `verification`, recorded guidance), an optional `focus` and the
+  `current_commit`. It is at most 12,000 bytes, or a quarter of `context_bytes` if that is
+  smaller. An item is carried whole or listed under `omitted`. A first analysis is unchanged.
+- The analysis `system` of a follow-up ends with one fixed engine paragraph of about 1.1 KB,
+  placed before any guidance text. Earlier model output never enters `system`.
+- The conversation resolves the reference after routing and only for an analysis. A numbered
+  item that is missing, or present in both recent analyses, becomes a `route_question` turn.
+  The turn keeps `pending_decision` and `reference`, so routing is not repeated and no analysis
+  call is made until the operator answers.
+- A host can call `Engine.analyze(request, follow_up={"anchor": RUN_ID, "focus": {"run":
+  RUN_ID, "items": [{"kind": "finding", "number": 3}]}})`. Only a completed analysis of the
+  same project is accepted, and a refused reference leaves no run behind.
+- The run record gains `follow_up`: `anchor`, `latest`, `focus`, `sources` (run, commit and
+  `changed_files`), `source_changed`, `context_bytes`, `omitted` and `reread`. `talk` and
+  `talk show` print what was continued and, when the source changed, which cited files
+  changed and whether they were read again.
+- When the focus is a finding whose cited files changed, a final answer is rejected until
+  those files have been read in the new run. Resume and retry rebuild the same context from
+  the records. A refresh keeps the reference and works out the changed files again.
+
 **Specialist guidance.** `rockflow/guidance.py` holds short instruction texts for analyses.
 It has one today, `methodology-review`. What an adapter and a host see:
 

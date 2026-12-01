@@ -219,6 +219,21 @@ class WordingTests(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertEqual(V.guidance_note(run), "")
 
+    def test_follow_up_note_says_what_was_continued_and_whether_the_source_changed(self):
+        key = "20261130-090000-bbbbbbbbbb"
+        link = {"anchor": key, "focus": {"run": key, "items": [{"kind": "finding", "number": 3}]}, "source_changed": False,
+                "sources": [{"run": key, "commit": "c" * 40, "changed_files": []}]}
+        same = ready_run(status="analyzed", kind="analysis", follow_up=link)
+        self.assertEqual(V.follow_up_note(same), f"Follows up on finding 3 of analysis {key}, read at cccccccccccc.")
+        self.assertFalse(V.source_changed(same))
+        moved = ready_run(status="analyzed", kind="analysis", follow_up=dict(
+            link, source_changed=True, reread=["a.py"], sources=[{"run": key, "commit": "c" * 40, "changed_files": ["a.py"]}]))
+        self.assertTrue(V.source_changed(moved))
+        self.assertIn("The source has changed since. Cited files that changed: a.py (read again).", V.follow_up_note(moved))
+        for run in (ready_run(), ready_run(follow_up=None), ready_run(follow_up="x"), {}, None):
+            with self.subTest(run=run):
+                self.assertEqual((V.follow_up_note(run), V.source_changed(run)), ("", False))
+
     def test_model_used_reads_the_record_or_falls_back(self):
         selected = ready_run(model_selection={"mode": "automatic", "purpose": "changes", "name": "Birch",
                                               "api_type": "dialogue-v2", "deployment": "birch-std-r4"})

@@ -11,6 +11,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/engine.py` | One change engine for direct requests, analyses, weekly repairs, and `accept` |
 | `rockflow/conversation.py` | Durable `talk` sessions and project selection |
 | `rockflow/memory.py` | Per-project notes: decisions, rejected approaches, facts, hypotheses |
+| `rockflow/continuity.py` | What a follow-up analysis points at in an earlier one, and the bounded copy it carries |
 | `rockflow/guidance.py` | Short specialist guidance texts for one analysis: the registry, selection by intake name or keyword, and the prompt suffixes |
 | `rockflow/verification.py` | Fail-before/pass-after proof on isolated base and candidate trees |
 | `rockflow/git.py` | Task worktrees, scoped reads and edits, check exports, and ref CAS |
@@ -40,6 +41,9 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
   within `guidance.MAX_BYTES`, asking only for the reply fields the analysis
   validator accepts. A model supplies only a registry name. The text reaches the
   model as a system suffix and never enters the context.
+- Keep earlier model output out of prompts. A follow-up carries it only under `follow_up` in
+  the context, as whole items or named omissions within `continuity.MAX_BYTES`. Ask the
+  operator when a numbered reference is missing or fits two recent analyses; never pick one.
 - After changing lifecycle behavior, run `python -m unittest discover -s tests -v`,
   `python -m rockflow demo`, and `python -m rockflow demo --weekly`. Add
   `python -m example.conversations.demo` for conversation, memory, or acceptance

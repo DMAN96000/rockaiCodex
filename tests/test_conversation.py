@@ -307,6 +307,24 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(change["attempts"][-1]["review"]["verdict"], "pass")
         self.assertEqual(repo.head("main"), base)
 
+    def test_a_follow_up_names_one_finding_of_a_review_and_stays_read_only(self):
+        from example.conversations.scripted import FOLLOW, METHOD
+        repo = GitRepo(self.root / "tracker")
+        base = repo.head("main")
+        self.talk(METHOD, "tracker")
+        review = current(self.root)
+        shown = self.talk(FOLLOW)
+        answer = current(self.root)
+        self.assertEqual((answer["status"], answer["kind"]), ("analyzed", "analysis"))
+        self.assertEqual(answer["follow_up"]["focus"], {"run": review["id"], "items": [{"kind": "finding", "number": 3}]})
+        self.assertFalse(answer["follow_up"]["source_changed"])
+        self.assertIn(f"Follows up on finding 3 of analysis {review['id']}, read at {review['base'][:12]}.", shown)
+        # The earlier limit travels with the finding, and the follow-up cites only what it read itself.
+        self.assertIn(review["analysis"]["findings"][2]["qualification"], answer["analysis"]["findings"][0]["qualification"])
+        self.assertEqual(answer["analysis"]["findings"][0]["evidence"], ["tracker.py"])
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+        self.assertEqual(repo.head("main"), base)
+
     def test_guidance_on_a_routing_reply_never_changes_the_route(self):
         actual = JourneyModel.complete
         systems = []
