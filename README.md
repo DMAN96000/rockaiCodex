@@ -160,7 +160,7 @@ different named project, select its config and say `talk continue`. The default
 subprocess mapping uses the planning model for intake; set `models.intake` to
 override it. Intake has no repository inspection or command tools.
 
-**Replay the five fictional journeys** with Python 3.9+ and Git 2.25+:
+**Replay the six fictional journeys** with Python 3.9+ and Git 2.25+:
 
 ```sh
 python -m example.conversations.demo
@@ -170,7 +170,8 @@ This runs the real CLI in a fresh process for every message, prints the tracker
 view from the reviewed checkout, checks dates in the rule history and tests a
 fixed one-sheet Excel-to-CSV handoff. The fourth journey is a methodology review
 with specialist guidance, whose second option then becomes a reviewed candidate.
-The fifth follows up on one finding of such a review.
+The fifth follows up on one finding of such a review. The sixth asks an
+analysis-only question, whose guidance one small call chooses.
 The default adapter scripts all model decisions. Use `--destination /fresh/directory` to retain a known location.
 In an integration environment, supply `--model-config /path/to/approved-project.json` to repeat the
 exercise with that config's adapter and model options on the fictional repos.
@@ -417,19 +418,32 @@ cited files that changed, and the follow-up must read those files again before
 it answers about a finding that cites them.
 
 **Specialist guidance.** An analysis can carry a short guidance text that the
-engine owns. The first is `methodology-review`, for questions such as whether a
-method is sound, what its weaknesses are and which experiments would test an
-alternative. In a conversation the intake role can name it for a message.
-When it names none, the engine applies the text if the request contains
-"methodology" or another word from that stem. A message that starts with
-"Analysis only." skips intake, so there that word alone decides. The text is added to the analysis
-instructions for that one run. It asks for findings labelled Observed, Inferred
-or Assumed and for proposed experiments, which appear among the open questions
-as "Experiment N:". The reply format, the source citations and the limits above
-are unchanged, and nothing is executed. A finding labelled Assumed still cites
-a file, but the file is where the assumption is relied on, not evidence for it.
-`talk` prints the text's name, the dashboard shows it in the answer details,
-and the run record lists it under `guidance`.
+engine owns. The one text is `methodology-review`, for questions such as
+whether a method is sound, what its weaknesses are and which experiments would
+test an alternative. It is chosen the same way wherever an analysis starts:
+
+- You can ask for it or decline it in your own words. "Review this as a
+  measurement problem" or "focus on methodology" selects it. "Use ordinary
+  analysis, not a specialist review" selects none, and that is final.
+- Otherwise the model that routes messages names the text that fits, or none.
+  A message that starts with "Analysis only." is fixed as a read-only analysis
+  first. One small call then asks only which text fits, and nothing else in
+  its reply is read. `python -m rockflow analyze` does the same.
+- If that reply names nothing at all, or the call fails, the text applies when
+  the request contains "methodology" or another word from that stem.
+
+The text is added to the analysis instructions for that one run. It asks for
+findings labelled Observed, Inferred or Assumed and for proposed experiments,
+which appear among the open questions as "Experiment N:". It also says what
+evidence it expects and what to report when that is missing. The reply format,
+the source citations and the limits above are unchanged, and nothing is
+executed. A finding labelled Assumed still cites a file, but the file is where
+the assumption is relied on, not evidence for it. `talk` prints the text's
+name, its revision and what chose it, and the dashboard shows the name in the
+answer details. The run record keeps the name, revision, role and source under
+`guidance_selection`, and the exact words are saved beside it. An answered
+question or `talk continue` therefore goes on with the words the run started
+with, even after an upgrade changes the text.
 
 Start RockFlow from the repository root. Keep configuration and run storage
 in trusted locations, with the storage outside the target Git checkout. Paths

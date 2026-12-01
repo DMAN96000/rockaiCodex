@@ -11,7 +11,7 @@ import tempfile
 
 from rockflow.core import load, save
 from rockflow.git import GitRepo
-from .scripted import ASSESS, DIRECT, FOLLOW, HISTORY, IMPLEMENT, METHOD, TRANSFER, UNKNOWN
+from .scripted import ASSESS, DIRECT, FOLLOW, HISTORY, IMPLEMENT, METHOD, ONLY, TRANSFER, UNKNOWN
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -141,9 +141,19 @@ def run(root, live=False, model_config=None):
         link = answer["follow_up"]
         assert link["focus"] == {"run": second["id"], "items": [{"kind": "finding", "number": 3}]}
         assert link["anchor"] == second["id"] and not link["source_changed"] and link["context_bytes"] <= 12000
+    # An explicit analysis-only question is fixed as read-only first. One small call then chooses its guidance.
+    only = talk(ONLY, "tracker", fresh=True)
+    assert only["status"] == "analyzed" and "branch" not in only
+    chosen = only.get("guidance_selection", {})
+    if live or model_config:
+        print(f"Guidance chosen: {', '.join(only.get('guidance', [])) or 'none'} ({chosen.get('source', 'unrecorded')})",
+              flush=True)
+    else:
+        assert only["guidance"] == ["methodology-review"] and chosen["source"] == "automatic"
+        assert chosen["selector"]["outcome"] == "decided" and type(chosen["selected"][0]["revision"]) is int
     for name, base in bases.items():
         assert GitRepo(root / name).head("main") == base
-    print("Five journeys completed. Source branches remained at their initial commits.")
+    print("Six journeys completed. Source branches remained at their initial commits.")
 
 
 if __name__ == "__main__":

@@ -81,25 +81,47 @@ host see:
   the records. A refresh keeps the reference and works out the changed files again.
 
 **Specialist guidance.** `rockflow/guidance.py` holds short instruction texts for analyses.
-It has one today, `methodology-review`. What an adapter and a host see:
+It has one, `methodology-review`, now at revision 2. What an adapter and a host see:
 
-- While the registry holds a text, the intake role's `system` ends with the names and one
-  line on when each applies. The intake reply may then add `"guidance": ["name"]` to an
-  analysis. Only registry names are kept, at most two. The key is ignored on any other reply,
-  and the existing routing checks run unchanged.
-- When the reply names none, or intake is not consulted (an explicit analysis-only message,
-  or `Engine.analyze` called directly), a narrow keyword in the request decides. For
-  `methodology-review` it is the word stem "methodolog".
+- While the registry holds a text, the intake role's `system` ends with one line per text:
+  what it is for, when it applies, a request that fits and one that does not. On an analysis
+  reply the model may add `"guidance": ["name"]`, or `"guidance": []` to choose none. Only
+  registry names are kept: one primary, and a second only as a complementary check that the
+  registry declares. The key is ignored on any other reply, and the routing checks run
+  unchanged. That suffix grew from about 0.4 KB to about 0.9 KB.
+- An explicit analysis-only message, and `Engine.analyze` called without a selection, now
+  make **one extra `intake`-role call** inside the analysis run. The action is fixed before
+  it. Its `system` says so and asks only for the list, and its `context` has the routing keys
+  with `message` set to the request and `action` set to `analysis`. The engine reads the list
+  and nothing else from the reply. A failed, refused or malformed reply never fails the
+  analysis, and the call is skipped when the run has fewer than three model calls left.
+- Order of precedence for a new analysis: a trusted host's choice, the operator's own wording
+  (which can also choose none), the names a routing or selector reply chose (an empty list is
+  a choice of none), and only when that reply named nothing at all, a narrow keyword: the
+  word stem "methodolog".
+- A host can call `Engine.analyze(request, guidance=["methodology-review"])`, or pass
+  `guidance="none"` for ordinary analysis whatever the request says. A value that names
+  nothing registered is handled as if none was given, and `guidance=None` lets the engine
+  choose.
 - For a guided analysis the text is appended to the analysis role's `system` on every call
-  of that run. `methodology-review` adds about 3.6 KB, so the analysis instructions grow from
-  about 3.4 KB to about 7 KB. Pass `system` through unchanged and compare that size with any
-  host prompt limit. `context` gains no key.
-- A host can name a text itself: `Engine.analyze(request, guidance=["methodology-review"])`.
-- The run record lists the names under `guidance`, and `talk` and `talk show` print them.
-  Each `model_call` event of a call that carried a suffix records its size as `suffix_bytes`;
-  that includes intake calls while a text is registered. Resume and retry use only the
-  recorded names, so they never add a text the original run did not have. A refresh is a new
-  analysis: it keeps the recorded names and otherwise selects as a new request would.
+  of that run. `methodology-review` revision 2 adds about 4.0 KB (revision 1 added 3.6 KB),
+  so the analysis instructions are about 7.4 KB. The limits are 4,000 bytes per text and
+  6,000 bytes for everything one request selects. Pass `system` through unchanged and compare
+  that size with any host prompt limit. `context` gains no key.
+- The run record keeps `guidance` (the names, as before) and adds `guidance_selection`:
+  `source` (`automatic`, `keyword`, `explicit_user` or `trusted_host`; `unrecorded` for a run
+  recorded before this), each text's `id`, `revision`, `role` and `sha256`, then
+  `suffix_bytes` and `suffix_sha256`. The extra call is described under `selector`:
+  `outcome`, `calls`, `elapsed_seconds` and `token_usage` when the adapter reports usage.
+  The exact suffix is saved as `guidance.json` beside `run.json`, written atomically. `talk`
+  and `talk show` print the name, revision and source.
+- Resume uses the saved suffix after checking its digest. Retry copies it to the new run and
+  records `reused_from`. Neither takes newer words from the registry: if the saved text is
+  missing or altered, the run stops and says so. A run that Step 1 recorded has no saved
+  text. It resumes and retries with the revision-1 text, which the registry keeps for that
+  purpose, and the record then says so. A refresh is a new analysis of new source: it keeps
+  what was chosen and what chose it, records `refreshed_from`, and takes each text at the
+  revision registered now.
 
 A guidance text changes how an analysis investigates and reports. It cannot change the reply
 format, the citation rule or any permission. Notes are unchanged: findings are still saved as

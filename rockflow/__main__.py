@@ -10,7 +10,7 @@ from .memory import notes_path
 from .core import Settings, Stop, load
 from .conversation import Conversation, options, project
 from .demo import REQUEST, create_demo
-from .guidance import recorded as recorded_guidance
+from .guidance import summary as guidance_summary
 
 
 def setup(path, *, require_model=True):
@@ -109,8 +109,8 @@ def show_turn(engine, result):
             for item in report[field]:
                 print(f"{label}: {item}")
         print(f"Suggested verification: {report['verification']}")
-        if recorded_guidance(result):
-            print("Guidance: " + ", ".join(recorded_guidance(result)))
+        if guidance_summary(result):
+            print("Guidance: " + guidance_summary(result))
         for line in describe_follow_up(result):
             print(line)
         if result.get("inspected_candidate_patch"):
@@ -151,8 +151,8 @@ def inspect_turn(engine, state):
     for field in ("question", "error", "failure_category", "retry_at", "verification", "branch", "commit"):
         if state.get(field):
             print(f"{field.capitalize()}: {state[field]}")
-    if recorded_guidance(state):  # Also for a stopped analysis: a retry keeps the same guidance.
-        print("Guidance: " + ", ".join(recorded_guidance(state)))
+    if guidance_summary(state):  # Also for a stopped analysis: a retry keeps the same guidance.
+        print("Guidance: " + guidance_summary(state))
     for line in describe_follow_up(state):
         print(line)
     if state.get("model_diagnostic"):

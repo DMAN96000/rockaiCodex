@@ -3,9 +3,9 @@ import re
 from pathlib import Path
 
 from . import continuity
+from . import guidance as specialist
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
 from .engine import Engine
-from .guidance import intake_suffix, known as known_guidance
 from .memory import remember
 from .model import bind_model, choice_selection, load_model, model_choice
 
@@ -51,11 +51,14 @@ def route(engine, record, assessment):
         "previous_change": state.get("previous_change"),
         "assessment_request": assessment["request"] if same_project else None,
     }
+    if same_project and specialist.recorded(assessment):  # So a follow-up can be chosen for in the light of it.
+        context["assessment_guidance"] = specialist.recorded(assessment)
 
     def validate(reply):
         # Specialist guidance is optional and never part of routing: it is taken out before the strict checks,
         # only registry names survive, and it is kept for an analysis alone.
-        guidance = known_guidance(reply.pop("guidance", None))
+        named = specialist.nominated(reply)
+        reply.pop("guidance", None)
         if "question" in reply:
             object_keys(reply, ("question",))
             text(reply["question"], "Routing question")
@@ -87,11 +90,12 @@ def route(engine, record, assessment):
             object_keys(reply, ("action",))
             if reply["action"] != "analysis":
                 raise Stop("Choose analysis, change, followup, or a question.")
-            if guidance:
-                reply["guidance"] = guidance
+            # The operator's own wording comes first, then the names this reply chose (an empty list is a
+            # choice of none), and only a reply without a list leaves it to the narrow keyword.
+            reply["guidance"] = specialist.decide(state["message"], nominated=named)
         return reply
 
-    return engine._ask("intake", context, None, record, validate, suffix=intake_suffix())
+    return engine._ask("intake", context, None, record, validate, suffix=specialist.intake_suffix())
 
 
 class Conversation:
@@ -215,9 +219,13 @@ class Conversation:
             record.state["model_choice"] = choice
         if analysis:
             record.state["decision"] = {"action": "analysis"}
-            guidance = known_guidance(analysis.get("guidance"))
-            if guidance:  # A refreshed assessment keeps the specialist guidance its original run recorded.
-                record.state["decision"]["guidance"] = guidance
+            # A refreshed assessment is a new analysis of new source. It keeps what its original was given and
+            # what chose it, and takes each text at the revision registered now, which the new run records.
+            names, selection = specialist.provenance(analysis)
+            if selection or names:
+                record.state["decision"]["guidance"] = {"source": selection.get("source", "unrecorded"),
+                                                        "selected": [{"id": name} for name in names],
+                                                        "refreshed_from": analysis["id"]}
             link = analysis.get("follow_up")
             if link:  # And what it followed up on. Which cited files changed is worked out again for the new source.
                 record.state["decision"]["follow_up"] = {field: link[field] for field in ("anchor", "latest", "focus")
@@ -332,9 +340,12 @@ class Conversation:
         candidate_id = (state.get("previous_change") or {}).get("id")
         choice = state.get("model_choice")
         if action == "analysis":
+            chosen = decision.get("guidance")
+            if isinstance(chosen, list):  # A turn routed before selections were recorded named its texts in a list.
+                chosen = {"source": "unrecorded", "selected": [{"id": name} for name in chosen]}
             return engine.analyze(message, key=state["run"], answers=state["answers"], from_change=candidate_id,
                                   model_selection=choice_selection(choice, "questions"),
-                                  guidance=decision.get("guidance"), follow_up=decision.get("follow_up"))
+                                  guidance=chosen, follow_up=decision.get("follow_up"))
         selection = choice_selection(choice, "changes")
         if action in ("revise", "followup"):
             try:

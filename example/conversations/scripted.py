@@ -1,4 +1,4 @@
-"""Scripted responses for five named fictional journeys. Never a production adapter."""
+"""Scripted responses for six named fictional journeys. Never a production adapter."""
 
 ASSESS = ("Look at how this tracker shows what each implementation is waiting on. "
           "Recommend the most useful improvement for someone running the implementation. "
@@ -6,6 +6,7 @@ ASSESS = ("Look at how this tracker shows what each implementation is waiting on
 METHOD = ("Review how this tracker decides what each implementation is waiting on. Is the approach sound, "
           "what are its weaknesses, and what experiments would show whether a better method improves it?")
 FOLLOW = "Challenge finding 3."
+ONLY = "Analysis only. Is the way this tracker decides what each implementation is waiting on defensible?"
 IMPLEMENT = "Implement that recommendation and show me it works."
 DIRECT = "When an open item is reopened, preserve its original creation date and show when it was reopened."
 HISTORY = "Could anything available at intake have flagged the documented dependency earlier?"
@@ -45,7 +46,7 @@ class JourneyModel:
     def complete(self, role, system, context):
         if role == "intake":
             msg = context["message"]
-            if msg == METHOD:
+            if msg in (METHOD, ONLY):  # ONLY arrives here only to choose guidance: its action is already fixed.
                 return {"action": "analysis", "guidance": ["methodology-review"]}
             if msg in (ASSESS, HISTORY, UNKNOWN, FOLLOW):
                 return {"action": "analysis"}
@@ -60,7 +61,7 @@ class JourneyModel:
         request = context["request"]
         if role == "analysis":
             if not context["observations"]:
-                return read("tracker.py", "items.json") if request in (ASSESS, METHOD, FOLLOW) else read("history.csv")
+                return read("tracker.py", "items.json") if request in (ASSESS, METHOD, FOLLOW, ONLY) else read("history.csv")
             if request == FOLLOW:
                 carried = context.get("follow_up") or {}
                 if (carried.get("focus") or {}).get("items") != [{"kind": "finding", "number": 3}]:
@@ -73,7 +74,7 @@ class JourneyModel:
                     "Keep finding 3 as it stands until another writer of the field is found.",
                     "The ambiguity stays in the review until that search is done.",
                     "Search for other code that sets waiting_on.")
-            if request == METHOD:
+            if request in (METHOD, ONLY):
                 if "Methodology review." not in system:
                     raise ValueError("The methodology guidance did not reach the analysis role")
                 result = assessment(

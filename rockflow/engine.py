@@ -6,14 +6,15 @@ from hashlib import sha256
 from pathlib import Path
 import json
 import re
+import time
 
 from . import continuity
+from . import guidance as specialist
 from .core import (
-    Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, scoped,
-    strings, text,
+    Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
+    scoped, strings, text,
 )
 from .git import Explorer, GitRepo, edit
-from .guidance import analysis_suffix, known as known_guidance, select as select_guidance
 from .memory import read_notes
 from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, ROLES, bind_model, finish_reason, model_object,
@@ -580,9 +581,91 @@ class Engine:
             return list(paths)  # The earlier commit cannot be compared, so no cited file can be shown unchanged.
         return sorted(set(differing).intersection(paths))
 
+    def _keep_guidance(self, record, entry, suffix):
+        """Record what guides a run and save the exact words beside it, before any analysis call carries them."""
+        state = record.state
+        names = [item["id"] for item in entry["selected"]]
+        if names:
+            state["guidance"] = names  # The names alone, where Step 1 recorded them and older readers look.
+        else:
+            state.pop("guidance", None)
+        state["guidance_selection"] = entry
+        if suffix:
+            save(record.directory / "guidance.json", {"suffix": suffix, "sha256": entry["suffix_sha256"]})
+        record.note("guidance_selected", source=entry["source"], suffix_bytes=entry.get("suffix_bytes", 0),
+                    selected=[{field: item.get(field) for field in ("id", "revision", "role")} for item in entry["selected"]])
+
+    @staticmethod
+    def _saved_guidance(directory, selection):
+        """The suffix a run saved, only if it still matches the digest the run recorded."""
+        if not selection.get("selected"):
+            return ""
+        try:
+            suffix = load(directory / "guidance.json")["suffix"]
+            if not isinstance(suffix, str) or specialist.digest(suffix) != selection.get("suffix_sha256"):
+                raise ValueError("digest")
+        except (OSError, ValueError, KeyError, TypeError):
+            raise Stop("The guidance text this analysis started with is missing or was changed, so it cannot continue "
+                       "with it. Ask again as a new request.", category="guidance") from None
+        return suffix
+
+    def _guidance_suffix(self, record):
+        """What this run's guidance adds to the analysis instructions: the words it started with, never newer ones."""
+        selection = record.state.get("guidance_selection")
+        if isinstance(selection, dict):
+            return self._saved_guidance(record.directory, selection)
+        # Recorded before selections were: Step 1 kept names only, and its text is kept as revision 1.
+        entry, suffix = specialist.legacy(specialist.recorded(record.state))
+        if suffix:
+            self._keep_guidance(record, entry, suffix)
+        return suffix
+
+    def _choose_guidance(self, record):
+        """Settle the guidance of a run nothing chose for: one small routing-role call, then the narrow keyword.
+
+        The action is already fixed. This runs inside a read-only analysis, reads registered names from the
+        reply and nothing else, and a failed or unusable reply never fails the analysis.
+        """
+        state, budgets = record.state, self.cfg.budgets
+        choice = specialist.decide(state["request"])
+        if choice is not None:  # The operator's own wording settles it, or there is no text to choose from.
+            return self._keep_guidance(record, *specialist.freeze(choice))
+        named, details = None, {"outcome": "skipped"}
+        if budgets.calls_per_run - state.get("model_calls", 0) >= 3:  # The analysis keeps the calls it needs.
+            context = {"message": state["request"], "action": "analysis", "selected_project": str(self.cfg.repo),
+                       "selected_name": self.cfg.repo.name, "clarifications": [], "recommendation_count": 0,
+                       "recommendations": [], "previous_change": None, "assessment_request": None}
+            before, calls, started = dict(state.get("token_usage") or {}), state.get("model_calls", 0), time.monotonic()
+            try:
+                link = state.get("follow_up")
+                if link:  # A follow-up is chosen for in the light of what it continues.
+                    earlier = self.prior_analysis(link["anchor"])
+                    context["assessment_request"] = earlier["request"]
+                    if specialist.recorded(earlier):
+                        context["assessment_guidance"] = specialist.recorded(earlier)
+                named = self._ask("intake", context, None, record, lambda reply: {"guidance": specialist.nominated(reply)},
+                                  suffix=specialist.intake_suffix(fixed=True))["guidance"]
+                details = {"outcome": "no_decision" if named is None else "decided"}
+            except Stop as exc:
+                details = {"outcome": "failed", "category": exc.category}
+                record.note("guidance_selector_failed", category=exc.category, error=str(exc)[:500])
+            details.update(calls=state.get("model_calls", 0) - calls, elapsed_seconds=round(time.monotonic() - started, 3))
+            usage = {name: count - before.get(name, 0) for name, count in (state.get("token_usage") or {}).items()
+                     if count != before.get(name, 0)}
+            if usage:
+                details["token_usage"] = usage
+            state.pop("model_diagnostic", None)  # A selector reply that could not be used is not the analysis's.
+        entry, suffix = specialist.freeze(specialist.decide(state["request"], nominated=named))
+        entry["selector"] = details
+        self._keep_guidance(record, entry, suffix)
+
     def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None, guidance=None,
                 follow_up=None):
-        """guidance holds the specialist texts intake named. When it names none, a narrow keyword in the request decides.
+        """Answer a question from source, read-only.
+
+        guidance: None lets the engine choose: the operator's own wording, then one small routing-role call, then
+        a narrow keyword. A name or list of names is a trusted host's choice, and "none" its choice of ordinary
+        analysis. A dict is a selection trusted code already made (the conversation passes its routing result).
 
         follow_up names the earlier analysis of this project that the request continues. A bounded copy of it
         is supplied as context; see rockflow.continuity.
@@ -600,17 +683,18 @@ class Engine:
                          summary=attempt["summary"], checks=self._check_context(attempt["checks"]),
                          review=attempt["review"], proof_of_fix=change.get("proof_of_fix"))
         link = self._follow_up(follow_up, base) if follow_up else None
+        choice = specialist.decided(guidance) if isinstance(guidance, dict) else specialist.decide(request, host=guidance)
         return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection,
-                                    guidance=select_guidance(guidance, request), follow_up=link)
+                                    guidance=specialist.freeze(choice) if choice else None, follow_up=link)
 
-    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=(),
+    def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=None,
                         follow_up=None):
+        """guidance is (entry, suffix) as recorded, or None when the run still has to choose."""
         selection = model_selection(selection)
         with self.using_model(selection):
-            return self._open_analysis(request, base, key, answers, retry_of, prior, selection, known_guidance(guidance),
-                                       follow_up)
+            return self._open_analysis(request, base, key, answers, retry_of, prior, selection, guidance, follow_up)
 
-    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=(), follow_up=None):
+    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=None, follow_up=None):
         directory = self._run_directory(key)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
@@ -625,13 +709,15 @@ class Engine:
             }
             if selection:
                 state["model_selection"] = selection
-            if guidance:
-                state["guidance"] = list(guidance)
             if follow_up:
                 state["follow_up"] = follow_up
             record = Record(directory, state)
             record.note("started", base=base, model=self.model.label, kind="analysis")
             try:
+                if guidance:
+                    self._keep_guidance(record, *guidance)
+                else:
+                    state["guidance_selection"] = {"source": "pending"}  # Chosen before the first analysis call.
                 return self._analyze(record, self.repository(self.cfg.repo, record))
             except KeyboardInterrupt:
                 return self._interrupt(record)
@@ -678,12 +764,14 @@ class Engine:
                            + ", and the source has changed since")
             return result
 
+        if (state.get("guidance_selection") or {}).get("source") == "pending":
+            self._choose_guidance(record)
         result = self._ask(
             "analysis",
             {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
              "source_commit": state["base"], "previous_candidate": prior, **evidence},
             explorer, record, validate, inspect=True,
-            suffix=instruction + analysis_suffix(state.get("guidance")),
+            suffix=instruction + self._guidance_suffix(record),
         )
         if link:
             differing = {path for paths in changed.values() for path in paths}
@@ -1013,14 +1101,24 @@ class Engine:
                 raise Stop("Retry is available for blocked or interrupted runs")
             selection = state.get("model_selection")
             if state.get("kind") == "analysis":
-                # A retry keeps the guidance the original run recorded and never selects any anew.
+                # A retry keeps the guidance the original run recorded, at the revision and with the words it
+                # recorded, and never selects any anew. Only a run that stopped before it chose still chooses.
+                chosen = state.get("guidance_selection")
+                if not isinstance(chosen, dict):  # Step 1 kept names only: its text is revision 1.
+                    entry, suffix = specialist.legacy(specialist.recorded(state))
+                    guidance = (dict(entry, reused_from=key), suffix)
+                elif chosen.get("source") == "pending":
+                    guidance = None
+                else:
+                    entry = {field: value for field, value in specialist.provenance(state)[1].items() if field != "selector"}
+                    guidance = (dict(entry, reused_from=key), self._saved_guidance(directory, entry))
                 # The follow-up reference is reused as recorded: the same analyses, focus and changed files.
                 link = state.get("follow_up")
                 link = {field: link[field] for field in ("anchor", "latest", "focus", "sources", "source_changed")
                         if field in link} if link else None
                 return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key,
                                             state.get("previous_candidate"), selection=selection,
-                                            guidance=state.get("guidance"), follow_up=link)
+                                            guidance=guidance, follow_up=link)
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests",

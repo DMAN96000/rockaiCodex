@@ -416,7 +416,8 @@ class EngineFollowUpTests(unittest.TestCase):
     def test_a_follow_up_carries_the_bounded_analysis_as_data_and_one_engine_instruction(self):
         state = self.follow(PHRASES[0], [{"kind": "finding", "number": 3}])
         self.assertEqual(state["status"], "analyzed", state.get("error"))
-        calls = [(system, context) for role, system, context in self.model.calls if context["request"] == PHRASES[0]]
+        calls = [(system, context) for role, system, context in self.model.calls
+                 if role == "analysis" and context["request"] == PHRASES[0]]
         self.assertEqual({system for system, _ in calls}, {PLAIN + "\n\n" + continuity.INSTRUCTION})
         carried = calls[-1][1]["follow_up"]
         self.assertTrue(all(context["follow_up"] == carried for _, context in calls))
@@ -689,7 +690,11 @@ class ConversationFollowUpTests(unittest.TestCase):
         state = self.state()
         self.assertEqual((state["status"], state["kind"]), ("analyzed", "analysis"))
         self.assertEqual(state["follow_up"]["focus"], {"run": review_id, "items": [{"kind": "finding", "number": 3}]})
-        self.assertEqual({role for role, _, _ in self.model.calls[before:]}, {"analysis"})
+        # The only routing-role call is the one that chooses guidance, made after the action was fixed.
+        routed = [(system, context) for role, system, context in self.model.calls[before:] if role == "intake"]
+        self.assertEqual(len(routed), 1)
+        self.assertIn("already fixed as a read-only analysis", routed[0][0])
+        self.assertEqual(routed[0][1]["assessment_request"], REVIEW)
         self.assertNotIn("branch", state)
         self.untouched()
 
@@ -745,11 +750,10 @@ class ConversationFollowUpTests(unittest.TestCase):
         self.assertEqual(self.state()["guidance"], ["methodology-review"])
         self.talk(PHRASES[0])
         block, = self.model.analyses(PHRASES[0])[-1]["follow_up"]["analyses"]
-        self.assertEqual([item["id"] for item in block["guidance"]], ["methodology-review"])
-        self.talk(REVIEW, fresh=True, session="plain")
-        self.talk(PHRASES[1], session="plain")
-        block, = self.model.analyses(PHRASES[1])[-1]["follow_up"]["analyses"]
-        self.assertEqual(block["guidance"], [{"id": "methodology-review"}])
+        self.assertEqual(block["guidance"], [{"id": "methodology-review", "revision": 2}])
+        # The routing role is told what the earlier analysis was given, so a follow-up can be chosen for alike.
+        routing = [context for role, _, context in self.model.calls if role == "intake" and context["message"] == PHRASES[0]]
+        self.assertEqual(routing[0]["assessment_guidance"], ["methodology-review"])
         self.model.routes.clear()
         self.talk(REVIEW, fresh=True, session="unguided")
         self.talk(PHRASES[4], session="unguided")

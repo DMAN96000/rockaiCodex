@@ -270,7 +270,11 @@ class ConversationTests(unittest.TestCase):
         state = current(self.root)
         self.assertEqual(state["status"], "analyzed")
         self.assertEqual(state["guidance"], ["methodology-review"])
-        self.assertIn("Guidance: methodology-review", shown)
+        self.assertIn("Guidance: methodology-review, revision 2 (selected automatically)", shown)
+        chosen = state["guidance_selection"]
+        self.assertEqual((chosen["source"], [(item["id"], item["revision"], item["role"]) for item in chosen["selected"]]),
+                         ("automatic", [("methodology-review", 2, "primary")]))
+        self.assertNotIn("selector", chosen)  # The routing call chose it: no second call was made.
         self.assertTrue(seen and all("Methodology review." in system for system, _ in seen))
         self.assertTrue(all("guidance" not in context for _, context in seen))  # The context file is unchanged.
         self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
@@ -354,27 +358,90 @@ class ConversationTests(unittest.TestCase):
         # Only the change above made a candidate branch.
         self.assertEqual(len(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*").splitlines()), 1)
 
-    def test_explicit_analysis_only_makes_no_routing_call_and_the_keyword_decides(self):
+    def test_explicit_analysis_only_fixes_the_action_before_guidance_is_chosen(self):
+        """The message alone makes it a read-only analysis. The routing role is then asked which guidance fits,
+        and nothing else in its reply is read."""
         actual = JourneyModel.complete
-        roles = []
+        asked = []
 
         def misroute(model, role, system, context):
-            roles.append(role)
             if role == "intake":
-                return {"action": "change", "target": "tracker", "guidance": ["methodology-review"]}
+                asked.append((system, dict(context)))
+                reply = {"action": "change", "target": "tracker", "recommendation": 1}
+                if "defensible" in context["message"]:
+                    reply["guidance"] = ["methodology-review", "not-a-text"]
+                elif "Trace" in context["message"]:
+                    reply["guidance"] = []
+                return reply  # The third message gets no list at all.
             return actual(model, role, system, {**context, "request": ASSESS})
 
         with patch.object(JourneyModel, "complete", misroute):
-            self.talk("Analysis only. Review the methodology behind the blocker view.", "tracker")
+            self.talk("Analysis only. Is the way this tracker reports blockers defensible?", "tracker")
             guided = current(self.root)
             self.talk("Analysis only. Trace how the tracker shows a blocker. Recommend three approaches and "
                       "explain their tradeoffs.", "tracker", fresh=True)
             plain = current(self.root)
-        self.assertEqual(set(roles), {"analysis"})
-        self.assertEqual((guided["status"], guided["guidance"]), ("analyzed", ["methodology-review"]))
-        self.assertEqual(plain["status"], "analyzed")
+            self.talk("Analysis only. Review the methodology behind the blocker view.", "tracker", fresh=True)
+            fallback = current(self.root)
+        for state in (guided, plain, fallback):
+            self.assertEqual((state["status"], state["kind"]), ("analyzed", "analysis"))
+            self.assertNotIn("branch", state)
+        # A semantic choice without the keyword, made by the same role that routes ordinary messages.
+        self.assertEqual((guided["guidance"], guided["guidance_selection"]["source"]), (["methodology-review"], "automatic"))
+        self.assertEqual(guided["guidance_selection"]["selector"]["outcome"], "decided")
         self.assertNotIn("guidance", plain)
+        self.assertEqual(plain["guidance_selection"]["source"], "automatic")
+        # A reply without a list leaves it to the narrow keyword, as before.
+        self.assertEqual((fallback["guidance"], fallback["guidance_selection"]["source"]), (["methodology-review"], "keyword"))
+        self.assertEqual(len(asked), 3)  # One small call each, after the action was fixed.
+        for system, context in asked:
+            self.assertIn("already fixed as a read-only analysis", system)
+            self.assertEqual(context["action"], "analysis")
         self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
+
+    def test_the_operators_own_wording_outranks_what_the_routing_reply_names(self):
+        actual = JourneyModel.complete
+
+        def route(model, role, system, context):
+            if role == "intake":
+                reply = {"action": "analysis"}
+                if "ordinary" in context["message"]:
+                    reply["guidance"] = ["methodology-review"]
+                return reply
+            return actual(model, role, system, {**context, "request": ASSESS})
+
+        with patch.object(JourneyModel, "complete", route):
+            shown = self.talk("Use ordinary source analysis, not a specialist methodology review. How does the tracker "
+                              "show a blocker?", "tracker")
+            ordinary = current(self.root)
+            self.talk("Review how this tracker reports blockers as a measurement problem.", "tracker", fresh=True)
+            asked_for = current(self.root)
+        # None, said outright, is final: neither the reply's name nor the keyword in the message brings it back.
+        self.assertEqual(ordinary["status"], "analyzed")
+        self.assertNotIn("guidance", ordinary)
+        self.assertEqual(ordinary["guidance_selection"], {"source": "explicit_user", "selected": []})
+        self.assertIn("Guidance: none (ordinary analysis, requested in the message)", shown)
+        self.assertEqual((asked_for["guidance"], asked_for["guidance_selection"]["source"]),
+                         (["methodology-review"], "explicit_user"))
+        self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
+
+    def test_a_turn_routed_before_selections_were_recorded_still_starts(self):
+        """Step 1 stored the names a routing reply chose as a list on the turn. Such a turn, continued now before
+        its analysis ever started, runs with those names at the revision registered now, and says so."""
+        from example.conversations.scripted import METHOD
+        import shutil
+        self.talk(METHOD, "tracker")
+        session = self.root / "conversation"
+        turn_path = session / load(session / "current.json")["turn"] / "run.json"
+        turn = load(turn_path)
+        shutil.rmtree(self.root / "tracker-runs" / "runs" / turn["run"])  # As if the process ended right after routing.
+        turn["decision"] = {"action": "analysis", "guidance": ["methodology-review"]}
+        save(turn_path, turn)
+        self.talk("continue")
+        state = current(self.root)
+        self.assertEqual((state["status"], state["guidance"]), ("analyzed", ["methodology-review"]))
+        chosen = state["guidance_selection"]
+        self.assertEqual((chosen["source"], chosen["selected"][0]["revision"]), ("unrecorded", 2))
 
     def test_refreshed_assessment_keeps_its_guidance(self):
         actual = JourneyModel.complete
@@ -394,10 +461,27 @@ class ConversationTests(unittest.TestCase):
         repo.git("commit", "-am", "Withdraw records")
         self.assertIn("source revision changed", self.talk(TRANSFER, "tranche", code=1))
         repo.git("revert", "--no-edit", "HEAD")
-        self.talk("refresh")  # No routing call: the names come from the original run's record.
+        from rockflow import guidance
+        roles = []
+
+        def watch(model, role, system, context):
+            roles.append((role, system))
+            return actual(model, role, system, context)
+
+        # A refresh is a new analysis of new source: it keeps what was chosen and what chose it, and takes the
+        # text at the revision registered now.
+        later = {"revision": 3, "body": "Methodology review. REWRITTEN FOR A LATER RELEASE."}
+        with patch.dict(guidance.GUIDANCE["methodology-review"], later), patch.object(JourneyModel, "complete", watch):
+            self.talk("refresh")
         refreshed = current(self.root)
         self.assertNotEqual(refreshed["id"], first["id"])
         self.assertEqual((refreshed["request"], refreshed["guidance"]), (HISTORY, ["methodology-review"]))
+        chosen = refreshed["guidance_selection"]
+        self.assertEqual((chosen["source"], chosen["refreshed_from"], chosen["selected"][0]["revision"]),
+                         (first["guidance_selection"]["source"], first["id"], 3))
+        self.assertEqual(first["guidance_selection"]["selected"][0]["revision"], 2)
+        self.assertEqual({role for role, _ in roles}, {"analysis"})  # No routing call: the record supplied the choice.
+        self.assertTrue(all("REWRITTEN FOR A LATER RELEASE" in system for _, system in roles))
 
     def test_routing_prompt_lists_the_guidance_only_while_the_registry_holds_a_text(self):
         from rockflow import guidance
