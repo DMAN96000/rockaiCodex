@@ -209,15 +209,86 @@ class WordingTests(unittest.TestCase):
         self.assertEqual([name for _, name, _ in rows[:2]], ["Findings", "Options"])
         self.assertIn("3 options", rows[1][2])
 
-    def test_guidance_note_names_what_a_guided_analysis_used(self):
-        guided = ready_run(status="analyzed", kind="analysis", guidance=["methodology-review"])
-        self.assertEqual(V.guidance_note(guided), "Guidance: methodology-review")
-        self.assertEqual(V.guidance_note(dict(guided, guidance=["methodology-review", "second-text"])),
-                         "Guidance: methodology-review, second-text")
-        self.assertEqual(V.guidance_note(dict(guided, guidance="methodology-review")), "Guidance: methodology-review")
-        for run in (ready_run(), ready_run(guidance=[]), ready_run(guidance=7), {}, None):
+    def test_guidance_note_is_friendly_and_the_registry_name_stays_in_the_record(self):
+        chosen = [{"id": "methodology-review", "revision": 2, "role": "primary"}]
+        guided = ready_run(status="analyzed", kind="analysis", guidance=["methodology-review"],
+                           guidance_selection={"source": "automatic", "selected": chosen, "suffix_bytes": 3980})
+        self.assertEqual(V.guidance_note(guided), "Methodology review · selected automatically")
+        for source, words in (("keyword", "selected from the wording of your request"), ("explicit_user", "as you asked"),
+                              ("trusted_host", "set by the application"), ("unrecorded", "")):
+            with self.subTest(source):
+                run = dict(guided, guidance_selection={"source": source, "selected": chosen})
+                self.assertEqual(V.guidance_note(run), "Methodology review" + (" · " + words if words else ""))
+        # A record Step 1 wrote has the name only. A name the registry no longer has is shown as recorded.
+        self.assertEqual(V.guidance_note(ready_run(guidance=["methodology-review"])), "Methodology review")
+        self.assertEqual(V.guidance_note(ready_run(guidance="methodology-review")), "Methodology review")
+        self.assertEqual(V.guidance_note(ready_run(guidance=["retired-text"])), "retired-text")
+        second = chosen + [{"id": "second-check", "revision": 1, "role": "complementary"}]
+        self.assertEqual(V.guidance_note(dict(guided, guidance_selection={"source": "trusted_host", "selected": second})),
+                         "Methodology review with second-check as a second check · set by the application")
+        # Ordinary analysis is worth saying only when someone asked for it.
+        self.assertEqual(V.guidance_note(ready_run(guidance_selection={"source": "explicit_user", "selected": []})),
+                         "Ordinary analysis · as you asked")
+        for run in (ready_run(), ready_run(guidance=[]), ready_run(guidance=7), {}, None,
+                    ready_run(guidance_selection={"source": "automatic", "selected": []}),
+                    ready_run(guidance_selection={"source": "pending"})):
             with self.subTest(run=run):
                 self.assertEqual(V.guidance_note(run), "")
+        details = V.engine_details(dict(guided, guidance_selection={
+            "source": "automatic", "selected": chosen, "suffix_bytes": 3980,
+            "selector": {"outcome": "decided", "calls": 1, "elapsed_seconds": 0.4}}))
+        self.assertEqual(details, ["Guidance: methodology-review, revision 2 (selected automatically), 3,980 bytes of instructions",
+                                   "Guidance selector: decided, 1 call(s), 0.40 s"])
+        self.assertEqual(V.engine_details(ready_run()), [])
+
+    def answered(self, message="How should saving work?", **run):
+        analysis = {"summary": "s", "findings": [{"claim": "Observed: c", "evidence": ["a.py"], "qualification": "q"}],
+                    "recommendation": "Run Experiment 1 on last month's export.",
+                    "alternatives": ["Add a check for a blank status in a.py.", "Clarify what coded means."],
+                    "tradeoffs": ["It takes a month.", "One more branch."],
+                    "open_questions": ["Experiment 1: Does it matter? Compare both.", "The export is not in the repository; supply it.",
+                                       "Who decides?"], "verification": "Run Experiment 1 first."}
+        state = ready_run(status="analyzed", kind="analysis", request=message, analysis=analysis, **run)
+        return dict(turn_view(state, message=message), status={"key": "answered"})
+
+    def test_each_option_gets_the_one_action_its_recorded_kind_allows(self):
+        kinds = {"options": ["prepare_evaluation", "implement_change", "discuss_or_clarify"],
+                 "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]}
+        view = self.answered(next_actions=kinds)
+        items = V.option_actions(view)
+        self.assertEqual([(item["number"], item["kind"], item["tag"], item["button"], item["message"]) for item in items], [
+            (1, "prepare_evaluation", "evaluation", "Plan this evaluation",
+             "Analysis only. Prepare an evaluation plan for option 1 of your last answer."),
+            (2, "implement_change", "", "Implement option 2", "Implement recommendation 2"),
+            (3, "discuss_or_clarify", "for discussion", None, None)])
+        self.assertEqual([item["tradeoff"] for item in items], ["It takes a month.", "One more branch.", None])
+        self.assertTrue(V.offers_change(view))
+        self.assertIn("“Implement recommendation 3”", V.options_hint(view, items))
+        self.assertEqual([(item["tag"], item["button"]) for item in V.open_items(view)],
+                         [("experiment", "Plan Experiment 1"), ("evidence needed", None), ("question", None)])
+        self.assertEqual(V.open_items(view)[0]["message"],
+                         "Analysis only. Turn Experiment 1 of your last answer into a concrete evaluation plan.")
+        # The record decides: a kind recorded as a discussion offers no change, whatever the wording says now.
+        held = self.answered(next_actions=dict(kinds, options=["discuss_or_clarify"] * 3))
+        self.assertEqual([item["button"] for item in V.option_actions(held)], [None, None, None])
+        self.assertFalse(V.offers_change(held))
+        # A record made before kinds were recorded is read from its wording, with the same result here.
+        older = self.answered()
+        self.assertEqual([item["kind"] for item in V.option_actions(older)], kinds["options"])
+        self.assertNotIn("next_actions", older["run"])
+        self.assertIn("Option kinds (read from the wording, not recorded): 1 prepare_evaluation", V.engine_details(older["run"])[0])
+        self.assertIn("Option kinds (recorded)", V.engine_details(view["run"])[0])
+
+    def test_an_explanation_only_turn_offers_no_change_but_a_plan_stays_read_only(self):
+        view = self.answered("Analysis only. How should saving work?",
+                             next_actions={"options": ["prepare_evaluation", "implement_change", "discuss_or_clarify"],
+                                           "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]})
+        items = V.option_actions(view)
+        self.assertEqual([(item["tag"], item["button"]) for item in items],
+                         [("evaluation", "Plan this evaluation"), ("code change", None), ("for discussion", None)])
+        self.assertFalse(V.offers_change(view))
+        self.assertTrue(V.options_hint(view, items).startswith("You asked for an explanation only"))
+        self.assertTrue(all(item["message"].startswith("Analysis only.") for item in items if item["message"]))
 
     def test_follow_up_note_says_what_was_continued_and_whether_the_source_changed(self):
         key = "20261130-090000-bbbbbbbbbb"

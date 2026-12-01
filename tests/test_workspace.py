@@ -14,7 +14,7 @@ from unittest.mock import patch
 from example.dashboard import fixture, scripted
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
-from rockflow.workspace import AUTOMATIC, RUNNER, Workspace, task_status
+from rockflow.workspace import AUTOMATIC, RUNNER, Workspace, short_title, task_status
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -33,6 +33,16 @@ class WorkspaceTests(unittest.TestCase):
 
     def latest(self, conversation):
         return self.ws.view(conversation)["turns"][-1]
+
+    def test_a_title_names_what_was_asked_not_how_to_answer_it(self):
+        self.assertEqual(short_title("Analysis only. Prepare an evaluation plan for option 1 of your last answer."),
+                         "Prepare an evaluation plan for option 1 of your last answer")
+        self.assertEqual(short_title("analysis-only: Trace how a blocker is shown. Then stop."), "Trace how a blocker is shown")
+        self.assertEqual(short_title("Read-only assessment. Is the planner sound?"), "Is the planner sound?")
+        for message, title in (("Analysis only.", "Analysis only"), ("How are totals rounded? Analysis only.", "How are totals rounded?"),
+                               ("Fix the crash.", "Fix the crash")):
+            with self.subTest(message):
+                self.assertEqual(short_title(message), title)
 
     def test_projects_and_the_model_list(self):
         projects = self.ws.projects()

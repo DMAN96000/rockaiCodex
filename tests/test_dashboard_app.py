@@ -179,7 +179,7 @@ class DashboardAppTests(unittest.TestCase):
 
     def test_history_lists_tasks_and_opens_one_in_its_conversation(self):
         self.say(scripted.ASK)
-        self.click("Do option 2")
+        self.click("Implement option 2")
         self.wait()
         self.click(key="new-conversation")
         self.say(scripted.MOCKUPS)
@@ -263,15 +263,16 @@ class DashboardAppTests(unittest.TestCase):
         options = [analysis["recommendation"], *analysis["alternatives"]]
         shown = [plain(m.value) for m in self.at.markdown]
         self.assertTrue(all(option in shown for option in options))  # Descriptions stay visible.
-        self.assertEqual([b.label for b in self.buttons("do-")], [f"Do option {n}" for n in range(1, len(options) + 1)])
+        # Only the option that plainly asks for a repository change is offered as one.
+        self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 2"])
         self.click(key="toggle-details")
         self.click(key="tab-answer")
         panel = [plain(c.value) for c in self.at.caption]
         self.assertTrue(all(t in panel for t in tradeoffs), panel)  # The panel keeps every tradeoff in full.
         self.assertTrue(all(f["claim"] in plain(self.page()) for f in analysis["findings"]))
         self.assertTrue(all(option in plain(self.page()) for option in options))
-        self.assertEqual(len(self.buttons("panel-do-")), len(options))  # Both places offer the same choice.
-        self.buttons("panel-do-")[1].click().run()
+        self.assertEqual([b.label for b in self.buttons("panel-do-")], ["Implement option 2"])  # Both places agree.
+        self.buttons("panel-do-")[0].click().run()
         self.wait()
         self.assertIn("**Candidate ready**", self.header())
 
@@ -285,7 +286,7 @@ class DashboardAppTests(unittest.TestCase):
 
     def test_review_is_one_line_in_the_conversation_and_complete_in_details(self):
         self.say(scripted.ASK)
-        self.click("Do option 2")
+        self.click("Implement option 2")
         self.wait()
         turn = self.latest_turn()
         text = self.reply_text(turn["id"]).replace("\\", "")
@@ -313,15 +314,161 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
         self.click(key="toggle-details")
         self.click(key="tab-answer")
-        self.assertEqual(len(self.buttons("panel-do-")), 3)  # Details keep every option and its action.
+        self.assertEqual(self.buttons("panel-do-"), [])  # Details follow the same rule as the conversation.
+        self.assertIn("Add scale_recipe() in a new pantry/scaling.py", self.page().replace("\\", ""))
         self.say("Implement recommendation 2")  # Implementation is one message away.
         self.assertIn("**Candidate ready**", self.header())
         self.assertTrue(self.latest_turn()["title"].startswith("Option 2: Add scale_recipe()"))
 
+    # ------------------------------------------------------------------ what each option leads to
+    def actions(self, *prefixes):
+        """(what kind of button, its label) for the option buttons shown, in page order."""
+        found = [b for b in self.at.button if (b.key or "").startswith(prefixes)]
+        return [(next(prefix for prefix in prefixes if b.key.startswith(prefix)).rstrip("-"), b.label) for b in found]
+
+    def shown_turn(self):
+        """The latest task of the conversation on screen. Two conversations can share an update time."""
+        return self.ws.view(self.at.session_state["conversation"])["turns"][-1]
+
+    def test_each_option_offers_only_what_rockflow_would_do_and_details_agree(self):
+        self.say(scripted.REVIEW)
+        turn = self.shown_turn()
+        self.assertEqual(turn["run"]["next_actions"], {
+            "options": ["prepare_evaluation", "implement_change", "discuss_or_clarify"],
+            "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]})
+        chosen = turn["run"]["guidance_selection"]  # The technical record is complete, whatever the page words it as.
+        self.assertEqual((chosen["source"], [(item["id"], item["revision"], item["role"]) for item in chosen["selected"]]),
+                         ("automatic", [("methodology-review", 2, "primary")]))
+        self.assertEqual(self.actions("do-", "plan-"), [("plan", "Plan this evaluation"), ("do", "Implement option 2")])
+        text = self.reply_text(turn["id"]).replace("\\", "")
+        for line in ("**Option 1** :gray[recommended] :gray[· evaluation]", "**Option 2**\n",
+                     "**Option 3** :gray[· for discussion]", "An option without a button is not offered as a code change",
+                     "“Implement recommendation 3”"):
+            self.assertIn(line, text + "\n")
+        self.assertEqual(self.at.chat_input(key="composer").placeholder, "Say which option to do, or ask something else…")
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        # Details shows the same action for the same option, and what stays open with its kind.
+        self.assertEqual(self.actions("panel-do-", "panel-plan-"),
+                         [("panel-plan", "Plan this evaluation"), ("panel-do", "Implement option 2")])
+        page = self.page().replace("\\", "")
+        for line in ("compare stored and scaled amounts on the same week of saved plans. :gray[· experiment]".capitalize(),
+                     "they are not in the repository. :gray[· evidence needed]",
+                     "Should scaled amounts be rounded to practical measures? :gray[· question]"):
+            self.assertIn(line[1:], page)
+        self.assertEqual([b.label for b in self.buttons("panel-experiment-")], ["Plan Experiment 1"])
+        labels = "\n".join(str(e.proto) for e in self.at.get("html"))
+        self.assertIn("Suggested verification", labels)
+        self.assertIn("Run Experiment 1 first.", page)
+        captions = "\n".join(c.value for c in self.at.caption).replace("\\", "")
+        self.assertIn("Methodology review · selected automatically", captions)
+        self.assertNotIn("methodology-review", captions)  # The registry's name stays one level down.
+        self.assertIn("Guidance: methodology-review, revision 2 (selected automatically)", page)
+        self.assertIn("Option kinds (recorded): 1 prepare_evaluation, 2 implement_change, 3 discuss_or_clarify", page)
+
+    def test_planning_an_evaluation_is_a_read_only_follow_up(self):
+        repo = GitRepo(self.root / "pantry-planner")
+        base = repo.head("main")
+        self.say(scripted.REVIEW)
+        review = self.shown_turn()["run"]
+        self.click("Plan this evaluation")
+        self.wait()
+        plan = self.shown_turn()
+        self.assertIn("**Answered**", self.header())
+        self.assertEqual(plan["message"], "Analysis only. Prepare an evaluation plan for option 1 of your last answer.")
+        self.assertEqual(plan["title"], "Prepare an evaluation plan for option 1 of your last answer")
+        self.assertEqual((plan["run"]["kind"], plan["run"]["status"]), ("analysis", "analyzed"))
+        self.assertEqual(plan["run"]["follow_up"]["focus"], {"run": review["id"], "items": [{"kind": "option", "number": 1}]})
+        self.assertEqual(self.actions("do-", "plan-"), [])  # An analysis-only answer offers no change.
+        # An experiment listed under Still open is planned the same way, from Details.
+        self.click(key="new-conversation")
+        self.say(scripted.REVIEW)
+        second = self.shown_turn()["run"]
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        self.click("Plan Experiment 1")
+        self.wait()
+        plan = self.shown_turn()
+        self.assertEqual(plan["message"], "Analysis only. Turn Experiment 1 of your last answer into a concrete evaluation plan.")
+        self.assertEqual(plan["run"]["follow_up"]["focus"], {"run": second["id"], "items": [
+            {"kind": "experiment", "number": 1, "open_question": 1}]})
+        for run in (review, second, plan["run"]):
+            self.assertEqual((run["kind"], run.get("branch")), ("analysis", None))
+        # Nothing was run, edited or made into a candidate.
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+        self.assertEqual((repo.head("main"), repo.git("status", "--porcelain")), (base, b""))
+
+    def test_a_guided_review_option_still_becomes_a_reviewed_candidate(self):
+        repo = GitRepo(self.root / "pantry-planner")
+        base = repo.head("main")
+        self.say(scripted.REVIEW)
+        review = self.shown_turn()["run"]
+        self.assertEqual(review["guidance"], ["methodology-review"])
+        self.click("Implement option 2")
+        self.wait()
+        self.assertIn("**Candidate ready**", self.header())
+        change = self.shown_turn()
+        self.assertEqual(change["message"], "Implement recommendation 2")
+        self.assertEqual(change["run"]["trigger"]["prior_analysis"]["run_id"], review["id"])
+        self.assertTrue(change["run"]["trigger"]["prior_analysis"]["selected_recommendation"].startswith("Add scale_recipe()"))
+        self.assertEqual(change["run"]["attempts"][-1]["review"]["verdict"], "pass")
+        self.assertNotIn("guidance", change["run"])
+        self.assertEqual(repo.head("main"), base)  # Acceptance is still a separate, explicit step.
+        self.click(prefix="review-")
+        self.click(prefix="accept-open")
+        self.assertEqual(self.button(key="accept-confirm").label, f"Accept {change['run']['commit'][:12]} into main")
+
+    def test_an_older_record_without_kinds_is_read_conservatively_and_not_rewritten(self):
+        conversation = self.ws.create_conversation("pantry-planner")["id"]
+        self.ws.send(conversation, scripted.ASK)
+        record = self.ws.view(conversation)["turns"][-1]["run_directory"] / "run.json"
+        save(record, {key: value for key, value in load(record).items() if key not in ("next_actions", "guidance_selection")})
+        before = record.read_bytes()
+        self.at.session_state["conversation"] = conversation
+        self.run_app()
+        self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 2"])
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        self.assertEqual([b.label for b in self.buttons("panel-do-")], ["Implement option 2"])
+        self.assertIn("Option kinds (read from the wording, not recorded)", self.page().replace("\\", ""))
+        self.assertEqual(record.read_bytes(), before)  # Looking at a record never migrates it.
+
+    def test_an_answer_resting_only_on_assumptions_offers_no_implementation(self):
+        repo = GitRepo(self.root / "pantry-planner")
+        conversation = self.ws.create_conversation("pantry-planner")["id"]
+        self.ws.send(conversation, scripted.ASK)
+        record = self.ws.view(conversation)["turns"][-1]["run_directory"] / "run.json"
+        state = load(record)
+        for finding in state["analysis"]["findings"]:
+            finding["claim"] = "Assumed: " + finding["claim"]
+        state.pop("next_actions")
+        save(record, state)
+        self.at.session_state["conversation"] = conversation
+        self.run_app()
+        self.assertEqual(self.actions("do-", "plan-"), [])
+        self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
+        self.say("Implement recommendation 2")  # Typed outright, it is still refused, and it says why.
+        self.assertIn("**Stopped**", self.header())
+        self.assertIn("Every finding in that assessment is labelled as an assumption", self.page().replace("\\", ""))
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+
+    def test_no_skill_picker_mode_or_extra_page_is_introduced(self):
+        self.say(scripted.REVIEW)
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        self.assertEqual({box.key for box in self.at.selectbox}, {"project", "model_pick"})
+        self.assertEqual((len(self.at.radio), len(self.at.toggle), len(self.at.multiselect), len(self.at.checkbox)), (0, 0, 0, 0))
+        self.assertEqual([p.proto.popover.label for p in self.at.get("popover")], ["Chats", "History"])
+        self.assertEqual(self.at.sidebar.children, {})
+        self.assertEqual([b.key for b in self.buttons("tab-")], ["tab-answer"])  # The same detail tabs as before.
+        shown = " ".join(b.label for b in self.at.button).lower()
+        for word in ("skill", "guidance", "specialist", "mode", "methodology"):
+            self.assertNotIn(word, shown)
+
     # ------------------------------------------------------------------ tasks, evidence and acceptance
     def test_options_follow_up_and_acceptance_through_the_dialog(self):
         self.say(scripted.ASK)
-        self.click("Do option 2")
+        self.click("Implement option 2")
         self.wait()
         self.assertIn("**Candidate ready**", self.header())
         self.assertIn("Model: Birch \\(Automatic\\)", self.header())
@@ -373,7 +520,7 @@ class DashboardAppTests(unittest.TestCase):
 
     def test_artifact_details_open_from_the_summary(self):
         self.say(scripted.ASK)
-        self.click("Do option 2")
+        self.click("Implement option 2")
         self.wait()
         self.click(key="toggle-details")
         rows = [r.proto.id.rsplit("-", 1)[-1] for r in self.blocks() if "-row-" in getattr(getattr(r, "proto", None), "id", "")]

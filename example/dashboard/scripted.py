@@ -15,6 +15,7 @@ from rockflow.core import Stop
 HERE = Path(__file__).resolve().parent
 ASK = "How could I scale a recipe to a different number of servings? Give me three options."
 EXPLAIN = "How could I scale a recipe to a different number of servings? Explain the options only. Don't change anything."
+REVIEW = "Is storing one servings number per recipe a sound way to scale recipes? Review the approach."
 REPEATS = "Don't plan the same dinner twice in one week."
 CRASH = "The planner crashes when a recipe has no servings value. Fix it."
 MOCKUPS = "Create three HTML mockups of the recipe card that show prep time. Don't change the app yet."
@@ -238,6 +239,8 @@ class PantryModel:
             return {"action": "revise", "target": ctx["selected_name"]}
         if any(lowered == text.lower() for text in CHANGES.values()):
             return {"action": "change", "target": ctx["selected_name"]}
+        if message == REVIEW:
+            return {"action": "analysis", "guidance": ["methodology-review"]}
         return {"action": "analysis"}
 
     @staticmethod
@@ -252,7 +255,35 @@ class PantryModel:
         paths = ctx["repository"]["paths"]
         pantry = "pantry/recipes.py" in paths
         if not ctx["observations"]:
-            return read("pantry/recipes.py", "pantry/shopping.py") if pantry and ctx["request"] in (ASK, EXPLAIN) else read("README.md")
+            return read("pantry/recipes.py", "pantry/shopping.py") if pantry and ctx["request"] in (ASK, EXPLAIN, REVIEW) else read("README.md")
+        if pantry and ctx["request"] == REVIEW:
+            return dict(
+                summary="Scaling from one servings number is sound for amounts that divide. The main weakness is that "
+                        "nothing shows whether scaled amounts reach the shopping list.",
+                findings=[
+                    {"claim": "Observed: A recipe stores one servings number beside its ingredient amounts.",
+                     "evidence": ["pantry/recipes.py"], "qualification": "Read in the Recipe class."},
+                    {"claim": "Inferred: The shopping list would use unscaled amounts, because it reads stored recipes.",
+                     "evidence": ["pantry/shopping.py"], "qualification": "Does not hold if scaling replaces the stored recipe."},
+                    {"claim": "Assumed: Every household cooks a recipe for the servings it stores.",
+                     "evidence": ["pantry/recipes.py"], "qualification": "If not, every amount is off by the same factor."}],
+                recommendation="Run Experiment 1 on a week of saved plans before changing how amounts are stored.",
+                alternatives=["Add scale_recipe() in a new pantry/scaling.py that returns a scaled copy, "
+                              "and use it wherever amounts are shown or added up.",
+                              "Clarify whether a scaled recipe should be saved or only shown."],
+                tradeoffs=["It delays any change until the plans are compared.",
+                           "It touches more files but gives the app one way to scale.",
+                           "It needs a decision from whoever plans the week."],
+                open_questions=["Experiment 1: Does scaling change what the shopping list needs? Compare stored and "
+                                "scaled amounts on the same week of saved plans.",
+                                "Obtain a month of saved plans: they are not in the repository.",
+                                "Should scaled amounts be rounded to practical measures?"],
+                verification="Run Experiment 1 first.")
+        if ctx.get("follow_up"):
+            return dict(common, summary="A plan for what the earlier answer proposed. Nothing was run and no file changed.",
+                        findings=[{"claim": "Observed: The project README describes a fictional demo project.",
+                                   "evidence": ["README.md"], "qualification": "Scripted reply, not an analysis."}],
+                        recommendation="Agree which week of saved plans to compare before anything else.")
         if pantry and ctx["request"] in (ASK, EXPLAIN):
             return dict(
                 summary="A recipe stores one servings number and a list of ingredient amounts. Scaling means "

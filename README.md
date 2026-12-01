@@ -160,7 +160,7 @@ different named project, select its config and say `talk continue`. The default
 subprocess mapping uses the planning model for intake; set `models.intake` to
 override it. Intake has no repository inspection or command tools.
 
-**Replay the six fictional journeys** with Python 3.9+ and Git 2.25+:
+**Replay the seven fictional journeys** with Python 3.9+ and Git 2.25+:
 
 ```sh
 python -m example.conversations.demo
@@ -171,7 +171,8 @@ view from the reviewed checkout, checks dates in the rule history and tests a
 fixed one-sheet Excel-to-CSV handoff. The fourth journey is a methodology review
 with specialist guidance, whose second option then becomes a reviewed candidate.
 The fifth follows up on one finding of such a review. The sixth asks an
-analysis-only question, whose guidance one small call chooses.
+analysis-only question, whose guidance one small call chooses. The seventh is
+an assessment that rests only on an assumption, which cannot become a candidate.
 The default adapter scripts all model decisions. Use `--destination /fresh/directory` to retain a known location.
 In an integration environment, supply `--model-config /path/to/approved-project.json` to repeat the
 exercise with that config's adapter and model options on the fictional repos.
@@ -215,9 +216,28 @@ verdict and proof, plus a pointer when there are things worth knowing. The
 reviewer's full note, findings, caveats and test output are in Details. Proof is
 worded by kind of change. A new feature or interface improvement is never shown
 as a failed bug fix, and a bug fix still needs a test that fails before and
-passes after. A question that explicitly asks only for an explanation, such as
-"Analysis only" or "don't change anything", lists its options without
-buttons to run them. Say "Implement recommendation 2" to go ahead with one.
+passes after.
+
+An answer's options say what RockFlow would do with each, and the
+conversation and Details show the same thing. Only an option that plainly
+asks for a change to the repository has an **Implement option N** button,
+which starts the usual candidate, checks, review and acceptance. An option
+that proposes an experiment or evaluation has **Plan this evaluation**: a
+read-only follow-up that writes a plan and runs nothing. An option that asks
+for evidence RockFlow has not seen, or for a decision or clarification, has
+no button and a short tag instead. When the wording is unclear the option is
+treated as a discussion. You can still say "Implement recommendation 2" to
+go ahead with any option the assessment supports. A question that explicitly
+asks only for an explanation, such as "Analysis only" or "don't change
+anything", offers no Implement button at all. Details also lists what stays
+open with its kind, the suggested verification, and which specialist
+guidance was used, for example "Methodology review · selected automatically".
+
+An assumption is not evidence for a change. When every finding of an
+assessment is labelled as an assumption, or the option you pick says it rests
+on one, RockFlow refuses to build a candidate from it and says why. The
+assessment stays in the conversation, so you can ask what evidence would
+support it, or describe the change you want directly.
 
 ### Other ways to start the dashboard
 

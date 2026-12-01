@@ -266,29 +266,32 @@ def main():
         with st.container(key=f"you-{key}"):
             st.markdown(md(text))
 
-    def options_block(turn, latest, tradeoffs_in_tooltip=False, key_prefix="do", actions=True):
-        """The options with their Do buttons. In the conversation each tradeoff sits in the native help
-        tooltip beside its heading; the details panel shows every tradeoff in full. Without actions (an
-        explanation-only question) the options are listed for discussion, with no buttons or recommendation."""
-        analysis = turn["run"]["analysis"]
-        choices = [analysis["recommendation"], *analysis.get("alternatives", [])]
-        tradeoffs = analysis.get("tradeoffs", [])
-        for number, text in enumerate(choices, 1):
-            heading = f"**Option {number}**" + (" :gray[recommended]" if number == 1 and actions else "")
-            tradeoff = md(tradeoffs[number - 1]) if number <= len(tradeoffs) else None
+    def options_block(turn, latest, tradeoffs_in_tooltip=False, key_prefix="do"):
+        """The options, each with the one action RockFlow would take for it: the same in the conversation and
+        in Details, because both render V.option_actions. Only an option that plainly asks for a repository
+        change offers "Implement"; an evaluation offers a read-only plan; anything else has no button. In the
+        conversation each tradeoff sits in the native help tooltip beside its heading; Details shows it in full."""
+        items = V.option_actions(turn)
+        held = V.read_only(turn)
+        for item in items:
+            number = item["number"]
+            heading = (f"**Option {number}**" + (" :gray[recommended]" if number == 1 and not held else "")
+                       + (f" :gray[· {item['tag']}]" if item["tag"] else ""))
+            tradeoff = md(item["tradeoff"]) if item["tradeoff"] else None
             if tradeoffs_in_tooltip:
                 st.markdown(heading, help=tradeoff)
-                st.markdown(md(text))
+                st.markdown(md(item["text"]))
             else:
-                st.markdown(heading + f"  \n{md(text)}")
+                st.markdown(heading + f"  \n{md(item['text'])}")
                 if tradeoff:
                     st.caption(tradeoff)
-            if latest and actions:
-                st.button(f"Do option {number}", key=f"{key_prefix}-{turn['id']}-{number}", disabled=bool(RUNNER.active()),
-                          on_click=start, args=(f"Implement recommendation {number}",))
-        if latest and not actions:
-            st.caption("You asked for an explanation only, so nothing here changes the code. To go ahead with one, "
-                       "say so, for example “Implement recommendation 2”.")
+            if latest and item["button"]:
+                prefix = key_prefix if item["kind"] == V.actions.IMPLEMENT else key_prefix.replace("do", "plan")
+                st.button(item["button"], key=f"{prefix}-{turn['id']}-{number}", disabled=bool(RUNNER.active()),
+                          on_click=start, args=(item["message"],))
+        hint = V.options_hint(turn, items)
+        if latest and hint:
+            st.caption(hint)
 
     def reply(turn, latest, live, current=None):
         """RockFlow's side of one task, from its records. Status itself is shown only in the header."""
@@ -302,7 +305,7 @@ def main():
             st.caption(f"Read {V.plural(len(run.get('inspected_files', [])), 'file')}. No tests ran.")
             if V.source_changed(run):  # An answer built on an earlier one says when the source moved underneath it.
                 st.caption(md(V.follow_up_note(run)))
-            options_block(turn, latest, tradeoffs_in_tooltip=True, actions=not V.read_only(turn))
+            options_block(turn, latest, tradeoffs_in_tooltip=True)
         elif key == "needs_answer":
             st.html(f'<div class="rf-question">{escape(status.get("question", ""))}</div>')
             if latest:
@@ -407,8 +410,8 @@ def main():
         elif status["key"] in ("review_blocked", "stopped"):
             placeholder = "Say “continue” to retry, or start a new conversation…"
         elif status["key"] == "answered":
-            placeholder = ("Ask a follow-up question…" if V.read_only(turn)
-                           else "Say which option to do, or ask something else…")
+            placeholder = ("Say which option to do, or ask something else…" if V.offers_change(turn)
+                           else "Ask a follow-up question…")
         else:
             placeholder = "Ask about this work, or describe the next change…"
         note = V.model_note(turn, ws.models()["models"]) if pending and (
@@ -643,15 +646,26 @@ def main():
             st.markdown(f"- {md(finding['claim'])} :gray[{md(finding['qualification'])}]  \n  "
                         + " ".join(f"`{path}`" for path in finding["evidence"]))
         label("Options")
-        options_block(turn, latest, key_prefix="panel-do")  # The conversation has its own Do buttons.
-        if analysis.get("open_questions"):
+        options_block(turn, latest, key_prefix="panel-do")  # The same actions as in the conversation.
+        still_open = V.open_items(turn)
+        if still_open:
             label("Still open")
-            st.markdown("\n".join(f"- {md(q)}" for q in analysis["open_questions"]))
+            for item in still_open:
+                st.markdown(f"- {md(item['text'])} :gray[· {item['tag']}]")
+                if latest and item["button"]:  # Planning an experiment is a read-only follow-up. Nothing is run.
+                    st.button(item["button"], key=f"panel-experiment-{turn['id']}-{item['number']}", type="tertiary",
+                              disabled=bool(RUNNER.active()), on_click=start, args=(item["message"],))
+        label("Suggested verification")
+        st.markdown(md(analysis["verification"]))
         st.caption(f"Read from source at `{run['base'][:12]}`. No tests ran.")
         if V.guidance_note(run):
             st.caption(md(V.guidance_note(run)))
         if V.follow_up_note(run):
             st.caption(md(V.follow_up_note(run)))
+        details = V.engine_details(run)
+        if details:
+            with st.expander("Engine details"):
+                st.markdown("  \n".join(md(line) for line in details))
 
     def panel_head(title, close_key):
         with st.container(key="panel-head"):

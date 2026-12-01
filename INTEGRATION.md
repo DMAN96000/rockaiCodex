@@ -80,6 +80,24 @@ host see:
   those files have been read in the new run. Resume and retry rebuild the same context from
   the records. A refresh keeps the reference and works out the changed files again.
 
+**What an option leads to.** When an analysis completes, `rockflow/actions.py` reads each
+option and open question and the run records the result as `next_actions`: `options` and
+`open_questions`, each a list of `discuss_or_clarify`, `collect_evidence`,
+`prepare_evaluation` or `implement_change` (never the last for an open question). The reading
+is deliberately conservative: only wording that plainly asks for a repository change is
+`implement_change`, and anything unclear is a discussion. The dashboard renders its buttons
+from the recorded kinds, so a later change to the reading does not alter what a past answer
+offered. A record without `next_actions` is read from its wording each time and is never
+rewritten. No prompt and no reply field changed.
+
+A follow-up that implements a recommendation is refused, before any candidate exists, when
+the assessment has no finding, when every finding's claim starts with "Assumed" or
+"Assumption", or when the chosen option says it rests on an assumption (or cites only such
+findings by number) and cites no other finding. The reply has no field linking an option to
+its findings, so an option that states no basis is accepted as before, and a finding without
+a label counts as before. The turn ends as `handoff_stopped` with
+`failure_category: "unsupported"`, and the assessment stays available to the next message.
+
 **Specialist guidance.** `rockflow/guidance.py` holds short instruction texts for analyses.
 It has one, `methodology-review`, now at revision 2. What an adapter and a host see:
 

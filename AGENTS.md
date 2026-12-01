@@ -11,6 +11,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/engine.py` | One change engine for direct requests, analyses, weekly repairs, and `accept` |
 | `rockflow/conversation.py` | Durable `talk` sessions and project selection |
 | `rockflow/memory.py` | Per-project notes: decisions, rejected approaches, facts, hypotheses |
+| `rockflow/actions.py` | What each option of an analysis leads to (discuss, collect evidence, plan an evaluation, implement), and whether an assessment supports a change |
 | `rockflow/continuity.py` | What a follow-up analysis points at in an earlier one, and the bounded copy it carries |
 | `rockflow/guidance.py` | Specialist guidance for one analysis: the registry with revisions, the order in which a text is chosen, the composed suffix and its limits |
 | `rockflow/verification.py` | Fail-before/pass-after proof on isolated base and candidate trees |
@@ -47,6 +48,10 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 - Keep earlier model output out of prompts. A follow-up carries it only under `follow_up` in
   the context, as whole items or named omissions within `continuity.MAX_BYTES`. Ask the
   operator when a numbered reference is missing or fits two recent analyses; never pick one.
+- Offer "Implement" only for an option that plainly asks for a repository change. When the
+  wording is unclear it is a discussion. Render options from the kinds recorded with the
+  analysis, in the conversation and in Details alike, and never rewrite a record to add them.
+  An assumption is not evidence: do not let one authorize a hand-off.
 - After changing lifecycle behavior, run `python -m unittest discover -s tests -v`,
   `python -m rockflow demo`, and `python -m rockflow demo --weekly`. Add
   `python -m example.conversations.demo` for conversation, memory, or acceptance

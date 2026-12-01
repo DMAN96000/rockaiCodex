@@ -425,6 +425,89 @@ class ConversationTests(unittest.TestCase):
                          (["methodology-review"], "explicit_user"))
         self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
 
+    def scripted_assessment(self, report, discuss=None):
+        """The journey model, with the assessment of ASSESS replaced and one more message routed to an analysis."""
+        from example.conversations.scripted import assessment, finding, read
+        actual = JourneyModel.complete
+
+        def script(model, role, system, context):
+            if role == "intake" and context["message"] == discuss:
+                return {"action": "analysis"}
+            if role == "analysis" and context["request"] == discuss:
+                if not context["observations"]:
+                    return read("tracker.py")
+                return assessment("It is still only an assumption: nothing read shows who uses the view.",
+                                  [finding("Observed: view() prints a title and a status, and no owner.", "tracker.py",
+                                           "Read again for this follow-up.")],
+                                  "Collect one week of who opens the view.", "It takes a week.", "Ask the leads.")
+            if role == "analysis" and context["request"] == ASSESS and context["observations"]:
+                return report
+            return actual(model, role, system, context)
+
+        return patch.object(JourneyModel, "complete", script)
+
+    def test_an_assessment_resting_only_on_assumptions_cannot_seed_a_candidate(self):
+        from example.conversations.scripted import assessment, finding
+        repo = GitRepo(self.root / "tracker")
+        base = repo.head("main")
+        report = assessment("Nothing was established about who reads this view.",
+                            [finding("Assumed: Every item has an owner who reads this view.", "tracker.py",
+                                     "Nothing in the source shows it.")],
+                            "Show Waiting on beside each item so the lead can see the next dependency.",
+                            "Every row gets longer.", "Ask the people who use the view.")
+        ask = "What evidence would support that assumption?"
+        with self.scripted_assessment(report, ask):
+            self.talk(ASSESS, "tracker")
+            review = current(self.root)
+            self.assertEqual((review["status"], review["next_actions"]["options"]), ("analyzed", ["discuss_or_clarify"]))
+            refused = self.talk(IMPLEMENT, code=1)
+            self.assertIn("Every finding in that assessment is labelled as an assumption, and an assumption is not evidence "
+                          "for a change.", refused)
+            session = self.root / "conversation"
+            turn = load(session / load(session / "current.json")["turn"] / "run.json")
+            self.assertEqual((turn["status"], turn["failure_category"]), ("handoff_stopped", "unsupported"))
+            # No candidate: no task branch, no change run, and the base is where it was.
+            self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+            self.assertEqual([path.name for path in (self.root / "tracker-runs" / "runs").iterdir()], [review["id"]])
+            self.assertEqual(repo.head("main"), base)
+            self.assertIn("is labelled as an assumption", self.talk(code=2))  # Showing the turn explains it again.
+            # The assumption can still be discussed: the assessment stays in the conversation.
+            self.talk(ask)
+            answer = current(self.root)
+            self.assertEqual((answer["status"], answer["kind"]), ("analyzed", "analysis"))
+            self.assertEqual(answer["follow_up"]["focus"], {"run": review["id"], "items": [
+                {"kind": "assumption", "number": None, "findings": [1]}]})
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+
+    def test_an_unrelated_observation_does_not_carry_an_option_that_rests_on_an_assumption(self):
+        from example.conversations.scripted import assessment, finding
+        repo = GitRepo(self.root / "tracker")
+        base = repo.head("main")
+        report = assessment("The tracker hides the dependency it stores.",
+                            [finding("Observed: The view prints only title and status.", "tracker.py", "Read in view()."),
+                             finding("Assumed: Every item has an owner who reads this view.", "tracker.py",
+                                     "Nothing in the source shows it.")],
+                            "Assuming every item has an owner (finding 2), add an owner column to view() in tracker.py.",
+                            "Every row gets longer.", "Check populated and legacy rows.")
+        report["alternatives"] = ["Mark only missing dependencies in the list and keep populated rows compact."]
+        with self.scripted_assessment(report):
+            self.talk(ASSESS, "tracker")
+            review = current(self.root)
+            # Worded as a change, but its stated basis is an assumption: recorded as a discussion.
+            self.assertEqual(review["next_actions"]["options"], ["discuss_or_clarify", "discuss_or_clarify"])
+            refused = self.talk(IMPLEMENT, code=1)  # Recommendation 1, typed outright.
+            self.assertIn("Recommendation 1 rests on an assumption, not on a finding read from the source", refused)
+            self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+            # A recommendation the assessment does support still enters the usual candidate workflow.
+            self.talk("Implement the second recommendation")
+        change = current(self.root)
+        self.assertEqual((change["status"], change["verification"]), ("ready", "behavioral"))
+        self.assertEqual(change["trigger"]["prior_analysis"]["run_id"], review["id"])
+        self.assertIn("Mark only missing", change["trigger"]["prior_analysis"]["selected_recommendation"])
+        self.assertEqual([(check["name"], check["code"]) for check in change["attempts"][-1]["checks"]], [("missing-only", 0)])
+        self.assertEqual(change["attempts"][-1]["review"]["verdict"], "pass")
+        self.assertEqual(repo.head("main"), base)  # Nothing reaches the base branch without acceptance.
+
     def test_a_turn_routed_before_selections_were_recorded_still_starts(self):
         """Step 1 stored the names a routing reply chose as a list on the turn. Such a turn, continued now before
         its analysis ever started, runs with those names at the revision registered now, and says so."""

@@ -72,9 +72,16 @@ def default_home():
     return Path(os.environ.get(HOME_VARIABLE) or Path.home() / ".rockflow" / "dashboard").expanduser()
 
 
+_READ_ONLY_LEAD = re.compile(r"(?:analysis[ -]only|read[ -]only assessment)\s*[.:!]\s+(?=\S)", re.I)
+
+
 def short_title(message, limit=70):
-    """The first sentence of the first message: the engine records no title, so this is derived."""
+    """The first sentence of the first message: the engine records no title, so this is derived.
+
+    A leading "Analysis only." says how to answer, not what was asked, so the title is what follows it.
+    """
     flat = " ".join(str(message).split())
+    flat = _READ_ONLY_LEAD.sub("", flat, count=1) if _READ_ONLY_LEAD.match(flat) else flat
     first = re.split(r"(?<=[.?!])\s", flat, maxsplit=1)[0] or flat
     first = first[:-1] if first.endswith(".") else first
     return first if len(first) <= limit else first[:limit - 1].rstrip() + "…"

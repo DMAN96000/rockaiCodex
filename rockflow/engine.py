@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import continuity
+from . import actions, continuity
 from . import guidance as specialist
 from .core import (
     Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
@@ -782,8 +782,10 @@ class Engine:
             state["inspected_candidate_patch"] = evidence["candidate_patch_paths"]
         state["inspected_files"] = sorted(explorer.delivered_paths)
         state["local_references"] = sorted(explorer.delivered_paths & explorer.local_files)
+        # What each option would lead to is settled here, once, so a later reading of the record shows the same.
         return record.finish("analyzed", analysis=result, verification="source_inspection",
-                             assessment="model_generated", behavioral_checks="not_run")
+                             assessment="model_generated", behavioral_checks="not_run",
+                             next_actions=actions.next_actions(result))
 
     def status_path(self, key):
         return self._run_directory(key) / "run.json"
@@ -964,8 +966,10 @@ class Engine:
             if require_current:
                 if current != analysis["base"]:
                     raise Stop("The source revision changed. Use talk refresh to reassess the source, then review the updated findings.")
-                if not findings["findings"]:
-                    raise Stop("The assessment recorded no supported findings to implement.")
+                # An assumption is not evidence: the assessment, and the option chosen, must rest on more.
+                reason = actions.unsupported(findings, recommendation)
+                if reason:
+                    raise Stop(reason, category="unsupported")
             if source.cfg.repo == self.cfg.repo and analysis["base"] != base:
                 context["note"] += " The target repository has changed since the analysis."
             if len(json.dumps(context, ensure_ascii=True)) > 60000:

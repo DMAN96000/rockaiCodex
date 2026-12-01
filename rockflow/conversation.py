@@ -197,7 +197,9 @@ class Conversation:
                     if engine.policy == old_engine.policy:
                         candidate = old.get("previous_change")
                     source = {"config": old["config"], "id": result["id"]}
-                elif status != "handoff_stopped" and old.get("source") and engine.policy == old_engine.policy:
+                elif ((status != "handoff_stopped" or old.get("failure_category") == "unsupported")
+                      and old.get("source") and engine.policy == old_engine.policy):
+                    # A hand-off refused for want of evidence leaves its assessment there to discuss.
                     source = old["source"]
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
             return self._start_turn(config, engine, message, source, candidate=candidate, model=model)
@@ -357,7 +359,8 @@ class Conversation:
                                      require_current=True, from_change=candidate_id, answers=state["answers"],
                                      model_selection=selection)
             except Stop as exc:
-                record.finish("handoff_stopped", error=str(exc))
+                record.finish("handoff_stopped", error=str(exc),
+                              **({"failure_category": exc.category} if exc.category == "unsupported" else {}))
                 raise
         same_source = source_engine and source_engine.cfg.repo == engine.cfg.repo and source_engine.policy == engine.policy
         return engine.change(message, key=state["run"], answers=state["answers"],

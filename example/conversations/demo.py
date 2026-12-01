@@ -11,7 +11,7 @@ import tempfile
 
 from rockflow.core import load, save
 from rockflow.git import GitRepo
-from .scripted import ASSESS, DIRECT, FOLLOW, HISTORY, IMPLEMENT, METHOD, ONLY, TRANSFER, UNKNOWN
+from .scripted import ASSESS, DIRECT, FOLLOW, HISTORY, IMPLEMENT, METHOD, ONLY, TRANSFER, UNFOUNDED, UNKNOWN
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -82,7 +82,7 @@ def run(root, live=False, model_config=None):
     print(f"Adapter {load(configs['tracker'])['adapter']} | disposable workspace {root}", flush=True)
     bases = {name: GitRepo(root / name).head("main") for name in configs}
 
-    def talk(message, name=None, fresh=False):
+    def talk(message, name=None, fresh=False, expect=0):
         args = [sys.executable, "-m", "rockflow", "--session", str(root / "conversation")]
         if name:
             args += ["--config", str(configs[name])]
@@ -91,8 +91,10 @@ def run(root, live=False, model_config=None):
             args.append("--new")
         args.append(message)
         print("\n> " + message, flush=True)
-        subprocess.run(args, check=True, cwd=ROOT, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        return current(root)
+        done = subprocess.run(args, cwd=ROOT, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        if done.returncode != expect:
+            raise subprocess.CalledProcessError(done.returncode, args)
+        return current(root) if expect == 0 else None  # A refused turn has no run to read.
 
     def verified(result, check):
         assert result["status"] == "ready" and result["verification"] == "behavioral", result["status"]
@@ -151,9 +153,18 @@ def run(root, live=False, model_config=None):
     else:
         assert only["guidance"] == ["methodology-review"] and chosen["source"] == "automatic"
         assert chosen["selector"]["outcome"] == "decided" and type(chosen["selected"][0]["revision"]) is int
+    journeys = "Six"
+    if not (live or model_config):  # Scripted only: a real model is not asked to produce an unsupported assessment.
+        # An assessment that rests only on an assumption cannot seed a candidate. The hand-off is refused.
+        unfounded = talk(UNFOUNDED, "tracker", fresh=True)
+        assert unfounded["status"] == "analyzed" and unfounded["next_actions"]["options"] == ["discuss_or_clarify"]
+        runs = sorted(path.name for path in (root / "tracker-runs" / "runs").iterdir())
+        talk(IMPLEMENT, expect=1)
+        assert sorted(path.name for path in (root / "tracker-runs" / "runs").iterdir()) == runs  # No change run.
+        journeys = "Seven"
     for name, base in bases.items():
         assert GitRepo(root / name).head("main") == base
-    print("Six journeys completed. Source branches remained at their initial commits.")
+    print(f"{journeys} journeys completed. Source branches remained at their initial commits.")
 
 
 if __name__ == "__main__":

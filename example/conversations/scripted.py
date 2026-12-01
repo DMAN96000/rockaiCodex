@@ -1,4 +1,4 @@
-"""Scripted responses for six named fictional journeys. Never a production adapter."""
+"""Scripted responses for seven named fictional journeys. Never a production adapter."""
 
 ASSESS = ("Look at how this tracker shows what each implementation is waiting on. "
           "Recommend the most useful improvement for someone running the implementation. "
@@ -7,6 +7,7 @@ METHOD = ("Review how this tracker decides what each implementation is waiting o
           "what are its weaknesses, and what experiments would show whether a better method improves it?")
 FOLLOW = "Challenge finding 3."
 ONLY = "Analysis only. Is the way this tracker decides what each implementation is waiting on defensible?"
+UNFOUNDED = "Should this tracker show an owner for each implementation?"
 IMPLEMENT = "Implement that recommendation and show me it works."
 DIRECT = "When an open item is reopened, preserve its original creation date and show when it was reopened."
 HISTORY = "Could anything available at intake have flagged the documented dependency earlier?"
@@ -48,7 +49,7 @@ class JourneyModel:
             msg = context["message"]
             if msg in (METHOD, ONLY):  # ONLY arrives here only to choose guidance: its action is already fixed.
                 return {"action": "analysis", "guidance": ["methodology-review"]}
-            if msg in (ASSESS, HISTORY, UNKNOWN, FOLLOW):
+            if msg in (ASSESS, HISTORY, UNKNOWN, FOLLOW, UNFOUNDED):
                 return {"action": "analysis"}
             if msg == DIRECT:
                 return {"action": "change", "target": context["selected_name"]}
@@ -61,7 +62,15 @@ class JourneyModel:
         request = context["request"]
         if role == "analysis":
             if not context["observations"]:
-                return read("tracker.py", "items.json") if request in (ASSESS, METHOD, FOLLOW, ONLY) else read("history.csv")
+                return (read("tracker.py", "items.json") if request in (ASSESS, METHOD, FOLLOW, ONLY, UNFOUNDED)
+                        else read("history.csv"))
+            if request == UNFOUNDED:  # Nothing read supports it: the one finding is an assumption.
+                return assessment("Nothing in the tracker says who reads this view.",
+                                  [finding("Assumed: Every implementation has an owner who reads this view.", "tracker.py",
+                                           "No owner is stored or shown anywhere in the files read.")],
+                                  "Add an owner column to view() in tracker.py.",
+                                  "Every row gets longer for a reader who may not exist.",
+                                  "Ask the people who run implementations whether they use this view.")
             if request == FOLLOW:
                 carried = context.get("follow_up") or {}
                 if (carried.get("focus") or {}).get("items") != [{"kind": "finding", "number": 3}]:

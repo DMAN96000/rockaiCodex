@@ -5,9 +5,10 @@ own explanatory reason is shown verbatim beside it, never parsed.
 """
 import re
 
-from rockflow.continuity import describe as describe_follow_up
+from rockflow import actions
+from rockflow import guidance as specialist
+from rockflow.continuity import EXPERIMENT, describe as describe_follow_up
 from rockflow.conversation import analysis_only
-from rockflow.guidance import recorded as recorded_guidance
 
 TONES = {"investigating": "blue", "implementing": "blue", "checking": "blue", "needs_answer": "orange",
          "review_blocked": "orange", "ready": "green", "accepted": "green", "stopped": "red",
@@ -176,10 +177,103 @@ def read_only(view):
     return analysis_only(message) or bool(_READ_ONLY.search(message))
 
 
+# What each kind of next action is called beside an option that has no button, and beside an open question.
+OPTION_TAGS = {actions.EVALUATE: "evaluation", actions.EVIDENCE: "needs evidence", actions.DISCUSS: "for discussion"}
+OPEN_TAGS = {actions.EVALUATE: "experiment", actions.EVIDENCE: "evidence needed", actions.DISCUSS: "question"}
+_CHOSEN = {"automatic": "selected automatically", "keyword": "selected from the wording of your request",
+           "explicit_user": "as you asked", "trusted_host": "set by the application"}
+
+
+def option_actions(view):
+    """Each option of an answered analysis with the one thing RockFlow would do for it.
+
+    The conversation and Details both render this list, and it comes from the kinds recorded with the analysis
+    (read conservatively from the wording for a record made before kinds were recorded). Only an option that
+    plainly asks for a repository change gets "Implement", and none does when the turn asked for an explanation
+    only. An evaluation is planned, read-only. Anything else has no button.
+    """
+    run = view["run"]
+    analysis, held = run["analysis"], read_only(view)
+    choices = [analysis["recommendation"], *analysis.get("alternatives", [])]
+    tradeoffs = analysis.get("tradeoffs", [])
+    items = []
+    for number, (text, kind) in enumerate(zip(choices, actions.of(run)["options"]), 1):
+        item = {"number": number, "text": text, "kind": kind, "button": None, "message": None,
+                "tradeoff": tradeoffs[number - 1] if number <= len(tradeoffs) else None,
+                "tag": OPTION_TAGS.get(kind, "code change" if held else "")}
+        if kind == actions.IMPLEMENT and not held:
+            item.update(button=f"Implement option {number}", message=f"Implement recommendation {number}")
+        elif kind == actions.EVALUATE:
+            item.update(button="Plan this evaluation",
+                        message=f"Analysis only. Prepare an evaluation plan for option {number} of your last answer.")
+        items.append(item)
+    return items
+
+
+def open_items(view):
+    """Each open question with its kind. A numbered experiment can be planned, read-only; nothing here is a change."""
+    run = view["run"]
+    items = []
+    for number, (text, kind) in enumerate(zip(run["analysis"].get("open_questions", []), actions.of(run)["open_questions"]), 1):
+        item = {"number": number, "text": text, "kind": kind, "tag": OPEN_TAGS[kind], "button": None, "message": None}
+        experiment = EXPERIMENT.match(text) if kind == actions.EVALUATE else None
+        if experiment:
+            item.update(button=f"Plan Experiment {int(experiment[1])}",
+                        message=f"Analysis only. Turn Experiment {int(experiment[1])} of your last answer into a concrete "
+                                "evaluation plan.")
+        items.append(item)
+    return items
+
+
+def offers_change(view):
+    """True when at least one option of this answer is offered as a code change."""
+    return any(item["kind"] == actions.IMPLEMENT and item["button"] for item in option_actions(view))
+
+
+def options_hint(view, items):
+    """One line under the options when some have no button, saying why and what still works."""
+    if read_only(view):
+        return ("You asked for an explanation only, so nothing here changes the code. To go ahead with one, "
+                "say so, for example “Implement recommendation 2”.")
+    plain = [item["number"] for item in items if not item["button"]]
+    if not plain:
+        return ""
+    return ("An option without a button is not offered as a code change: it reads as something to discuss or to find "
+            f"evidence for. To make a change from one anyway, say so, for example “Implement recommendation {plain[0]}”.")
+
+
 def guidance_note(run):
-    """'Guidance: name' for an analysis that used specialist guidance, from its record. "" otherwise."""
-    names = recorded_guidance(run)
-    return "Guidance: " + ", ".join(names) if names else ""
+    """'Methodology review · selected automatically' for a guided analysis, from its record. "" otherwise.
+
+    The registry's name and revision stay in the record and in engine_details().
+    """
+    names, selection = specialist.provenance(run)
+    how = _CHOSEN.get(selection.get("source"), "")
+    if not names:
+        return "Ordinary analysis · " + how if selection.get("source") in ("explicit_user", "trusted_host") else ""
+    shown = [specialist.GUIDANCE.get(name, {}).get("name", name) for name in names]
+    text = shown[0] + (" with " + ", ".join(shown[1:]) + " as a second check" if len(shown) > 1 else "")
+    return text + (" · " + how if how else "")
+
+
+def engine_details(run):
+    """Technical lines for Details: the guidance as recorded, the extra selector call, and the recorded kinds."""
+    lines = []
+    names, selection = specialist.provenance(run)
+    if specialist.summary(run):
+        size = selection.get("suffix_bytes")
+        lines.append("Guidance: " + specialist.summary(run) + (f", {size:,} bytes of instructions" if type(size) is int else ""))
+    selector = selection.get("selector") if isinstance(selection.get("selector"), dict) else None
+    if selector:
+        seconds = selector.get("elapsed_seconds")
+        lines.append(f"Guidance selector: {selector.get('outcome', 'unrecorded')}"
+                     + (f", {selector['calls']} call(s)" if type(selector.get("calls")) is int else "")
+                     + (f", {seconds:.2f} s" if isinstance(seconds, (int, float)) else ""))
+    if isinstance((run or {}).get("analysis"), dict):
+        kinds = actions.of(run)["options"]
+        origin = "recorded" if isinstance(run.get("next_actions"), dict) else "read from the wording, not recorded"
+        lines.append("Option kinds (" + origin + "): " + ", ".join(f"{n} {kind}" for n, kind in enumerate(kinds, 1)))
+    return lines
 
 
 def follow_up_note(run):
