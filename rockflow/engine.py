@@ -49,6 +49,7 @@ class Engine:
         self.decisions = []
         self.baseline_tests = set()
         self.tests_only = False
+        self.selected_targets = None  # The targets of the item a candidate implements, set for each run advanced.
         self.checks = {check.name: check for check in settings.checks}
         self.hidden_paths = tuple(path for c in settings.checks if c.visibility in ("contract-only", "hidden") for path in c.protected_paths)
         self.cfg.storage.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -387,6 +388,13 @@ class Engine:
             raise Stop("Planned path outside the configured read or write scope", category="policy")
         if not set(checks) <= self.checks.keys():
             raise Stop("The plan named an unconfigured check", category="policy")
+        targets = self.selected_targets
+        if targets is not None and not set(paths) <= targets:
+            # Two options may edit the same file, so a path inside the targets proves nothing; one outside them is
+            # a change nobody selected, and it is never added without the operator.
+            raise Stop("The plan names " + ", ".join(sorted(set(paths) - targets)) + ", outside the targets of the "
+                       "selected option (" + ", ".join(sorted(targets)) + "). Plan within those targets, or return a "
+                       "question that names the other file and why it is needed.", category="policy")
         groups = {}
         for name in dict.fromkeys((*forced, *checks)):
             group = self.checks[name].exclusive_group
@@ -1061,10 +1069,22 @@ class Engine:
         return report
 
     def change(self, request, *, from_analysis=None, source_settings=None, key=None, recommendation=None,
-               require_current=False, from_change=None, answers=(), model_selection=None):
+               require_current=False, from_change=None, answers=(), model_selection=None, selection=None):
+        """Start a change. With from_analysis, the analysis is evidence; with recommendation or selection as well,
+        the change implements one published item of it.
+
+        selection is a binding from rockflow.items (the item's run, identity, digest and display number); a
+        recommendation number alone is bound here, once, through the display map. An item-based change passes the
+        same gate however it arrives: the published record must be intact, the binding must match it, the source
+        must not have moved, and the item's recorded effective action decides. In its own project only an eligible
+        implement_change starts a candidate; into another project only its linked evidence is carried, never its
+        targets. An answer recorded before structured items cannot be implemented from: it must be refreshed.
+        """
         request = text(request, "Change request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
         trigger = None
+        if selection is not None and not from_analysis:
+            raise Stop("A selected option needs the analysis it was selected from")
         if from_analysis:
             if source_settings is not None and not source_settings.storage.is_dir():
                 raise Stop("Source analysis storage does not exist")
@@ -1073,7 +1093,7 @@ class Engine:
             if analysis.get("kind") != "analysis" or analysis.get("status") != "analyzed":
                 raise Stop("The supplied run is not a completed analysis")
             findings = analysis.get("analysis")
-            source.completed_analysis(analysis)
+            published = source.completed_analysis(analysis)  # A damaged contract record stops here.
             context = {
                 "run_id": analysis["id"], "source_repo": str(source.cfg.repo),
                 "source_commit": analysis["base"], "request": analysis["request"],
@@ -1084,30 +1104,54 @@ class Engine:
             if analysis.get("local_references"):
                 context["local_references"] = analysis["local_references"]
                 context["note"] += " These local references were read outside the pinned revision."
-            if recommendation is not None:
-                options = [findings["recommendation"], *findings.get("alternatives", [])]
-                if type(recommendation) is not int or not 1 <= recommendation <= len(options):
-                    raise Stop("That recommendation number is unavailable")
-                context["selected_recommendation"] = options[recommendation - 1]
-            current = base if source.cfg.repo == self.cfg.repo and source.cfg.base == self.cfg.base else (
+            same_project = source.cfg.repo == self.cfg.repo
+            item_based = recommendation is not None or selection is not None
+            if item_based and published is None:
+                raise Stop(contract.REFRESH, category="refresh_required")
+            if item_based:
+                if selection is None:
+                    selection = contract.binding(published, recommendation, "api")
+                elif recommendation is not None and recommendation != selection.get("display_number"):
+                    raise contract.selection_stop(f"The selected option is {selection.get('display_number')}, "
+                                                  f"but option {recommendation} was routed (conflicting item).")
+                item = contract.resolve(published, selection)
+                if same_project:
+                    reason = contract.refusal(published, item)
+                    if reason:
+                        raise Stop(reason, category="unsupported")
+                    context["selected_item"] = contract.selected_context(published, item, selection)
+                    context["selected_recommendation"] = contract.option_text(item)
+                else:
+                    reason = contract.transfer_refusal(published, item)
+                    if reason:
+                        raise Stop(reason, category="unsupported")
+                    carried = contract.transfer_context(published, item, selection)
+                    context["transferred_evidence"] = carried
+                    context["findings"] = {"summary": published["summary"], "findings": [
+                        {field: finding[field] for field in ("claim", "basis", "evidence", "qualification")}
+                        for finding in carried["linked_findings"]]}
+                    context["note"] += (" Only the findings of the selected option are carried as evidence. Its "
+                                        "targets belong to the source project and give no permission here.")
+            current = base if same_project and source.cfg.base == self.cfg.base else (
                 source.repository(source.cfg.repo).resolve(source.cfg.base)
             )
-            if from_change and source.cfg.repo == self.cfg.repo and self.status(from_change)["commit"] == analysis["base"]:
+            if from_change and same_project and self.status(from_change)["commit"] == analysis["base"]:
                 current = analysis["base"]
             context["source_current_commit"] = current
             if current != analysis["base"]:
                 context["note"] += " The source revision changed since the assessment."
-            if require_current:
-                if current != analysis["base"]:
-                    raise Stop("The source revision changed. Use talk refresh to reassess the source, then review the updated findings.")
-                # An assumption is not evidence: the assessment, and the option chosen, must rest on more.
+            if (require_current or item_based) and current != analysis["base"]:
+                # An item's targets and evidence were checked at the analysed revision: a later one is a new answer.
+                raise Stop("The source revision changed. Use talk refresh to reassess the source, then review the "
+                           "updated findings.", **({"category": "selection"} if item_based else {}))
+            if require_current and not item_based:
                 reason = actions.unsupported(findings, recommendation)
                 if reason:
                     raise Stop(reason, category="unsupported")
-            elif actions.assumed_only(findings):
+            elif not item_based and actions.assumed_only(findings):
                 # By whatever route it is named as the basis of a change: findings that are all assumptions are not one.
                 raise Stop(actions.unsupported(findings), category="unsupported")
-            if source.cfg.repo == self.cfg.repo and analysis["base"] != base:
+            if same_project and analysis["base"] != base:
                 context["note"] += " The target repository has changed since the analysis."
             if len(json.dumps(context, ensure_ascii=True)) > 60000:
                 raise Stop("Analysis is too large to include in the implementation context")
@@ -1327,6 +1371,9 @@ class Engine:
         if any(c.protect_baseline_tests for c in self.checks.values()):
             self.baseline_tests = {p for p in repo.entries(state["base"]) if test_module(p) or p.startswith("tests/")}
         trigger = state.get("trigger") or {}
+        # The item a candidate implements is the copy it saved, checked again on every resume and retry: never the
+        # latest answer. Its targets bound every plan and replan.
+        self.selected_targets = contract.check_selected(trigger.get("prior_analysis"))
         shared = {
             "request": request, "answers": state["answers"],
             "observed_failure": {key: trigger[key] for key in ("check", "path", "failure_line", "evidence") if key in trigger},
@@ -1411,6 +1458,8 @@ class Engine:
                 continue
             tree, paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             attempt.update(tree=tree, paths=paths)
+            if self.selected_targets is not None:  # For the review of the selected item: which targets changed.
+                attempt["target_changes"] = {path: path in paths for path in sorted(self.selected_targets)}
             state.update(checkpoint=tree, verify_checkpoint=bool(paths))
             if not paths:
                 state["feedback"] = {"edit_error": "There is no change to verify"}

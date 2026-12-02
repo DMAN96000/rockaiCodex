@@ -117,7 +117,10 @@ def run(root, live=False, model_config=None):
     target = talk(TRANSFER, "tranche")
     verified(target, "tranche")
     prior = target["trigger"]["prior_analysis"]
-    assert prior["findings"] == investigation["analysis"] and prior["source_commit"] == bases["history"]
+    carried = prior["transferred_evidence"]  # Evidence only: the history option's targets give no permission here.
+    assert carried["run"] == investigation["id"] and carried["write_permission"] == "not_transferred"
+    assert [f["claim"] for f in prior["findings"]["findings"]] == [f["claim"] for f in investigation["analysis"]["findings"]]
+    assert "selected_recommendation" not in prior and prior["source_commit"] == bases["history"]
     assert target["files_modified"] == ["reviewer.py"] and Path(target["checkout"]).joinpath("reviewer.py").is_file()
     unknown = talk(UNKNOWN, "history", fresh=True)
     assert unknown["status"] == "analyzed" and unknown["analysis"]["findings"] == []

@@ -18,7 +18,7 @@ from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.memory import read_notes
 from rockflow.model import COMMON, ROLES
-from example.conversations.scripted import answer_for
+from example.conversations.scripted import PLANS, answer_for
 
 REVIEW = "Review how this tally decides that a response is coded. Is the approach sound?"
 SECOND_REVIEW = "Review how the tally export is read. Is that approach sound?"
@@ -52,6 +52,15 @@ SCOPED = "Only those two paths were searched; other test locations were not insp
 
 def finding(claim, path, qualification):
     return {"claim": claim, "evidence": [path], "qualification": qualification}
+
+
+# The options the review and a follow-up recommend first, each proposed as a concrete change to tally.py.
+COUNT_PLANS = dict(PLANS, **{"Count only an explicit list of statuses as coded.": (
+    "implement_change", [("tally.py", "modify", "is_coded() counts only statuses in an explicit list.")],
+    [("A blank status is no longer counted as coded.", True)]),
+    "Keep the rule and document it.": (
+    "implement_change", [("tally.py", "modify", "A comment on is_coded() states that a blank status counts as coded.")],
+    [("is_coded() documents the blank-status rule and its behavior is unchanged.", True)])})
 
 
 def review(**changes):
@@ -109,7 +118,7 @@ class ReviewModel:
             raise AssertionError(role)
         if not context["observations"]:
             return {"inspect": {"reads": [{"path": path} for path in self.reads]}}
-        return answer_for(self.replies.get(context["request"], reply)(context), system)
+        return answer_for(self.replies.get(context["request"], reply)(context), system, COUNT_PLANS)
 
     def analyses(self, request=None):
         """Every analysis context sent, optionally for one request."""
@@ -888,8 +897,10 @@ class EngineFollowUpTests(unittest.TestCase):
                                                             recommendation=1, require_current=True)
             self.assertEqual(state["status"], "no_change", state.get("error"))
             prior = seen["plan"]["prior_analysis"]
-            self.assertEqual(sorted(prior), ["answers", "findings", "note", "request", "run_id", "selected_recommendation",
-                                             "source_commit", "source_current_commit", "source_repo"])
+            self.assertEqual(sorted(prior), ["answers", "findings", "note", "request", "run_id", "selected_item",
+                                             "selected_recommendation", "source_commit", "source_current_commit",
+                                             "source_repo"])
+            self.assertEqual(prior["selected_item"]["run"], source["id"])  # The item of that answer, by identity.
             self.assertEqual(prior["findings"], source["analysis"])
             self.assertEqual(prior["note"], "Prior model analysis based on source inspection. Reinspect and verify applicability.")
             self.assertNotIn("follow_up", seen["plan"])

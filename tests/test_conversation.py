@@ -105,7 +105,8 @@ class ConversationTests(unittest.TestCase):
 
     def test_insufficient_evidence_cannot_seed_change(self):
         self.talk(UNKNOWN, "history")
-        self.assertIn("no supported findings", self.talk(TRANSFER, "tranche", code=1))
+        self.assertIn("rests on no finding recorded as observed or inferred, so there is no evidence to carry",
+                      self.talk(TRANSFER, "tranche", code=1))
         self.assertFalse(GitRepo(self.root / "tranche").output("branch", "--list", "rockflow/*"))
 
     def test_analysis_retry_reuses_pinned_base_after_source_advance(self):

@@ -5,6 +5,7 @@ import uuid
 
 from . import actions, continuity
 from . import guidance as specialist
+from . import items as contract
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
 from .engine import Engine
 from .memory import remember
@@ -171,6 +172,15 @@ def route(engine, record, assessment):
         found = selected(said, bare=bare)
         if found[:2] != (None, None) and (found[2] or not implement):
             number, problem, implement = found
+    # A button sends the binding of the option it showed. The message may name it too, but never another one.
+    pressed = state.get("selection") if (state.get("selection") or {}).get("origin") == "button" else None
+    if pressed is not None:
+        if number is None and not problem:
+            number, implement = pressed.get("display_number"), True
+        elif problem or number != pressed.get("display_number"):
+            raise contract.selection_stop(f"The button selected option {pressed.get('display_number')}, but the "
+                                          "message names another (conflicting item).")
+        implement = True  # A button is an instruction to implement the option it showed.
     # An instruction to implement an item that is ambiguous or missing is asked about before any routing call.
     # A mention of one ("Explain recommendation 2 of the earlier review") may be about another analysis, so it is
     # checked only if routing turns it into a change.
@@ -178,6 +188,17 @@ def route(engine, record, assessment):
         return {"question": SELECT_AGAIN, "about": "selection"}
     if implement and number is not None and not 1 <= number <= len(choices):
         return {"question": _missing(number, len(choices)), "about": "selection"}
+    if implement and number is not None and contract.is_contract(assessment):
+        # "Implement option N" is resolved here, once, through the published display map, and saved before the
+        # routing call. Nothing later reads the option's position or wording to decide which item it was.
+        published = engine.completed_analysis(assessment)
+        if pressed is not None:
+            contract.resolve(published, pressed)
+        else:
+            state["selection"] = contract.binding(published, number, "typed")
+        record.note("selection_bound", selection=state["selection"])
+    elif pressed is not None:
+        raise contract.selection_stop("That button belongs to an answer without published options.")
 
     def validate(reply):
         # Specialist guidance is optional and never part of routing: it is taken out before the strict checks,
@@ -204,6 +225,10 @@ def route(engine, record, assessment):
                 index = reply["recommendation"]
                 if type(index) is not int or not 1 <= index <= len(choices):
                     return {"question": "Which assessment and recommendation do you mean?"}
+            if state.get("selection") and target != engine.cfg.repo.name:
+                # The selected option is carried out in the project selected for this turn, or not at all.
+                raise Stop(f"The selected option is for {engine.cfg.repo.name}: return followup with target "
+                           f"{engine.cfg.repo.name}, or a question (conflicting destination).")
             if reply["action"] == "revise" and (not state.get("previous_change") or target != engine.cfg.repo.name):
                 return {"question": "Which change in the selected project should this revise?"}
             if target != engine.cfg.repo.name:
@@ -257,15 +282,22 @@ class Conversation:
             return engine.status(key)
         return state
 
-    def send(self, message, config=None, *, fresh=False, model=None):
-        """Send one operator message. model applies only to a message that starts a new task."""
-        engine, state = self._send(message, config, fresh=fresh, model=model)
+    def send(self, message, config=None, *, fresh=False, model=None, selection=None):
+        """Send one operator message. model applies only to a message that starts a new task.
+
+        selection is the binding a button carries (rockflow.items.binding): the option exactly as it was shown.
+        It is checked against the latest answer before anything is recorded, and a stale one is refused.
+        """
+        engine, state = self._send(message, config, fresh=fresh, model=model, selection=selection)
         if message is not None and state.get("request"):
             remember(engine, state)
         return engine, state
 
-    def _send(self, message, config=None, *, fresh=False, model=None):
+    def _send(self, message, config=None, *, fresh=False, model=None, selection=None):
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if selection is not None and (fresh or message is None or not isinstance(selection, dict)
+                                      or selection.get("origin") != "button"):
+            raise contract.selection_stop("A button selection must be sent with its message to the latest answer.")
         if message is None and not fresh:
             record = self._record()
             if record is None:
@@ -307,6 +339,9 @@ class Conversation:
                     engine = project(config, model=True)
                     original = engine.status(old["source"]["id"])
                     return self._start_turn(config, engine, original["request"], None, analysis=original, model=model)
+                if selection is not None and (status != "analyzed" or selection.get("run") != result["id"]):
+                    # An option of an earlier answer, or of an answer since refreshed, selects nothing now.
+                    raise contract.selection_stop("That option belongs to an earlier answer (stale selection).")
                 if status in ("select_project", "routing", "route_question", "dispatched", "running",
                               "interrupted", "blocked", "finalizing", "needs_input"):
                     engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
@@ -325,10 +360,13 @@ class Conversation:
                     source = old["source"]
                     if status == "handoff_stopped":
                         candidate = old.get("previous_change")
+            elif selection is not None:
+                raise contract.selection_stop("There is no answer in this conversation for that option to select from.")
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
-            return self._start_turn(config, engine, message, source, candidate=candidate, model=model)
+            return self._start_turn(config, engine, message, source, candidate=candidate, model=model,
+                                    selection=selection)
 
-    def _start_turn(self, config, engine, message, source, analysis=None, candidate=None, model=None):
+    def _start_turn(self, config, engine, message, source, analysis=None, candidate=None, model=None, selection=None):
         choice = model_choice(model)
         for purpose in ("questions", "changes") if choice else ():
             # Refuse an adapter that cannot run the chosen model before anything is recorded.
@@ -343,6 +381,8 @@ class Conversation:
         })
         if choice:
             record.state["model_choice"] = choice
+        if selection is not None:  # Saved with the turn, before any routing call.
+            record.state["selection"] = dict(selection)
         if analysis:
             record.state["decision"] = {"action": "analysis"}
             # A refreshed assessment is a new analysis of new source. It keeps what its original was given and
@@ -602,10 +642,17 @@ class Conversation:
                 if action == "revise":
                     return engine.change(message, from_change=candidate_id, key=state["run"], answers=state["answers"],
                                          model_selection=selection)
+                if state.get("selection") is None:
+                    # Routing chose the option ("Implement that recommendation"): bound now, once, before planning.
+                    analysis = source_engine.status(source["id"])
+                    if contract.is_contract(analysis):
+                        state["selection"] = contract.binding(source_engine.completed_analysis(analysis),
+                                                              decision["recommendation"], "routed")
+                        record.note("selection_bound", selection=state["selection"])
                 return engine.change(message, from_analysis=source["id"], source_settings=source_engine.cfg,
                                      key=state["run"], recommendation=decision["recommendation"],
                                      require_current=True, from_change=candidate_id, answers=state["answers"],
-                                     model_selection=selection)
+                                     model_selection=selection, selection=state.get("selection"))
             except Stop as exc:
                 record.finish("handoff_stopped", error=str(exc),
                               **({"failure_category": exc.category} if exc.category == "unsupported" else {}))

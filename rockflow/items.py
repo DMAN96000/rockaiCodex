@@ -461,3 +461,129 @@ def next_actions(published):
     ordered = [by_id(published, entry["item"]) for entry in published["display"]]
     return {"options": [item["effective_action"] for item in ordered],
             "open_questions": [question["effective_action"] for question in published["open_questions"]]}
+
+
+# ------------------------------------------------------------------ selection binding and the hand-off gate
+
+ORIGINS = ("typed", "button", "routed", "api")
+BINDING = ("project_identity", "conversation", "turn", "run", "item_id", "digest", "display_number", "origin")
+REFRESH = ("That answer was recorded before RockFlow published structured items, so no option of it can be "
+           "implemented directly. Reply refresh to reassess the source read-only, then choose an option from the "
+           "new answer.")
+
+
+def selection_stop(message):
+    return Stop(message + " Nothing was planned or changed. Choose an option from the latest answer.", category="selection")
+
+
+def binding(published, number, origin):
+    """The selection of displayed option number, resolved once through the display map. Raises when there is none."""
+    if origin not in ORIGINS:
+        raise Stop(f"Unknown selection origin {str(origin)[:20]}")
+    item = item_at(published, number) if type(number) is int else None
+    if item is None:
+        count = len(published["display"])
+        raise selection_stop(f"That answer has {'option 1' if count == 1 else f'options 1 to {count}'}, "
+                             f"so there is no option {number}.")
+    return {"project_identity": published["project_identity"], "conversation": published.get("conversation"),
+            "turn": published.get("turn"), "run": published["run"], "item_id": item["id"],
+            "digest": published["digest"], "display_number": number, "origin": origin}
+
+
+def resolve(published, selection):
+    """The item a binding names, after checking the binding against the verified snapshot. Never by position alone."""
+    if not isinstance(selection, dict) or set(selection) != set(BINDING) or selection["origin"] not in ORIGINS:
+        raise damaged("the selection does not have the recorded fields")
+    if selection["run"] != published["run"]:
+        raise selection_stop("That option belongs to another answer than the one it is applied to (stale selection).")
+    if selection["digest"] != published["digest"]:
+        raise selection_stop("That option was selected from a different version of the answer (digest mismatch).")
+    if selection["project_identity"] != published["project_identity"]:
+        raise selection_stop("That option was selected for another project.")
+    if (selection["conversation"], selection["turn"]) != (published.get("conversation"), published.get("turn")):
+        raise selection_stop("That option was selected from another conversation turn.")
+    item = by_id(published, selection["item_id"])
+    if item is None:
+        raise selection_stop("That answer has no such option.")
+    if number_of(published, item["id"]) != selection["display_number"]:
+        raise damaged("its display number and its stored item disagree")
+    return item
+
+
+_WORDS = {DISCUSS: "a discussion", EVIDENCE: "a request for more evidence", EVALUATE: "an evaluation to prepare"}
+
+
+def refusal(published, item):
+    """Why an item cannot start a change in its own project, or "" when it can. Read from the published record only."""
+    if item["effective_action"] == IMPLEMENT and item["validation_status"] == "eligible" and not item["reason_codes"]:
+        return ""
+    number = number_of(published, item["id"])
+    if "assumption_only_support" in item["reason_codes"] and not any(
+            finding["counts_as_evidence"] for finding in published["findings"]):
+        return ("Every finding in that assessment is recorded as an assumption, and an assumption is not evidence "
+                "for a change. Ask what evidence would support it, or describe the change you want directly.")
+    if item["reason_codes"] == ["assumption_only_support"]:
+        return (f"Recommendation {number} rests only on findings recorded as assumptions, and an assumption is not "
+                "evidence for a change. Ask what evidence would support it, or describe the change you want directly.")
+    if item["validation_status"] == "suppressed":
+        return (f"Recommendation {number} was proposed as a change but is held back for discussion: "
+                f"{reasons_text(item)}. Ask about it, or describe the change you want directly.")
+    return (f"Recommendation {number} is {_WORDS.get(item['effective_action'], 'not a change')}, not a change "
+            "RockFlow can implement. Ask about it, or describe the change you want directly.")
+
+
+def linked(published, item):
+    """The findings an item rests on, numbered as displayed, with their basis and qualification."""
+    numbers = {finding["id"]: number for number, finding in enumerate(published["findings"], 1)}
+    return [dict(finding, number=numbers[finding["id"]]) for finding in published["findings"]
+            if finding["id"] in item["support"]]
+
+
+def transfer_refusal(published, item):
+    """Why an item's evidence cannot be carried to another project, or "" when it can. Its targets never are."""
+    if item["blockers"]:
+        return f"Recommendation {number_of(published, item['id'])} declares an unresolved blocker: {reasons_text(item)}."
+    if not any(finding["counts_as_evidence"] and finding["evidence"] for finding in linked(published, item)):
+        return (f"Recommendation {number_of(published, item['id'])} rests on no finding recorded as observed or "
+                "inferred, so there is no evidence to carry to another project.")
+    return ""
+
+
+def selected_context(published, item, selection):
+    """What a candidate carries about the item it implements: a copy, with a digest of the copy."""
+    copy = json.loads(canonical(item))
+    return {"contract_version": published["contract_version"], "run": published["run"],
+            "digest": published["digest"], "item_id": item["id"], "display_number": selection["display_number"],
+            "item": copy, "item_digest": _digest(copy), "linked_findings": linked(published, item),
+            "source_commit": published["source_commit"], "binding": dict(selection)}
+
+
+def transfer_context(published, item, selection):
+    """What a candidate in another project carries: the linked findings as evidence. No item, no targets."""
+    findings = linked(published, item)
+    return {"contract_version": published["contract_version"], "run": published["run"],
+            "digest": published["digest"], "item_id": item["id"], "display_number": selection["display_number"],
+            "linked_findings": findings, "findings_digest": _digest(findings),
+            "source_commit": published["source_commit"], "write_permission": "not_transferred",
+            "binding": dict(selection)}
+
+
+def check_selected(prior):
+    """The selected item a candidate saved, checked before it is used again (resume, retry, revision).
+
+    Returns the set of target paths the candidate may change, or None when it implements no item.
+    """
+    chosen = (prior or {}).get("selected_item")
+    carried = (prior or {}).get("transferred_evidence")
+    if carried is not None:
+        if not isinstance(carried, dict) or _digest(carried.get("linked_findings")) != carried.get("findings_digest"):
+            raise damaged("the evidence this candidate carried was altered")
+        return None
+    if chosen is None:
+        return None
+    if (not isinstance(chosen, dict) or not isinstance(chosen.get("item"), dict)
+            or _digest(chosen["item"]) != chosen.get("item_digest") or chosen["item"].get("id") != chosen.get("item_id")
+            or (chosen.get("binding") or {}).get("item_id") != chosen.get("item_id")
+            or chosen.get("contract_version") not in KNOWN):
+        raise damaged("the selected item this candidate saved was altered")
+    return {target["path"] for target in chosen["item"]["targets"]}

@@ -10,10 +10,19 @@ from pathlib import Path
 import re
 import time
 
-from example.conversations.scripted import answer_for
+from example.conversations.scripted import PLANS, answer_for
 from rockflow.core import Stop
 
 HERE = Path(__file__).resolve().parent
+EXPERIMENT = "Run Experiment 1 on a week of saved plans before changing how amounts are stored."
+SCALE = ("Add scale_recipe() in a new pantry/scaling.py that returns a scaled copy, "
+         "and use it wherever amounts are shown or added up.")
+# The option the scaling scenario implements, proposed with its targets and checks. Others stay for discussion.
+PANTRY_PLANS = dict(PLANS, **{SCALE: (
+    "implement_change", [("pantry/scaling.py", "create", "scale_recipe() returns a scaled copy of a recipe."),
+                         ("tests/test_scaling.py", "create", "Tests of scaling up, down and the unchanged original.")],
+    [("Scaling up and down returns new amounts and leaves the stored recipe unchanged.", True)]),
+    EXPERIMENT: ("prepare_evaluation", [], [])})
 ASK = "How could I scale a recipe to a different number of servings? Give me three options."
 EXPLAIN = "How could I scale a recipe to a different number of servings? Explain the options only. Don't change anything."
 REVIEW = "Is storing one servings number per recipe a sound way to scale recipes? Review the approach."
@@ -218,7 +227,7 @@ class PantryModel:
         if ctx.get("connection_test"):
             return self._connection_test(ctx)
         reply = getattr(self, "_" + role)(ctx)
-        return answer_for(reply, system) if role == "analysis" else reply
+        return answer_for(reply, system, PANTRY_PLANS) if role == "analysis" else reply
 
     def _connection_test(self, ctx):
         """The Settings model test: a served identifier echoes the value; any other is refused, as a runner would."""
@@ -273,9 +282,8 @@ class PantryModel:
                      "basis": "assumed"}],
                 # A guided review records the findings behind each option, in option order.
                 support=[[2, 3], [1, 2], []],
-                recommendation="Run Experiment 1 on a week of saved plans before changing how amounts are stored.",
-                alternatives=["Add scale_recipe() in a new pantry/scaling.py that returns a scaled copy, "
-                              "and use it wherever amounts are shown or added up.",
+                recommendation=EXPERIMENT,
+                alternatives=[SCALE,
                               "Clarify whether a scaled recipe should be saved or only shown."],
                 tradeoffs=["It delays any change until the plans are compared.",
                            "It touches more files but gives the app one way to scale.",
@@ -303,8 +311,7 @@ class PantryModel:
                     {"claim": "Nothing rounds amounts to practical measures.", "evidence": ["pantry/recipes.py"],
                      "qualification": "Absence of rounding code. The product intent is not recorded."}],
                 recommendation="Scale only when showing a recipe, leaving stored recipes alone.",
-                alternatives=["Add scale_recipe() in a new pantry/scaling.py that returns a scaled copy, "
-                              "and use it wherever amounts are shown or added up.",
+                alternatives=[SCALE,
                               "Store a scale factor on each day of the plan and apply it when the shopping "
                               "list is built."],
                 tradeoffs=["Option 1 is smallest, but the shopping list will not see scaled amounts.",

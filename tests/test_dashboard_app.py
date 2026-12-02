@@ -338,7 +338,7 @@ class DashboardAppTests(unittest.TestCase):
             "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]})
         chosen = turn["run"]["guidance_selection"]  # The technical record is complete, whatever the page words it as.
         self.assertEqual((chosen["source"], [(item["id"], item["revision"], item["role"]) for item in chosen["selected"]]),
-                         ("automatic", [("methodology-review", 2, "primary")]))
+                         ("automatic", [("methodology-review", 3, "primary")]))
         self.assertEqual(self.actions("do-", "plan-"), [("plan", "Plan this evaluation"), ("do", "Implement option 2")])
         text = self.reply_text(turn["id"]).replace("\\", "")
         for line in ("**Option 1** :gray[recommended] :gray[· evaluation]", "**Option 2**\n",
@@ -363,7 +363,7 @@ class DashboardAppTests(unittest.TestCase):
         captions = "\n".join(c.value for c in self.at.caption).replace("\\", "")
         self.assertIn("Methodology review · selected automatically", captions)
         self.assertNotIn("methodology-review", captions)  # The registry's name stays one level down.
-        self.assertIn("Guidance: methodology-review, revision 2 (selected automatically)", page)
+        self.assertIn("Guidance: methodology-review, revision 3 (selected automatically)", page)
         self.assertIn("Option kinds (recorded): 1 prepare_evaluation, 2 implement_change, 3 discuss_or_clarify", page)
 
     def test_planning_an_evaluation_is_a_read_only_follow_up(self):
@@ -435,16 +435,19 @@ class DashboardAppTests(unittest.TestCase):
 
     def test_the_live_shaped_patches_offer_two_implement_actions_in_both_places(self):
         """Live TST: three options for discussion; the third was option 2's tradeoff."""
-        from example.conversations.scripted import LIVE_PATCHES, LIVE_TRADEOFF_TWO, live_shaped_answer
+        from example.conversations.scripted import LIVE_PATCHES, LIVE_TRADEOFF_TWO, live_contract_answer
         actual = scripted.PantryModel.complete
 
         def complete(model, role, system, ctx):
             if role == "analysis" and ctx.get("request") == LIVE_PATCHES:
                 if not ctx["observations"]:
                     return {"inspect": {"reads": [{"path": "pantry/recipes.py"}]}}
-                answer = live_shaped_answer()
+                answer = live_contract_answer()  # Each patch proposed as a change, with its own tradeoffs.
                 for finding in answer["findings"]:
                     finding["evidence"] = ["pantry/recipes.py"]
+                for item in answer["items"]:
+                    for target in item["targets"]:
+                        target["path"] = "pantry/recipes.py"
                 return answer
             return actual(model, role, system, ctx)
 
@@ -463,13 +466,16 @@ class DashboardAppTests(unittest.TestCase):
     def test_an_answer_resting_only_on_assumptions_offers_no_implementation(self):
         repo = GitRepo(self.root / "pantry-planner")
         conversation = self.ws.create_conversation("pantry-planner")["id"]
-        self.ws.send(conversation, scripted.ASK)
-        record = self.ws.view(conversation)["turns"][-1]["run_directory"] / "run.json"
-        state = load(record)
-        for finding in state["analysis"]["findings"]:
-            finding["claim"] = "Assumed: " + finding["claim"]
-        state.pop("next_actions")
-        save(record, state)
+        actual = scripted.PantryModel.complete
+
+        def complete(model, role, system, ctx):  # The same answer, with every finding recorded as an assumption.
+            reply = actual(model, role, system, ctx)
+            for finding in reply.get("findings", []) if role == "analysis" else []:
+                finding.update(claim="Assumed: " + finding["claim"], basis="assumed")
+            return reply
+
+        with patch.object(scripted.PantryModel, "complete", complete):
+            self.ws.send(conversation, scripted.ASK)
         self.at.session_state["conversation"] = conversation
         self.run_app()
         self.assertEqual(self.actions("do-", "plan-"), [])
@@ -481,7 +487,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertNotIn("for example “Implement recommendation", shown)
         self.say("Implement recommendation 2")  # Typed outright, it is still refused, and it says why.
         self.assertIn("**Stopped**", self.header())
-        self.assertIn("Every finding in that assessment is labelled as an assumption", self.page().replace("\\", ""))
+        self.assertIn("Every finding in that assessment is recorded as an assumption", self.page().replace("\\", ""))
         self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
         # Nothing is there to retry, so the composer says what still works.
         self.assertEqual(self.at.chat_input(key="composer").placeholder,

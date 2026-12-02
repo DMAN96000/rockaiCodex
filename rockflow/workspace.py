@@ -255,7 +255,7 @@ class TaskRunner:
             with self._guard:
                 self._testing -= 1
 
-    def start(self, workspace, conversation_id, message, model=AUTOMATIC):
+    def start(self, workspace, conversation_id, message, model=AUTOMATIC, selection=None):
         with self._guard:
             if self._testing:
                 raise Stop("A model test is running. Try again in a moment.")
@@ -266,7 +266,7 @@ class TaskRunner:
 
             def work():
                 try:
-                    workspace.send(conversation_id, message, model)
+                    workspace.send(conversation_id, message, model, selection=selection)
                 except Exception as exc:  # Report it to the dashboard; never take the server down.
                     self.errors[conversation_id] = str(exc) or type(exc).__name__
 
@@ -537,8 +537,11 @@ class Workspace:
                 "busy_elsewhere": bool(job) and not live}
 
     # ---------------------------------------------------------------- acting
-    def send(self, conversation_id, message, model=AUTOMATIC):
-        """Send one message. Blocks until RockFlow stops; the dashboard calls it through RUNNER."""
+    def send(self, conversation_id, message, model=AUTOMATIC, selection=None):
+        """Send one message. Blocks until RockFlow stops; the dashboard calls it through RUNNER.
+
+        selection is the binding of the option a button showed; see rockflow.conversation.Conversation.send.
+        """
         conversation = self.conversation(conversation_id)
         entry = self.project(conversation["project"])
         if entry["error"]:
@@ -554,7 +557,8 @@ class Workspace:
                         item["title"] = short_title(message)
             self._update_index(name)  # The first message names the conversation while it runs.
         try:
-            _, state = Conversation(self.session(conversation)).send(message, entry["config"], fresh=fresh, model=choice)
+            _, state = Conversation(self.session(conversation)).send(message, entry["config"], fresh=fresh, model=choice,
+                                                                     selection=selection)
         finally:
             self.refresh_index(conversation_id)
         return state

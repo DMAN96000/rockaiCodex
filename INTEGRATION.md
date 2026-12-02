@@ -131,6 +131,39 @@ generated from that snapshot for older readers. A record that carries a contract
 snapshot, digest, display map or generated fields do not agree is refused as damaged
 (`integrity`), never read as an older record.
 
+**Selecting an option and handing it off.** An option of a published answer is selected by a
+binding (`rockflow/items.py` `binding`): `project_identity`, `conversation`, `turn`, `run`, `item_id`,
+`digest`, `display_number` and `origin` (`typed`, `button`, `routed` when intake chose the number from
+the operator's words, or `api`). "Implement option N" is resolved once through the published display
+map and saved in the turn record before the intake call (event `selection_bound`); a routed choice is
+bound after intake and before planning. `Conversation.send` and `Workspace.send` accept a button's
+binding as `selection`; it is refused before any turn is recorded unless it names the latest answer in
+the conversation, and a message that names another number conflicts with it. Intake must still agree:
+another action, another option number or another destination project stops the turn.
+
+Every item-based hand-off passes one gate in `Engine.change` (the conversation, `recommendation=` or
+`selection=` from a host, retry, resume and a refresh all reach it or the copy it saves): the source
+record must be an intact contract record, the binding must match its run, digest, project,
+conversation turn, item identity and display number, and the source must not have moved since the
+analysis (whatever `require_current` says). In its own project only an item recorded as an eligible
+`implement_change` starts a candidate; a discussion, evidence request, evaluation or held-back change
+stops with the recorded reason, and no wording is read again. The candidate's
+`trigger.prior_analysis.selected_item` saves the contract version, run, digest, display number, a copy
+of the item (targets and verification included) with `item_digest`, its linked findings with basis
+and qualification, the source commit and the binding; `selected_recommendation` is the item's text.
+Every plan and replan must stay within the item's target paths: a plan naming another file is
+rejected, and the model may instead ask, but an answer cannot widen the selection. Each attempt
+records `target_changes` (which targets the diff changed) for the review. Resume and retry check the
+saved copy against its digest and never read the latest answer.
+
+An item selected while another project is selected is evidence only: the candidate carries
+`transferred_evidence` (the item's linked findings, their digest, `write_permission: "not_transferred"`)
+and no item text, targets or `selected_item`, and is planned under its own project's scope. It needs
+an intact, current binding, an item without blockers and at least one linked observed or inferred
+finding. An answer recorded before the contract cannot be implemented by option: the hand-off stops
+(`refresh_required`) and asks for `refresh`, a read-only reassessment whose new answer must be selected
+from again. A candidate recorded before selections existed resumes and retries as it was recorded.
+
 **What an option leads to (records made before the contract).** When an analysis without a
 contract version completes, `rockflow/actions.py` reads each
 option and open question and the run records the result as `next_actions`: `options` and

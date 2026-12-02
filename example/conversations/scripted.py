@@ -189,7 +189,8 @@ def to_contract(reply, plans=PLANS):
     options = [reply["recommendation"], *reply.get("alternatives", [])]
     support = reply.get("support") or [list(range(1, len(findings) + 1)) for _ in options]
     tradeoffs = list(reply.get("tradeoffs", [])) + [None] * len(options)
-    questions = [{"text": text, "kind": "experiment" if text.lower().startswith("experiment") else "question"}
+    questions = [{"text": text, "kind": "experiment" if text.lower().startswith("experiment") else
+                  "evidence" if text.lower().startswith(("obtain", "collect")) else "question"}
                  for text in reply.get("open_questions", [])]
     return {"contract_version": CONTRACT, "summary": reply["summary"], "findings": findings,
             "items": [contract_item(text, tradeoff, numbers, plans)
@@ -313,12 +314,13 @@ class JourneyModel:
         if role in ("plan", "implement") and not context["observations"]:
             return read("reviewer.py", "template.py") if transfer else read("tracker.py", "items.json")
         prior = context.get("prior_analysis")
-        second = prior and prior["selected_recommendation"].startswith("Mark only missing")
+        second = prior and prior.get("selected_recommendation", "").startswith("Mark only missing")
         if second:
             name = "missing-only"
-        if transfer and (not prior or "R31" not in str(prior["findings"])
-                         or "missing position-cost" not in prior["selected_recommendation"]):
-            raise ValueError("Missing evidence, qualification or selected recommendation")
+        # Into another project only the selected option's findings are carried, as evidence: never the option itself.
+        if transfer and (not prior or "R31" not in str(prior["findings"]) or "selected_recommendation" in prior
+                         or "missing position-cost" not in str((prior.get("transferred_evidence") or {}).get("linked_findings"))):
+            raise ValueError("Missing carried evidence or qualification, or an option carried into another project")
         if role == "plan":
             return dict(summary=request, steps=["Update the inspected behavior and exercise the protected fixture."],
                         paths=[path], checks=[name])
