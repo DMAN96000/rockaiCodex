@@ -15,6 +15,11 @@ from rockflow.conversation import Conversation
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.model import model_choice
+from example.conversations.scripted import answer_for
+
+PLANS = {"Accept zero.": ("implement_change", [("rules.py", "modify", "Move the boundary so zero is accepted."),
+                                                ("test_rules.py", "create", "Tests for zero and a negative value.")],
+                          [("Zero is accepted and a negative value is rejected.", True)])}
 
 BIRCH = {"name": "Birch", "api_type": "dialogue-v2", "deployment": "birch-std-r4"}
 LARGE = {"name": "Birch Large", "api_type": "dialogue-v2", "deployment": "birch-xl-r4"}
@@ -58,9 +63,10 @@ class Choosable:
         if role in ("analysis", "plan", "implement") and not ctx["observations"]:
             return {"inspect": {"reads": [{"path": "rules.py"}]}}
         if role == "analysis":
-            return dict(summary="Zero is rejected by the boundary.", recommendation="Accept zero.", tradeoffs=[],
-                        open_questions=[], verification="Test zero and a negative value.",
-                        findings=[dict(claim="Zero is rejected.", evidence=["rules.py"], qualification="Read only.")])
+            return answer_for(dict(summary="Zero is rejected by the boundary.", recommendation="Accept zero.", tradeoffs=[],
+                                   open_questions=[], verification="Test zero and a negative value.",
+                                   findings=[dict(claim="Zero is rejected.", evidence=["rules.py"], qualification="Read only.")]),
+                              system, PLANS)
         if role == "plan":
             if self.script.ask and not ctx["answers"]:
                 return {"question": "Should zero be accepted?"}

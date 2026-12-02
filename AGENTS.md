@@ -11,7 +11,8 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/engine.py` | One change engine for direct requests, analyses, weekly repairs, and `accept` |
 | `rockflow/conversation.py` | Durable `talk` sessions and project selection |
 | `rockflow/memory.py` | Per-project notes: decisions, rejected approaches, facts, hypotheses |
-| `rockflow/actions.py` | What each option of an analysis leads to (discuss, collect evidence, plan an evaluation, implement), and whether an assessment supports a change |
+| `rockflow/items.py` | The analysis contract: strict validation of a reply, the eligibility of each proposed change, and the published snapshot with identities and digest |
+| `rockflow/actions.py` | For records made before the analysis contract: what each option leads to, read from its wording, and whether an assessment supports a change |
 | `rockflow/continuity.py` | What a follow-up analysis points at in an earlier one, and the bounded copy it carries |
 | `rockflow/guidance.py` | Specialist guidance for one analysis: the registry with revisions, the order in which a text is chosen, the composed suffix and its limits |
 | `rockflow/verification.py` | Fail-before/pass-after proof on isolated base and candidate trees |

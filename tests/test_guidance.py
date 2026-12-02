@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from rockflow import actions, guidance
+from example.conversations.scripted import answer_for
+from rockflow import actions, guidance, items
 from rockflow.core import Settings, Stop, TemporaryFailure, load, save
 from rockflow.demo import create_demo
 from rockflow.engine import Engine
@@ -18,7 +19,9 @@ PLAIN = COMMON + "\n\n" + ROLES["analysis"]
 ROUTING = COMMON + "\n\n" + ROLES["intake"]
 # A new guided analysis also carries the engine's evidence-structure instruction, after the guidance.
 STRUCTURE = "\n\n" + actions.EVIDENCE_INSTRUCTION
-GUIDED = PLAIN + guidance.analysis_suffix([NAME]) + STRUCTURE
+# A new analysis is asked for the contract reply, which carries each finding's basis and each item's support itself.
+CURRENT = COMMON + "\n\n" + items.PROMPT
+GUIDED = CURRENT + guidance.analysis_suffix([NAME])
 # The prompts and the one text as Step 1 shipped them. An analysis without guidance must still send these bytes,
 # and a run that Step 1 recorded must still get that text.
 STEP_1 = {"analysis": "933510bb6e157ddca662ca41c7dd99a2a126619d7883139b7c0904aaf91fc809",
@@ -26,7 +29,8 @@ STEP_1 = {"analysis": "933510bb6e157ddca662ca41c7dd99a2a126619d7883139b7c0904aaf
           "text": "ffa809b866e37b8ba97111e044697a3fc05f7de86dd4194f04496a5e7d8953a2",
           "suffix": "aae64072a46dd0799e494b57bcca1b21413c7549380029975b662d742fe08f61"}
 # The digest of each text as composed, per revision. Changing a text's words without raising its revision fails here.
-PINNED = {NAME: {2: "2550a88323d043f47086120b9ed04b5d1ae274c9d4212f7f53c91ef4183545e7"}}
+PINNED = {NAME: {2: "2550a88323d043f47086120b9ed04b5d1ae274c9d4212f7f53c91ef4183545e7",
+                 3: "b650db1159fbb55eea6cd22cd5e50a85094efae024a52a13f8c85c991d63812e"}}
 FIELDS = ["asks", "body", "example", "expects", "if_missing", "keyword", "name", "near_miss", "output", "purpose",
           "revision", "use_when"]
 ANALYSIS_KEYS = ["answers", "inspection_progress", "observations", "previous_candidate", "project_decisions",
@@ -79,7 +83,7 @@ class Scripted:
             return {"action": "analysis"} if self.select is None else self.select
         if not context["observations"]:
             return {"inspect": {"reads": [{"path": "records.py"}]}}
-        return self.answer(context)
+        return answer_for(self.answer(context), system)
 
     def systems(self, role="analysis"):
         return [system for called, system, _ in self.calls if called == role]
@@ -137,7 +141,7 @@ class RegistryTests(unittest.TestCase):
             "An assumption is not support: with nothing Observed or Inferred, return no findings",
             "return only a question",  # The engine accepts a question alone, never beside a report.
             "greedy or order-dependent steps", "per-client configuration that differs from the built-in defaults",
-            "simplest credible baseline", '"Experiment 1:"', "or what to check if you propose none",
+            "simplest credible baseline", "with kind experiment", "or what to check if you propose none",
             # A statement about what was not found stays scoped to what was searched.
             '"not found in the files searched" is not "absent"', "say what evidence would settle it",
         ):
@@ -145,15 +149,14 @@ class RegistryTests(unittest.TestCase):
                 self.assertIn(phrase, text)
         # Every reply field the engine requires has a slot, and no other field is asked for.
         mapping = text[text.index("Reply mapping."):]
-        for field in ("summary:", "findings:", "recommendation:", "alternatives:", "tradeoffs:", "open_questions:",
-                      "verification:"):
+        for field in ("summary:", "findings:", "items:", "open_questions:", "verification:"):
             self.assertIn(field, mapping)
 
     def test_each_revision_is_pinned_to_its_words_and_step_1_text_is_kept(self):
         for name, entry in guidance.GUIDANCE.items():
             with self.subTest(name):
                 self.assertEqual(guidance.digest(guidance.text(name)), PINNED[name][entry["revision"]])
-        self.assertEqual(guidance.GUIDANCE[NAME]["revision"], 2)
+        self.assertEqual(guidance.GUIDANCE[NAME]["revision"], 3)
         self.assertEqual(guidance.digest(guidance.LEGACY[(NAME, 1)]), STEP_1["text"])
         entry, suffix = guidance.legacy([NAME, "older-text", 7])
         self.assertEqual(guidance.digest(suffix), STEP_1["suffix"])
@@ -313,13 +316,13 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(suffix, guidance.analysis_suffix([NAME]))
         self.assertEqual(entry, {"source": "automatic", "suffix_bytes": len(suffix.encode("utf-8")),
                                  "suffix_sha256": guidance.digest(suffix),
-                                 "selected": [{"id": NAME, "revision": 2, "role": "primary", "sha256": PINNED[NAME][2]}]})
+                                 "selected": [{"id": NAME, "revision": 3, "role": "primary", "sha256": PINNED[NAME][3]}]})
         self.assertEqual(guidance.freeze({"source": "explicit_user", "selected": []}), ({"source": "explicit_user", "selected": []}, ""))
         with patch.dict(guidance.GUIDANCE, {"second-check": SECOND}):
             entry, suffix = guidance.freeze({"source": "trusted_host", "selected": guidance.arrange([NAME, "second-check"]),
                                              "refreshed_from": "20260101-000000-aaaaaaaaaa"})
             self.assertEqual([(item["id"], item["revision"], item["role"], item.get("reason")) for item in entry["selected"]],
-                             [(NAME, 2, "primary", None), ("second-check", 1, "complementary", "a second, distinct fictional check")])
+                             [(NAME, 3, "primary", None), ("second-check", 1, "complementary", "a second, distinct fictional check")])
             self.assertEqual((entry["refreshed_from"], entry["suffix_bytes"]), ("20260101-000000-aaaaaaaaaa", len(suffix.encode())))
 
     def test_suffixes_are_empty_unless_something_applies(self):
@@ -405,7 +408,7 @@ class EngineGuidanceTests(unittest.TestCase):
         self.assertEqual((guidance.digest(PLAIN), guidance.digest(ROUTING)), (STEP_1["analysis"], STEP_1["intake"]))
         engine, model, state = self.run_analysis("Assess the save flow.", Scripted(select=none))
         self.assertEqual(state["status"], "analyzed", state.get("error"))
-        self.assertEqual(model.systems(), [PLAIN, PLAIN])
+        self.assertEqual(model.systems(), [CURRENT, CURRENT])
         self.assertEqual([sorted(json.loads(payload)) for payload in model.sent()], [ANALYSIS_KEYS, ANALYSIS_KEYS])
         self.assertNotIn("guidance", state)
         self.assertEqual({key: state["guidance_selection"][key] for key in ("source", "selected")},
@@ -461,7 +464,7 @@ class EngineGuidanceTests(unittest.TestCase):
                 self.assertEqual(state["status"], "analyzed", state.get("error"))
                 self.assertEqual(state["guidance_selection"]["selector"]["outcome"], outcome)
                 self.assertEqual((state["guidance_selection"]["source"], state["guidance_selection"]["selected"]), ("keyword", []))
-                self.assertEqual(set(model.systems()), {PLAIN})
+                self.assertEqual(set(model.systems()), {CURRENT})
                 self.assertNotIn("model_diagnostic", state)
                 self.assertNotIn("failure_category", state)
                 # It is one call. A reply that cannot be used, or a failure, is never tried again.
@@ -580,7 +583,7 @@ class EngineGuidanceTests(unittest.TestCase):
                 engine, model, state = self.run_analysis(request, Scripted(select=named))
                 self.assertEqual(state["status"], "analyzed", state.get("error"))
                 self.assertEqual(state["guidance_selection"], {"source": "explicit_user", "selected": []})
-                self.assertEqual((set(model.systems()), [role for role, _, _ in model.calls]), ({PLAIN}, ["analysis", "analysis"]))
+                self.assertEqual((set(model.systems()), [role for role, _, _ in model.calls]), ({CURRENT}, ["analysis", "analysis"]))
 
     def test_a_trusted_host_names_a_text_or_none_and_no_model_is_asked(self):
         _, plain, _ = self.run_analysis("Assess the save flow.", Scripted(select=none))
@@ -595,7 +598,7 @@ class EngineGuidanceTests(unittest.TestCase):
         # None from the host is final, even where the keyword would have chosen.
         engine, model, state = self.run_analysis("Review the save methodology.", guidance=guidance.NONE)
         self.assertEqual(state["status"], "analyzed", state.get("error"))
-        self.assertEqual(([role for role, _, _ in model.calls], set(model.systems())), (["analysis", "analysis"], {PLAIN}))
+        self.assertEqual(([role for role, _, _ in model.calls], set(model.systems())), (["analysis", "analysis"], {CURRENT}))
         self.assertNotIn("guidance", state)
         self.assertEqual(state["guidance_selection"], {"source": "trusted_host", "selected": []})
         # A value that names nothing registered, or is not a name at all, chooses nothing by itself.
@@ -616,7 +619,7 @@ class EngineGuidanceTests(unittest.TestCase):
                                                  "the save flow.", Scripted(select=named))
         self.assertEqual(state["status"], "analyzed", state.get("error"))
         self.assertEqual(state["guidance_selection"], {"source": "explicit_user", "selected": []})
-        self.assertEqual(([role for role, _, _ in model.calls], set(model.systems())), (["analysis", "analysis"], {PLAIN}))
+        self.assertEqual(([role for role, _, _ in model.calls], set(model.systems())), (["analysis", "analysis"], {CURRENT}))
         self.assertNotIn("guidance", state)
 
     def test_a_near_miss_stays_unguided_when_the_selector_says_none(self):
@@ -625,7 +628,7 @@ class EngineGuidanceTests(unittest.TestCase):
         engine, model, state = self.run_analysis(near, Scripted(select=none))
         self.assertEqual((state["status"], state["guidance_selection"]["source"]), ("analyzed", "automatic"))
         self.assertNotIn("guidance", state)
-        self.assertEqual(set(model.systems()), {PLAIN})
+        self.assertEqual(set(model.systems()), {CURRENT})
         # Step 1's keyword still decides when the reply chose nothing at all.
         engine, model, state = self.run_analysis(near, Scripted(select={"action": "analysis"}))
         self.assertEqual((state["guidance"], state["guidance_selection"]["source"]), ([NAME], "keyword"))
@@ -641,7 +644,7 @@ class EngineGuidanceTests(unittest.TestCase):
         suffix = guidance.analysis_suffix([NAME])
         selection = state["guidance_selection"]
         self.assertEqual(state["guidance"], [NAME])
-        self.assertEqual(selection["selected"], [{"id": NAME, "revision": 2, "role": "primary", "sha256": PINNED[NAME][2]}])
+        self.assertEqual(selection["selected"], [{"id": NAME, "revision": 3, "role": "primary", "sha256": PINNED[NAME][3]}])
         self.assertEqual((selection["source"], selection["suffix_bytes"], selection["suffix_sha256"]),
                          ("automatic", len(suffix.encode("utf-8")), guidance.digest(suffix)))
         self.assertEqual(load(self.saved(engine, state)), {"suffix": suffix, "sha256": guidance.digest(suffix)})
@@ -650,21 +653,21 @@ class EngineGuidanceTests(unittest.TestCase):
                          ["events.jsonl", "guidance.json", "run.json", "run.lock"])  # Written whole: no partial file is left.
         chosen = self.events(engine, state, "guidance_selected")
         self.assertEqual([(event["source"], event["suffix_bytes"], event["selected"]) for event in chosen],
-                         [("automatic", len(suffix.encode("utf-8")), [{"id": NAME, "revision": 2, "role": "primary"}])])
+                         [("automatic", len(suffix.encode("utf-8")), [{"id": NAME, "revision": 3, "role": "primary"}])])
         sizes = [event["suffix_bytes"] for event in self.events(engine, state) if event["role"] == "analysis"]
-        self.assertEqual(sizes, [selection["suffix_bytes"] + len(STRUCTURE.encode("utf-8"))] * 2)
+        self.assertEqual(sizes, [selection["suffix_bytes"]] * 2)  # The contract asks for the structure itself.
         with patch.dict(guidance.GUIDANCE, {"second-check": SECOND}):
             engine, model, state = self.run_analysis("Assess the save flow.", guidance=[NAME, "second-check", "second-check"])
             self.assertEqual([(item["id"], item["role"]) for item in state["guidance_selection"]["selected"]],
                              [(NAME, "primary"), ("second-check", "complementary")])
             self.assertEqual(state["guidance_selection"]["selected"][1]["reason"], "a second, distinct fictional check")
             self.assertEqual(state["guidance"], [NAME, "second-check"])
-            self.assertEqual(set(model.systems()), {PLAIN + guidance.analysis_suffix([NAME, "second-check"]) + STRUCTURE})
+            self.assertEqual(set(model.systems()), {CURRENT + guidance.analysis_suffix([NAME, "second-check"])})
             self.assertLessEqual(state["guidance_selection"]["suffix_bytes"], guidance.MAX_TOTAL_BYTES)
 
     def revise(self):
         """The registry as a later release might have it: the same name, new words, a higher revision."""
-        return patch.dict(guidance.GUIDANCE[NAME], {"revision": 3, "body": "Methodology review. REWRITTEN FOR A LATER RELEASE."})
+        return patch.dict(guidance.GUIDANCE[NAME], {"revision": 4, "body": "Methodology review. REWRITTEN FOR A LATER RELEASE."})
 
     def test_resume_and_retry_keep_the_words_the_run_started_with_when_the_registry_changes(self):
         original = guidance.analysis_suffix([NAME])
@@ -676,13 +679,13 @@ class EngineGuidanceTests(unittest.TestCase):
             self.assertNotEqual(guidance.analysis_suffix([NAME]), original)
             resumed = engine.resume(asked["id"], "Yes")
             self.assertEqual(resumed["status"], "analyzed", resumed.get("error"))
-            self.assertEqual(set(model.systems()), {PLAIN + original + STRUCTURE})  # Before and after the registry changed.
-            self.assertEqual(resumed["guidance_selection"]["selected"][0]["revision"], 2)
+            self.assertEqual(set(model.systems()), {CURRENT + original})  # Before and after the registry changed.
+            self.assertEqual(resumed["guidance_selection"]["selected"][0]["revision"], 3)
             fresh = Scripted()
             retried = Engine(self.config, fresh).retry(blocked["id"])
             self.assertEqual((retried["status"], retried["retry_of"]), ("analyzed", blocked["id"]), retried.get("error"))
             self.assertEqual(([role for role, _, _ in fresh.calls], set(fresh.systems())),
-                             (["analysis", "analysis"], {PLAIN + original + STRUCTURE}))
+                             (["analysis", "analysis"], {CURRENT + original}))
             selection = retried["guidance_selection"]
             self.assertEqual((selection["source"], selection["reused_from"], selection["selected"]),
                              ("automatic", blocked["id"], blocked["guidance_selection"]["selected"]))
@@ -690,7 +693,7 @@ class EngineGuidanceTests(unittest.TestCase):
             self.assertEqual(load(Engine(self.config, None).status_path(retried["id"]).parent / "guidance.json")["suffix"], original)
             # A new request made now is the one that gets the new words, and records their revision.
             _, later, new = self.run_analysis("Assess the save flow.", guidance=[NAME])
-            self.assertEqual(new["guidance_selection"]["selected"][0]["revision"], 3)
+            self.assertEqual(new["guidance_selection"]["selected"][0]["revision"], 4)
             self.assertTrue(all("REWRITTEN FOR A LATER RELEASE" in system for system in later.systems()))
 
     def test_a_saved_text_that_is_missing_or_altered_stops_the_run_instead_of_being_replaced(self):
@@ -718,6 +721,7 @@ class EngineGuidanceTests(unittest.TestCase):
         record = load(path)
         record.pop("guidance_selection", None)
         record.pop("evidence_structure", None)  # Step 1 never asked for the evidence structure either.
+        record.pop("analysis_contract_version", None)  # Nor for the analysis contract: it gets the older reply prompt.
         save(path, record)
         saved = self.saved(engine, state)
         if saved.exists():

@@ -93,7 +93,46 @@ host see:
   the same context from the records. A refresh keeps the reference and works out the changed
   files again.
 
-**What an option leads to.** When an analysis completes, `rockflow/actions.py` reads each
+**The analysis contract (`rockflow.analysis.v2`).** A new analysis is answered under a contract
+version that is recorded as `analysis_contract_version` before the first model call and kept for
+corrections, resume and retry (a retry of a record whose version this RockFlow does not know is
+refused). The analysis role then uses `rockflow/items.py` `PROMPT` instead of the older role text,
+and the reply must be exactly: `contract_version`, `summary`, `findings` (each `claim`, `basis` of
+`observed`, `inferred` or `assumed`, `evidence` paths inspected in this run, `qualification`; at most
+20), `items` (at least one, the recommended first, at most 9; each `title`, `description`, `intent`
+of `discuss_or_clarify`, `collect_evidence`, `prepare_evaluation` or `implement_change`, `support`
+as 1-based finding numbers, `tradeoffs`, `blockers` of `{type, explanation}` with type
+`missing_evidence`, `product_decision`, `external_action`, `production_action` or `other`; an
+`implement_change` item also has `targets` of `{path, operation: modify|create, change, locator?}`
+and `verification` of `{expectation, required: bool, condition?}`), `open_questions` (each `text`
+and `kind` of `question`, `experiment` or `evidence`; at most 12) and an optional report-wide
+`verification`. Unknown, missing, mistyped or out-of-range fields, booleans used as numbers,
+duplicate or dangling finding references and unknown enum values are refused with the field named,
+through the existing bounded correction. A reply that never meets the contract records
+`contract_validation: {status: "failed", error}`, publishes nothing and is never read as an older
+reply.
+
+RockFlow, not the model, decides what each item permits. A proposed change is `eligible` only when
+it names at least one target, has at least one required verification, declares no blocker, and rests
+on at least one linked finding recorded as observed or inferred (a claim labelled as an assumption
+is an assumption whatever its basis) whose citations were read in the run; a finding the item does
+not link never counts. Every target must be a plain repository path inside the read and write
+scopes, not a hidden check file, a local input or a path the project's checks protect; a `modify`
+target must be a regular file at the analysed commit that was read during the analysis, and a
+`create` target must not exist or collide with an existing path. A change that fails any rule is
+`suppressed` with recorded `reason_codes`, and its effective action is `collect_evidence` when a
+blocker says evidence is missing, otherwise `discuss_or_clarify`. Other items are ordinary
+discussion (`valid`). The run records the snapshot as `published`: stable finding, item and open
+question identities, the display map from number to item identity, each item's proposed intent,
+effective action, validation status and reasons, the project identity, conversation and turn, the
+source commit, the presentation policy (recommended item, and whether the request held
+implementation for this turn) and a digest over all of it. `analysis` and `next_actions` are
+generated from that snapshot for older readers. A record that carries a contract version but whose
+snapshot, digest, display map or generated fields do not agree is refused as damaged
+(`integrity`), never read as an older record.
+
+**What an option leads to (records made before the contract).** When an analysis without a
+contract version completes, `rockflow/actions.py` reads each
 option and open question and the run records the result as `next_actions`: `options` and
 `open_questions`, each a list of `discuss_or_clarify`, `collect_evidence`,
 `prepare_evaluation` or `implement_change` (never the last for an open question). The reading
@@ -144,7 +183,7 @@ assessment whose findings are all labelled as assumptions raises `Stop` with cat
 describes directly, so that change starts with no `prior_analysis`.
 
 **Specialist guidance.** `rockflow/guidance.py` holds short instruction texts for analyses.
-It has one, `methodology-review`, now at revision 2. What an adapter and a host see:
+It has one, `methodology-review`, now at revision 3. What an adapter and a host see:
 
 - While the registry holds a text, the intake role's `system` ends with one line per text:
   what it is for, when it applies, a request that fits and one that does not. On an analysis
@@ -173,8 +212,10 @@ It has one, `methodology-review`, now at revision 2. What an adapter and a host 
   nothing registered is handled as if none was given, and `guidance=None` lets the engine
   choose.
 - For a guided analysis the text is appended to the analysis role's `system` on every call
-  of that run. `methodology-review` revision 2 adds about 4.0 KB (revision 1 added 3.6 KB),
-  so the analysis instructions are about 7.4 KB. The limits are 4,000 bytes per text and
+  of that run. `methodology-review` revision 3 adds about 4.0 KB (revision 1 added 3.6 KB);
+  revision 3 only maps its report sections onto the analysis contract's fields. Under the
+  contract the analysis role text is about 3.1 KB instead of 1.4 KB, so an unguided analysis's
+  instructions are about 5.1 KB and a guided one's about 9.1 KB. The limits are 4,000 bytes per text and
   6,000 bytes for everything one request selects. Pass `system` through unchanged and compare
   that size with any host prompt limit. `context` gains no key.
 - The run record keeps `guidance` (the names, as before) and adds `guidance_selection`:

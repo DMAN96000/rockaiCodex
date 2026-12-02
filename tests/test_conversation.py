@@ -10,7 +10,13 @@ from rockflow.__main__ import main
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from example.conversations.demo import current, setup
-from example.conversations.scripted import ASSESS, DIRECT, HISTORY, IMPLEMENT, TRANSFER, UNKNOWN, JourneyModel
+from example.conversations.scripted import (ASSESS, DIRECT, HISTORY, IMPLEMENT, PLANS, TRANSFER, UNKNOWN, JourneyModel,
+                                            answer_for)
+
+
+OWNER_ASSUMED = "Assuming every item has an owner (finding 2), add an owner column to view() in tracker.py."
+REMOVE_ASSUMED = "Assuming leads read the list every day (finding 2), remove the detail view in tracker.py."
+OWNER = "Add an owner column to view() in tracker.py."
 
 
 class ConversationTests(unittest.TestCase):
@@ -271,10 +277,10 @@ class ConversationTests(unittest.TestCase):
         state = current(self.root)
         self.assertEqual(state["status"], "analyzed")
         self.assertEqual(state["guidance"], ["methodology-review"])
-        self.assertIn("Guidance: methodology-review, revision 2 (selected automatically)", shown)
+        self.assertIn("Guidance: methodology-review, revision 3 (selected automatically)", shown)
         chosen = state["guidance_selection"]
         self.assertEqual((chosen["source"], [(item["id"], item["revision"], item["role"]) for item in chosen["selected"]]),
-                         ("automatic", [("methodology-review", 2, "primary")]))
+                         ("automatic", [("methodology-review", 3, "primary")]))
         self.assertNotIn("selector", chosen)  # The routing call chose it: no second call was made.
         self.assertTrue(seen and all("Methodology review." in system for system, _ in seen))
         self.assertTrue(all("guidance" not in context for _, context in seen))  # The context file is unchanged.
@@ -426,7 +432,7 @@ class ConversationTests(unittest.TestCase):
                          (["methodology-review"], "explicit_user"))
         self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
 
-    def scripted_assessment(self, report, discuss=None):
+    def scripted_assessment(self, report, discuss=None, plans=PLANS):
         """The journey model, with the assessment of ASSESS replaced and one more message routed to an analysis."""
         from example.conversations.scripted import assessment, finding, read
         actual = JourneyModel.complete
@@ -437,12 +443,13 @@ class ConversationTests(unittest.TestCase):
             if role == "analysis" and context["request"] == discuss:
                 if not context["observations"]:
                     return read("tracker.py")
-                return assessment("It is still only an assumption: nothing read shows who uses the view.",
-                                  [finding("Observed: view() prints a title and a status, and no owner.", "tracker.py",
-                                           "Read again for this follow-up.")],
-                                  "Collect one week of who opens the view.", "It takes a week.", "Ask the leads.")
+                return answer_for(assessment("It is still only an assumption: nothing read shows who uses the view.",
+                                             [finding("Observed: view() prints a title and a status, and no owner.",
+                                                      "tracker.py", "Read again for this follow-up.")],
+                                             "Collect one week of who opens the view.", "It takes a week.", "Ask the leads."),
+                                  system, plans)
             if role == "analysis" and context["request"] == ASSESS and context["observations"]:
-                return report
+                return answer_for(report, system, plans)
             return actual(model, role, system, context)
 
         return patch.object(JourneyModel, "complete", script)
@@ -462,7 +469,7 @@ class ConversationTests(unittest.TestCase):
             review = current(self.root)
             self.assertEqual((review["status"], review["next_actions"]["options"]), ("analyzed", ["discuss_or_clarify"]))
             refused = self.talk(IMPLEMENT, code=1)
-            self.assertIn("Every finding in that assessment is labelled as an assumption, and an assumption is not evidence "
+            self.assertIn("Every finding in that assessment is recorded as an assumption, and an assumption is not evidence "
                           "for a change.", refused)
             session = self.root / "conversation"
             turn = load(session / load(session / "current.json")["turn"] / "run.json")
@@ -471,7 +478,7 @@ class ConversationTests(unittest.TestCase):
             self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
             self.assertEqual([path.name for path in (self.root / "tracker-runs" / "runs").iterdir()], [review["id"]])
             self.assertEqual(repo.head("main"), base)
-            self.assertIn("is labelled as an assumption", self.talk(code=2))  # Showing the turn explains it again.
+            self.assertIn("is recorded as an assumption", self.talk(code=2))  # Showing the turn explains it again.
             # The assumption can still be discussed: the assessment stays in the conversation.
             self.talk(ask)
             answer = current(self.root)
@@ -488,16 +495,17 @@ class ConversationTests(unittest.TestCase):
                             [finding("Observed: The view prints only title and status.", "tracker.py", "Read in view()."),
                              finding("Assumed: Every item has an owner who reads this view.", "tracker.py",
                                      "Nothing in the source shows it.")],
-                            "Assuming every item has an owner (finding 2), add an owner column to view() in tracker.py.",
-                            "Every row gets longer.", "Check populated and legacy rows.")
+                            OWNER_ASSUMED, "Every row gets longer.", "Check populated and legacy rows.")
         report["alternatives"] = ["Mark only missing dependencies in the list and keep populated rows compact."]
-        with self.scripted_assessment(report):
+        report["support"] = [[2], [1]]  # Each option rests on its own finding: option 1 on the assumption only.
+        with self.scripted_assessment(report, plans=dict(PLANS, **{OWNER_ASSUMED: PLANS[OWNER]})):
             self.talk(ASSESS, "tracker")
             review = current(self.root)
-            # Worded as a change, but its stated basis is an assumption: recorded as a discussion.
-            self.assertEqual(review["next_actions"]["options"], ["discuss_or_clarify", "discuss_or_clarify"])
+            # Proposed as a change, but it rests only on an assumption: its effective action is a discussion.
+            self.assertEqual(review["next_actions"]["options"], ["discuss_or_clarify", "implement_change"])
+            self.assertEqual(review["published"]["items"][0]["reason_codes"], ["assumption_only_support"])
             refused = self.talk(IMPLEMENT, code=1)  # Recommendation 1, typed outright.
-            self.assertIn("Recommendation 1 cites only findings that are labelled as assumptions, and an assumption is not "
+            self.assertIn("Recommendation 1 rests only on findings recorded as assumptions, and an assumption is not "
                           "evidence for a change.", refused)
             self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
             # A recommendation the assessment does support still enters the usual candidate workflow.
@@ -530,7 +538,7 @@ class ConversationTests(unittest.TestCase):
                 status = main(["--config", str(self.configs["tracker"]), "change", "Show an owner beside each item.",
                                "--from-analysis", review["id"]])
         self.assertEqual(status, 1, output.getvalue())
-        self.assertIn("Every finding in that assessment is labelled as an assumption", output.getvalue())
+        self.assertIn("Every finding in that assessment is recorded as an assumption", output.getvalue())
         self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
         self.assertEqual([path.name for path in (self.root / "tracker-runs" / "runs").iterdir()], [review["id"]])
 
@@ -541,7 +549,7 @@ class ConversationTests(unittest.TestCase):
                     self.talk(ASSESS, "tracker", fresh=True)
                     review = current(self.root)
                     if refused_first:
-                        self.assertIn("is labelled as an assumption", self.talk(IMPLEMENT, code=1))
+                        self.assertIn("is recorded as an assumption", self.talk(IMPLEMENT, code=1))
                     self.talk(DIRECT)  # The operator describes the change, as the refusal advises.
                 change = current(self.root)
                 self.assertEqual((change["kind"] if "kind" in change else "change", change["status"]), ("change", "ready"),
@@ -558,15 +566,17 @@ class ConversationTests(unittest.TestCase):
         report = assessment("The candidate marks an item that lacks a dependency.",
                             [finding("Observed: view() marks an item without a dependency.", "tracker.py", "Read in the candidate."),
                              finding("Assumed: Leads read the list every day.", "tracker.py", "Nothing in the source shows it.")],
-                            "Assuming leads read the list every day (finding 2), remove the detail view in tracker.py.",
-                            "The detail is lost.", "Ask the leads.")
+                            REMOVE_ASSUMED, "The detail is lost.", "Ask the leads.")
         report["alternatives"] = ["Add a legend line to view() in tracker.py."]
+        report["support"] = [[2], [1]]
+        plans = {REMOVE_ASSUMED: ("implement_change", [("tracker.py", "modify", "Remove the detail view.")],
+                                  [("The detail view is gone.", True)])}
 
         def script(model, role, system, context):
             if role == "intake" and context["message"] == ask:
                 return {"action": "analysis"}
             if role == "analysis" and context["request"] == ask:
-                return report if context["observations"] else read("tracker.py")
+                return answer_for(report, system, plans) if context["observations"] else read("tracker.py")
             return actual(model, role, system, context)
 
         self.talk(ASSESS, "tracker")
@@ -577,7 +587,7 @@ class ConversationTests(unittest.TestCase):
             self.talk(ask)
             about = current(self.root)
             self.assertEqual((about["status"], about["base"]), ("analyzed", candidate["commit"]), about.get("error"))
-            self.assertIn("cites only findings that are labelled as assumptions", self.talk(IMPLEMENT, code=1))
+            self.assertIn("rests only on findings recorded as assumptions", self.talk(IMPLEMENT, code=1))
             self.talk(ask)  # Still about the candidate: the refusal did not drop it.
         session = self.root / "conversation"
         turn = load(session / load(session / "current.json")["turn"] / "run.json")
@@ -602,7 +612,7 @@ class ConversationTests(unittest.TestCase):
         state = current(self.root)
         self.assertEqual((state["status"], state["guidance"]), ("analyzed", ["methodology-review"]))
         chosen = state["guidance_selection"]
-        self.assertEqual((chosen["source"], chosen["selected"][0]["revision"]), ("unrecorded", 2))
+        self.assertEqual((chosen["source"], chosen["selected"][0]["revision"]), ("unrecorded", 3))
 
     def test_refreshed_assessment_keeps_its_guidance(self):
         actual = JourneyModel.complete
@@ -640,7 +650,7 @@ class ConversationTests(unittest.TestCase):
         chosen = refreshed["guidance_selection"]
         self.assertEqual((chosen["source"], chosen["refreshed_from"], chosen["selected"][0]["revision"]),
                          (first["guidance_selection"]["source"], first["id"], 3))
-        self.assertEqual(first["guidance_selection"]["selected"][0]["revision"], 2)
+        self.assertEqual(first["guidance_selection"]["selected"][0]["revision"], 3)
         self.assertEqual({role for role, _ in roles}, {"analysis"})  # No routing call: the record supplied the choice.
         self.assertTrue(all("REWRITTEN FOR A LATER RELEASE" in system for _, system in roles))
 
@@ -676,7 +686,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(set(roles), {"analysis"})  # Nobody was asked: the record's choice of none stands.
 
     def test_routing_prompt_lists_the_guidance_only_while_the_registry_holds_a_text(self):
-        from rockflow import actions, guidance
+        from rockflow import guidance, items
         from rockflow.model import COMMON, ROLES
         actual = JourneyModel.complete
         seen = []
@@ -699,10 +709,9 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(intake[0][1], [key for key in intake[1][1] if key != "project_notes"])
         self.assertFalse([key for _, _, keys in seen for key in keys if "guidance" in key])
         analysis = [system for role, system, _ in seen if role == "analysis"]
-        plain_analysis = COMMON + "\n\n" + ROLES["analysis"]
-        structure = "\n\n" + actions.EVIDENCE_INSTRUCTION  # A new guided analysis is asked for its evidence structure.
+        plain_analysis = COMMON + "\n\n" + items.PROMPT  # A new analysis is asked for the contract reply.
         self.assertEqual(analysis, [plain_analysis] * 2
-                         + [plain_analysis + guidance.analysis_suffix(["methodology-review"]) + structure] * 2)
+                         + [plain_analysis + guidance.analysis_suffix(["methodology-review"])] * 2)
 
     def test_cross_project_intake_gets_only_option_count_before_handoff(self):
         self.talk(HISTORY, "history")
@@ -979,7 +988,10 @@ class StabilizationTests(unittest.TestCase):
                 if not context["observations"]:
                     return {"inspect": {"reads": [{"path": "tracker.py"}]}}
                 self.calls.append(system)
-                return json.loads(json.dumps(reply))
+                answer = answer_for(json.loads(json.dumps(reply)), system, PLANS)
+                if not structured:  # A contract reply that leaves out a finding's basis.
+                    del answer["findings"][0]["basis"]
+                return answer
             return actual(model, role, system, context)
 
         return patch.object(JourneyModel, "complete", complete)
@@ -990,7 +1002,7 @@ class StabilizationTests(unittest.TestCase):
             analysed = current(self.root)
             self.assertEqual(analysed["status"], "analyzed", analysed.get("error"))
             self.assertEqual(analysed["evidence_structure"], "requested")
-            self.assertIn("Evidence structure.", self.calls[-1])
+            self.assertIn('"basis":"observed"', self.calls[-1])  # The contract asks for each finding's basis itself.
             self.assertEqual(analysed["next_actions"]["options"], ["discuss_or_clarify"])
             shown = self.talk("Implement option 1", code=1)
         self.assertIn("recorded as an assumption, and an assumption is not evidence for a change", shown)
@@ -1002,7 +1014,7 @@ class StabilizationTests(unittest.TestCase):
             self.talk(self.UNSEEN, "tracker", code=2)
             stopped = current(self.root)
         self.assertEqual(stopped["status"], "blocked")
-        self.assertIn('Give every finding a basis: "observed", "inferred" or "assumed"', stopped["error"])
+        self.assertIn("findings[1] is missing basis", stopped["error"])
         self.assertNotIn("analysis", stopped)
         self.assertFalse(self.branches())
 
@@ -1053,7 +1065,11 @@ class StabilizationTests(unittest.TestCase):
 
 
 class ConcretePatchFlowTests(unittest.TestCase):
-    """Live: two implementation-ready UI patches were recorded as discussions, so no implementation was offered."""
+    """Live: two implementation-ready UI patches were recorded as discussions, so no implementation was offered.
+
+    Under the analysis contract the model proposes each patch as an implement_change item with its targets and a
+    required check; the prose of the patch is only its description.
+    """
 
     setUp, talk = StabilizationTests.setUp, ConversationTests.talk
     branches, turn = StabilizationTests.branches, StabilizationTests.turn
@@ -1071,12 +1087,14 @@ class ConcretePatchFlowTests(unittest.TestCase):
             if role == "analysis" and context["request"] == PATCHES:
                 if not context["observations"]:
                     return {"inspect": {"reads": [{"path": "tracker.py"}]}}
-                return {"summary": "Two independent patches to the waiting panel.",
-                        "findings": [{"claim": "view() prints only the title and status of an item.", "evidence": ["tracker.py"],
-                                      "qualification": "Read in view()."}],
-                        "recommendation": PATCH_ONE, "alternatives": [PATCH_TWO],
-                        "tradeoffs": ["A taller panel.", "One more control."], "open_questions": [],
-                        "verification": "Run the two new test files."}
+                plans = {text: ("implement_change", [("tracker.py", "modify", "The waiting view changes as described.")],
+                                [("The new behavior is covered by a passing test.", True)]) for text in (PATCH_ONE, PATCH_TWO)}
+                return answer_for({"summary": "Two independent patches to the waiting panel.",
+                                   "findings": [{"claim": "view() prints only the title and status of an item.",
+                                                 "evidence": ["tracker.py"], "qualification": "Read in view()."}],
+                                   "recommendation": PATCH_ONE, "alternatives": [PATCH_TWO],
+                                   "tradeoffs": ["A taller panel.", "One more control."], "open_questions": [],
+                                   "verification": "Run the two new test files."}, system, plans)
             return actual(model, role, system, context)
 
         return patch.object(JourneyModel, "complete", complete)
@@ -1115,7 +1133,7 @@ class LiveShapeFlowTests(unittest.TestCase):
     branches, turn = StabilizationTests.branches, StabilizationTests.turn
 
     def answer(self, routes, calls):
-        from example.conversations.scripted import LIVE_PATCHES, live_shaped_answer
+        from example.conversations.scripted import LIVE_PATCHES, live_contract_answer
         actual = JourneyModel.complete
 
         def complete(model, role, system, context):
@@ -1127,7 +1145,7 @@ class LiveShapeFlowTests(unittest.TestCase):
             if role == "analysis" and context["request"] == LIVE_PATCHES:
                 if not context["observations"]:
                     return {"inspect": {"reads": [{"path": "tracker.py"}]}}
-                return live_shaped_answer()
+                return live_contract_answer()
             return actual(model, role, system, context)
 
         return patch.object(JourneyModel, "complete", complete)
@@ -1142,8 +1160,9 @@ class LiveShapeFlowTests(unittest.TestCase):
         analysis = state["analysis"]
         self.assertEqual([analysis["recommendation"], *analysis["alternatives"]], [LIVE_ONE, LIVE_TWO])
         self.assertNotIn("Recommendation 3", shown)
-        self.assertIn(LIVE_TRADEOFF_TWO.split(": ", 1)[1], analysis["tradeoffs"][1])  # Attached to option 2.
-        self.assertEqual(state["attached_tradeoffs"], [{"listed_as": 3, "option": 2}])  # And recorded as moved.
+        self.assertIn(LIVE_TRADEOFF_TWO.split(": ", 1)[1], analysis["tradeoffs"][1])  # Item 2 carries its own tradeoff.
+        self.assertNotIn("attached_tradeoffs", state)  # Nothing is moved by reading prose: the item states it.
+        self.assertEqual(len(state["published"]["items"]), 2)
         self.assertEqual(state["next_actions"]["options"], ["implement_change", "implement_change"])
         items = V.option_actions({"run": state, "turn": {}})
         self.assertEqual([(item["button"], item["message"]) for item in items],

@@ -13,6 +13,13 @@ from rockflow.__main__ import main
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.model import json_object
+from example.conversations.scripted import answer_for
+
+# Option 2, the one these tests implement, proposed as a concrete patch under the analysis contract.
+PLANS = {"Correct the zero boundary.": ("implement_change", [
+    ("rules.py", "modify", "rejected() accepts zero and rejects negative values."),
+    ("test_rules.py", "create", "Boundary tests for zero and a negative value.")],
+    [("rejected(0) is False and rejected(-1) is True.", True)])}
 
 
 class PilotModel:
@@ -47,10 +54,11 @@ class PilotModel:
         if role in ("analysis", "plan", "implement") and not ctx.get("candidate_patch") and not ctx["observations"]:
             return {"inspect": {"reads": "rules.py"}}
         if role == "analysis":
-            return dict(summary="The implemented boundary is visible.", recommendation="Document the boundary.",
-                        alternatives=["Correct the zero boundary."], verification="Run boundary tests.",
-                        findings=[dict(claim="Zero is incorrectly rejected.", evidence=["rules.py"],
-                                       qualification="Inferred from the inspected source.")], tradeoffs=[], open_questions=[])
+            return answer_for(dict(summary="The implemented boundary is visible.", recommendation="Document the boundary.",
+                                   alternatives=["Correct the zero boundary."], verification="Run boundary tests.",
+                                   findings=[dict(claim="Zero is incorrectly rejected.", evidence=["rules.py"],
+                                                  qualification="Inferred from the inspected source.")],
+                                   tradeoffs=[], open_questions=[]), system, PLANS)
         path = "test_rules.py"
         if role == "plan":
             return dict(summary="Exercise the boundary", steps=["Test zero and negative values."],

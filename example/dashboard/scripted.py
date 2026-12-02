@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import time
 
-from example.conversations.scripted import comply
+from example.conversations.scripted import answer_for
 from rockflow.core import Stop
 
 HERE = Path(__file__).resolve().parent
@@ -218,7 +218,7 @@ class PantryModel:
         if ctx.get("connection_test"):
             return self._connection_test(ctx)
         reply = getattr(self, "_" + role)(ctx)
-        return comply(reply, system) if role == "analysis" else reply
+        return answer_for(reply, system) if role == "analysis" else reply
 
     def _connection_test(self, ctx):
         """The Settings model test: a served identifier echoes the value; any other is refused, as a runner would."""

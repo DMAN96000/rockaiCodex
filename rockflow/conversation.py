@@ -1,6 +1,7 @@
 """One durable operator conversation, with explicit host-selected project configs."""
 import re
 from pathlib import Path
+import uuid
 
 from . import actions, continuity
 from . import guidance as specialist
@@ -226,6 +227,21 @@ class Conversation:
     def __init__(self, directory):
         self.directory = directory.resolve()
         self.pointer = self.directory / "current.json"
+
+    def identity(self):
+        """This conversation's stable identity, created with its first turn and recorded in published answers."""
+        path = self.directory / "identity.json"
+        try:
+            value = load(path).get("conversation")
+            if isinstance(value, str) and re.fullmatch(r"cv-[0-9a-f]{32}", value):
+                return value
+        except (OSError, ValueError, AttributeError):
+            pass
+        if path.exists():
+            raise Stop(f"The conversation identity in {path} is damaged. Start a new conversation.", category="integrity")
+        value = "cv-" + uuid.uuid4().hex
+        save(path, {"conversation": value})
+        return value
 
     def _record(self):
         if self.pointer.exists():
@@ -578,7 +594,8 @@ class Conversation:
                 chosen = {"source": "unrecorded", "selected": [{"id": name} for name in chosen]}
             return engine.analyze(message, key=state["run"], answers=state["answers"], from_change=candidate_id,
                                   model_selection=choice_selection(choice, "questions"),
-                                  guidance=chosen, follow_up=decision.get("follow_up"))
+                                  guidance=chosen, follow_up=decision.get("follow_up"),
+                                  origin={"conversation": self.identity(), "turn": record.directory.name})
         selection = choice_selection(choice, "changes")
         if action in ("revise", "followup"):
             try:

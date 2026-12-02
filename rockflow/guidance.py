@@ -47,7 +47,8 @@ For each weakness give the location, what you saw, the consequence and a feasibl
 5. Name real alternatives: the simplest credible baseline and at most two methods that differ in kind, not in tuning. Say what each would change, what it costs and when it would be worse. Recommend one.
 
 6. Propose an experiment only where its result would change the decision. Give the question it settles; the comparison (current method against one alternative on the same inputs, one change at a time); the measure, defined so two people would compute the same number; the difference that would matter, fixed before anything runs; the data needed and whether the repository has it. Use a held-out or later period for anything tuned on history. A difference inside run-to-run variation is not an improvement. Say what cannot be tested."""
-_METHOD_OUTPUT = """Reply mapping. summary: the verdict, what is done well and the most important weakness, in two or three sentences. findings: at most six, one or two sentences each; weaknesses go here. recommendation: your next step and why. alternatives: at most two other options. tradeoffs: one per option, in option order. open_questions: up to four experiments first, numbered "Experiment 1:", "Experiment 2:", then anything only the user can answer. verification: one sentence naming the experiment to run first, or what to check if you propose none."""
+_STEP_1_OUTPUT = """Reply mapping. summary: the verdict, what is done well and the most important weakness, in two or three sentences. findings: at most six, one or two sentences each; weaknesses go here. recommendation: your next step and why. alternatives: at most two other options. tradeoffs: one per option, in option order. open_questions: up to four experiments first, numbered "Experiment 1:", "Experiment 2:", then anything only the user can answer. verification: one sentence naming the experiment to run first, or what to check if you propose none."""
+_METHOD_OUTPUT = """Reply mapping. summary: the verdict, what is done well and the most important weakness, in two or three sentences. findings: at most six, one or two sentences each; weaknesses go here. items: your recommended next step first, then at most two other options, each with its own tradeoffs; an experiment is an item with intent prepare_evaluation. open_questions: up to four experiments first, with kind experiment, then anything only the user can answer, with kind question. verification: one sentence naming the experiment to run first, or what to check if you propose none."""
 
 # Each entry: revision (raise it with any change to the words below), a display name, what it is for, when it
 # applies, one request that fits and one that looks close but does not, the evidence it expects and what to say
@@ -56,7 +57,7 @@ _METHOD_OUTPUT = """Reply mapping. summary: the verdict, what is done well and t
 # complementary second text; without it an entry is never one) and overlaps (names it must not accompany).
 GUIDANCE = {
     "methodology-review": {
-        "revision": 2,
+        "revision": 3,
         "name": "Methodology review",
         "purpose": "judges whether a method, metric, model or analytical approach is sound",
         "use_when": "the message asks whether a method, metric, model or analytical approach is sound, what its "
@@ -78,9 +79,9 @@ GUIDANCE = {
 
 # Step 1 runs recorded a name and kept no copy of their words. This is that text, exactly, so such a run resumes
 # or retries with what it started with. Later revisions need no entry: every run saves the suffix it carries.
-# It shares the body and output above only while they are unchanged; a test pins its digest, so the first edit
-# to either must give this its own copy.
-LEGACY = {("methodology-review", 1): _METHOD + "\n\n" + _METHOD_OUTPUT}
+# It shares the body above only while that is unchanged; a test pins its digest, so the first edit to the body
+# must give this its own copy. Revision 3 mapped the output onto the analysis contract, so revision 1 keeps its own.
+LEGACY = {("methodology-review", 1): _METHOD + "\n\n" + _STEP_1_OUTPUT}
 
 _HEADER = "\n\nSpecialist guidance selected for this request:\n\n"
 # The operator asks, in their own words, for ordinary analysis without a specialist text. Each form is a request

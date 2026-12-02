@@ -9,6 +9,7 @@ import re
 import time
 
 from . import actions, continuity
+from . import items as contract
 from . import guidance as specialist
 from .core import (
     Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
@@ -130,8 +131,9 @@ class Engine:
         if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
             raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
 
-    def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None):
+    def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None):
         """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it.
+        prompt replaces the role's own instructions: a contract analysis is asked for the contract's reply.
 
         attempts caps the calls of this one request below the role's budget. With 1 the request is a single
         call: a reply that cannot be used, or a temporary failure, ends it and is not tried again.
@@ -221,7 +223,7 @@ class Engine:
                         **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix else {}))
             record.state.pop("model_diagnostic", None)
             try:
-                reply = self.model.complete(role, COMMON + "\n\n" + ROLES[role] + suffix, payload)
+                reply = self.model.complete(role, COMMON + "\n\n" + (prompt or ROLES[role]) + suffix, payload)
             except TemporaryFailure as exc:
                 record.note("temporary_failure", role=role, operation="model", error=str(exc),
                             will_retry=bool(temporary_left and progress["calls_remaining"]))
@@ -573,8 +575,20 @@ class Engine:
         if (state.get("kind") != "analysis" or state.get("status") != "analyzed"
                 or state.get("repo") != str(self.cfg.repo)):
             raise Stop("A follow-up needs a completed analysis of this project")
-        self._analysis(state.get("analysis"), set(state.get("inspected_files", [])))
+        self.completed_analysis(state)
         return state
+
+    def completed_analysis(self, state):
+        """Check a completed analysis record before anything reads it: its published snapshot when it was answered
+        under a contract (a damaged one is refused, never read as an older record), else its recorded reply."""
+        if contract.is_contract(state):
+            published = contract.read(state)
+            if (state.get("analysis") != contract.project(published)
+                    or state.get("next_actions") != contract.next_actions(published)):
+                raise contract.damaged("its recorded summary differs from its snapshot")
+            return published
+        self._analysis(state.get("analysis"), set(state.get("inspected_files", [])))
+        return None
 
     def _follow_up(self, reference, base):
         """Check a follow-up reference against the recorded analyses and note which cited files differ at base.
@@ -699,7 +713,7 @@ class Engine:
         self._keep_guidance(record, entry, suffix)
 
     def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None, guidance=None,
-                follow_up=None):
+                follow_up=None, origin=None):
         """Answer a question from source, read-only.
 
         guidance: None lets the engine choose: the operator's own wording, then one small routing-role call, then
@@ -708,6 +722,8 @@ class Engine:
 
         follow_up names the earlier analysis of this project that the request continues. A bounded copy of it
         is supplied as context; see rockflow.continuity.
+
+        origin is {"conversation", "turn"}: where the request was asked, recorded in the published answer.
         """
         request = text(request, "Analysis request", 8000)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
@@ -724,19 +740,22 @@ class Engine:
         link = self._follow_up(follow_up, base) if follow_up else None
         choice = specialist.decided(guidance) if isinstance(guidance, dict) else specialist.decide(request, host=guidance)
         return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection,
-                                    guidance=specialist.freeze(choice) if choice else None, follow_up=link)
+                                    guidance=specialist.freeze(choice) if choice else None, follow_up=link,
+                                    origin=origin)
 
     def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=None,
-                        follow_up=None, structure=None):
+                        follow_up=None, structure=None, version=contract.CONTRACT, origin=None):
         """guidance is (entry, suffix) as recorded, or None when the run still has to choose. structure is what a
-        retried run recorded about its evidence structure, so a retry asks for exactly what its original asked for."""
+        retried run recorded about its evidence structure, so a retry asks for exactly what its original asked for.
+        version is the analysis contract, pinned before the first model call; None only for the retry of a run
+        recorded before contracts existed, which keeps the reply it was started for."""
         selection = model_selection(selection)
         with self.using_model(selection):
             return self._open_analysis(request, base, key, answers, retry_of, prior, selection, guidance, follow_up,
-                                       structure)
+                                       structure, version, origin)
 
     def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=None, follow_up=None,
-                       structure=None):
+                       structure=None, version=contract.CONTRACT, origin=None):
         directory = self._run_directory(key)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
@@ -749,6 +768,10 @@ class Engine:
                 "created": now(), "answers": list(answers), "attempts": [], "retry_of": retry_of, "previous_candidate": prior,
                 **self.recorded_context(),
             }
+            if version is not None:
+                state["analysis_contract_version"] = version  # Pinned for corrections, resume and retry.
+            if isinstance(origin, dict):
+                state["origin"] = {field: origin[field] for field in ("conversation", "turn") if isinstance(origin.get(field), str)}
             if selection:
                 state["model_selection"] = selection
             if follow_up:
@@ -811,12 +834,19 @@ class Engine:
             record.note("follow_up_context", anchor=link["anchor"], bytes=facts["context_bytes"], omitted=facts["omitted"])
 
         moved = []
+        version = state.get("analysis_contract_version")
+        if version is not None and version not in contract.KNOWN:  # Never read as an older record.
+            raise Stop(f"This analysis was started under contract {str(version)[:40]}, which this RockFlow does not know. "
+                       "Ask again as a new request.", category="integrity")
 
         def validate(value):
-            if "question" not in value:  # A tradeoff listed as one more option is moved beside its option first.
-                value, attached = actions.attach_tradeoffs(value)
-                moved[:] = attached
-            result = self._analysis(value, explorer.delivered_paths, state.get("evidence_structure") == "requested")
+            if version is not None:  # The contract reply is taken exactly as given: nothing is moved or reworded.
+                result = contract.parse(value, explorer.delivered_paths)
+            else:
+                if "question" not in value:  # A tradeoff listed as one more option is moved beside its option first.
+                    value, attached = actions.attach_tradeoffs(value)
+                    moved[:] = attached
+                result = self._analysis(value, explorer.delivered_paths, state.get("evidence_structure") == "requested")
             # A file the engine itself refused to deliver (too large, not text) cannot be read again: asking was enough.
             unread = sorted(required - explorer.read_paths - explorer.refused_paths) if "question" not in result else []
             if unread:
@@ -832,14 +862,25 @@ class Engine:
             self._choose_guidance(record)
         if state.get("evidence_structure") == "pending":
             state["evidence_structure"] = "requested" if (state.get("guidance_selection") or {}).get("selected") else "not_requested"
-        structure = "\n\n" + actions.EVIDENCE_INSTRUCTION if state.get("evidence_structure") == "requested" else ""
-        result = self._ask(
-            "analysis",
-            {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
-             "source_commit": state["base"], "previous_candidate": prior, **evidence},
-            explorer, record, validate, inspect=True,
-            suffix=instruction + self._guidance_suffix(record) + structure,
-        )
+        # The contract asks for each finding's basis and each item's support itself; the older reply needs it added.
+        structure = ("\n\n" + actions.EVIDENCE_INSTRUCTION
+                     if state.get("evidence_structure") == "requested" and version is None else "")
+        try:
+            result = self._ask(
+                "analysis",
+                {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
+                 "source_commit": state["base"], "previous_candidate": prior, **evidence},
+                explorer, record, validate, inspect=True,
+                suffix=instruction + self._guidance_suffix(record) + structure,
+                prompt=contract.PROMPT if version is not None else None,
+            )
+        except Stop as exc:
+            if version is not None and exc.category not in ("rate_limit", "temporary_failure", "budget"):
+                # Corrections are exhausted: the reply never met the contract. Nothing is published, and the older
+                # reading is never tried in its place.
+                state["contract_validation"] = {"contract_version": version, "status": "failed",
+                                                "error": str(exc)[:2000]}
+            raise
         if link:
             differing = {path for source in link["sources"] for path in source["changed_files"] + source.get("local_files", [])}
             link["reread"] = sorted(differing & explorer.read_paths)
@@ -854,10 +895,31 @@ class Engine:
             record.note("tradeoffs_attached", moved=moved)
         state["inspected_files"] = sorted(explorer.delivered_paths)
         state["local_references"] = sorted(explorer.delivered_paths & explorer.local_files)
+        if version is not None:
+            # Identities, effective actions and the digest are assigned here, once. Everything later reads this.
+            published = contract.publish(result, self._target_scope(repo, state["base"], explorer, evidence),
+                                         run=state["id"], project=self.identity, source_commit=state["base"],
+                                         origin=state.get("origin"), request=state["request"])
+            state["contract_validation"] = {"contract_version": version, "status": "valid"}
+            return record.finish("analyzed", published=published, analysis=contract.project(published),
+                                 verification="source_inspection", assessment="model_generated",
+                                 behavioral_checks="not_run", next_actions=contract.next_actions(published))
         # What each option would lead to is settled here, once, so a later reading of the record shows the same.
         return record.finish("analyzed", analysis=result, verification="source_inspection",
                              assessment="model_generated", behavioral_checks="not_run",
                              next_actions=actions.next_actions(result))
+
+    def _target_scope(self, repo, tree, explorer, evidence):
+        """What a proposed change's targets are checked against: the analysed tree, the configured scopes and
+        protections, and the files actually read (a candidate patch shown in full counts as read)."""
+        entries = repo.entries(tree)
+        baseline = set()
+        if any(check.protect_baseline_tests for check in self.checks.values()):
+            baseline = {path for path in entries if test_module(path) or path.startswith("tests/")}
+        protected = tuple(path for check in self.checks.values() for path in check.protected_paths)
+        inspected = set(explorer.read_paths) | set(evidence.get("candidate_patch_paths", ()))
+        return contract.Scope(entries, self.cfg.read, self.cfg.write, self.hidden_paths, set(self.cfg.local_read),
+                              protected, baseline, inspected)
 
     def status_path(self, key):
         return self._run_directory(key) / "run.json"
@@ -1011,7 +1073,7 @@ class Engine:
             if analysis.get("kind") != "analysis" or analysis.get("status") != "analyzed":
                 raise Stop("The supplied run is not a completed analysis")
             findings = analysis.get("analysis")
-            self._analysis(findings, set(analysis.get("inspected_files", [])))
+            source.completed_analysis(analysis)
             context = {
                 "run_id": analysis["id"], "source_repo": str(source.cfg.repo),
                 "source_commit": analysis["base"], "request": analysis["request"],
@@ -1203,9 +1265,21 @@ class Engine:
                 structure = state.get("evidence_structure", "not_requested")
                 if "evidence_structure" in state and not guidance:
                     structure = "pending"  # Its guidance is chosen again, and with it whether the structure is asked for.
+                # The contract the run was started under stays pinned. A run recorded before contracts existed keeps
+                # the older reply when it carries words chosen for it; with nothing chosen and nothing published, it
+                # had nothing pinned at all, and its retry starts under the current contract.
+                if "analysis_contract_version" in state:
+                    version = state["analysis_contract_version"]
+                    if version not in contract.KNOWN:  # Never answered under another contract, or as an older record.
+                        raise Stop(f"This analysis was started under contract {str(version)[:40]}, which this RockFlow "
+                                   "does not know, so it cannot be retried. Ask again as a new request.",
+                                   category="integrity")
+                else:
+                    version = None if guidance is not None else contract.CONTRACT
                 return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key,
                                             state.get("previous_candidate"), selection=selection, structure=structure,
-                                            guidance=guidance, follow_up=link)
+                                            guidance=guidance, follow_up=link, version=version,
+                                            origin=state.get("origin"))
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests",

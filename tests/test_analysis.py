@@ -6,7 +6,16 @@ from rockflow.core import Settings, Stop, load
 from rockflow.demo import REQUEST, create_demo
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
+from example.conversations.scripted import answer_for
 from test_workflow import Model
+
+
+class ContractModel(Model):
+    """The workflow test model, answering an analysis as a compliant model does under the analysis contract."""
+
+    def complete(self, role, system, context):
+        reply = super().complete(role, system, context)
+        return answer_for(reply, system) if role == "analysis" else reply
 
 
 class AnalysisTests(unittest.TestCase):
@@ -38,7 +47,7 @@ class AnalysisTests(unittest.TestCase):
             if question and not context["answers"]:
                 return {"question": "Should whitespace-only usernames be rejected?"}
             return self.findings("unseen.py" if wrong_citation else "records.py")
-        return Model(reply)
+        return ContractModel(reply)
 
     def test_analysis_is_read_only_and_handoff_uses_actual_record(self):
         engine = Engine(self.config, self.model())
@@ -99,7 +108,10 @@ class AnalysisTests(unittest.TestCase):
         engine = Engine(self.config, self.model(wrong_citation=True))
         state = engine.analyze("Assess saves")
         self.assertEqual(state["status"], "blocked")
-        self.assertIn("must cite a source path inspected", state["error"])
+        # The contract names the field and the path: corrections were exhausted and nothing was published.
+        self.assertIn("findings[1].evidence cites a path that was not inspected during this analysis: unseen.py", state["error"])
+        self.assertEqual(state["contract_validation"]["status"], "failed")
+        self.assertNotIn("published", state)
         with self.assertRaises(Stop):
             engine.change(REQUEST, from_analysis=state["id"])
         self.assertEqual(self.git.head("main"), self.base)

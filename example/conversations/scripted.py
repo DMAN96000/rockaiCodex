@@ -75,6 +75,33 @@ def live_shaped_answer():
             "tradeoffs": ["Repeated per-rule text adds visual noise in large groups.",
                           "Header summaries add JavaScript and show less per-rule detail."],
             "open_questions": [], "verification": "Run the two new test files; the Node cases skip where node is absent."}
+
+
+def live_contract_answer():
+    """The same live answer as a model writes it under the analysis contract: two items, each with its own tradeoff,
+    targets and verification. The tradeoff the older shape listed as a third option stays inside item 2."""
+    from rockflow.items import CONTRACT
+    older = live_shaped_answer()
+    findings = [dict(item, claim=item["claim"].split(": ", 1)[1], basis="observed") for item in older["findings"]]
+    node = {"expectation": "The Node cases pass where node is installed.", "required": False,
+            "condition": "Skipped when node is absent."}
+
+    def item(text, tradeoffs, test, change):
+        title = text.split(". ", 1)[0]
+        return {"title": title, "description": text, "intent": "implement_change", "support": [1, 2, 3],
+                "tradeoffs": tradeoffs, "blockers": [],
+                "targets": [{"path": "tracker.py", "operation": "modify", "change": change}],
+                "verification": [{"expectation": test, "required": True}, node]}
+
+    return {"contract_version": CONTRACT, "summary": older["summary"], "findings": findings,
+            "items": [item(LIVE_ONE, [older["tradeoffs"][0]], "Each row carries its own grouping reason.",
+                           "Each rendered row ends with its own reason."),
+                      item(LIVE_TWO, [older["tradeoffs"][1], LIVE_TRADEOFF_TWO.split(": ", 1)[1]],
+                           "Each group header states what its rules share.",
+                           "Each group header states what its rules share.")],
+            "open_questions": [], "verification": older["verification"]}
+
+
 VIEW = '''    return f"{item['title']} | {item['status']}"'''
 WAIT_VIEW = '''    waiting = item.get("waiting_on") or "Not recorded"
     return f"{item['title']} | {item['status']} | Waiting on: {waiting}"'''
@@ -114,6 +141,70 @@ def comply(reply, system):
     return reply
 
 
+# What the scripted model proposes for each option it writes, under the analysis contract. An option not listed is
+# proposed for discussion. Targets and verification are data: RockFlow decides what each item permits.
+SHOW = "Show Waiting on beside each item so the lead can see the next dependency."
+MARK = "Mark only missing dependencies in the list and keep populated rows compact."
+OWNER = "Add an owner column to view() in tracker.py."
+PLANS = {
+    SHOW: ("implement_change", [("tracker.py", "modify", "view() shows Waiting on with the recorded dependency, or "
+                                                       "Not recorded when it is empty.")],
+           [("Every row shows Waiting on, with Not recorded for an empty dependency.", True)]),
+    MARK: ("implement_change", [("tracker.py", "modify", "view() appends Waiting on: Not recorded only when the "
+                                                       "dependency is empty.")],
+           [("Rows with a recorded dependency are unchanged; only empty ones are marked Not recorded.", True)]),
+    OWNER: ("implement_change", [("tracker.py", "modify", "view() appends the owner of each item.")],
+            [("Every row shows its owner.", True)]),
+    "Collect dated dependency notes.": ("collect_evidence", [], []),
+}
+
+
+def contract_item(text, tradeoff, support, plans=PLANS):
+    """One contract item for an option the script wrote as text."""
+    intent, targets, checks = plans.get(text, ("discuss_or_clarify", [], []))
+    title, _, rest = text.partition(". ")
+    item = {"title": title.rstrip(".") or text[:60], "description": text, "intent": intent, "support": list(support),
+            "tradeoffs": [tradeoff] if tradeoff else [], "blockers": []}
+    if intent == "implement_change" or targets or checks:
+        item["targets"] = [{"path": path, "operation": operation, "change": change} for path, operation, change in targets]
+        item["verification"] = [{"expectation": expectation, "required": required} for expectation, required in checks]
+    return item
+
+
+def to_contract(reply, plans=PLANS):
+    """A reply the script wrote in the older shape, as a compliant model writes it under the analysis contract.
+
+    Each finding's basis is read from its label (as comply() does), each option becomes one item with its own
+    tradeoff and support, and each open question is typed. Replies already in the contract shape are unchanged.
+    """
+    if not isinstance(reply, dict) or "contract_version" in reply or "inspect" in reply:
+        return reply
+    from rockflow.items import CONTRACT
+    if "question" in reply:
+        return {"contract_version": CONTRACT, "question": reply["question"]}
+    findings = [dict(item) for item in reply["findings"]]
+    for item in findings:
+        label = item["claim"].split(":", 1)[0].strip("*_ ").lower()
+        item.setdefault("basis", {"assumed": "assumed", "assumption": "assumed", "inferred": "inferred"}.get(label, "observed"))
+    options = [reply["recommendation"], *reply.get("alternatives", [])]
+    support = reply.get("support") or [list(range(1, len(findings) + 1)) for _ in options]
+    tradeoffs = list(reply.get("tradeoffs", [])) + [None] * len(options)
+    questions = [{"text": text, "kind": "experiment" if text.lower().startswith("experiment") else "question"}
+                 for text in reply.get("open_questions", [])]
+    return {"contract_version": CONTRACT, "summary": reply["summary"], "findings": findings,
+            "items": [contract_item(text, tradeoff, numbers, plans)
+                      for text, tradeoff, numbers in zip(options, tradeoffs, support)],
+            "open_questions": questions, "verification": reply["verification"]}
+
+
+def answer_for(reply, system, plans=PLANS):
+    """The reply a compliant model gives for this system prompt: the contract shape for a contract run."""
+    from rockflow.items import CONTRACT
+    if '"contract_version":"' + CONTRACT + '"' in system:
+        return to_contract(reply, plans)
+    return comply(reply, system)
+
+
 class JourneyModel:
     label = "scripted conversation fixture"
 
@@ -122,7 +213,7 @@ class JourneyModel:
 
     def complete(self, role, system, context):
         reply = self._complete(role, system, context)
-        return comply(reply, system) if role == "analysis" else reply
+        return answer_for(reply, system) if role == "analysis" else reply
 
     def _complete(self, role, system, context):
         if role == "intake":

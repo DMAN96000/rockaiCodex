@@ -11,20 +11,21 @@ import tempfile
 import unittest
 from unittest.mock import PropertyMock, patch
 
-from rockflow import continuity
+from rockflow import continuity, items
 from rockflow.__main__ import main
 from rockflow.core import Settings, Stop, load, save
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.memory import read_notes
 from rockflow.model import COMMON, ROLES
-from example.conversations.scripted import comply
+from example.conversations.scripted import answer_for
 
 REVIEW = "Review how this tally decides that a response is coded. Is the approach sound?"
 SECOND_REVIEW = "Review how the tally export is read. Is that approach sound?"
 PHRASES = ("Challenge finding 3.", "Expand on the second weakness.", "Why would a blank status count as coded?",
            "Would Option 1 break historical comparability?", "Turn Experiment 1 into a concrete evaluation plan.")
 PLAIN = COMMON + "\n\n" + ROLES["analysis"]
+CURRENT = COMMON + "\n\n" + items.PROMPT  # A new analysis is asked for the contract reply.
 TALLY = '''"""Count survey responses by their coding status."""
 CODED = ("coded", "checked")
 
@@ -108,7 +109,7 @@ class ReviewModel:
             raise AssertionError(role)
         if not context["observations"]:
             return {"inspect": {"reads": [{"path": path} for path in self.reads]}}
-        return comply(self.replies.get(context["request"], reply)(context), system)
+        return answer_for(self.replies.get(context["request"], reply)(context), system)
 
     def analyses(self, request=None):
         """Every analysis context sent, optionally for one request."""
@@ -587,7 +588,7 @@ class EngineFollowUpTests(unittest.TestCase):
 
     def test_a_first_analysis_is_sent_exactly_as_before(self):
         role, system, context = self.model.calls[-1]
-        self.assertEqual((role, system), ("analysis", PLAIN))
+        self.assertEqual((role, system), ("analysis", CURRENT))
         self.assertNotIn("follow_up", context)
         self.assertNotIn("follow_up", self.review)
 
@@ -596,7 +597,7 @@ class EngineFollowUpTests(unittest.TestCase):
         self.assertEqual(state["status"], "analyzed", state.get("error"))
         calls = [(system, context) for role, system, context in self.model.calls
                  if role == "analysis" and context["request"] == PHRASES[0]]
-        self.assertEqual({system for system, _ in calls}, {PLAIN + "\n\n" + continuity.INSTRUCTION})
+        self.assertEqual({system for system, _ in calls}, {CURRENT + "\n\n" + continuity.INSTRUCTION})
         carried = calls[-1][1]["follow_up"]
         self.assertTrue(all(context["follow_up"] == carried for _, context in calls))
         self.assertEqual(carried["focus"], {"run_id": self.review["id"], "items": [{"kind": "finding", "number": 3}]})
@@ -1153,7 +1154,7 @@ class ConversationFollowUpTests(unittest.TestCase):
         self.assertEqual(self.state()["guidance"], ["methodology-review"])
         self.talk(PHRASES[0])
         block, = self.model.analyses(PHRASES[0])[-1]["follow_up"]["analyses"]
-        self.assertEqual(block["guidance"], [{"id": "methodology-review", "revision": 2}])
+        self.assertEqual(block["guidance"], [{"id": "methodology-review", "revision": 3}])
         # The routing role is told what the earlier analysis was given, so a follow-up can be chosen for alike.
         routing = [context for role, _, context in self.model.calls if role == "intake" and context["message"] == PHRASES[0]]
         self.assertEqual(routing[0]["assessment_guidance"], ["methodology-review"])
@@ -1276,7 +1277,8 @@ class StabilizationTests(unittest.TestCase):
                          {"run": review_id, "items": [{"kind": "assumption", "number": 2, "findings": [6]}]})
         carried = self.model.analyses(UNIT)[-1]["follow_up"]["analyses"][0]["findings"]
         self.assertIn({"number": 6, "claim": "Assumption: the unit is one response per respondent.", "evidence": ["export.py"],
-                       "qualification": "If a respondent can answer twice, every share is overstated."}, carried)
+                       "qualification": "If a respondent can answer twice, every share is overstated.", "basis": "assumed"},
+                      carried)
         self.untouched()
 
     def test_an_assumption_outside_the_latest_thread_is_still_found_in_this_conversation(self):

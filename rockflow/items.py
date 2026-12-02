@@ -1,0 +1,463 @@
+"""The analysis contract: one versioned, validated, published record of each actionable item.
+
+A new analysis is answered under a pinned contract version. The model proposes findings and actionable items;
+RockFlow validates the reply strictly, assigns every identity, decides each item's effective action, and
+publishes one immutable snapshot with a digest. The conversation, Details, a typed or clicked selection, the
+hand-off and the candidate all read that snapshot. Prose is never read to decide what an item permits: a
+proposed change can only be accepted as proposed, or held back with a specific reason.
+
+A record without a contract version was made before this contract existed. It is read as recorded, and its
+options are interpreted by rockflow.actions (legacy interpretation). A record that carries a version but whose
+snapshot is damaged is never read as an older record: it is refused.
+"""
+from collections import namedtuple
+from hashlib import sha256
+import json
+import re
+from pathlib import PurePosixPath
+
+from .actions import DISCUSS, EVALUATE, EVIDENCE, IMPLEMENT, evidence as counts_as_evidence
+from .core import Stop, matches, portable_path, scoped
+
+CONTRACT = "rockflow.analysis.v2"
+KNOWN = (CONTRACT,)
+INTENTS = (DISCUSS, EVIDENCE, EVALUATE, IMPLEMENT)
+BASES = ("observed", "inferred", "assumed")
+BLOCKERS = ("missing_evidence", "product_decision", "external_action", "production_action", "other")
+OPERATIONS = ("modify", "create")
+OPEN_KINDS = {"question": DISCUSS, "experiment": EVALUATE, "evidence": EVIDENCE}
+MAX_FINDINGS, MAX_ITEMS, MAX_OPEN = 20, 9, 12
+# The whole reply as compact JSON, in characters: the existing model reply limit (rockflow.model.json_object), which a
+# reply in the older shape was already held to. A hand-off to an implementation is bounded again (60000).
+REPORT_CHARS = 200000
+
+# The analysis role's instructions under this contract. It replaces the older role text for a contract run only;
+# a run recorded without a version keeps the older text (rockflow.model.ROLES["analysis"]).
+PROMPT = """Investigate the user's question using repository evidence. Distinguish observed facts, inference, and
+uncertainties. Do not claim tests, commands, or analyses were executed. Cite only repository paths you actually
+inspected. If a consequential product decision requires the user, return only
+{"contract_version":"%(v)s","question":"specific question"}.
+Otherwise return exactly:
+{"contract_version":"%(v)s","summary":"assessment",
+"findings":[{"claim":"specific finding","basis":"observed","evidence":["inspected repository path"],
+"qualification":"limitation or uncertainty"}],
+"items":[{"title":"short name","description":"what to do and why","intent":"implement_change","support":[1],
+"tradeoffs":["downside of this item"],"blockers":[],
+"targets":[{"path":"repo/relative/path","operation":"modify","change":"the concrete change at that path",
+"locator":"optional function or symbol"}],
+"verification":[{"expectation":"observable result","required":true}]}],
+"open_questions":[{"text":"unresolved question","kind":"question"}],"verification":"optional report-wide check"}
+Rules. basis is observed when you read it in a cited file, inferred when it follows from what you read, and
+assumed when it is taken as true without evidence; a label in the claim must agree with it. Use an empty findings
+array when no supported finding is available. items: one entry per distinct option, the recommended one first, at
+most nine. intent is one of discuss_or_clarify, collect_evidence (evidence from outside the repository is
+needed), prepare_evaluation (an experiment or a comparison) or implement_change (a concrete repository patch).
+support lists the 1-based numbers of the findings the item rests on. tradeoffs and blockers belong to their item;
+use [] when there are none, and never list a tradeoff as another item. A blocker is {"type","explanation"} with
+type missing_evidence, product_decision, external_action, production_action or other; a limitation that does not
+block the item belongs in a finding's qualification. For implement_change give every file the patch touches as a
+target, with operation modify for an existing file you read or create for a new file such as a new test file, and
+at least one verification with "required":true stating an observable result. Mark a check that may not be
+possible, such as a test needing a tool that may be absent, "required":false with a "condition". Other intents
+may omit targets and verification. Describe changes as data, never as commands to run. RockFlow assigns
+identities and decides what each item permits. open_questions kind is question, experiment or evidence.
+For candidate explanations use candidate_patch as directly inspected code. When patch_requires_read is true the
+diff omits extended function context. Read the changed implementation using the hunk line numbers and page through
+the relevant bodies. Otherwise the patch already includes Git function context. Read additional source if
+boundaries or callers are unclear. Keep explanations concise and identify review and test results as recorded
+evidence.""" % {"v": CONTRACT}
+
+# Why a proposed change is held back, by reason code. The code is recorded; these words are what people read.
+REASONS = {
+    "no_target": "it names no repository file to change",
+    "no_required_verification": "it states no required, observable result to verify",
+    "blocker_missing_evidence": "it declares that evidence is missing",
+    "blocker_product_decision": "it waits on an unresolved product decision",
+    "blocker_external_action": "it needs an action outside the repository",
+    "blocker_production_action": "it needs an action on a production system",
+    "blocker_other": "it declares an unresolved blocker",
+    "no_support": "no finding supports it",
+    "assumption_only_support": "the findings it rests on are assumptions, and an assumption is not evidence",
+    "uncited_support": "no finding it rests on cites an inspected source",
+    "conflicting_targets": "it names the same file more than once",
+    "target_invalid_path": "a target is not a plain repository-relative path",
+    "target_outside_read_scope": "a target is outside the project's read scope",
+    "target_outside_write_scope": "a target is outside the project's write scope",
+    "target_excluded": "a target is a protected check file",
+    "target_local_input": "a target is a read-only local input",
+    "target_protected": "a target is protected by the project's checks",
+    "target_missing": "a file it modifies does not exist at the analysed revision",
+    "target_not_regular": "a file it modifies is not a regular file",
+    "target_not_inspected": "a file it modifies was not read during the analysis",
+    "target_exists": "a file it creates already exists",
+    "target_collision": "a file it creates collides with an existing path",
+}
+
+# Wording that holds implementation for this turn: the answer may describe changes, and nothing starts until a
+# later, explicit selection. Recorded in the published presentation policy only; routing is rockflow.conversation's.
+HELD = re.compile(r"(?:^|[.!?]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
+                  r"|\b(?:do not|don’t|don't) (?:edit|implement|make changes|modify)"
+                  r"(?: anything| any files)?(?: yet)?\s*(?:[.!?]|$)"
+                  r"|\bno implementation(?: yet)?\s*(?:[.!?]|$)", re.I)
+DISPLAY_ONLY = re.compile(r"\bread[ -]only\b|\b(?:just|only) (?:explain|describe|investigate|trace)\b|\bexplain only\b"
+                          r"|\b(?:do not|don[’']t) (?:change|touch)(?: anything| any (?:code|files))?(?: yet)?\s*(?:[.!?,;]|$)"
+                          r"|\bwithout (?:changing|modifying|editing|touching) anything\b|\bno code changes\b", re.I)
+
+
+def held(request):
+    """True when the request asked for an answer and no implementation in this turn."""
+    return bool(HELD.search(request or "") or DISPLAY_ONLY.search(request or ""))
+
+
+# ------------------------------------------------------------------ strict validation of the model's reply
+
+def _fail(where, message):
+    raise Stop(f"{where} {message}", category="invalid_response")
+
+
+def _keys(value, where, required, optional=()):
+    if not isinstance(value, dict):
+        _fail(where, "must be an object")
+    missing = [key for key in required if key not in value]
+    unknown = sorted(set(value) - set(required) - set(optional))
+    if missing:
+        _fail(where, "is missing " + ", ".join(missing))
+    if unknown:
+        _fail(where, "has unknown field(s) " + ", ".join(unknown) + "; allowed: " + ", ".join((*required, *optional)))
+
+
+def _text(value, where, limit):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or "\0" in value:
+        _fail(where, f"must be nonempty text of at most {limit} characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        _fail(where, "must be valid UTF-8 text")
+    return value
+
+
+def _list(value, where, limit):
+    if not isinstance(value, list) or len(value) > limit:
+        _fail(where, f"must be a list of at most {limit} entries")
+    return value
+
+
+def _enum(value, where, allowed):
+    if not isinstance(value, str) or value not in allowed:
+        _fail(where, "must be one of " + ", ".join(allowed))
+    return value
+
+
+def _version(value, where):
+    if value != CONTRACT:
+        _fail(where, f'must be "{CONTRACT}"')
+
+
+def parse(value, inspected):
+    """The model's reply, checked field by field. Raises Stop naming the first field that is wrong.
+
+    inspected: the paths delivered during this analysis; every finding must cite only those. The reply is
+    returned unchanged when valid. Nothing is inferred from its prose.
+    """
+    if isinstance(value, dict) and "question" in value:
+        _keys(value, "The reply", ("question",), ("contract_version",))
+        if "contract_version" in value:
+            _version(value["contract_version"], "contract_version")
+        _text(value["question"], "question", 2000)
+        return value
+    _keys(value, "The reply", ("contract_version", "summary", "findings", "items", "open_questions"), ("verification",))
+    _version(value["contract_version"], "contract_version")
+    _text(value["summary"], "summary", 4000)
+    if "verification" in value:
+        _text(value["verification"], "verification", 2000)
+    findings = _list(value["findings"], "findings", MAX_FINDINGS)
+    for number, finding in enumerate(findings, 1):
+        where = f"findings[{number}]"
+        _keys(finding, where, ("claim", "basis", "evidence", "qualification"))
+        _text(finding["claim"], where + ".claim", 2000)
+        _enum(finding["basis"], where + ".basis", BASES)
+        _text(finding["qualification"], where + ".qualification", 2000)
+        cited = _list(finding["evidence"], where + ".evidence", 12)
+        if not cited:
+            _fail(where + ".evidence", "must cite at least one inspected source path")
+        for index, path in enumerate(cited, 1):
+            _text(path, f"{where}.evidence[{index}]", 400)
+        if len(set(cited)) != len(cited):
+            _fail(where + ".evidence", "lists a path twice")
+        if not set(cited) <= set(inspected):
+            _fail(where + ".evidence", "cites a path that was not inspected during this analysis: "
+                  + ", ".join(sorted(set(cited) - set(inspected)))[:300])
+    items = _list(value["items"], "items", MAX_ITEMS)
+    if not items:
+        _fail("items", "must hold at least one item: the recommended next step first")
+    for number, item in enumerate(items, 1):
+        where = f"items[{number}]"
+        implement = isinstance(item, dict) and item.get("intent") == IMPLEMENT
+        _keys(item, where, ("title", "description", "intent", "support", "tradeoffs", "blockers")
+              + (("targets", "verification") if implement else ()),
+              () if implement else ("targets", "verification"))
+        _text(item["title"], where + ".title", 200)
+        _text(item["description"], where + ".description", 3000)
+        _enum(item["intent"], where + ".intent", INTENTS)
+        support = _list(item["support"], where + ".support", MAX_FINDINGS)
+        for index, reference in enumerate(support, 1):
+            if type(reference) is not int:  # A boolean is not a finding number.
+                _fail(f"{where}.support[{index}]", "must be a finding number (an integer)")
+            if not 1 <= reference <= len(findings):
+                _fail(f"{where}.support[{index}]", f"must name a finding from 1 to {len(findings)}"
+                      if findings else "names a finding, but the reply has none")
+        if len(set(support)) != len(support):
+            _fail(where + ".support", "names a finding twice")
+        for index, tradeoff in enumerate(_list(item["tradeoffs"], where + ".tradeoffs", 6), 1):
+            _text(tradeoff, f"{where}.tradeoffs[{index}]", 600)
+        for index, blocker in enumerate(_list(item["blockers"], where + ".blockers", 6), 1):
+            spot = f"{where}.blockers[{index}]"
+            _keys(blocker, spot, ("type", "explanation"))
+            _enum(blocker["type"], spot + ".type", BLOCKERS)
+            _text(blocker["explanation"], spot + ".explanation", 600)
+        for index, target in enumerate(_list(item.get("targets", []), where + ".targets", 12), 1):
+            spot = f"{where}.targets[{index}]"
+            _keys(target, spot, ("path", "operation", "change"), ("locator",))
+            _text(target["path"], spot + ".path", 400)
+            _enum(target["operation"], spot + ".operation", OPERATIONS)
+            _text(target["change"], spot + ".change", 2000)
+            if "locator" in target:
+                _text(target["locator"], spot + ".locator", 200)
+        for index, check in enumerate(_list(item.get("verification", []), where + ".verification", 8), 1):
+            spot = f"{where}.verification[{index}]"
+            _keys(check, spot, ("expectation", "required"), ("condition",))
+            _text(check["expectation"], spot + ".expectation", 1000)
+            if type(check["required"]) is not bool:
+                _fail(spot + ".required", "must be true or false")
+            if "condition" in check:
+                _text(check["condition"], spot + ".condition", 400)
+    for number, question in enumerate(_list(value["open_questions"], "open_questions", MAX_OPEN), 1):
+        where = f"open_questions[{number}]"
+        _keys(question, where, ("text", "kind"))
+        _text(question["text"], where + ".text", 2000)
+        _enum(question["kind"], where + ".kind", tuple(OPEN_KINDS))
+    if len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) > REPORT_CHARS:
+        _fail("The reply", f"exceeds {REPORT_CHARS} characters as JSON; return fewer or shorter entries")
+    return value
+
+
+# ------------------------------------------------------------------ eligibility, decided by RockFlow
+
+# What a target is checked against: the analysed tree ({path: git mode}), the configured scopes and protections,
+# and the paths actually read during the analysis.
+Scope = namedtuple("Scope", "entries read write excluded local_read protected baseline_tests inspected")
+
+
+def target_problems(target, scope):
+    """Reason codes for one target: what makes it unsafe or impossible to change. Empty when it may be changed."""
+    path, operation = target["path"], target["operation"]
+    if not portable_path(path):
+        return ["target_invalid_path"]
+    problems = []
+    if not scoped(path, scope.read):
+        problems.append("target_outside_read_scope")
+    if not scoped(path, scope.write):
+        problems.append("target_outside_write_scope")
+    if matches(path, scope.excluded):
+        problems.append("target_excluded")
+    if path in scope.local_read:
+        problems.append("target_local_input")
+    if matches(path, scope.protected) or path in scope.baseline_tests:
+        problems.append("target_protected")
+    if operation == "modify":
+        mode = scope.entries.get(path)
+        if mode is None:
+            problems.append("target_missing")
+        elif mode not in ("100644", "100755"):
+            problems.append("target_not_regular")
+        elif path not in scope.inspected:
+            problems.append("target_not_inspected")
+    else:
+        folded = path.casefold()
+        existing = {name.casefold() for name in scope.entries}
+        if path in scope.entries:
+            problems.append("target_exists")
+        elif (folded in existing or any(parent.as_posix().casefold() in existing for parent in PurePosixPath(path).parents)
+              or any(name.startswith(folded + "/") for name in existing)):
+            problems.append("target_collision")
+    return problems
+
+
+def evaluate(item, findings, scope):
+    """(effective_action, status, reason_codes) for one proposed item.
+
+    status: "valid" for an item that proposes no change, "eligible" for a change that may be implemented,
+    "suppressed" for a proposed change held back. A held-back change never becomes a change: its effective
+    action is to collect evidence when evidence is what it lacks, otherwise to discuss it.
+    """
+    if item["intent"] != IMPLEMENT:
+        return item["intent"], "valid", []
+    reasons = []
+    if not item["targets"]:
+        reasons.append("no_target")
+    if not any(check["required"] for check in item["verification"]):
+        reasons.append("no_required_verification")
+    reasons += ["blocker_" + blocker["type"] for blocker in item["blockers"]]
+    linked = [findings[number - 1] for number in item["support"]]
+    backed = [finding for finding in linked if counts_as_evidence(finding)]
+    if not linked:
+        reasons.append("no_support")
+    elif not backed:
+        reasons.append("assumption_only_support")
+    elif not any(finding["evidence"] and set(finding["evidence"]) <= scope.inspected for finding in backed):
+        reasons.append("uncited_support")
+    paths = [target["path"] for target in item["targets"]]
+    if len(set(paths)) != len(paths):
+        reasons.append("conflicting_targets")
+    for target in item["targets"]:
+        reasons += target_problems(target, scope)
+    reasons = list(dict.fromkeys(reasons))
+    if reasons:
+        return (EVIDENCE if "blocker_missing_evidence" in reasons else DISCUSS), "suppressed", reasons
+    return IMPLEMENT, "eligible", []
+
+
+# ------------------------------------------------------------------ publication and integrity
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+
+
+def _digest(value):
+    return sha256(canonical(value).encode("ascii")).hexdigest()
+
+
+def publish(reply, scope, *, run, project, source_commit, origin=None, request=""):
+    """The immutable published snapshot of a validated reply, with identities, effective actions and a digest."""
+    origin = origin or {}
+    findings = []
+    for number, finding in enumerate(reply["findings"], 1):
+        identity = "fd-" + _digest([run, "finding", number, finding])[:16]
+        findings.append({"id": identity, "claim": finding["claim"], "basis": finding["basis"],
+                         "evidence": list(finding["evidence"]), "qualification": finding["qualification"],
+                         "counts_as_evidence": counts_as_evidence(finding)})
+    items, display = [], []
+    for number, item in enumerate(reply["items"], 1):
+        identity = "it-" + _digest([run, "item", number, item])[:16]
+        item = dict(item, targets=item.get("targets", []), verification=item.get("verification", []))
+        action, status, reasons = evaluate(item, reply["findings"], scope)
+        items.append({
+            "id": identity, "title": item["title"], "description": item["description"],
+            "proposed_intent": item["intent"], "effective_action": action, "validation_status": status,
+            "reason_codes": reasons, "support": [findings[index - 1]["id"] for index in item["support"]],
+            "tradeoffs": list(item["tradeoffs"]), "blockers": [dict(blocker) for blocker in item["blockers"]],
+            "targets": [dict(target) for target in item["targets"]],
+            "verification": [dict(check) for check in item["verification"]],
+        })
+        display.append({"number": number, "item": identity})
+    questions = [{"id": "oq-" + _digest([run, "open", number, question])[:16], "number": number, "text": question["text"],
+                  "kind": question["kind"], "effective_action": OPEN_KINDS[question["kind"]]}
+                 for number, question in enumerate(reply["open_questions"], 1)]
+    snapshot = {
+        "contract_version": CONTRACT, "project_identity": project, "conversation": origin.get("conversation"),
+        "turn": origin.get("turn"), "run": run, "source_commit": source_commit,
+        "summary": reply["summary"], "verification": reply.get("verification", ""),
+        "findings": findings, "items": items, "display": display, "open_questions": questions,
+        "presentation": {"recommended": items[0]["id"], "implementation_held": held(request)},
+    }
+    snapshot["digest"] = _digest(snapshot)
+    return snapshot
+
+
+def is_contract(state):
+    """True when a run record was started under a contract version: it is never read as an older record."""
+    return isinstance(state, dict) and ("analysis_contract_version" in state or "published" in state)
+
+
+def damaged(message):
+    return Stop("The published answer of this analysis is damaged or incomplete (" + message + "), so RockFlow will "
+                "not act on it. Ask again to get a new answer.", category="integrity")
+
+
+def verify(published):
+    """The published snapshot, checked: known version, intact digest, a display map onto existing items."""
+    if not isinstance(published, dict) or not isinstance(published.get("digest"), str):
+        raise damaged("no snapshot or digest")
+    if published.get("contract_version") not in KNOWN:
+        raise damaged(f"unknown contract version {str(published.get('contract_version'))[:40]}")
+    body = {key: value for key, value in published.items() if key != "digest"}
+    if _digest(body) != published["digest"]:
+        raise damaged("its digest does not match its content")
+    items = published.get("items")
+    display = published.get("display")
+    if not isinstance(items, list) or not items or not isinstance(display, list) or len(display) != len(items):
+        raise damaged("its items and display numbers do not correspond")
+    known = {item.get("id") for item in items if isinstance(item, dict)}
+    numbers = [entry.get("number") for entry in display if isinstance(entry, dict)]
+    targets = [entry.get("item") for entry in display if isinstance(entry, dict)]
+    if (numbers != list(range(1, len(items) + 1)) or len(set(targets)) != len(targets) or set(targets) != known
+            or len(known) != len(items)):
+        raise damaged("its display numbers do not map one to one onto its items")
+    return published
+
+
+def read(state):
+    """The verified snapshot of a contract record. Raises for a record that cannot be used, never falling back."""
+    version = state.get("analysis_contract_version")
+    if version not in KNOWN:
+        raise damaged(f"unknown contract version {str(version)[:40]}")
+    published = verify(state.get("published"))
+    if published["contract_version"] != version or published.get("run") != state.get("id"):
+        raise damaged("its snapshot belongs to another run or version")
+    return published
+
+
+def by_id(published, identity):
+    return next((item for item in published["items"] if item["id"] == identity), None)
+
+
+def item_at(published, number):
+    """The item a display number names, through the immutable display map. None when there is none."""
+    entry = next((entry for entry in published["display"] if entry["number"] == number), None)
+    return by_id(published, entry["item"]) if entry else None
+
+
+def number_of(published, identity):
+    return next((entry["number"] for entry in published["display"] if entry["item"] == identity), None)
+
+
+def reasons_text(item):
+    """Why a proposed change is held back, in words, or ""."""
+    return "; ".join(REASONS.get(code, code) for code in item.get("reason_codes", []))
+
+
+# ------------------------------------------------------------------ compatibility projection
+
+def option_text(item):
+    """One option as text: the title, then the description, without repeating a title the description opens with."""
+    title = item["title"].rstrip().rstrip(".")
+    if item["description"].startswith(title):
+        return item["description"]
+    return (title if title.endswith((".", "!", "?", ":")) else title + ".") + " " + item["description"]
+
+
+def project(published):
+    """The analysis in the shape older readers know (recommendation, alternatives, ...), generated from the snapshot.
+
+    Display and follow-up context only: nothing decides from it what an item permits.
+    """
+    positions = {finding["id"]: number for number, finding in enumerate(published["findings"], 1)}
+    ordered = [by_id(published, entry["item"]) for entry in published["display"]]
+    texts = [option_text(item) for item in ordered]
+    return {
+        "summary": published["summary"],
+        "findings": [{"claim": finding["claim"], "evidence": list(finding["evidence"]),
+                      "qualification": finding["qualification"], "basis": finding["basis"]}
+                     for finding in published["findings"]],
+        "recommendation": texts[0], "alternatives": texts[1:],
+        "tradeoffs": ["; ".join(item["tradeoffs"]) or "No tradeoff stated." for item in ordered],
+        "open_questions": [question["text"] for question in published["open_questions"]],
+        "verification": published["verification"] or "No report-wide check was suggested.",
+        "support": [[positions[identity] for identity in item["support"]] for item in ordered],
+    }
+
+
+def next_actions(published):
+    ordered = [by_id(published, entry["item"]) for entry in published["display"]]
+    return {"options": [item["effective_action"] for item in ordered],
+            "open_questions": [question["effective_action"] for question in published["open_questions"]]}
