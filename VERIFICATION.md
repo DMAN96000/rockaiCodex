@@ -1,5 +1,51 @@
 # Verification record
 
+## Step 2 stabilization follow-up 2: the live-shaped UI patches
+
+Base: `9df9f4f`. Live TST answered the same request with two fully specified UI patches and recorded three
+options, all `discuss_or_clarify`; the third was option 2's tradeoff. The simplified fixture had missed both
+causes. `LIVE_ONE`, `LIVE_TWO`, `LIVE_TRADEOFF_TWO` and `live_shaped_answer()` in
+`example/conversations/scripted.py` keep the live answer's structure and order with fictional names:
+qualifications before the options, a title before the instruction, numbered Python, JavaScript, CSS and test
+steps, Node tests "skipped if node is absent" and "skipped without node", a tradeoff after the option, and the
+tradeoff for option 2 listed as a third option.
+
+**Reproduced at `9df9f4f`:** `LIVE_ONE` and `LIVE_TWO` classify as `discuss_or_clarify`; the recorded options are
+`[LIVE_ONE, LIVE_TWO, "Tradeoff for 2: …"]`; the dashboard shows no Implement action.
+
+**Root causes.** (1, 2) Both options open with a title, "Row-level 'Why grouped' line." and "Group-header 'Why
+grouped' line.". `_patch()` checked each sentence against the reading's discussion rule (which reads a sentence
+starting "Why", "Should" or "Do" as asking) after masking hyphenated names and CSS selectors, a mask added so that
+".waiting-summary" is not the word "waiting". The mask removed "Row-level" and "Group-header", so each title began
+with "'Why" and was read as a question. Nothing else in either option blocked it: not the conditional tests, the
+stated limits, the numbered steps or the code with parentheses. (3) Options are the reply's `recommendation` and
+`alternatives`; the model put the tradeoff in `alternatives`, and the engine recorded each entry as an option.
+
+**Correction.** Within a patch, the reading's evidence, evaluation and discussion rules, including its question
+rule, see each sentence with only code masked; hyphenated names and selectors are masked only for the refusal
+words. A stated limit made a prerequisite ("Read the other callers first.") refuses. Before an analysis is
+recorded, an alternative that is a tradeoff ("Tradeoff for 2:", "Trade-off of option 1 -", unnumbered
+"Tradeoff:") is moved beside the option it names or follows: into that option's place in `tradeoffs`, or, where
+the list has no such place, onto the option's own text. The run records `attached_tradeoffs`. Only a reply of the
+expected shape is changed; anything else is left for the validator to refuse.
+
+**Targeted review.** One reviewer probed this boundary and reproduced: questions without "?" passing inside a
+patch (blocking: the first version replaced the question rule instead of fixing the mask); a moved tradeoff
+landing on option 1 when the tradeoffs list was short; malformed replies (`tradeoffs` not a list of strings, more
+than 8 alternatives) reaching the move before the validator, one raising an uncaught error; "Tradeoff-free
+variant: ..." and "Tradeoff for 0:" being moved; and, already possible at `9df9f4f` and now reachable in the live
+shape, negated blockers followed by "and runs" or "and ships", "First, ..." and "Before making the change, ..."
+prerequisites, "has not chosen" and "needs design input", restarting a server, sending to a team, uploading to a
+CDN, running on a server, "whichever" and "the other repository" targets, and comparing variants on users. All
+are corrected and are regression tests. Over every string literal in the repository, two readings differ from
+`9df9f4f`: the two live-shaped options.
+
+**Tests.** `test_actions.LiveShapeTests`, `test_conversation.LiveShapeFlowTests` and
+`test_dashboard_app.DashboardAppTests.test_the_live_shaped_patches_offer_two_implement_actions_in_both_places` fail
+at `9df9f4f` (11 failures) and pass here. The typed "Implement option 2" test passed there too: binding never
+depended on the option kinds; it now runs on the live shape, stops before planning for routing replies of option
+1, 3, a direct change or an analysis, and produces option 2's candidate when routing agrees.
+
 ## Step 2 stabilization follow-up: concrete patches offered as changes
 
 Base: the stabilization commit `c4086d3`. Live validation asked for two independent, implementation-ready UI

@@ -1105,3 +1105,78 @@ class ConcretePatchFlowTests(unittest.TestCase):
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual(state["trigger"]["prior_analysis"]["selected_recommendation"], PATCH_TWO)
         self.assertNotIn("acceptance", state)  # Acceptance stays explicit.
+
+
+
+class LiveShapeFlowTests(unittest.TestCase):
+    """Live TST, through talk: the answer showed three options, all for discussion, and no Implement action."""
+
+    setUp, talk = StabilizationTests.setUp, ConversationTests.talk
+    branches, turn = StabilizationTests.branches, StabilizationTests.turn
+
+    def answer(self, routes, calls):
+        from example.conversations.scripted import LIVE_PATCHES, live_shaped_answer
+        actual = JourneyModel.complete
+
+        def complete(model, role, system, context):
+            calls.append(role)
+            if role == "intake" and context["message"] in routes:
+                return dict(routes[context["message"]])
+            if role == "intake" and context["message"] == LIVE_PATCHES:
+                return {"action": "analysis"}
+            if role == "analysis" and context["request"] == LIVE_PATCHES:
+                if not context["observations"]:
+                    return {"inspect": {"reads": [{"path": "tracker.py"}]}}
+                return live_shaped_answer()
+            return actual(model, role, system, context)
+
+        return patch.object(JourneyModel, "complete", complete)
+
+    def test_two_options_both_offered_and_the_tradeoff_stays_with_option_2(self):
+        from example.conversations.scripted import LIVE_ONE, LIVE_PATCHES, LIVE_TRADEOFF_TWO, LIVE_TWO
+        from rockflow.dashboard import view as V
+        calls = []
+        with self.answer({}, calls):
+            shown = self.talk(LIVE_PATCHES, "tracker")
+        state = current(self.root)
+        analysis = state["analysis"]
+        self.assertEqual([analysis["recommendation"], *analysis["alternatives"]], [LIVE_ONE, LIVE_TWO])
+        self.assertNotIn("Recommendation 3", shown)
+        self.assertIn(LIVE_TRADEOFF_TWO.split(": ", 1)[1], analysis["tradeoffs"][1])  # Attached to option 2.
+        self.assertEqual(state["attached_tradeoffs"], [{"listed_as": 3, "option": 2}])  # And recorded as moved.
+        self.assertEqual(state["next_actions"]["options"], ["implement_change", "implement_change"])
+        items = V.option_actions({"run": state, "turn": {}})
+        self.assertEqual([(item["button"], item["message"]) for item in items],
+                         [("Implement option 1", "Implement recommendation 1"),
+                          ("Implement option 2", "Implement recommendation 2")])
+        self.assertIn(LIVE_TRADEOFF_TWO.split(": ", 1)[1], items[1]["tradeoff"])
+        self.assertIn("Option kinds (recorded): 1 implement_change, 2 implement_change", "\n".join(V.engine_details(state)))
+        # Nothing starts by itself: an answer is read-only.
+        self.assertEqual([role for role in calls if role not in ("intake", "analysis")], [])
+        self.assertFalse(self.branches())
+
+    def test_typed_option_2_produces_option_2_and_never_option_1(self):
+        from example.conversations.scripted import LIVE_PATCHES, LIVE_TWO
+        follow = {"action": "followup", "target": "tracker"}
+        for wrong in (dict(follow, recommendation=1), {"action": "change", "target": "tracker"}, {"action": "analysis"},
+                      dict(follow, recommendation=3)):
+            with self.subTest(wrong=wrong):
+                calls = []
+                with self.answer({}, calls):
+                    self.talk(LIVE_PATCHES, "tracker", fresh=True)
+                calls.clear()
+                with self.answer({"Implement option 2": wrong}, calls):
+                    self.assertIn("explicit recommendation number: return followup with recommendation 2",
+                                  self.talk("Implement option 2", code=1))
+                self.assertEqual(set(calls), {"intake"})  # Stopped before any plan, edit or check.
+                self.assertFalse(self.branches())
+        calls = []
+        with self.answer({}, calls):
+            self.talk(LIVE_PATCHES, "tracker", fresh=True)
+        with self.answer({"Implement option 2": dict(follow, recommendation=2)}, calls):
+            self.talk("Implement option 2")
+        state = current(self.root)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(state["trigger"]["prior_analysis"]["selected_recommendation"], LIVE_TWO)
+        self.assertNotIn("acceptance", state)  # Acceptance stays explicit.
+        self.assertEqual(GitRepo(self.root / "tracker").head("main"), state["base"])

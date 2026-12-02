@@ -106,7 +106,12 @@ every other sentence is a plain scope statement ("This does not change ...", "..
 is free of the reading's evidence, evaluation and discussion words and of words of waiting, deciding,
 vagueness or acting outside the repository. "Could" and "would" are allowed outside the edit order,
 and words of later work only in a sentence labelled as a tradeoff or qualification. A label grants
-nothing, and nothing the first-word reading offered is refused. The dashboard renders its buttons
+nothing, and nothing the first-word reading offered is refused. The reading's own rules, including its
+rule that a sentence starting "Why", "Should" or "Do" asks, see each sentence of a patch with only code
+masked, so a title such as "Row-level 'Why grouped' line." is a title. An alternative that is an option's
+tradeoff ("Tradeoff for 2: ...") is not recorded as an option: before the analysis is recorded it is moved
+beside the option it names or follows (into that option's place in `tradeoffs`, or onto the option's text
+where the list has no such place), and the run records `attached_tradeoffs`. The dashboard renders its buttons
 from the recorded kinds, so a later change to the reading does not alter what a past answer
 offered. A record without `next_actions` is read from its wording each time and is never
 rewritten. No prompt and no reply field changed.

@@ -33,6 +33,48 @@ PATCH_TWO = ('REPOSITORY CODE CHANGE. In tracker_ui/waiting_panel.py add `depend
              'data, schemas and configuration are unchanged. Qualification: if waiting_on holds very long text the '
              'badge would need truncation, which the helper handles by cutting it at 40 characters.')
 PATCHES = "Propose exactly two independent, implementation-ready UI patches for the waiting panel."
+# The shape of a live answer, kept in order with fictional names: qualifications before the options, a title before
+# each option's instruction, numbered steps naming Python, JavaScript, CSS and a test file, conditional Node tests, a
+# tradeoff after the option, and the model listing option 2's tradeoff as a third option ("Tradeoff for 2: ...").
+LIVE_PATCHES = "Give exactly two independent, implementation-ready UI repository patches that explain why rules are grouped."
+LIVE_ONE = ("Row-level 'Why grouped' line. This is a repository code change. Edit only tracker_ui/breakdown_panel.py. "
+            "1. Add a helper why_grouped(rec, type_label, subgroup) that returns one short sentence naming the type and "
+            "subgroup that placed the rule in its group. 2. Modify breakdown_data() to append a sixth payload element, the "
+            "why_grouped() text, to each per-rule entry while preserving indexes 0 through 4. 3. In the panel JavaScript, "
+            "modify groups() and nested() to read index 5 and render it as a muted line under each row. 4. Add a CSS rule "
+            ".why-grouped with a smaller, muted font. 5. Add tests/test_breakdown_why.py with parametrized tests for "
+            "why_grouped(), a breakdown_data() compatibility test that asserts indexes 0 through 4 are unchanged, and a "
+            "Node-based test of nested() that is skipped if node is absent. Repeated per-rule text adds visual noise in "
+            "large groups.")
+LIVE_TWO = ("Group-header 'Why grouped' line. This is a repository code change. Edit only tracker_ui/breakdown_panel.py. "
+            "1. Add a helper why_fields(rec) that returns the compact fields used for grouping. 2. Modify breakdown_data() "
+            "to append those compact fields to each per-rule entry while preserving indexes 0 through 4. 3. In the panel "
+            "JavaScript, modify groups() to collect the fields per group, add whySummary(group) to describe what a group's "
+            "rules share, and modify html() to render that summary in each group header. 4. Add CSS rules .why-summary "
+            "and .why-summary .field. 5. Add tests/test_breakdown_summary.py with tests for why_fields(), a payload "
+            "compatibility test for indexes 0 through 4, and Node-based cases for whySummary() that are skipped without "
+            "node.")
+LIVE_TRADEOFF_TWO = ("Tradeoff for 2: header summaries are derived in JS, which adds client-side complexity, and a header "
+                     "shows only what its rules share, so per-rule detail is limited.")
+
+
+def live_shaped_answer():
+    """The live answer as the model returned it: its tradeoff for option 2 listed as a third option."""
+    qualified = [
+        ("Observed: breakdown_data() returns five elements per rule, read by groups() and nested().",
+         "Other callers of the compact per-rule payload were not read."),
+        ("Observed: The panel styles rows with plain CSS classes.",
+         "Layout was judged from CSS text only. It was not rendered."),
+        ("Observed: No existing tests were found for the breakdown panel.", "Node availability was unknown."),
+    ]
+    return {"summary": "Both alternatives are repository code changes limited to UI code in tracker_ui/breakdown_panel.py. "
+                       "Other callers of the compact per-rule payload were not read, layout was not rendered, and Node "
+                       "availability was unknown.",
+            "findings": [{"claim": claim, "evidence": ["tracker.py"], "qualification": limit} for claim, limit in qualified],
+            "recommendation": LIVE_ONE, "alternatives": [LIVE_TWO, LIVE_TRADEOFF_TWO],
+            "tradeoffs": ["Repeated per-rule text adds visual noise in large groups.",
+                          "Header summaries add JavaScript and show less per-rule detail."],
+            "open_questions": [], "verification": "Run the two new test files; the Node cases skip where node is absent."}
 VIEW = '''    return f"{item['title']} | {item['status']}"'''
 WAIT_VIEW = '''    waiting = item.get("waiting_on") or "Not recorded"
     return f"{item['title']} | {item['status']} | Waiting on: {waiting}"'''

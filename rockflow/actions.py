@@ -170,19 +170,33 @@ _REFUSED = (
     re.compile(r"\b(?:decid\w*|decision|agreed|agreement|sign(?:s|ed)?[- ]off|approv\w+|confirm (?:with|that)|confirmation from|"
                r"consult\w*|stakeholders?|product owner|unresolved|undecided|to be (?:decided|determined|confirmed)|tbd|"
                r"(?:open|product|design) questions?|wait\w*|hold (?:it|this|off|the (?:change|patch|merge))|until|unless|"
-               r"only (?:when|if|after|once)|once|before (?:merging|changing|deciding|anything)|pending|subject to|talk to|ask\w*)\b"
+               r"only (?:when|if|after|once)|once|before (?:merging|changing|deciding|anything|editing|implementing|"
+               r"starting)|pending|subject to|talk to|ask\w*|depends? on|beforehand)\b"
+               r"|\b(?:read|check|verify|inspect|install|review|render|measure|confirm|find)\b[^.;]{0,60}\bfirst\b"
+               r"|^\W*first\b|\bfirst\W*$|\bbefore (?:making|doing|touching|you)\b|\bmake sure\b"
+               r"|\b(?:has|have|is|are)(?:n't| not) (?:yet )?(?:chosen|decided|picked|settled|agreed|confirmed|approved|"
+               r"finali[sz]ed)\b|\bnot (?:yet )?(?:chosen|picked|settled|finali[sz]ed)\b"
+               r"|\bneeds? (?:\w+ )?(?:design|product|ux|legal|business|stakeholder) (?:input|review|sign\w*|approval)\b"
+               r"|\b(?:whichever|wherever)\b|\b(?:the other|another|a separate) repositor(?:y|ies)\b"
                r"|\b(?:owner|team|product|designer|stakeholders?|business|someone|they|we)\s+(?:\w+\s+){0,2}"
                r"(?:picks?|chooses?|prefers?|says?)\b", re.I),
     # Evidence from somewhere else.
     re.compile(r"\b(?:collect|obtain|gather|acquire|supply|get|fetch|download|export)\b[^.;]{0,60}\bfrom (?:the |a |an )?"
                r"(?:\w+ ){0,2}(?:team|owner|department|vendor|provider|stakeholders?|business)\b"
-               r"|\b(?:research|investigate|find out|look into|survey)\b", re.I),
+               r"|\b(?:research|investigate|find out|look into|survey)\b"
+               # An experiment in other words.
+               r"|\bprototyp\w*|\bcompar\w*\s+(?:them|both|the (?:two|variants|options|layouts|versions))\b"
+               r"|\b(?:both|two) (?:variants|versions|layouts)\b[^.;]{0,40}\b(?:users|people|team)\b"
+               r"|\bkeep the (?:better|clearer|best|winner|winning)\b", re.I),
     # Acting outside the repository.
     re.compile(r"\b(?:prod|production|staging|live|external|crm|slack|email\w*|deploy\w*|releas\w*|ship\w*|publish\w*|"
                r"roll\w*\s+(?:it\s+|this\s+)?out|purg\w+|backfill\w*|overwrit\w+|notif(?:y|ies|ied)|migrat\w+|api|https?|"
                r"watch\w*|monitor\w*)\b|\bpush\w*\s+(?:it|this|the (?:change|branch|commit|code)|to (?:main|master|origin|"
                r"remote|prod\w*))\b|\b(?:run|execute|apply)\s+(?:it|this|them|the \w+)\b|\bwarehouse\b"
-               r"|\b(?:writ|updat|delet|insert)\w*\s+(?:\w+\s+){0,4}(?:to|into|in)\s+(?:the\s+)?(?:\w+\s+)?(?:database|table|crm)\b",
+               r"|\b(?:writ|updat|delet|insert)\w*\s+(?:\w+\s+){0,4}(?:to|into|in)\s+(?:the\s+)?(?:\w+\s+)?(?:database|table|crm)\b"
+               r"|\brestart\w*|\bupload\w*|\bcdn\b|\bsend\w*\b[^.;]{0,40}\bto (?:the |a |an )?(?:\w+ ){0,2}(?:team|users?|"
+               r"customers?|clients?|owners?|support)\b|\b(?:run|execute)\w*\b[^.;]{0,60}\b(?:on|against|in)\s+(?:the\s+|a\s+)?"
+               r"(?:\w+\s+){0,2}(?:server|host|cluster|machine|environment|database|prod\w*)\b",
                re.I),
 )
 # Vague: not a patch, wherever it is written, code included.
@@ -197,7 +211,8 @@ _SCOPE = re.compile(r"^(?:(?:it|this|the (?:patch|change|option|helper|filter))\
                     r"|^[^?]*\b(?:is|are|stays?|remains?)\s+(?:unchanged|untouched|unaffected|as (?:it is|they are)|not "
                     r"(?:needed|required|changed|touched|affected))$", re.I)
 _CONTRAST = re.compile(r"\b(?:but|however|although|though|yet|except|instead|still|until|unless|because|once|after|before|"
-                       r"later|first|then|and (?:run|deploy|send|push|apply|execute))\b", re.I)
+                       r"later|first|then)\b|\b(?:and|or)\s+(?:then\s+)?(?:run|deploy|send|push|apply|execute|ship|releas|"
+                       r"restart|upload|publish|migrat|backfill|purg|overwrit)\w*", re.I)
 
 
 def _scope(sentence):
@@ -233,9 +248,13 @@ def _patch(text):
             continue
         label = _LABEL.match(sentence)
         body = sentence[label.end():] if label else sentence
-        prose = _MARKUP.sub(" ", _CODE.sub(" ", body))
-        if ("?" in prose or _VAGUE.search(body) or _EVALUATE.search(prose) or _EVIDENCE.search(prose) or _DISCUSS.search(prose)
-                or any(pattern.search(prose) for pattern in _REFUSED)):
+        # The reading's own words, and its rule that a sentence starting "Why", "Should" or "Do" asks, see the
+        # sentence with only code masked: "Row-level 'Why grouped' line." starts with "Row-level", not "Why".
+        # Hyphenated names and CSS selectors are masked only for the words below (".waiting-summary" is no "wait").
+        plain = _CODE.sub(" ", body)
+        prose = _MARKUP.sub(" ", plain)
+        if ("?" in plain or _VAGUE.search(body) or _EVALUATE.search(plain) or _EVIDENCE.search(plain)
+                or _DISCUSS.search(plain) or any(pattern.search(prose) for pattern in _REFUSED)):
             return False
         if _order(sentence):
             ordered = True
@@ -244,6 +263,60 @@ def _patch(text):
         elif _HEDGE.search(_MODAL.sub(" ", _LATER.sub(" ", prose))):
             return False  # Any other hedge ("only when", "before deciding") still vetoes.
     return ordered
+
+
+# A model sometimes lists an option's tradeoff as one more option: "Tradeoff for 2: header summaries ...". Such an
+# entry is not an option. It is moved to the tradeoffs, beside the option it names (or, unnumbered, the option it
+# follows), before the analysis is recorded.
+_TRADEOFF_ENTRY = re.compile(r"^\W*(?:trade[- ]?offs?|downsides?)(?:\s+(?:for|of)\s+(?:option\s+|recommendation\s+|"
+                             r"alternative\s+)?#?\s*(\d{1,2}))?(?:\s*:|\s+[\u2013\u2014-])\s+(?=\S)", re.I)
+
+
+def attach_tradeoffs(analysis):
+    """(analysis, moved): the analysis with every alternative that is a tradeoff moved to the tradeoffs.
+
+    moved lists {"listed_as", "option"}: the number the entry was displayed under, and the number of the option it
+    now belongs to. An entry that names no option there is, or only itself, is left where it is. The input is not
+    changed. A support list that kept one entry per listed option loses the moved entries' places.
+    """
+    alternatives, tradeoffs = analysis.get("alternatives"), analysis.get("tradeoffs")
+    # Only a reply of the expected shape: anything else is left for the validator to refuse, as before.
+    if (not isinstance(alternatives, list) or not alternatives or len(alternatives) > 8 or not isinstance(tradeoffs, list)
+            or not all(isinstance(text, str) for text in alternatives + tradeoffs)
+            or not isinstance(analysis.get("recommendation"), str)):
+        return analysis, []
+    listed = [analysis.get("recommendation"), *alternatives]
+    entries = {}
+    for number, text in enumerate(listed[1:], 2):
+        found = _TRADEOFF_ENTRY.match(text) if isinstance(text, str) else None
+        if found:
+            entries[number] = (int(found[1]) if found[1] is not None else None, text[found.end():].strip())
+    targets = {}
+    for number, (named, text) in entries.items():
+        target = named if named is not None else max((option for option in range(1, number) if option not in entries),
+                                                     default=None)
+        if target and 1 <= target <= len(listed) and target not in entries and text:
+            targets[number] = target
+    if not targets:
+        return analysis, []
+    options = [text for number, text in enumerate(listed, 1) if number not in targets]
+    tradeoffs, moved = list(tradeoffs), []
+    for number, target in sorted(targets.items(), key=lambda item: item[1]):
+        option = target - sum(1 for other in targets if other < target)
+        text = entries[number][1]
+        if len(tradeoffs) >= option:  # Its option's own tradeoff: the text joins it.
+            if text not in tradeoffs[option - 1]:
+                tradeoffs[option - 1] = tradeoffs[option - 1].rstrip() + " " + text
+        elif len(tradeoffs) == option - 1:
+            tradeoffs.append(text)
+        else:  # No place in the list is its option's: the option itself carries it.
+            options[option - 1] = options[option - 1].rstrip() + " Tradeoff: " + text
+        moved.append({"listed_as": number, "option": option})
+    result = dict(analysis, recommendation=options[0], alternatives=options[1:], tradeoffs=tradeoffs)
+    support = analysis.get("support")
+    if isinstance(support, list) and len(support) == len(listed):
+        result["support"] = [entry for number, entry in enumerate(support, 1) if number not in targets]
+    return result, moved
 
 
 def open_kind(text):

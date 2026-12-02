@@ -810,7 +810,12 @@ class Engine:
             required = continuity.reread(earlier, link, changed) & (explorer.files | explorer.local_files)
             record.note("follow_up_context", anchor=link["anchor"], bytes=facts["context_bytes"], omitted=facts["omitted"])
 
+        moved = []
+
         def validate(value):
+            if "question" not in value:  # A tradeoff listed as one more option is moved beside its option first.
+                value, attached = actions.attach_tradeoffs(value)
+                moved[:] = attached
             result = self._analysis(value, explorer.delivered_paths, state.get("evidence_structure") == "requested")
             # A file the engine itself refused to deliver (too large, not text) cannot be read again: asking was enough.
             unread = sorted(required - explorer.read_paths - explorer.refused_paths) if "question" not in result else []
@@ -844,6 +849,9 @@ class Engine:
             return self._question(record, result["question"])
         if prior:
             state["inspected_candidate_patch"] = evidence["candidate_patch_paths"]
+        if moved:  # Recorded, so what the reply listed and what is shown can be compared.
+            state["attached_tradeoffs"] = moved
+            record.note("tradeoffs_attached", moved=moved)
         state["inspected_files"] = sorted(explorer.delivered_paths)
         state["local_references"] = sorted(explorer.delivered_paths & explorer.local_files)
         # What each option would lead to is settled here, once, so a later reading of the record shows the same.

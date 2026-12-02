@@ -433,6 +433,33 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("Option kinds (read from the wording, not recorded)", self.page().replace("\\", ""))
         self.assertEqual(record.read_bytes(), before)  # Looking at a record never migrates it.
 
+    def test_the_live_shaped_patches_offer_two_implement_actions_in_both_places(self):
+        """Live TST: three options for discussion; the third was option 2's tradeoff."""
+        from example.conversations.scripted import LIVE_PATCHES, LIVE_TRADEOFF_TWO, live_shaped_answer
+        actual = scripted.PantryModel.complete
+
+        def complete(model, role, system, ctx):
+            if role == "analysis" and ctx.get("request") == LIVE_PATCHES:
+                if not ctx["observations"]:
+                    return {"inspect": {"reads": [{"path": "pantry/recipes.py"}]}}
+                answer = live_shaped_answer()
+                for finding in answer["findings"]:
+                    finding["evidence"] = ["pantry/recipes.py"]
+                return answer
+            return actual(model, role, system, ctx)
+
+        with patch.object(scripted.PantryModel, "complete", complete):
+            self.say(LIVE_PATCHES)
+        self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 1", "Implement option 2"])
+        text = self.reply_text(self.shown_turn()["id"]).replace("\\", "")
+        self.assertNotIn("**Option 3**", text)
+        self.assertNotIn("Tradeoff for 2", text)
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        self.assertEqual([b.label for b in self.buttons("panel-do-")], ["Implement option 1", "Implement option 2"])
+        self.assertIn("Option kinds (recorded): 1 implement_change, 2 implement_change", self.page().replace("\\", ""))
+        self.assertNotIn(LIVE_TRADEOFF_TWO, self.page().replace("\\", ""))
+
     def test_an_answer_resting_only_on_assumptions_offers_no_implementation(self):
         repo = GitRepo(self.root / "pantry-planner")
         conversation = self.ws.create_conversation("pantry-planner")["id"]

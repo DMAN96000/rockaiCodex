@@ -444,5 +444,137 @@ class ConcretePatchTests(unittest.TestCase):
                 self.assertEqual(actions.classify(option), DISCUSS)
 
 
+
+class LiveShapeTests(unittest.TestCase):
+    """Live TST: two fully specified UI patches, shaped as the model wrote them, were still recorded as discussions."""
+
+    def setUp(self):
+        from example.conversations import scripted
+        self.one, self.two = scripted.LIVE_ONE, scripted.LIVE_TWO
+
+    def test_the_live_shaped_patches_are_implementations(self):
+        self.assertEqual(actions.classify(self.one), IMPLEMENT)
+        self.assertEqual(actions.classify(self.two), IMPLEMENT)
+
+    def test_conditional_tests_and_stated_limits_are_not_blockers(self):
+        for extra in ("Other callers of the compact per-rule payload were not read.",
+                      "Layout was judged from CSS text only. It was not rendered.",
+                      "The test runner is unknown.", "Node availability was unknown.",
+                      "No existing tests were found."):
+            with self.subTest(extra):
+                self.assertEqual(actions.classify(self.one + " " + extra), IMPLEMENT)
+        self.assertIn("skipped if node is absent", self.one)
+        self.assertIn("skipped without node", self.two)
+
+    def test_genuine_blockers_inside_the_live_shape_stay_out(self):
+        for extra in ("The product owner must decide whether the line is shown at all.",  # A product decision.
+                      "Collect sample rules from the operations team first.",  # Evidence from elsewhere.
+                      "Run an A/B trial of both layouts before choosing.",  # An evaluation.
+                      "Then deploy the panel.",  # An outside action.
+                      "Run breakdown_data() against production to refill the cache.",  # Production execution.
+                      "Wait for design approval before merging.",  # Waiting and approval.
+                      "Ask the team to confirm the wording first.",
+                      "Read the other callers first.",  # A stated limit that the option makes a prerequisite.
+                      "It does not touch production, but run it on production once.",
+                      "Should the line be shown for single-rule groups?"):
+            for option in (self.one, self.two):
+                with self.subTest(extra=extra, option=option[:20]):
+                    self.assertNotEqual(actions.classify(option + " " + extra), IMPLEMENT)
+
+    def test_a_tradeoff_listed_as_an_option_is_attached_to_its_option(self):
+        from example.conversations.scripted import LIVE_TRADEOFF_TWO, live_shaped_answer
+        answer = live_shaped_answer()
+        fixed, moved = actions.attach_tradeoffs(answer)
+        self.assertEqual(fixed["alternatives"], [self.two])
+        self.assertEqual(moved, [{"listed_as": 3, "option": 2}])
+        self.assertTrue(fixed["tradeoffs"][1].endswith(LIVE_TRADEOFF_TWO.split(": ", 1)[1]))
+        self.assertEqual(len(answer["alternatives"]), 2)  # The reply itself is not changed.
+        base = analysis([OBSERVED], "Add a check in tally.py.", "Add a guard in export.py.")
+        for entry, expected in (("Tradeoff for 2: one more branch.", 2), ("Trade-off of option 1 - slower.", 1),
+                                ("Tradeoff: one more branch.", 2),  # Unnumbered: the option it follows.
+                                ("Downside for recommendation 1: slower.", 1)):
+            with self.subTest(entry):
+                fixed, moved = actions.attach_tradeoffs(dict(base, alternatives=base["alternatives"] + [entry],
+                                                             tradeoffs=["A", "B"]))
+                self.assertEqual((fixed["alternatives"], moved), (base["alternatives"], [{"listed_as": 3, "option": expected}]))
+                self.assertIn(entry.rsplit(" ", 1)[-1], fixed["tradeoffs"][expected - 1])
+        # A support list kept per listed option loses the moved entry's place.
+        structured = dict(base, alternatives=base["alternatives"] + ["Tradeoff for 2: one more branch."], support=[[1], [1], []])
+        self.assertEqual(actions.attach_tradeoffs(structured)[0]["support"], [[1], [1]])
+        # Not a tradeoff, a tradeoff of an option that is not there, or an option about tradeoffs: left alone.
+        for entry in ("Tradeoff analysis: compare both layouts on one export.", "Tradeoff for 7: slower.",
+                      "Show the tradeoffs in tally.py.", "Tradeoff for 3: itself."):
+            with self.subTest(entry):
+                self.assertEqual(actions.attach_tradeoffs(dict(base, alternatives=base["alternatives"] + [entry]))[1], [])
+
+    def test_review_found_questions_and_gaps_that_must_still_refuse(self):
+        """Targeted review: a question without "?", and phrasings the refusal lists missed, in the live shape."""
+        from example.conversations.scripted import PATCH_TWO
+        for extra in ("Why not render it in the group header instead.", "How should the line be shown for empty subgroups.",
+                      "What should the line say for rules without a subgroup.", "Which module should own the helper.",
+                      "Who owns the wording.", "When should the line appear.", "Should badges be truncated.",
+                      "Would a tooltip be clearer.", "Is truncation needed here.", "Can users hide the line.",
+                      "Do a quick usability study with the team.",
+                      "This does not touch production and runs it on production.", "It does not need approval and ships today.",
+                      "First, read the other callers of breakdown_data().",
+                      "Before making the change, read every caller of breakdown_data().", "Make sure node is installed first.",
+                      "Product has not chosen the final wording yet.", "This needs design input on the wording.",
+                      "Restart the web server after the change.", "Send the new copy to the support team.",
+                      "Upload the new bundle to the CDN.", "Run breakdown_sync.py on the shared server.",
+                      "Put the helper in breakdown_panel.py or app.py, whichever renders the panel.",
+                      "Make the same change in the other repository.",
+                      "Show both variants to five users and keep the clearer one.", "Prototype both and compare them."):
+            for option in (PATCH_TWO, self.one, self.two):
+                with self.subTest(extra=extra, option=option[:20]):
+                    self.assertNotEqual(actions.classify(option + " " + extra), IMPLEMENT)
+        # An option that starts with its instruction reads as before, here a discussion.
+        self.assertEqual(actions.classify("Add `badge(item)` to tracker_ui/panel.py with tests/test_panel.py checking it. "
+                                          "Should badges be truncated. The row could get crowded."), DISCUSS)
+
+    def test_review_found_tradeoff_attachment_edge_cases(self):
+        from example.conversations.scripted import LIVE_TRADEOFF_TWO, live_shaped_answer
+        tail = LIVE_TRADEOFF_TWO.split(": ", 1)[1]
+        # No place in the tradeoffs is option 2's: option 2 carries it, never option 1.
+        answer = dict(live_shaped_answer(), tradeoffs=[])
+        fixed, _ = actions.attach_tradeoffs(answer)
+        self.assertEqual((fixed["tradeoffs"], fixed["alternatives"][0]), ([], self.two + " Tradeoff: " + tail))
+        both = dict(answer, alternatives=[self.two, LIVE_TRADEOFF_TWO, "Tradeoff for 1: noisier rows."])
+        self.assertEqual(actions.attach_tradeoffs(both)[0]["tradeoffs"], ["noisier rows.", tail])
+        # A reply of the wrong shape is left for the validator to refuse.
+        for tradeoffs in ([1, 2], [[1]], "Slower", None, {"a": 1}):
+            with self.subTest(tradeoffs=tradeoffs):
+                broken = dict(live_shaped_answer(), tradeoffs=tradeoffs)
+                self.assertEqual(actions.attach_tradeoffs(broken), (broken, []))
+        nine = dict(live_shaped_answer(), alternatives=[self.two] * 8 + [LIVE_TRADEOFF_TWO])
+        self.assertEqual(actions.attach_tradeoffs(nine)[1], [])
+        # A name that only starts like a tradeoff, and an option 0 that is not there, stay options.
+        for entry in ("Tradeoff-free variant: add `why_grouped()` to tracker_ui/breakdown_panel.py with tests/test_why.py.",
+                      "Trade-offs-aware layout: add `badge()` in tracker_ui/panel.py.", "Downside-protected rollout: add x.",
+                      "Tradeoff for 0: slower."):
+            with self.subTest(entry):
+                self.assertEqual(actions.attach_tradeoffs(dict(live_shaped_answer(), alternatives=[self.two, entry]))[1], [])
+
+    def test_names_and_a_claim_without_an_ordered_edit_are_not_a_patch(self):
+        for option in ("Row-level 'Why grouped' line. This is a repository code change. Edit only "
+                       "tracker_ui/breakdown_panel.py. Functions: why_grouped(rec, type_label, subgroup), breakdown_data(), "
+                       "groups(), nested(). CSS: .why-grouped. Tests: tests/test_breakdown_why.py skipped if node is absent.",
+                       "Group-header 'Why grouped' line. This is a repository code change. Edit only "
+                       "tracker_ui/breakdown_panel.py. Tests: tests/test_breakdown_summary.py."):
+            with self.subTest(option[:40]):
+                self.assertEqual(actions.classify(option), DISCUSS)
+
+    def test_a_title_that_begins_with_a_question_word_is_still_a_title(self):
+        """The cause: the question rule for a whole option ("Why ...?") was applied to each sentence of a patch."""
+        for title in ("Row-level 'How grouped' line.", "Row-level 'What placed it' line.", "Row-level 'Which group' line."):
+            with self.subTest(title):
+                self.assertEqual(actions.classify(self.one.replace("Row-level 'Why grouped' line.", title, 1)), IMPLEMENT)
+        # An option whose first word asks is read as before: the whole-option rule is unchanged.
+        self.assertEqual(actions.classify(self.one.replace("Row-level 'Why grouped' line.", "Why grouped line.", 1)), DISCUSS)
+        # A question is still a question.
+        for question in ("Why not show it only on hover?", "Should we show it for single-rule groups"):
+            with self.subTest(question):
+                self.assertNotEqual(actions.classify(self.one + " " + question), IMPLEMENT)
+
+
 if __name__ == "__main__":
     unittest.main()
