@@ -114,6 +114,23 @@ FEED_RULE = '''        elif (row["rule_type"] == "concentration" and row["denomi
 '''
 
 
+def selection_account(context, implements=True, met=True, absent=True):
+    """A scripted reviewer's comparison with the selected option, when the engine supplies one: {} otherwise.
+
+    Fixtures that are not about which option was implemented give a plain account. The two-option journey's
+    reviewer reads the diff instead (example.conversations.options).
+    """
+    subject = context.get("selected_option")
+    if not subject:
+        return {}
+    return {"selection": {
+        "item_id": subject["item_id"], "implements_selected": implements,
+        "verification": [{"expectation": expectation, "met": met, "evidence": "Scripted: the diff and checks."}
+                         for expectation in subject["required_verification"]],
+        "unselected": [{"item_id": other["item_id"], "absent": absent, "evidence": "Scripted: not in the diff."}
+                       for other in subject["unselected"]]}}
+
+
 def read(*paths):
     return {"inspect": {"reads": [{"path": path} for path in paths]}}
 
@@ -345,5 +362,5 @@ class JourneyModel:
             check["name"] == name and check["tests_run"] > 0 and check["code"] == 0 for check in context["checks"]
         ):
             return dict(verdict="pass", summary="Scripted reviewer checked the diff path and executed test evidence.",
-                        findings=[])
+                        findings=[], **selection_account(context))
         raise ValueError("Unexpected fixture call")

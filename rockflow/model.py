@@ -123,7 +123,14 @@ When blocking_findings is nonempty, include "assessments" in the reply. For each
 return {"id":"its ID","resolved":true or false,"evidence":"specific candidate code or check evidence"}.
 Compare correction_diff with the original finding and trace the original failing case. Block if any finding still applies or lacks evidence of correction.
 Describe limitations of the executed checks accurately. Passing static checks establish
-no user-facing behavior. Missing behavioral infrastructure alone need not block code review.""",
+no user-facing behavior. Missing behavioral infrastructure alone need not block code review.
+When selected_option is supplied, the change implements that one option of an earlier answer. Also return
+"selection":{"item_id":"copied","implements_selected":true or false,"verification":[{"expectation":"copied",
+"met":true or false,"evidence":"the diff or check output that shows it"}],"unselected":[{"item_id":"copied",
+"absent":true or false,"evidence":"specific diff evidence"}]} with one verification row per required_verification
+and one unselected row per unselected option, in order. Compare the actual diff, the targets it changes, the check
+results and the behavior the code produces with the selected option, not with its wording alone. Mark absent
+false when the candidate produces the distinct behavior of an unselected option, even partly.""",
     "weekly": """Inspect the supplied recent range and affected app behavior. Return
 {"summary":"observed changes and limitations","findings":[{"check":"configured reproduction name",
 "path":"changed application path","task":"precise repair request with expected and observed behavior",

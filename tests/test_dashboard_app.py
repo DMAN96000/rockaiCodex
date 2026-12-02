@@ -23,6 +23,7 @@ from example.dashboard import fixture, scripted
 from rockflow import configure
 from rockflow.core import load, save
 from rockflow.dashboard import theme
+from rockflow.dashboard import view as V
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, Workspace
 
@@ -258,7 +259,10 @@ class DashboardAppTests(unittest.TestCase):
         tradeoffs = analysis["tradeoffs"]
         plain = lambda value: value.replace("\\", "")  # noqa: E731
         headings = [m for m in self.at.markdown if m.value.startswith("**Option ")]
-        self.assertEqual([plain(m.proto.help) for m in headings], tradeoffs)  # Native help tooltip per option.
+        shown = V.option_actions(self.latest_turn())
+        # Native help tooltip per option: its tradeoffs first, then its verification and limits, from its item.
+        self.assertEqual([plain(m.proto.help) for m in headings], [V.option_note(item) for item in shown])
+        self.assertEqual([plain(m.proto.help).split("\n\n")[0] for m in headings], ["Tradeoffs: " + t for t in tradeoffs])
         self.assertEqual([c.value for c in self.at.caption if plain(c.value) in tradeoffs], [])  # No visible tradeoff text.
         options = [analysis["recommendation"], *analysis["alternatives"]]
         shown = [plain(m.value) for m in self.at.markdown]
@@ -364,7 +368,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("Methodology review · selected automatically", captions)
         self.assertNotIn("methodology-review", captions)  # The registry's name stays one level down.
         self.assertIn("Guidance: methodology-review, revision 3 (selected automatically)", page)
-        self.assertIn("Option kinds (recorded): 1 prepare_evaluation, 2 implement_change, 3 discuss_or_clarify", page)
+        self.assertIn("Option kinds (published): 1 prepare_evaluation, 2 implement_change, 3 discuss_or_clarify", page)
 
     def test_planning_an_evaluation_is_a_read_only_follow_up(self):
         repo = GitRepo(self.root / "pantry-planner")
@@ -418,20 +422,48 @@ class DashboardAppTests(unittest.TestCase):
         self.click(prefix="accept-open")
         self.assertEqual(self.button(key="accept-confirm").label, f"Accept {change['run']['commit'][:12]} into main")
 
-    def test_an_older_record_without_kinds_is_read_conservatively_and_not_rewritten(self):
+    def older_record(self, strip):
+        """An answered turn whose run record lacks the given fields, read back as the dashboard reads it."""
         conversation = self.ws.create_conversation("pantry-planner")["id"]
         self.ws.send(conversation, scripted.ASK)
         record = self.ws.view(conversation)["turns"][-1]["run_directory"] / "run.json"
-        save(record, {key: value for key, value in load(record).items() if key not in ("next_actions", "guidance_selection")})
-        before = record.read_bytes()
+        save(record, {key: value for key, value in load(record).items() if key not in strip})
         self.at.session_state["conversation"] = conversation
         self.run_app()
-        self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 2"])
+        return record, record.read_bytes()
+
+    def test_an_answer_from_before_published_options_offers_a_refresh_and_is_not_rewritten(self):
+        repo = GitRepo(self.root / "pantry-planner")
+        record, before = self.older_record(("analysis_contract_version", "published", "next_actions", "guidance_selection"))
+        self.assertEqual(self.buttons("do-"), [])  # Its options are shown, never offered as a change.
+        text = self.reply_text(self.shown_turn()["id"]).replace("\\", "")
+        self.assertIn("Add scale_recipe() in a new pantry/scaling.py", text)
+        self.assertIn(V.REFRESH_HINT, text)
         self.click(key="toggle-details")
         self.click(key="tab-answer")
-        self.assertEqual([b.label for b in self.buttons("panel-do-")], ["Implement option 2"])
-        self.assertIn("Option kinds (read from the wording, not recorded)", self.page().replace("\\", ""))
+        self.assertEqual(self.buttons("panel-do-"), [])
+        self.assertIn("before published options", self.page().replace("\\", ""))
         self.assertEqual(record.read_bytes(), before)  # Looking at a record never migrates it.
+        self.click(key=f"refresh-{self.shown_turn()['id']}")
+        self.wait()
+        refreshed = self.shown_turn()["run"]
+        self.assertEqual((refreshed["kind"], refreshed["status"], refreshed["analysis_contract_version"]),
+                         ("analysis", "analyzed", "rockflow.analysis.v2"))
+        self.assertEqual(record.read_bytes(), before)  # The earlier answer stays as it was.
+        self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 2"])  # New options, new identities.
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+
+    def test_a_damaged_published_answer_offers_nothing_in_either_place(self):
+        record, before = self.older_record(("next_actions",))
+        problem = "The published answer of this analysis is damaged or incomplete"
+        self.assertEqual(self.actions("do-", "plan-"), [])
+        self.assertIn(problem, "\n".join(e.value for e in self.at.warning))
+        self.assertNotIn("Add scale_recipe()", self.reply_text(self.shown_turn()["id"]).replace("\\", ""))
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        self.assertEqual(self.actions("panel-do-", "panel-plan-", "panel-experiment-"), [])
+        self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
+        self.assertEqual(record.read_bytes(), before)
 
     def test_the_live_shaped_patches_offer_two_implement_actions_in_both_places(self):
         """Live TST: three options for discussion; the third was option 2's tradeoff."""
@@ -460,8 +492,34 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="toggle-details")
         self.click(key="tab-answer")
         self.assertEqual([b.label for b in self.buttons("panel-do-")], ["Implement option 1", "Implement option 2"])
-        self.assertIn("Option kinds (recorded): 1 implement_change, 2 implement_change", self.page().replace("\\", ""))
+        self.assertIn("Option kinds (published): 1 implement_change, 2 implement_change", self.page().replace("\\", ""))
         self.assertNotIn(LIVE_TRADEOFF_TWO, self.page().replace("\\", ""))
+
+    def test_a_shown_answer_starts_nothing_and_its_button_carries_the_item(self):
+        repo = GitRepo(self.root / "pantry-planner")
+        self.say(scripted.ASK)
+        first = self.shown_turn()
+        self.assertIsNone(RUNNER.active())  # Showing the answer, here and in Details, started nothing.
+        self.click(key="toggle-details")
+        self.click(key="tab-answer")
+        self.assertIsNone(RUNNER.active())
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+        stale = self.button("Implement option 2", prefix="do-")
+        # Another answer arrives before the click (another window, say): the shown button is now stale.
+        self.ws.send(self.at.session_state["conversation"], "--new " + scripted.ASK)
+        stale.click().run()
+        self.wait()
+        self.assertIn("stale selection", self.page())
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))  # Nothing was planned or changed.
+        latest = self.shown_turn()
+        self.assertNotEqual(latest["run"]["id"], first["run"]["id"])
+        self.click("Implement option 2")
+        self.wait()
+        self.assertIn("**Candidate ready**", self.header())
+        chosen = self.shown_turn()["run"]["trigger"]["prior_analysis"]["selected_item"]
+        published = latest["run"]["published"]
+        self.assertEqual((chosen["binding"]["origin"], chosen["run"], chosen["item_id"], chosen["digest"]),
+                         ("button", latest["run"]["id"], published["display"][1]["item"], published["digest"]))
 
     def test_an_answer_resting_only_on_assumptions_offers_no_implementation(self):
         repo = GitRepo(self.root / "pantry-planner")

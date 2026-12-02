@@ -13,7 +13,7 @@ from rockflow.__main__ import main
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.model import json_object
-from example.conversations.scripted import answer_for
+from example.conversations.scripted import answer_for, selection_account
 
 # Option 2, the one these tests implement, proposed as a concrete patch under the analysis contract.
 PLANS = {"Correct the zero boundary.": ("implement_change", [
@@ -78,7 +78,7 @@ class PilotModel:
             return dict(summary="Add boundary assertions", edits=[dict(path=path, old="", new=test)],
                         more_edits=self.mode != "characterize")
         if role == "review":
-            review = dict(verdict="pass", findings=[], summary="Checked the assertions.")
+            review = dict(verdict="pass", findings=[], summary="Checked the assertions.", **selection_account(ctx))
             if ctx["test_comparisons"]:
                 review["test_assessments"] = []
                 for pair in ctx["test_comparisons"]:

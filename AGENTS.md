@@ -23,6 +23,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/configure.py` | Settings layer: appearance, project registration and edits (through `onboarding`), model list and Model Test, with backups and atomic writes |
 | `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` and `settings_page.py` are the only Streamlit imports; `app.main()` is the entry point), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags, `.streamlit/config.toml` and the live presets), `style.css` and `appearance.css` |
 | `example/dashboard/` | Fictional dashboard projects and the scripted model used by its tests and `--demo` |
+| `example/conversations/options.py` | The two-option fixture: two eligible changes to the same UI file, a scripted implementer that can write the wrong one and a reviewer that reads the diff; `tests/test_options_journey.py` drives it |
 
 ## Rules
 

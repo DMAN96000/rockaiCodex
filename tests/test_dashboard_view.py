@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from rockflow import items
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import CSP, preview_frame, safe_preview
 from rockflow.verification import PROOF_REASON_CODES
@@ -241,107 +242,190 @@ class WordingTests(unittest.TestCase):
                                    "Guidance selector: decided, 1 call(s), 0.40 s"])
         self.assertEqual(V.engine_details(ready_run()), [])
 
-    def answered(self, message="How should saving work?", **run):
+    # An answer as the engine publishes it: three options and three open questions, read from a.py.
+    OPTIONS = (("Run Experiment 1", "Run Experiment 1 on last month's export.", "prepare_evaluation", ["It takes a month."]),
+               ("Add a check", "Add a check for a blank status in a.py.", "implement_change", ["One more branch."]),
+               ("Clarify coded", "Clarify what coded means.", "discuss_or_clarify", []))
+    OPEN = (("Experiment 1: Does it matter? Compare both.", "experiment"),
+            ("The export is not in the repository; supply it.", "evidence"), ("Who decides?", "question"))
+
+    def answered(self, message="How should saving work?", intents=None, blockers=(), basis="observed", findings=None,
+                 support=(1,)):
+        findings = findings or [{"claim": "c", "basis": basis, "evidence": ["a.py"], "qualification": "q"}]
+        options = []
+        for (title, description, intent, tradeoffs), chosen in zip(self.OPTIONS, intents or [o[2] for o in self.OPTIONS]):
+            option = {"title": title, "description": description, "intent": chosen, "support": [1],
+                      "tradeoffs": tradeoffs, "blockers": []}
+            if chosen == "implement_change":
+                option.update(blockers=[dict(b) for b in blockers], support=list(support),
+                              targets=[{"path": "a.py", "operation": "modify", "change": "Check for a blank status."}],
+                              verification=[{"expectation": "A blank status is reported.", "required": True},
+                                            {"expectation": "The browser check passes.", "required": False,
+                                             "condition": "Skipped without a browser."}])
+            options.append(option)
+        reply = {"contract_version": items.CONTRACT, "summary": "s", "findings": findings, "items": options,
+                 "open_questions": [{"text": text, "kind": kind} for text, kind in self.OPEN],
+                 "verification": "Run Experiment 1 first."}
+        key = "20261130-100000-aaaaaaaaaa"
+        scope = items.Scope({"a.py": "100644"}, ("*",), ("*.py",), (), set(), (), set(), {"a.py"})
+        snapshot = items.publish(items.parse(reply, {"a.py"}), scope, run=key, project="sample",
+                                 source_commit="a" * 40, origin={"conversation": "cv-1", "turn": "t-1"}, request=message)
+        state = ready_run(status="analyzed", kind="analysis", request=message, analysis_contract_version=items.CONTRACT,
+                          published=snapshot, analysis=items.project(snapshot), next_actions=items.next_actions(snapshot))
+        return dict(turn_view(state, message=message), status={"key": "answered"})
+
+    def older(self, message="How should saving work?"):
+        """A record made before published options: the older shape, with or without recorded kinds."""
         analysis = {"summary": "s", "findings": [{"claim": "Observed: c", "evidence": ["a.py"], "qualification": "q"}],
                     "recommendation": "Run Experiment 1 on last month's export.",
                     "alternatives": ["Add a check for a blank status in a.py.", "Clarify what coded means."],
                     "tradeoffs": ["It takes a month.", "One more branch."],
-                    "open_questions": ["Experiment 1: Does it matter? Compare both.", "The export is not in the repository; supply it.",
-                                       "Who decides?"], "verification": "Run Experiment 1 first."}
-        state = ready_run(status="analyzed", kind="analysis", request=message, analysis=analysis, **run)
+                    "open_questions": [text for text, _ in self.OPEN], "verification": "Run Experiment 1 first."}
+        state = ready_run(status="analyzed", kind="analysis", request=message, analysis=analysis)
         return dict(turn_view(state, message=message), status={"key": "answered"})
 
-    def test_each_option_gets_the_one_action_its_recorded_kind_allows(self):
-        kinds = {"options": ["prepare_evaluation", "implement_change", "discuss_or_clarify"],
-                 "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]}
-        view = self.answered(next_actions=kinds)
-        items = V.option_actions(view)
-        self.assertEqual([(item["number"], item["kind"], item["tag"], item["button"], item["message"]) for item in items], [
+    def test_each_option_gets_the_one_action_its_published_item_allows(self):
+        view = self.answered()
+        snapshot = view["run"]["published"]
+        items_shown = V.option_actions(view)
+        self.assertEqual([(item["number"], item["kind"], item["tag"], item["button"], item["message"])
+                          for item in items_shown], [
             (1, "prepare_evaluation", "evaluation", "Plan this evaluation",
              "Analysis only. Prepare an evaluation plan for option 1 of your last answer."),
             (2, "implement_change", "", "Implement option 2", "Implement recommendation 2"),
             (3, "discuss_or_clarify", "for discussion", None, None)])
-        self.assertEqual([item["tradeoff"] for item in items], ["It takes a month.", "One more branch.", None])
+        # Every field comes from the published item that display number maps to.
+        self.assertEqual([item["item_id"] for item in items_shown], [entry["item"] for entry in snapshot["display"]])
+        self.assertEqual([item["tradeoff"] for item in items_shown], ["It takes a month.", "One more branch.", None])
+        self.assertEqual(items_shown[1]["verification"], ["Required: A blank status is reported.",
+                                                         "Optional: The browser check passes. (Skipped without a browser.)"])
+        self.assertEqual((items_shown[1]["qualifications"], items_shown[1]["targets"]), (["Finding 1: q"], ["a.py"]))
+        # The button carries the binding of the item it shows, resolved through the display map.
+        selection = items_shown[1]["selection"]
+        self.assertEqual((selection["item_id"], selection["display_number"], selection["origin"], selection["digest"]),
+                         (snapshot["display"][1]["item"], 2, "button", snapshot["digest"]))
+        self.assertIs(items.resolve(snapshot, selection), items.by_id(snapshot, selection["item_id"]))
+        self.assertEqual([item["selection"] for item in items_shown if item["kind"] != "implement_change"], [None, None])
         self.assertTrue(V.offers_change(view))
-        # Option 3 is a discussion: it is never advertised as an implementation.
-        self.assertEqual(V.options_hint(view, items), "An option without a button is not offered as a code change: it reads "
-                                                      "as something to discuss or to find evidence for.")
+        self.assertEqual(V.options_hint(view, items_shown), "An option without a button is not offered as a code "
+                                                            "change: it reads as something to discuss or to find evidence for.")
         self.assertEqual([(item["tag"], item["button"]) for item in V.open_items(view)],
                          [("experiment", "Plan Experiment 1"), ("evidence needed", None), ("question", None)])
         self.assertEqual(V.open_items(view)[0]["message"],
                          "Analysis only. Turn Experiment 1 of your last answer into a concrete evaluation plan.")
-        # The record decides: a kind recorded as a discussion offers no change, whatever the wording says now.
-        held = self.answered(next_actions=dict(kinds, options=["discuss_or_clarify"] * 3))
+        details = V.engine_details(view["run"])
+        self.assertIn("Option kinds (published): 1 prepare_evaluation, 2 implement_change, 3 discuss_or_clarify", details)
+        self.assertIn(f"Option 2: item {snapshot['display'][1]['item']}", details)
+        # The record decides: a change proposed as a discussion is offered as one, whatever its wording says.
+        held = self.answered(intents=["discuss_or_clarify"] * 3)
         self.assertEqual([item["button"] for item in V.option_actions(held)], [None, None, None])
         self.assertFalse(V.offers_change(held))
-        # A record made before kinds were recorded is read from its wording, with the same result here.
-        older = self.answered()
-        self.assertEqual([item["kind"] for item in V.option_actions(older)], kinds["options"])
-        self.assertNotIn("next_actions", older["run"])
-        self.assertIn("Option kinds (read from the wording, not recorded): 1 prepare_evaluation", V.engine_details(older["run"])[0])
-        self.assertIn("Option kinds (recorded)", V.engine_details(view["run"])[0])
+
+    def test_a_change_held_back_says_why_and_offers_no_implementation(self):
+        view = self.answered(blockers=[{"type": "product_decision", "explanation": "Who owns the status list?"}])
+        shown = V.option_actions(view)[1]
+        self.assertEqual((shown["kind"], shown["proposed"], shown["status"], shown["tag"], shown["button"]),
+                         ("discuss_or_clarify", "implement_change", "suppressed", "held back", None))
+        self.assertEqual(shown["reason"], "it waits on an unresolved product decision")
+        self.assertFalse(V.offers_change(view))
+        self.assertNotIn("Implement recommendation", V.options_hint(view, V.option_actions(view)))
+        self.assertIn("held back", V.options_hint(view, V.option_actions(view)))
 
     def test_an_explanation_only_turn_offers_no_change_but_a_plan_stays_read_only(self):
-        view = self.answered("Analysis only. How should saving work?",
-                             next_actions={"options": ["prepare_evaluation", "implement_change", "discuss_or_clarify"],
-                                           "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]})
-        items = V.option_actions(view)
-        self.assertEqual([(item["tag"], item["button"]) for item in items],
-                         [("evaluation", "Plan this evaluation"), ("code change", None), ("for discussion", None)])
-        self.assertFalse(V.offers_change(view))
-        # Worded for a turn a button started as well as one the operator typed.
-        self.assertTrue(V.options_hint(view, items).startswith("This was an explanation only, so nothing here changes the code."))
-        self.assertIn("“Implement recommendation 2”", V.options_hint(view, items))
-        # Never an option that is not there, nor one that is an evaluation rather than a change.
-        self.assertEqual(V.options_hint(view, items[:1]), "This was an explanation only, so nothing here changes the code.")
-        self.assertTrue(all(item["message"].startswith("Analysis only.") for item in items if item["message"]))
+        for message in ("Analysis only. How should saving work?", "Propose how saving should work. Do not implement yet.",
+                        "Propose how saving should work. No implementation yet.",
+                        "How should saving work? Don't change anything."):
+            with self.subTest(message):
+                view = self.answered(message)
+                self.assertTrue(view["run"]["published"]["presentation"]["implementation_held"])
+                items_shown = V.option_actions(view)
+                self.assertEqual([(item["tag"], item["button"]) for item in items_shown],
+                                 [("evaluation", "Plan this evaluation"), ("code change", None), ("for discussion", None)])
+                self.assertFalse(V.offers_change(view))
+                self.assertTrue(V.options_hint(view, items_shown).startswith(
+                    "This was an explanation only, so nothing here changes the code."))
+                self.assertIn("“Implement recommendation 2”", V.options_hint(view, items_shown))
+                # Never an option that is not there, nor one that is an evaluation rather than a change.
+                self.assertEqual(V.options_hint(view, items_shown[:1]),
+                                 "This was an explanation only, so nothing here changes the code.")
+                self.assertTrue(all(item["message"].startswith("Analysis only.") for item in items_shown if item["message"]))
 
     def test_the_hint_never_suggests_a_hand_off_that_would_be_refused(self):
         def hint(view):
             return V.options_hint(view, V.option_actions(view))
 
-        assumed = {"claim": "Assumed: every response appears once.", "evidence": ["a.py"], "qualification": "q"}
         for message in ("How should saving work?", "Analysis only. How should saving work?"):
             with self.subTest(message):
-                view = self.answered(message)
-                view["run"]["analysis"]["findings"] = [assumed]
+                view = self.answered(message, basis="assumed")
                 self.assertEqual(hint(view), "Every finding in this answer is an assumption, so RockFlow will not "
                                              "start a change from it. Ask what evidence would support one, or describe the "
                                              "change you want directly.")
-                view["run"]["analysis"]["findings"] = []
-                self.assertTrue(hint(view).startswith("This answer recorded no findings, so RockFlow will not start a change"))
-                self.assertNotIn("Implement recommendation", hint(view))
-        # With mixed findings an option that says it rests on the assumption is not the example. Another is.
-        view = self.answered()
-        view["run"]["analysis"]["findings"].append(assumed)
-        view["run"]["analysis"]["recommendation"] = "Assuming every response appears once (finding 2), drop the check in a.py."
-        self.assertEqual([item["kind"] for item in V.option_actions(view)],
-                         ["discuss_or_clarify", "implement_change", "discuss_or_clarify"])
-        self.assertNotIn("Implement recommendation", hint(view))  # Option 2 has its button; 1 and 3 are not changes.
-        view["run"]["analysis"]["alternatives"] = []
-        self.assertEqual(hint(view), "An option without a button is not offered as a code change: it reads as something to "
-                                     "discuss or to find evidence for.")
+                self.assertEqual([item["button"] for item in V.option_actions(view)][1], None)
+        # With mixed findings an option resting only on the assumption is held back, and never the example.
+        findings = [{"claim": "c", "basis": "observed", "evidence": ["a.py"], "qualification": "q"},
+                    {"claim": "Every response appears once.", "basis": "assumed", "evidence": ["a.py"], "qualification": "q"}]
+        view = self.answered(findings=findings, support=(2,))
+        shown = V.option_actions(view)
+        self.assertEqual([(item["kind"], item["status"], item["button"]) for item in shown],
+                         [("prepare_evaluation", "valid", "Plan this evaluation"),
+                          ("discuss_or_clarify", "suppressed", None), ("discuss_or_clarify", "valid", None)])
+        self.assertEqual(shown[1]["reason"], items.REASONS["assumption_only_support"])
+        self.assertNotIn("Implement recommendation", hint(view))
 
     def test_no_implementation_hint_when_no_option_is_a_change(self):
         """Live: an answer of evaluations, evidence to collect and discussions still said "Implement recommendation 2"."""
-        kinds = {"options": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"],
-                 "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]}
+        intents = ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]
         for message in ("Analysis only. How should saving work?", "How should saving work?"):
             with self.subTest(message):
-                view = self.answered(message, next_actions=kinds)
-                items = V.option_actions(view)
-                hint = V.options_hint(view, items)
-                self.assertNotIn("Implement", hint)
+                view = self.answered(message, intents=intents)
+                items_shown = V.option_actions(view)
+                self.assertNotIn("Implement", V.options_hint(view, items_shown))
                 self.assertFalse(V.offers_change(view))
-                self.assertEqual([item["button"] for item in items], ["Plan this evaluation", None, None])
-                # Planning the evaluation stays a read-only follow-up.
-                self.assertTrue(items[0]["message"].startswith("Analysis only."))
+                self.assertEqual([item["button"] for item in items_shown], ["Plan this evaluation", None, None])
+                self.assertTrue(items_shown[0]["message"].startswith("Analysis only."))
         # An eligible change in a read-only turn is still named, and only that one.
-        view = self.answered("Analysis only. How should saving work?",
-                             next_actions=dict(kinds, options=["prepare_evaluation", "implement_change", "discuss_or_clarify"]))
+        view = self.answered("Analysis only. How should saving work?")
         hint = V.options_hint(view, V.option_actions(view))
         self.assertIn("“Implement recommendation 2”", hint)
         self.assertEqual(hint.count("Implement recommendation"), 1)
+
+    def test_an_answer_from_before_published_options_offers_a_refresh_not_implement(self):
+        for kinds in (None, {"options": ["prepare_evaluation", "implement_change", "discuss_or_clarify"],
+                             "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]}):
+            with self.subTest(recorded=bool(kinds)):
+                view = self.older()
+                if kinds:
+                    view["run"]["next_actions"] = kinds
+                shown = V.option_actions(view)
+                # Shown as recorded, read conservatively, and never offered as a change the engine would refuse.
+                self.assertEqual([item["kind"] for item in shown],
+                                 ["prepare_evaluation", "implement_change", "discuss_or_clarify"])
+                self.assertEqual([item["button"] for item in shown], ["Plan this evaluation", None, None])
+                self.assertTrue(V.needs_refresh(view))
+                self.assertFalse(V.offers_change(view))
+                self.assertEqual(V.options_hint(view, shown), V.REFRESH_HINT)
+                self.assertIn("before published options", V.engine_details(view["run"])[0])
+        self.assertFalse(V.needs_refresh(self.answered()))
+
+    def test_a_damaged_published_answer_is_not_shown_or_offered(self):
+        for damage in ("summary", "projection", "display"):
+            with self.subTest(damage):
+                view = self.answered()
+                run = view["run"]
+                if damage == "summary":
+                    run["published"]["items"][2]["effective_action"] = "implement_change"
+                elif damage == "projection":
+                    run["next_actions"]["options"][2] = "implement_change"
+                else:
+                    run["published"]["display"].reverse()
+                self.assertEqual(V.option_actions(view), [])
+                self.assertEqual(V.open_items(view), [])
+                self.assertFalse(V.offers_change(view))
+                self.assertIn("damaged or incomplete", V.answer_problem(view))
+                self.assertEqual(V.options_hint(view, []), V.answer_problem(view))
+                self.assertFalse(V.needs_refresh(view))  # Never read as an older record.
+                self.assertEqual(V.summary_rows(view, "", None)[0][:2], ("answer", "Answer"))
+                self.assertEqual(V.engine_details(run)[-1], "Published answer: damaged, not shown")
 
     def test_a_damaged_record_is_shown_as_far_as_it_can_be(self):
         run = ready_run(status="analyzed", kind="analysis", guidance=["methodology-review"],

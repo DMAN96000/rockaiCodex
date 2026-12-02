@@ -1,5 +1,47 @@
 # Verification record
 
+## Step 2C: structured actionable items (Commits A, B and C)
+
+Base: `955fe9d`. Commit A `f47ddfe` (contract, validation, persistence, legacy reading), Commit B `3735f5a`
+(selection binding and the single hand-off gate), Commit C (dashboard from the published item, held turns,
+review enforcement of the selected item, the two-option journey). Context and invariants: `CLAUDE.md`, "RockFlow
+Development Context". All fictional projects; scripted model replies; Git, checks, review gating and acceptance
+status are real.
+
+**Fail-before, Commit B (on `f47ddfe`, public conversation flow).** Typed "Implement option 3/4/5/6" of a
+six-option answer (discussion, evidence, evaluation, blocked change) each produced a ready candidate with a task
+branch, and a plan naming a file outside the selected option's targets was accepted. At `3735f5a` each stops
+before any run or worktree, and the plan is refused.
+
+**Fail-before, Commit C (on `3735f5a`, `talk` only, fixture `example/conversations/options.py`).**
+
+| Scenario | `3735f5a` | Commit C |
+| --- | --- | --- |
+| Option 1's code under option 2's identity, reviewer passes anyway | ready, eligible for acceptance | blocked; the pass became a block |
+| Same wrong code, reviewer gives no comparison | ready, eligible for acceptance | review invalid; blocked |
+| "... No implementation yet." while routing would say change | change started, task branch created | analysed, read-only |
+
+At `3735f5a` the dashboard also offered "Implement option N" for an answer recorded before the contract (the
+engine then refused it), and its button sent no binding (the hand-off recorded `origin: typed`).
+
+**Focused results, Commit C tree before commit.** Python 3.13: `test_options_journey` 9 OK, `test_dashboard_view`
+24 OK, `test_selection` 20 OK, `test_contract` 26 OK, `test_conversation` 44 OK, `test_model_selection` and
+`test_refinements` OK. Python 3.9.25: `test_options_journey` 8 OK (before the ninth test was added),
+`test_dashboard_view` 24, `test_selection` 20, `test_contract` 26, `test_conversation` 44, all OK. Python 3.9.25 +
+Streamlit 1.50.0: `test_dashboard_*` 113 OK (system Git). The final default-suite run, the targeted reviews, the
+three-environment matrix, demos, replay and smoke are recorded below once run.
+
+**What the journey proves** (`tests/test_options_journey.py`): typed option 2 and a button's binding for option 2
+in a separate run bind option 2's item ID and produce the same diff; the diff adds `why_summary` and the header
+span and nothing of option 1; the candidate's rendered HTML has one summary per group header and no row reason;
+the required tests pass and the optional browser-runner case is reported as one skipped test; the destination is
+unchanged before acceptance and after the operator moves on; an interrupted change resumes after `continue` with
+the identical saved binding; an altered saved alternatives list is refused (`integrity`); "Do not implement yet."
+and "No implementation yet." answer without routing, offer no Implement, and a later typed selection implements
+option 2; option 1's code under option 2's identity is blocked (honest reviewer), overruled (reviewer passes
+anyway), refused (no comparison), and an unchanged target blocks a pass. None of these candidates is eligible
+for acceptance.
+
 ## Step 2 stabilization follow-up 2: the live-shaped UI patches
 
 Base: `9df9f4f`. Live TST answered the same request with two fully specified UI patches and recorded three

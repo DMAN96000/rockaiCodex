@@ -435,8 +435,9 @@ class Engine:
         return value
 
     @staticmethod
-    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=()):
-        optional = (("assessments",) if prior else ()) + (("test_assessments",) if obligations else ())
+    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None):
+        optional = ((("assessments",) if prior else ()) + (("test_assessments",) if obligations else ())
+                    + (("selection",) if subject else ()))
         object_keys(value, ("verdict", "summary", "findings"), optional)
         text(value["summary"], "Review summary")
         verdict, findings = value["verdict"], value["findings"]
@@ -448,6 +449,13 @@ class Engine:
             object_keys(finding, ("path", "issue"))
             text(finding["path"], "Review location", 400)
             text(finding["issue"], "Review issue")
+        if subject:
+            # A candidate for a selected option passes only when the review shows that option, and no other, in the
+            # actual diff and checks. The engine checks the account; a gap in it blocks whatever the verdict said.
+            problems = contract.review_problems(value, subject)
+            if problems:
+                value["verdict"], verdict = "block", "block"
+                value["findings"] = findings = (findings + problems)[:12]
         if verdict == "pass" and tree in blocked_trees:
             raise Stop("The candidate tree is identical to a previously blocked candidate.")
         if prior:
@@ -590,11 +598,7 @@ class Engine:
         """Check a completed analysis record before anything reads it: its published snapshot when it was answered
         under a contract (a damaged one is refused, never read as an older record), else its recorded reply."""
         if contract.is_contract(state):
-            published = contract.read(state)
-            if (state.get("analysis") != contract.project(published)
-                    or state.get("next_actions") != contract.next_actions(published)):
-                raise contract.damaged("its recorded summary differs from its snapshot")
-            return published
+            return contract.checked(state)
         self._analysis(state.get("analysis"), set(state.get("inspected_files", [])))
         return None
 
@@ -1515,13 +1519,16 @@ class Engine:
             explorer = self._explorer(repo, record, request, tree=tree)
             blocked = state.get("blocked_trees", [])
             correction = {"correction_diff": repo.diff(blocked[-1], tree, limit=12000, truncate=True)} if blocked else {}
+            chosen = (trigger.get("prior_analysis") or {}).get("selected_item") if self.selected_targets is not None else None
+            subject = contract.review_subject(chosen, attempt.get("target_changes")) if chosen else None
             review = self._ask("review", {
                 **shared, **correction, "test_comparisons": obligations, "proof_of_fix": proof_summary(proof),
                 "check_contracts": check_catalog, "diff": diff,
                 "checks": self._check_context(results), "repository": explorer.overview(),
+                **({"selected_option": subject} if subject else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
-                state.get("intentional_tests", {}).get(tree, [])))
+                state.get("intentional_tests", {}).get(tree, []), subject))
             attempt["review"] = review
             if review.get("test_conflicts") and len(review["findings"]) == len(review["test_conflicts"]):
                 state["pending_test_conflicts"] = review["test_conflicts"]

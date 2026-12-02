@@ -11,7 +11,7 @@ from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from example.conversations.demo import current, setup
 from example.conversations.scripted import (ASSESS, DIRECT, HISTORY, IMPLEMENT, PLANS, TRANSFER, UNKNOWN, JourneyModel,
-                                            answer_for)
+                                            answer_for, selection_account)
 
 
 OWNER_ASSUMED = "Assuming every item has an owner (finding 2), add an owner column to view() in tracker.py."
@@ -826,7 +826,7 @@ class ConversationTests(unittest.TestCase):
                     return dict(summary="Only label missing fields", edits=[dict(path="tracker.py", old=WAIT_VIEW,
                                 new=WAIT_VIEW.replace(" | Waiting on: {waiting}", "{suffix}").replace(
                                     "    return", '    suffix = " | Waiting on: Not recorded" if not item.get("waiting_on") else ""\n    return'))])
-                return dict(verdict="pass", findings=[], summary="Compact display check passed.")
+                return dict(verdict="pass", findings=[], summary="Compact display check passed.", **selection_account(ctx))
             return actual(model, role, system, ctx)
         with patch.object(JourneyModel, "complete", respond):
             self.talk(ASSESS, "tracker")
@@ -1170,7 +1170,7 @@ class LiveShapeFlowTests(unittest.TestCase):
                          [("Implement option 1", "Implement recommendation 1"),
                           ("Implement option 2", "Implement recommendation 2")])
         self.assertIn(LIVE_TRADEOFF_TWO.split(": ", 1)[1], items[1]["tradeoff"])
-        self.assertIn("Option kinds (recorded): 1 implement_change, 2 implement_change", "\n".join(V.engine_details(state)))
+        self.assertIn("Option kinds (published): 1 implement_change, 2 implement_change", "\n".join(V.engine_details(state)))
         # Nothing starts by itself: an answer is read-only.
         self.assertEqual([role for role in calls if role not in ("intake", "analysis")], [])
         self.assertFalse(self.branches())

@@ -7,8 +7,10 @@ import re
 
 from rockflow import actions
 from rockflow import guidance as specialist
+from rockflow import items as contract
 from rockflow.continuity import EXPERIMENT, describe as describe_follow_up
 from rockflow.conversation import analysis_only
+from rockflow.core import Stop
 
 TONES = {"investigating": "blue", "implementing": "blue", "checking": "blue", "needs_answer": "orange",
          "review_blocked": "orange", "ready": "green", "accepted": "green", "stopped": "red",
@@ -164,17 +166,27 @@ def caveats(run):
     return out
 
 
-# Display only: wording that asks for an explanation and no changes, beyond the engine's own routing rule.
-_READ_ONLY = re.compile(r"\bread[ -]only\b|\b(?:just|only) (?:explain|describe|investigate|trace)\b|\bexplain only\b"
-                        r"|\b(?:do not|don[’']t) (?:change|touch)(?: anything| any (?:code|files))?(?: yet)?\s*(?:[.!?,;]|$)"
-                        r"|\bwithout (?:changing|modifying|editing|touching) anything\b|\bno code changes\b", re.I)
+def published(run):
+    """(snapshot, problem) for an analysed run. The snapshot is the verified published answer of a run answered
+    under the analysis contract, and None for a record made before it. problem says why a contract record that
+    cannot be verified is not shown; such a record is never read as an older one."""
+    if not contract.is_contract(run):
+        return None, ""
+    try:
+        return contract.checked(run), ""
+    except Stop as exc:
+        return None, str(exc)
 
 
 def read_only(view):
-    """True when an answered question explicitly asked for an explanation only, not a change."""
+    """True when the answered request held implementation for its turn: an explanation, an assessment, "Do not
+    implement yet.", "No implementation yet." A published answer recorded this when it was answered."""
     run = view.get("run") or {}
+    snapshot, _ = published(run)
+    if snapshot is not None:
+        return snapshot["presentation"]["implementation_held"]
     message = run.get("request") or view.get("message") or view["turn"].get("message", "")
-    return analysis_only(message) or bool(_READ_ONLY.search(message))
+    return analysis_only(message) or contract.held(message)
 
 
 # What each kind of next action is called beside an option that has no button, and beside an open question.
@@ -182,39 +194,132 @@ OPTION_TAGS = {actions.EVALUATE: "evaluation", actions.EVIDENCE: "needs evidence
 OPEN_TAGS = {actions.EVALUATE: "experiment", actions.EVIDENCE: "evidence needed", actions.DISCUSS: "question"}
 _CHOSEN = {"automatic": "selected automatically", "keyword": "selected from the wording of your request",
            "explicit_user": "as you asked", "trusted_host": "set by the application"}
+REFRESH_HINT = ("This answer was recorded before RockFlow published structured options, so none of them can be "
+                "implemented directly. Refresh asks the question again, read-only, and gives options to choose from.")
+
+
+def _evaluation(item, number):
+    item.update(button="Plan this evaluation",
+                message=f"Analysis only. Prepare an evaluation plan for option {number} of your last answer.")
+
+
+def _published_option(snapshot, entry, held):
+    """One published item as both the conversation and Details show it."""
+    item = contract.by_id(snapshot, entry["item"])
+    number, kind = entry["number"], item["effective_action"]
+    eligible = kind == actions.IMPLEMENT and item["validation_status"] == "eligible"
+    findings = {finding["id"]: index for index, finding in enumerate(snapshot["findings"], 1)}
+    shown = {
+        "number": number, "item_id": item["id"], "title": item["title"], "description": item["description"],
+        "text": contract.option_text(item), "kind": kind, "proposed": item["proposed_intent"],
+        "status": item["validation_status"], "reason": contract.reasons_text(item),
+        "tradeoffs": list(item["tradeoffs"]), "tradeoff": "; ".join(item["tradeoffs"]) or None,
+        "qualifications": [f"Finding {findings[finding['id']]}: {finding['qualification']}"
+                           for finding in snapshot["findings"] if finding["id"] in item["support"]],
+        "verification": [("Required: " if check["required"] else "Optional: ") + check["expectation"]
+                         + (f" ({check['condition']})" if check.get("condition") else "")
+                         for check in item["verification"]],
+        "targets": [target["path"] for target in item["targets"]],
+        "button": None, "message": None, "selection": None,
+        "tag": ("held back" if item["validation_status"] == "suppressed"
+                else OPTION_TAGS.get(kind, "code change" if held else "")),
+    }
+    if eligible and not held:
+        # The button carries the option exactly as shown. The engine checks the same binding a typed choice gets.
+        shown.update(button=f"Implement option {number}", message=f"Implement recommendation {number}",
+                     selection=contract.binding(snapshot, number, "button"))
+    elif kind == actions.EVALUATE:
+        _evaluation(shown, number)
+    return shown
 
 
 def option_actions(view):
     """Each option of an answered analysis with the one thing RockFlow would do for it.
 
-    The conversation and Details both render this list, and it comes from the kinds recorded with the analysis
-    (read conservatively from the wording for a record made before kinds were recorded). Only an option that
-    plainly asks for a repository change gets "Implement", and none does when the turn asked for an explanation
-    only. An evaluation is planned, read-only. Anything else has no button.
+    The conversation and Details both render this list. For an answer published under the analysis contract it is
+    read from the published items: each item's effective action, why a proposed change is held back, its tradeoffs,
+    the qualifications of the findings it rests on and its verification. Only an eligible change gets "Implement",
+    and none does when the turn held implementation. An evaluation is planned, read-only. Anything else has no
+    button. A damaged published answer has no options to show. A record made before published options shows its
+    options as recorded, without "Implement": the engine would refuse it, so a refresh is offered instead.
     """
     run = view["run"]
-    analysis, held = run["analysis"], read_only(view)
+    held = read_only(view)
+    snapshot, problem = published(run)
+    if snapshot is not None:
+        return [_published_option(snapshot, entry, held) for entry in snapshot["display"]]
+    if problem:
+        return []
+    analysis = run["analysis"]
     choices = [analysis["recommendation"], *analysis.get("alternatives", [])]
     tradeoffs = analysis.get("tradeoffs", [])
     items = []
     for number, (text, kind) in enumerate(zip(choices, actions.of(run)["options"]), 1):
-        item = {"number": number, "text": text, "kind": kind, "button": None, "message": None,
-                "tradeoff": tradeoffs[number - 1] if number <= len(tradeoffs) else None,
+        tradeoff = tradeoffs[number - 1] if number <= len(tradeoffs) else None
+        item = {"number": number, "item_id": None, "title": None, "description": text, "text": text, "kind": kind,
+                "proposed": None, "status": "recorded", "reason": "", "tradeoffs": [tradeoff] if tradeoff else [],
+                "tradeoff": tradeoff, "qualifications": [], "verification": [], "targets": [],
+                "button": None, "message": None, "selection": None,
                 "tag": OPTION_TAGS.get(kind, "code change" if held else "")}
-        if kind == actions.IMPLEMENT and not held:
-            item.update(button=f"Implement option {number}", message=f"Implement recommendation {number}")
-        elif kind == actions.EVALUATE:
-            item.update(button="Plan this evaluation",
-                        message=f"Analysis only. Prepare an evaluation plan for option {number} of your last answer.")
+        if kind == actions.EVALUATE:
+            _evaluation(item, number)
         items.append(item)
     return items
+
+
+def option_note(item):
+    """The tooltip beside an option in the conversation: its tradeoffs, verification and the limits of the findings it
+    rests on, from the same item Details shows in full. An older record has only its tradeoff."""
+    if item["item_id"] is None:
+        return item["tradeoff"]
+    parts = [("Tradeoffs: " + "; ".join(item["tradeoffs"])) if item["tradeoffs"] else "No tradeoff stated."]
+    if item["verification"]:
+        parts.append("Verification: " + " ".join(item["verification"]))
+    if item["qualifications"]:
+        parts.append("Limits: " + " ".join(item["qualifications"]))
+    return "\n\n".join(parts)
+
+
+def answer_problem(view):
+    """Why an answered analysis cannot be shown, or "". Nothing of a damaged published answer is offered."""
+    return published((view or {}).get("run") or {})[1]
+
+
+def needs_refresh(view):
+    """True for an answer recorded before published options: its options can be discussed, not implemented."""
+    run = (view or {}).get("run") or {}
+    return isinstance(run.get("analysis"), dict) and not contract.is_contract(run)
+
+
+def answer_text(view):
+    """(summary, findings, verification) as shown: from the published answer when there is one.
+
+    findings are (number, claim, qualification, evidence, basis); basis is None for an older record.
+    """
+    run = view["run"]
+    snapshot, _ = published(run)
+    if snapshot is not None:
+        return (snapshot["summary"],
+                [(n, f["claim"], f["qualification"], f["evidence"], f["basis"]) for n, f in enumerate(snapshot["findings"], 1)],
+                snapshot["verification"] or "No report-wide check was suggested.")
+    analysis = run["analysis"]
+    return (analysis["summary"],
+            [(n, f["claim"], f["qualification"], f["evidence"], f.get("basis")) for n, f in enumerate(analysis["findings"], 1)],
+            analysis["verification"])
 
 
 def open_items(view):
     """Each open question with its kind. A numbered experiment can be planned, read-only; nothing here is a change."""
     run = view["run"]
+    snapshot, problem = published(run)
+    if snapshot is not None:
+        pairs = [(question["text"], question["effective_action"]) for question in snapshot["open_questions"]]
+    elif problem:
+        return []
+    else:
+        pairs = list(zip(run["analysis"].get("open_questions", []), actions.of(run)["open_questions"]))
     items = []
-    for number, (text, kind) in enumerate(zip(run["analysis"].get("open_questions", []), actions.of(run)["open_questions"]), 1):
+    for number, (text, kind) in enumerate(pairs, 1):
         item = {"number": number, "text": text, "kind": kind, "tag": OPEN_TAGS[kind], "button": None, "message": None}
         experiment = EXPERIMENT.match(text) if kind == actions.EVALUATE else None
         if experiment:
@@ -234,23 +339,29 @@ def options_hint(view, items):
     """One line under the options when some have no button, saying why and what still works.
 
     It never advertises implementation for an option that is not one: an option is named as an example only when
-    it is read as a repository change and its findings support one. An evaluation, evidence to collect, a
-    clarification or a discussion is never offered as "Implement".
+    the engine would accept it. An evaluation, evidence to collect, a clarification, a discussion or a proposed
+    change that is held back is never offered as "Implement".
     """
-    analysis = view["run"]["analysis"]
-    if actions.unsupported(analysis):
-        why = ("Every finding in this answer is an assumption" if actions.assumed_only(analysis)
+    problem = answer_problem(view)
+    if problem:
+        return problem
+    if needs_refresh(view):
+        return REFRESH_HINT
+    snapshot, _ = published(view["run"])
+    if not any(finding["counts_as_evidence"] for finding in snapshot["findings"]):
+        why = ("Every finding in this answer is an assumption" if snapshot["findings"]
                else "This answer recorded no findings")
         return (why + ", so RockFlow will not start a change from it. Ask what evidence would support one, or describe "
                 "the change you want directly.")
-    eligible = [item["number"] for item in items
-                if item["kind"] == actions.IMPLEMENT and not actions.unsupported(analysis, item["number"])]
+    eligible = [item["number"] for item in items if item["kind"] == actions.IMPLEMENT and item["status"] == "eligible"]
     if read_only(view):
         example = 2 if 2 in eligible else eligible[0] if eligible else None
         return ("This was an explanation only, so nothing here changes the code."
                 + (f" To go ahead with one, say so, for example “Implement recommendation {example}”." if example else ""))
     if all(item["button"] for item in items):
         return ""
+    if any(item["status"] == "suppressed" for item in items):
+        return "An option without a button is not offered as a code change: each says why it is held back or what it is."
     return "An option without a button is not offered as a code change: it reads as something to discuss or to find evidence for."
 
 
@@ -281,10 +392,19 @@ def engine_details(run):
         lines.append(f"Guidance selector: {selector.get('outcome', 'unrecorded')}"
                      + (f", {selector['calls']} call(s)" if type(selector.get("calls")) is int else "")
                      + (f", {seconds:.2f} s" if isinstance(seconds, (int, float)) else ""))
-    if isinstance((run or {}).get("analysis"), dict):
+    snapshot, problem = published(run or {})
+    if snapshot is not None:
+        lines.append(f"Published answer: {snapshot['contract_version']}, digest {snapshot['digest'][:12]}")
+        lines.append("Option kinds (published): " + ", ".join(
+            f"{entry['number']} {contract.by_id(snapshot, entry['item'])['effective_action']}" for entry in snapshot["display"]))
+        lines += [f"Option {entry['number']}: item {entry['item']}" for entry in snapshot["display"]]
+    elif problem:
+        lines.append("Published answer: damaged, not shown")
+    elif isinstance((run or {}).get("analysis"), dict):
         kinds = actions.of(run)["options"]
         origin = "recorded" if isinstance(run.get("next_actions"), dict) else "read from the wording, not recorded"
-        lines.append("Option kinds (" + origin + "): " + ", ".join(f"{n} {kind}" for n, kind in enumerate(kinds, 1)))
+        lines.append("Option kinds (" + origin + ", before published options): "
+                     + ", ".join(f"{n} {kind}" for n, kind in enumerate(kinds, 1)))
     return lines
 
 
@@ -392,9 +512,12 @@ def summary_rows(view, diff_text, eligibility=None):
     run, turn = view.get("run") or {}, view["turn"]
     rows = []
     analysis = run.get("analysis") if run.get("status") == "analyzed" else None
-    if analysis:
-        options = [analysis["recommendation"], *analysis.get("alternatives", [])]
-        rows.append(("answer", "Findings", clip(f"{plural(len(analysis['findings']), 'finding')}. {analysis['summary']}")))
+    if analysis and answer_problem(view):
+        rows.append(("answer", "Answer", clip(answer_problem(view), 220)))
+    elif analysis:
+        summary, findings, _ = answer_text(view)
+        options = option_actions(view)
+        rows.append(("answer", "Findings", clip(f"{plural(len(findings), 'finding')}. {summary}")))
         rows.append(("answer", "Options", f"{plural(len(options), 'option')}, option 1 recommended"))
     question = run.get("question") or turn.get("question")
     if question and view["status"]["key"] == "needs_answer":

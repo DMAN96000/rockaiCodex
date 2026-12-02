@@ -146,15 +146,18 @@ def main():
         sheets.append(theme.swatch_css())
     st.markdown("<style>" + "\n".join(sheets) + "</style>", unsafe_allow_html=True)
 
-    def start(message, model=None):
-        """Hand one message to the background runner. One task runs at a time."""
+    def start(message, model=None, selection=None):
+        """Hand one message to the background runner. One task runs at a time.
+
+        selection is the binding of the option a button showed (rockflow.items.binding). The engine checks it like
+        a typed choice; a binding from an answer that is no longer the latest one starts nothing."""
         if not S.get("conversation"):
             S["conversation"] = ws.create_conversation(S["project"])["id"]
         S["sheet_task"] = None  # An open panel follows the task that is starting.
         if S.get("sheet") == "task":
             S["detail"] = None
         try:
-            RUNNER.start(ws, S["conversation"], message, model or S.get("model_saved", AUTOMATIC))
+            RUNNER.start(ws, S["conversation"], message, model or S.get("model_saved", AUTOMATIC), selection=selection)
         except Stop as exc:
             flash(str(exc))
 
@@ -268,30 +271,47 @@ def main():
 
     def options_block(turn, latest, tradeoffs_in_tooltip=False, key_prefix="do"):
         """The options, each with the one action RockFlow would take for it: the same in the conversation and
-        in Details, because both render V.option_actions. Only an option that plainly asks for a repository
-        change offers "Implement"; an evaluation offers a read-only plan; anything else has no button. In the
-        conversation each tradeoff sits in the native help tooltip beside its heading; Details shows it in full."""
+        in Details, because both render V.option_actions from the same published item. Only an eligible change
+        offers "Implement", and its button carries the item's binding; an evaluation offers a read-only plan;
+        anything else has no button, and a change held back says why. In the conversation the tradeoffs,
+        verification and limits sit in the native help tooltip beside the heading; Details shows them in full.
+        Showing an answer starts nothing: only a click or a message does."""
+        problem = V.answer_problem(turn)
+        if problem:
+            st.warning(md(problem))
+            return
         items = V.option_actions(turn)
         held = V.read_only(turn)
         for item in items:
             number = item["number"]
             heading = (f"**Option {number}**" + (" :gray[recommended]" if number == 1 and not held else "")
                        + (f" :gray[· {item['tag']}]" if item["tag"] else ""))
-            tradeoff = md(item["tradeoff"]) if item["tradeoff"] else None
             if tradeoffs_in_tooltip:
-                st.markdown(heading, help=tradeoff)
+                note = V.option_note(item)
+                st.markdown(heading, help=md(note) if note else None)
                 st.markdown(md(item["text"]))
             else:
                 st.markdown(heading + f"  \n{md(item['text'])}")
-                if tradeoff:
-                    st.caption(tradeoff)
+                for tradeoff in item["tradeoffs"]:
+                    st.caption(md(tradeoff))
+                if item["qualifications"]:
+                    st.caption("Rests on findings with these limits: " + md(" ".join(item["qualifications"])))
+                if item["verification"]:
+                    st.caption("Verification: " + md(" ".join(item["verification"])))
+                if item["targets"]:
+                    st.caption("Files: " + ", ".join(f"`{path}`" for path in item["targets"]))
+            if item["reason"]:
+                st.caption("Held back: " + md(item["reason"]) + ".")
             if latest and item["button"]:
                 prefix = key_prefix if item["kind"] == V.actions.IMPLEMENT else key_prefix.replace("do", "plan")
                 st.button(item["button"], key=f"{prefix}-{turn['id']}-{number}", disabled=bool(RUNNER.active()),
-                          on_click=start, args=(item["message"],))
+                          on_click=start, args=(item["message"],), kwargs={"selection": item["selection"]})
         hint = V.options_hint(turn, items)
         if latest and hint:
-            st.caption(hint)
+            st.caption(md(hint))
+        if latest and V.needs_refresh(turn):
+            st.button("Refresh this answer", key=f"{key_prefix.replace('do', 'refresh')}-{turn['id']}", disabled=bool(RUNNER.active()),
+                      on_click=start, args=("refresh",))
 
     def reply(turn, latest, live, current=None):
         """RockFlow's side of one task, from its records. Status itself is shown only in the header."""
@@ -301,7 +321,10 @@ def main():
             return
         key = status["key"]
         if key == "answered" and run.get("analysis"):
-            st.markdown(md(run["analysis"]["summary"]))
+            if V.answer_problem(turn):  # A damaged published answer: nothing of it is shown or offered.
+                options_block(turn, latest)
+                return
+            st.markdown(md(V.answer_text(turn)[0]))
             st.caption(f"Read {V.plural(len(run.get('inspected_files', [])), 'file')}. No tests ran.")
             if V.source_changed(run):  # An answer built on an earlier one says when the source moved underneath it.
                 st.caption(md(V.follow_up_note(run)))
@@ -642,13 +665,17 @@ def main():
         st.markdown("\n".join(lines))
 
     def detail_answer(turn, run, latest):
-        analysis = run["analysis"]
-        st.markdown(md(analysis["summary"]))
+        if V.answer_problem(turn):
+            options_block(turn, latest, key_prefix="panel-do")
+            return
+        summary, findings, verification = V.answer_text(turn)
+        st.markdown(md(summary))
         label("What was found")
         # Numbered as a follow-up refers to them: "finding 2" is the second one shown here.
-        for number, finding in enumerate(analysis["findings"], 1):
-            st.markdown(f"**{number}.** {md(finding['claim'])} :gray[{md(finding['qualification'])}]  \n  "
-                        + " ".join(f"`{path}`" for path in finding["evidence"]))
+        for number, claim, qualification, evidence, basis in findings:
+            st.markdown(f"**{number}.** {md(claim)} :gray[{md(qualification)}]"
+                        + (f" :gray[· {basis}]" if basis else "") + "  \n  "
+                        + " ".join(f"`{path}`" for path in evidence))
         label("Options")
         options_block(turn, latest, key_prefix="panel-do")  # The same actions as in the conversation.
         still_open = V.open_items(turn)
@@ -660,7 +687,7 @@ def main():
                     st.button(item["button"], key=f"panel-experiment-{turn['id']}-{item['number']}", type="tertiary",
                               disabled=bool(RUNNER.active()), on_click=start, args=(item["message"],))
         label("Suggested verification")
-        st.markdown(md(analysis["verification"]))
+        st.markdown(md(verification))
         st.caption(f"Read from source at `{run['base'][:12]}`. No tests ran.")
         if V.guidance_note(run):
             st.caption(md(V.guidance_note(run)))

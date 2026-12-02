@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import time
 
-from example.conversations.scripted import PLANS, answer_for
+from example.conversations.scripted import PLANS, answer_for, selection_account
 from rockflow.core import Stop
 
 HERE = Path(__file__).resolve().parent
@@ -442,6 +442,7 @@ class PantryModel:
             reply["test_assessments"] = [dict(row, relation="desired_behavior",
                                               evidence="The assertion checks the requested behavior.")
                                          for row in ctx["test_comparisons"]]
+        reply.update(selection_account(ctx))
         return reply
 
     @staticmethod

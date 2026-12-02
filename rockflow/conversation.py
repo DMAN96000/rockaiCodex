@@ -30,9 +30,10 @@ def changed(engine, state):
     return f" ({words} changed since it was recorded, so it cannot continue under the current settings)"
 
 
-ANALYSIS_ONLY = re.compile(r"(?:^|[.!?]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
-                           r"|\b(?:do not|don’t|don't) (?:edit|implement|make changes|modify)"
-                           r"(?: anything| any files)?(?: yet)?\s*(?:[.!?]|$)", re.I)
+# A request that holds implementation for this turn ("Analysis only.", "Do not implement yet.", "No implementation
+# yet.") is answered as an analysis without the intake call. Its options may describe changes; nothing starts until a
+# later, explicit selection. The same expression is recorded in the published answer's presentation policy.
+ANALYSIS_ONLY = contract.HELD
 
 
 def analysis_only(message):
@@ -339,6 +340,14 @@ class Conversation:
                     engine = project(config, model=True)
                     original = engine.status(old["source"]["id"])
                     return self._start_turn(config, engine, original["request"], None, analysis=original, model=model)
+                if (status == "analyzed" and message.strip().lower() == "refresh" and selection is None
+                        and not contract.is_contract(result)):
+                    # An answer recorded before published options: none of them can be implemented directly, so
+                    # refresh asks its question again, read-only, and the new answer publishes options to choose from.
+                    # The earlier record stays as it was.
+                    config = Path(old["config"])
+                    engine = project(config, model=True)
+                    return self._start_turn(config, engine, result["request"], None, analysis=result, model=model)
                 if selection is not None and (status != "analyzed" or selection.get("run") != result["id"]):
                     # An option of an earlier answer, or of an answer since refreshed, selects nothing now.
                     raise contract.selection_stop("That option belongs to an earlier answer (stale selection).")

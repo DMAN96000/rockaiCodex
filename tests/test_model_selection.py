@@ -15,7 +15,7 @@ from rockflow.conversation import Conversation
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.model import model_choice
-from example.conversations.scripted import answer_for
+from example.conversations.scripted import answer_for, selection_account
 
 PLANS = {"Accept zero.": ("implement_change", [("rules.py", "modify", "Move the boundary so zero is accepted."),
                                                 ("test_rules.py", "create", "Tests for zero and a negative value.")],
@@ -89,7 +89,7 @@ class Choosable:
                 if prior:
                     reply["assessments"] = [dict(id=f["id"], resolved=False, evidence="Still open.") for f in prior]
                 return reply
-            reply = dict(verdict="pass", summary="Checked the boundary and its tests.", findings=[])
+            reply = dict(verdict="pass", summary="Checked the boundary and its tests.", findings=[], **selection_account(ctx))
             if ctx["test_comparisons"]:
                 reply["test_assessments"] = [dict(**row, relation="desired_behavior",
                                                   evidence="The assertion expects the corrected boundary.")

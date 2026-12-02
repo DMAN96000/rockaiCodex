@@ -94,7 +94,8 @@ REASONS = {
 }
 
 # Wording that holds implementation for this turn: the answer may describe changes, and nothing starts until a
-# later, explicit selection. Recorded in the published presentation policy only; routing is rockflow.conversation's.
+# later, explicit selection. rockflow.conversation routes such a request as an analysis, and the published answer
+# records it in its presentation policy, so the conversation and Details offer no Implement for it.
 HELD = re.compile(r"(?:^|[.!?]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
                   r"|\b(?:do not|don’t|don't) (?:edit|implement|make changes|modify)"
                   r"(?: anything| any files)?(?: yet)?\s*(?:[.!?]|$)"
@@ -407,6 +408,19 @@ def read(state):
     return published
 
 
+def checked(state):
+    """The verified snapshot of a contract record whose compatibility projection still agrees with it.
+
+    The projection (analysis, next_actions) is stored beside the snapshot for older readers. It is never trusted on
+    its own: every reader that acts on, or shows, a contract record goes through this check, so a projection that
+    differs from the snapshot is damage, not a second answer.
+    """
+    published = read(state)
+    if state.get("analysis") != project(published) or state.get("next_actions") != next_actions(published):
+        raise damaged("its recorded summary differs from its snapshot")
+    return published
+
+
 def by_id(published, identity):
     return next((item for item in published["items"] if item["id"] == identity), None)
 
@@ -552,9 +566,15 @@ def transfer_refusal(published, item):
 def selected_context(published, item, selection):
     """What a candidate carries about the item it implements: a copy, with a digest of the copy."""
     copy = json.loads(canonical(item))
+    # The other proposed changes of the same answer: what the review must find absent from the candidate.
+    others = [{"item_id": other["id"], "display_number": number_of(published, other["id"]), "title": other["title"],
+               "description": other["description"]}
+              for other in (by_id(published, entry["item"]) for entry in published["display"])
+              if other["id"] != item["id"] and other["proposed_intent"] == IMPLEMENT]
     return {"contract_version": published["contract_version"], "run": published["run"],
             "digest": published["digest"], "item_id": item["id"], "display_number": selection["display_number"],
             "item": copy, "item_digest": _digest(copy), "linked_findings": linked(published, item),
+            "unselected": others, "unselected_digest": _digest(others),
             "source_commit": published["source_commit"], "binding": dict(selection)}
 
 
@@ -584,6 +604,72 @@ def check_selected(prior):
     if (not isinstance(chosen, dict) or not isinstance(chosen.get("item"), dict)
             or _digest(chosen["item"]) != chosen.get("item_digest") or chosen["item"].get("id") != chosen.get("item_id")
             or (chosen.get("binding") or {}).get("item_id") != chosen.get("item_id")
+            or _digest(chosen.get("unselected")) != chosen.get("unselected_digest")
             or chosen.get("contract_version") not in KNOWN):
         raise damaged("the selected item this candidate saved was altered")
     return {target["path"] for target in chosen["item"]["targets"]}
+
+
+# ------------------------------------------------------------------ the review of a selected item
+
+def review_subject(chosen, target_changes):
+    """What the independent review compares the candidate with: the selected item, as saved, and the alternatives.
+
+    chosen is a selected_context() already passed through check_selected(). target_changes is the engine's own
+    record of which targets the candidate changes; the reviewer's account has to agree with it.
+    """
+    item = chosen["item"]
+    return {"item_id": item["id"], "display_number": chosen["display_number"], "title": item["title"],
+            "description": item["description"], "targets": item["targets"],
+            "required_verification": [check["expectation"] for check in item["verification"] if check["required"]],
+            "optional_verification": [{"expectation": check["expectation"], "condition": check.get("condition", "")}
+                                      for check in item["verification"] if not check["required"]],
+            "target_changes": dict(target_changes or {}), "unselected": chosen["unselected"]}
+
+
+def review_problems(reply, subject):
+    """The review's account of the selected item, checked against the saved item and the engine's own record.
+
+    Raises Stop for an account that is missing, misidentifies the item or contradicts the recorded diff, so the
+    review is asked again. Returns the findings that keep a candidate from passing: an unmet required expectation,
+    an unselected option's behavior that is present, a target left unchanged, or a reviewer's own judgment that the
+    selected option is not what was implemented. A candidate is never acceptable without them all clear.
+    """
+    account = reply.get("selection")
+    if not isinstance(account, dict):
+        raise Stop("Return selection: compare the candidate with the selected option before a verdict.")
+    if set(account) != {"item_id", "implements_selected", "verification", "unselected"}:
+        raise Stop("selection needs exactly item_id, implements_selected, verification and unselected.")
+    if account["item_id"] != subject["item_id"]:
+        raise Stop("selection names another option than the selected one.")
+    if type(account["implements_selected"]) is not bool:
+        raise Stop("selection.implements_selected must be true or false.")
+    rows, required = account["verification"], subject["required_verification"]
+    if not isinstance(rows, list) or len(rows) != len(required):
+        raise Stop("Assess every required verification of the selected option, in order.")
+    for row, expectation in zip(rows, required):
+        if not isinstance(row, dict) or set(row) != {"expectation", "met", "evidence"} or row["expectation"] != expectation:
+            raise Stop("Copy each required verification and say whether it was met.")
+        if type(row["met"]) is not bool or not isinstance(row["evidence"], str) or not row["evidence"].strip():
+            raise Stop("Each verification row needs met true or false and evidence.")
+    absent, others = account["unselected"], subject["unselected"]
+    if not isinstance(absent, list) or len(absent) != len(others):
+        raise Stop("Assess every unselected option, in order.")
+    for row, other in zip(absent, others):
+        if not isinstance(row, dict) or set(row) != {"item_id", "absent", "evidence"} or row["item_id"] != other["item_id"]:
+            raise Stop("Copy each unselected option's item_id and say whether its behavior is absent.")
+        if type(row["absent"]) is not bool or not isinstance(row["evidence"], str) or not row["evidence"].strip():
+            raise Stop("Each unselected row needs absent true or false and evidence.")
+    where = f"selected option {subject['display_number']}"
+    problems = []
+    if not account["implements_selected"]:
+        problems.append({"path": where, "issue": f"The candidate does not implement option {subject['display_number']}"
+                         f" ({subject['title']}), the option that was selected."})
+    problems += [{"path": where, "issue": f"Required verification not met: {row['expectation']} {row['evidence']}"}
+                 for row in rows if not row["met"]]
+    problems += [{"path": where, "issue": f"The candidate has the behavior of unselected option {other['display_number']}"
+                  f" ({other['title']}): {row['evidence']}"}
+                 for row, other in zip(absent, others) if not row["absent"]]
+    problems += [{"path": path, "issue": "A target of the selected option that the candidate does not change."}
+                 for path, changed in sorted(subject["target_changes"].items()) if not changed]
+    return problems

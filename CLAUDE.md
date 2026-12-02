@@ -134,3 +134,166 @@ The goal is a practical engineering partner, not a complicated agent pipeline.
   Python updater script (with backups and clear output) over long pasted commands.
 - Give combined, correct, copyable commands. Don't make me run many small peek
   commands.
+
+# RockFlow Development Context
+
+Current state of the Step 2C architecture correction. The policy sections above stay
+authoritative. Executed evidence lives in [VERIFICATION.md](VERIFICATION.md).
+
+## Product intent
+- RockFlow is a conversational engineering partner. The user selects a project, asks
+  questions, reviews evidence and may explicitly select a repository change.
+- Analysis, discussion, evidence collection, evaluation planning and implementation
+  have different effects. Only implementation writes, and only in an isolated
+  candidate that is checked, independently reviewed and explicitly accepted.
+- The user should not need to phrase recommendations in classifier-friendly language:
+  what an option permits comes from structured records, not wording.
+
+## Current lineage
+- Base before this session: `955fe9dd6a1f341944411bc96d6aa704bbd35848`
+- Commit A: `f47ddfe`
+- Commit B: `3735f5a029459aca0da995a45573b8f8776c5479`
+- Commit C: recorded in VERIFICATION.md once created (a commit cannot name its own hash)
+- Branch: `claude/sweet-fermat-qqz8qx`. Unpushed until explicitly approved.
+- No earlier Step 1, Step 2 or stabilization commit was rewritten. A + B is the
+  supported checkpoint; Commit A alone is not.
+
+## Why this architecture changed
+Confirmed defects (all fixed locally, automated-verified; live TST pending):
+1. Prose punctuation could change implementation eligibility without changing substance.
+2. First-word edit phrasing could bypass outside-action or production-action checks.
+3. Detailed repository patches could be classified as discussion.
+4. A stored discussion, evidence or evaluation item could reach candidate creation
+   through another entry path.
+5. Display numbers were not stable identity.
+6. Tests could prove Option 2's text was transported while Options 1 and 2 produced
+   the same unrelated edit.
+7. Candidate planning was not limited by the selected item's validated targets.
+8. Button visibility was not an engine-level safety gate.
+9. Cross-project evidence and implementation authority were ambiguous.
+
+Conclusion: new analyses use a structured actionable-item contract. The model proposes
+intent and content; RockFlow assigns stable identity, validates eligibility and decides
+the effective action. New structured records are authoritative. The prose classifier
+(`rockflow/actions.py`) remains for historical records only.
+
+## Commit A: contract and compatibility
+- Contract `rockflow.analysis.v2` (`rockflow/items.py`), pinned in the run record before
+  the first model call; retry and resume keep the pinned version.
+- Structured findings (basis observed|inferred|assumed, inspected citations), items
+  (intent, support, tradeoffs, blockers, targets, verification), open questions.
+- Strict validation with field-named errors through the existing bounded correction.
+- Published snapshot: stable IDs, display map, effective actions, reason codes, digest.
+- A damaged new-format record is refused (`integrity`); it never falls back to legacy.
+- Guidance revision 3. Historical records stay readable and are never rewritten.
+- The compatibility projection (`analysis`, `next_actions` in run.json) remains,
+  regenerated from and checked against the snapshot on every read.
+- Limitation: Commit A alone has 11 Streamlit dashboard fixture/expectation gaps
+  (22 test executions, both entry points). They were conversion gaps, not engine
+  defects; Commit B migrates them. Do not claim Commit A passed the dashboard suite.
+
+## Commit B: stable selection and authoritative hand-off
+- Stable item and finding IDs; immutable display-number-to-item-ID map.
+- Binding: project identity, conversation, turn, run, item ID, digest, display number,
+  origin (`typed`, `button`, `routed`, `api`), bound before planning.
+- One gate in `Engine.change` for every item-based entry: effective action is
+  authoritative; discussion, evidence, evaluation, held, suppressed, invalid and damaged
+  items never reach candidate creation.
+- Retry and resume use the saved item and digest; refresh creates new identities and
+  invalidates old selections. Plans and replans cannot exceed validated targets.
+- Independent direct changes still work. Legacy untyped answers require a refresh;
+  in-progress legacy candidates keep their saved safeguards.
+- Cross-project transfer is evidence-only: digest-verified findings, bases,
+  qualifications, citations, source commit and provenance. The source item's intent,
+  targets, verification, eligibility and write permission never transfer; the
+  destination plans its own targets; `transferred_evidence.write_permission` is
+  `not_transferred`.
+- Evidence at B: default suite 529 tests OK (75 skipped); Streamlit dashboard suite
+  74 OK; selection suite 20 OK on Python 3.13 and 3.9; seven-journey replay passed.
+  The full compatibility matrix was deferred to the end.
+
+## Commit C: presentation and behavioral proof
+- Conversation and Details render from the same verified published item
+  (`rockflow.items.checked`, `rockflow.dashboard.view.option_actions`): title,
+  description, effective action, held-back reason, tradeoffs, qualifications,
+  verification, targets.
+- Only an eligible change gets "Implement option N"; its button sends the item's
+  binding (`origin: button`) through the same gate as typing. A stale button starts
+  nothing. Showing an answer starts nothing.
+- Held turns ("Do not implement yet.", "No implementation yet.", "Analysis only.") are
+  routed as analyses without intake; options are described, none offered; a later
+  explicit selection works.
+- Legacy answers offer "Refresh this answer" instead of Implement; damaged published
+  answers show only why they cannot be used.
+- Review enforcement: the reviewer receives `selected_option` (item, targets, required
+  verification, engine `target_changes`, unselected alternatives) and must return a
+  `selection` comparison. A pass is turned into a block when the selected option is not
+  implemented, a required verification is unmet, an unselected option's behavior is
+  present, or a target is unchanged. A pass without the comparison is invalid.
+- Two-option fixture (`example/conversations/options.py`, `tests/test_options_journey.py`):
+  Option 1 (per-row reason) and Option 2 (group-header reason) edit the same file.
+  Typed and button selection of Option 2 produce the same diff; rendered HTML proves
+  Option 2's behavior and Option 1's absence; required tests pass and the optional
+  runner case is reported as skipped; destination unchanged before acceptance and after
+  declining; a restart resumes the same binding; Option 1 code under Option 2's identity
+  is blocked by review and never eligible for acceptance.
+
+## Safety invariants
+Future changes must preserve:
+1. Analysis-only requests remain read-only.
+2. Guidance has no write authority.
+3. A displayed button is not the safety boundary.
+4. Every item-based candidate route uses the authoritative engine gate.
+5. Ineligible or damaged items stop before planning or worktree creation.
+6. Stable identity does not depend on list order or mutable prose.
+7. Candidate scope cannot silently exceed validated targets.
+8. Retry and resume use the saved item and digest.
+9. Refresh cannot silently redirect an earlier selection.
+10. Cross-project evidence never transfers write permission.
+11. Independent review compares the selected item with the actual diff, tests and behavior.
+12. The unselected alternative's distinct behavior must be absent.
+13. Explicit acceptance remains required.
+14. Historical records are never silently rewritten.
+15. Damaged structured records never fall back to legacy behavior.
+
+## Review checklist
+- Is the structured item still authoritative?
+- Can any non-implementation kind reach `Engine._start` or worktree creation?
+- Can a list reorder change selection?
+- Can a stale or mismatched digest proceed?
+- Can planning or replanning add unapproved targets?
+- Can cross-project evidence grant write authority?
+- Can a test pass while the wrong option's behavior is implemented?
+- Do the conversation and Details show the same item, action and reason?
+- Is automated evidence being confused with live TST evidence?
+- Is any confirmed defect still reachable?
+
+## Status legend
+Confirmed defect · Fixed locally · Automated-verified · Live-TST-verified · Deferred ·
+Not yet tested. Nothing in this work is Live-TST-verified yet.
+
+## Remaining gates
+- Reviewer A: contract and compatibility.
+- Reviewer B: selection, execution boundary, dashboard consistency, wrong-option
+  enforcement.
+- Reviewer fixes.
+- One final three-environment matrix (Python 3.13; Python 3.9 + Git 2.25.1;
+  Python 3.9 + Streamlit 1.50.0 + Git 2.25.1).
+- Demos, replay and offline smoke.
+- Live TST validation.
+- Push approval.
+
+## Deferred work
+- Removal of the compatibility projection (follow-ups, routing and the implementation
+  context still read it; moving them all is not bounded here).
+- Rendered-UI/browser inspection.
+- Additional specialist guidance.
+- Generic plugin or prompt-pack systems.
+- Broader orchestration.
+- Step 3.
+
+## Related documents
+- [AGENTS.md](AGENTS.md): repository operating rules.
+- [INTEGRATION.md](INTEGRATION.md): host and adapter integration.
+- [VERIFICATION.md](VERIFICATION.md): executed test evidence.
+- [README.md](README.md): user-facing overview.

@@ -129,7 +129,11 @@ source commit, the presentation policy (recommended item, and whether the reques
 implementation for this turn) and a digest over all of it. `analysis` and `next_actions` are
 generated from that snapshot for older readers. A record that carries a contract version but whose
 snapshot, digest, display map or generated fields do not agree is refused as damaged
-(`integrity`), never read as an older record.
+(`integrity`), never read as an older record. `rockflow.items.checked(record)` is that one check;
+the engine and the dashboard both read a contract record through it. The generated fields stay in
+`run.json` for now, so the answer is stored twice: follow-ups, routing and the implementation context
+still read `analysis`, and moving every such reader onto the snapshot is deferred. Nothing decides
+from the generated fields what an item permits.
 
 **Selecting an option and handing it off.** An option of a published answer is selected by a
 binding (`rockflow/items.py` `binding`): `project_identity`, `conversation`, `turn`, `run`, `item_id`,
@@ -163,6 +167,28 @@ an intact, current binding, an item without blockers and at least one linked obs
 finding. An answer recorded before the contract cannot be implemented by option: the hand-off stops
 (`refresh_required`) and asks for `refresh`, a read-only reassessment whose new answer must be selected
 from again. A candidate recorded before selections existed resumes and retries as it was recorded.
+
+**Reviewing the selected item.** For a candidate that implements a selected item, the review
+context adds `selected_option`: the item's identity, display number, title, description and targets,
+its required and optional verification, the engine's `target_changes` record, and `unselected`,
+every other proposed change of the same answer (saved with the selection under `unselected_digest`,
+so a resume checks it too). The review must then return `selection`: the `item_id`,
+`implements_selected`, one `{expectation, met, evidence}` row per required verification and one
+`{item_id, absent, evidence}` row per unselected option, in order. A review without it, or one that
+misidentifies an item or skips a row, is invalid and asked again through the usual correction. A
+`pass` becomes `block`, with findings naming the gap, when the review says the selected option is not
+what was implemented, a required verification is not met, an unselected option's behavior is
+present, or the engine recorded a target the candidate did not change. A candidate for a selected
+item therefore never reaches `ready` without a review that compared the actual diff, checks and
+behavior with that item and found the alternatives absent. The comparison is still the reviewer's
+judgment; the engine enforces that it was made, that it agrees with the recorded targets, and that
+any gap it reports blocks.
+
+**Held turns.** A request that holds implementation for its turn ("Analysis only.", "Do not
+implement yet.", "No implementation yet.", `rockflow.items.HELD`) is routed as an analysis without
+the intake call. Its answer may describe changes and is published with
+`presentation.implementation_held: true`; nothing starts until a later message or button selects an
+option explicitly.
 
 **What an option leads to (records made before the contract).** When an analysis without a
 contract version completes, `rockflow/actions.py` reads each
@@ -512,6 +538,18 @@ with an identity the host has established. The run status stays `ready`, and
 preview and CLI output are unchanged. Immediately before the fast-forward,
 accept holds the run lock, re-reads the record, and rechecks the checked-out
 branch and its head, a clean checkout and no in-progress Git operation.
+
+An answered analysis is shown from its published snapshot (`rockflow.dashboard.view.option_actions`,
+which the conversation and Details both render): each option's title and description, effective
+action, the reason a proposed change is held back, its tradeoffs, the qualifications of the findings
+it rests on, its verification and targets. Only an eligible change in a turn that did not hold
+implementation gets "Implement option N", and the button sends that option's binding
+(`origin: "button"`) with its message; the engine checks it like a typed choice, and a button from an
+answer that is no longer the latest starts nothing (stale selection). Showing an answer starts
+nothing. A damaged published answer shows only why it cannot be used, with no options or actions. An
+answer recorded before the contract shows its options without "Implement" and offers "Refresh this
+answer", which sends `refresh`: a read-only reassessment of the same question whose new answer is
+published with new identities. The older record is not changed.
 
 `Engine.acceptance_status(run)` is read-only. It reports `eligible`, a `state`,
 every blocker as `{code, message}`, the target and its head, the candidate
