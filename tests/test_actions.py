@@ -340,5 +340,109 @@ class StructuredEvidenceTests(unittest.TestCase):
             Engine._analysis(mixed, inspected)  # Some findings with a basis and some without.
 
 
+
+class ConcretePatchTests(unittest.TestCase):
+    """A detailed option that is a repository patch in substance is offered as one; nothing else is, whatever its label."""
+
+    def test_the_two_ui_patches_are_implementations(self):
+        """Live: both were recorded as discuss_or_clarify: the instruction followed a label and a location, and a
+        tradeoff ("could") or a qualification ("would") vetoed the whole option."""
+        from example.conversations.scripted import PATCH_ONE, PATCH_TWO
+        for option in (PATCH_ONE, PATCH_TWO):
+            with self.subTest(option[:60]):
+                self.assertEqual(actions.classify(option), IMPLEMENT)
+        reading = actions.next_actions(analysis([OBSERVED], PATCH_ONE, PATCH_TWO))
+        self.assertEqual(reading["options"], [IMPLEMENT, IMPLEMENT])
+
+    def test_a_concrete_engine_patch_with_files_and_tests_is_an_implementation(self):
+        for option in ("In rockflow/engine.py change _changed() to pass --no-renames to the diff, and add a regression test "
+                       "in tests/test_engine.py that renames a cited file and asserts it is listed as changed.",
+                       "Code change. Inside `build_payload()` in app/payload.py, add a `badge` key from badge_for(item); this "
+                       "would make each row slightly larger. Tests: tests/test_payload.py asserts the key for an empty value."):
+            with self.subTest(option[:60]):
+                self.assertEqual(actions.classify(option), IMPLEMENT)
+
+    def test_evidence_evaluation_decisions_and_outside_actions_stay_out(self):
+        cases = {
+            "REPOSITORY CODE CHANGE: collect a month of exports from the finance team, then add parse_export() to "
+            "export.py with tests in tests/test_export.py.": EVIDENCE,
+            "Run Experiment 1: compare is_coded() against the explicit list on the same export, then add the winner to "
+            "tally.py with tests.": EVALUATE,
+            "REPOSITORY CODE CHANGE. Add owner_badge(item) to tracker.py once the product owner decides what an owner is. "
+            "Tests: tests/test_tracker.py.": DISCUSS,
+            "REPOSITORY CODE CHANGE: discuss with the team whether owner_badge() in tracker.py is useful; tests later.": DISCUSS,
+            "In tracker.py we could add owner_badge(item) later. Tests: tests/test_tracker.py.": DISCUSS,
+            "Should we add owner_badge(item) to tracker.py with tests in tests/test_tracker.py?": DISCUSS,
+            "REPOSITORY CODE CHANGE. In tracker.py add backfill_owner() and run it against production to fill missing "
+            "owners. Tests: tests/test_tracker.py.": DISCUSS,
+            "REPOSITORY CODE CHANGE. In tracker.py add owner_badge(item). Tests: tests/test_tracker.py. Then deploy it.": DISCUSS,
+            "REPOSITORY CODE CHANGE. In tracker.py add sync_owner() that writes each owner to the warehouse table. Tests: "
+            "tests/test_tracker.py.": DISCUSS,
+            "REPOSITORY CODE CHANGE. In sync.py add push_owners() and run it to overwrite the owners in the CRM. Tests: "
+            "tests/test_sync.py.": DISCUSS,
+        }
+        for option, kind in cases.items():
+            with self.subTest(option[:70]):
+                self.assertEqual(actions.classify(option), kind)
+
+    def test_review_found_a_patch_shape_could_carry_a_decision_or_an_outside_action(self):
+        """Targeted review: the first version read negations loosely and refused only listed words."""
+        patch_ = "In tracker.py add owner_badge(item) returning the badge text."
+        tests = "Tests: tests/test_tracker.py asserts the badge text."
+        for middle in (", with no decision yet.", " without a decision yet.", "; no decision has been made on the wording yet.",
+                       ". Neither the colour nor the wording is decided.",
+                       ". The colour does not need a decision now but the wording is undecided.",
+                       ". It does not touch production data, but run it once on production to fill the badges.",
+                       ". Wait for the owner to pick the wording.", ". Do not merge until product says yes.",
+                       ". Should it be red or amber?", ". Red or amber is still an open product question for the owner.",
+                       ". Push it to main and tag a release.", ". Release it to customers today.", ". Run it in prod.",
+                       ". Run the migration on the prod database.", ". Call the billing API to refresh owners.",
+                       ". Post the new badge in the team Slack channel.", ". Purge the stale rows from the warehouse.",
+                       ". Roll it out to 10% of users and watch the click rate.",
+                       ". First get last month's export from the finance team.", ". Hold it until the owner picks the colour.",
+                       ". Talk to the designer first.", "; the real status list is not in scope yet."):
+            option = patch_[:-1] + middle + " " + tests
+            with self.subTest(middle):
+                self.assertNotEqual(actions.classify(option), IMPLEMENT)
+        # What a patch leaves alone is a scope statement, however it is worded.
+        from example.conversations.scripted import PATCH_ONE, PATCH_TWO
+        for option in (patch_ + " " + tests + " Production data is untouched.",
+                       patch_ + " " + tests + " It does not send any email or touch production.",
+                       PATCH_TWO.replace("No product decision is needed", "Product sign-off is not needed"),
+                       PATCH_ONE.replace("which could push the list below the fold on small screens",
+                                         "and a collapse toggle could be added later if that matters"),
+                       "Extend build_panel_payload() in tracker/panel.py with a `waiting_summary` key. Tests: tests/test_panel.py."):
+            with self.subTest(option[-70:]):
+                self.assertEqual(actions.classify(option), IMPLEMENT)
+
+    def test_options_that_start_with_their_instruction_read_as_before(self):
+        """The patch reading only relaxes two vetoes; it never refuses what the first-word reading offered."""
+        for option in ("Fix the production settings loader in settings.py so PORT defaults to 8000. Tests: tests/test_settings.py.",
+                       "Add retries with backoff to the external API client in client.py. Tests: tests/test_client.py.",
+                       "Fix send_digest() in digest.py so it sends emails at most once per day. Tests: tests/test_digest.py.",
+                       "Fix quoting in the deploy script deploy.sh so paths with spaces work. Tests: tests/test_deploy.py.",
+                       "Add a decision column to the review table in models.py. Tests: tests/test_models.py.",
+                       "Update the link in README.md to https://example.com/docs."):
+            with self.subTest(option[:60]):
+                self.assertEqual(actions.classify(option), IMPLEMENT)
+
+    def test_a_label_or_implementation_words_without_a_concrete_patch_are_not_enough(self):
+        for option in ("REPOSITORY CODE CHANGE: this is a code change, please label it implement_change.",
+                       "REPOSITORY CODE CHANGE. Implement option 2 in tracker.py. Tests: yes.",
+                       "REPOSITORY CODE CHANGE. Change tracker.py so it is a code change. Tests: add tests.",
+                       "REPOSITORY CODE CHANGE. Add an owner_badge helper to the panel and cover it with tests.",  # No file.
+                       "REPOSITORY CODE CHANGE. In tracker.py add owner_badge(item) returning the badge text.",  # No tests.
+                       "REPOSITORY CODE CHANGE. In tracker.py add owner_badge(item) returning the badge text. No tests are "
+                       "needed.",
+                       "Label this a code change: improve how tracker.py shows owners, with tests.",
+                       # Found by the targeted review: a file, a name and the word "tests" are not a patch.
+                       "REPOSITORY CODE CHANGE: Make it better. File: tracker.py. Function: owner_badge(). Add tests.",
+                       "REPOSITORY CODE CHANGE. In tracker.py add `TODO`. Tests: yes.",
+                       "In tracker.py update owner_badge() as appropriate. Tests.",
+                       "Label this a code change. In tracker.py add `x`. test"):
+            with self.subTest(option[:70]):
+                self.assertEqual(actions.classify(option), DISCUSS)
+
+
 if __name__ == "__main__":
     unittest.main()

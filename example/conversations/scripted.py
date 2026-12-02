@@ -13,6 +13,26 @@ DIRECT = "When an open item is reopened, preserve its original creation date and
 HISTORY = "Could anything available at intake have flagged the documented dependency earlier?"
 TRANSFER = "Use the supported finding to update my tranche reviewer."
 UNKNOWN = "Can we establish from intake why R31 was delayed?"
+# Two detailed, implementation-ready UI patches, as a model may write them: a label first, the instruction after a
+# location, and a tradeoff or qualification that says "could" or "would". Fictional; tracker_ui does not exist.
+PATCH_ONE = ('REPOSITORY CODE CHANGE. In tracker_ui/waiting_panel.py add a helper `summarize_waiting(items)` that '
+             'returns, per status, the count of open items and how many have no recorded dependency, and include it in'
+             ' the panel payload as `waiting_summary`. Python: call summarize_waiting() from build_panel_payload() and'
+             ' add the key; existing keys stay as they are. JavaScript: in the panel script, render waiting_summary as'
+             ' a small table above the list and show "Not recorded" when a count is zero. CSS: add a .waiting-summary '
+             'rule with a compact grid. Tests: add tests/test_waiting_panel.py with four fixture items that asserts '
+             'the counts, the payload key and the fallback text. This does not change grouping membership, the '
+             'cascade, saved data, schemas, configuration, warehouse access or production data. Tradeoff: the panel '
+             'gets taller, which could push the list below the fold on small screens.')
+PATCH_TWO = ('REPOSITORY CODE CHANGE. In tracker_ui/waiting_panel.py add `dependency_badge(item)`, returning the badge'
+             " text and CSS class for an item's waiting_on value, and use it in build_panel_payload() so each row "
+             'carries `badge`. JavaScript: add a click handler that filters the list to rows with the same badge, and '
+             'a Clear link that restores all rows; the filter only runs in the browser and is not saved. CSS: add '
+             '.badge and .badge-missing styles. Tests: add tests/test_dependency_badge.py covering an empty value, a '
+             'recorded dependency and the payload field. No product decision is needed; grouping, the cascade, saved '
+             'data, schemas and configuration are unchanged. Qualification: if waiting_on holds very long text the '
+             'badge would need truncation, which the helper handles by cutting it at 40 characters.')
+PATCHES = "Propose exactly two independent, implementation-ready UI patches for the waiting panel."
 VIEW = '''    return f"{item['title']} | {item['status']}"'''
 WAIT_VIEW = '''    waiting = item.get("waiting_on") or "Not recorded"
     return f"{item['title']} | {item['status']} | Waiting on: {waiting}"'''

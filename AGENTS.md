@@ -48,8 +48,10 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 - Keep earlier model output out of prompts. A follow-up carries it only under `follow_up` in
   the context, as whole items or named omissions within `continuity.MAX_BYTES`. Ask the
   operator when a numbered reference is missing or fits two recent analyses; never pick one.
-- Offer "Implement" only for an option that plainly asks for a repository change. When the
-  wording is unclear it is a discussion. Render options from the kinds recorded with the
+- Offer "Implement" only for an option that plainly asks for a repository change, or that is a concrete
+  patch in substance (`actions._patch`: a target, an edit order on named code, specific tests, and no
+  sentence beyond a plain scope statement that waits, decides or acts outside the repository); never for
+  a label alone. When the wording is unclear it is a discussion. Render options from the kinds recorded with the
   analysis, in the conversation and in Details alike, and never rewrite a record to add them.
   An assumption is not evidence: do not let one authorize a hand-off. Decide support from the recorded
   `basis` and `support` fields when an analysis has them; the wording rules are only for records without.

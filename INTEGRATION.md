@@ -98,7 +98,15 @@ option and open question and the run records the result as `next_actions`: `opti
 `open_questions`, each a list of `discuss_or_clarify`, `collect_evidence`,
 `prepare_evaluation` or `implement_change` (never the last for an open question). The reading
 is deliberately conservative: only wording that plainly asks for a repository change is
-`implement_change`, and anything unclear is a discussion. The dashboard renders its buttons
+`implement_change`, and anything unclear is a discussion. A detailed option that this reading
+leaves a discussion only because its instruction is not the first word, or because a hedge such as
+"could" appears in it, is also read as a concrete patch: it names a file or function, a sentence
+orders an edit whose object is named code, it names a test file or says what its tests check, and
+every other sentence is a plain scope statement ("This does not change ...", "... are unchanged") or
+is free of the reading's evidence, evaluation and discussion words and of words of waiting, deciding,
+vagueness or acting outside the repository. "Could" and "would" are allowed outside the edit order,
+and words of later work only in a sentence labelled as a tradeoff or qualification. A label grants
+nothing, and nothing the first-word reading offered is refused. The dashboard renders its buttons
 from the recorded kinds, so a later change to the reading does not alter what a past answer
 offered. A record without `next_actions` is read from its wording each time and is never
 rewritten. No prompt and no reply field changed.

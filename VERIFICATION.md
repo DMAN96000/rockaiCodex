@@ -1,5 +1,43 @@
 # Verification record
 
+## Step 2 stabilization follow-up: concrete patches offered as changes
+
+Base: the stabilization commit `c4086d3`. Live validation asked for two independent, implementation-ready UI
+patches and got both recorded as `discuss_or_clarify`, so no Implement action was offered.
+
+**Reproduced** with two fictional options of the same shape (`PATCH_ONE`, `PATCH_TWO` in
+`example/conversations/scripted.py`), through `talk`: both recorded as `discuss_or_clarify` at `c4086d3`.
+**Root cause:** the reading recognises an edit only as the option's first word, and any hedge word anywhere in
+the option vetoes it. Both patches open with a label and a location ("REPOSITORY CODE CHANGE. In
+tracker_ui/waiting_panel.py add …"), and a tradeoff ("could") or qualification ("would") follows the patch.
+Either cause alone leaves the option a discussion.
+
+**Correction:** `actions.classify` relaxes only those two vetoes, through `actions._patch`, for an option that
+is a patch in substance: a file or function; a sentence that, after an optional label and location, orders an
+edit whose object is named code; a test file or tests that say what they check; and every other sentence either
+a plain scope statement ("This does not change …", "… are unchanged", with no "but", "until" or the like) or
+free of the reading's evidence, evaluation and discussion words, of questions, and of words of waiting,
+deciding, vagueness or acting outside the repository. "Could" and "would" are allowed outside the edit order;
+words of later work only in a sentence labelled as a tradeoff or qualification. A label grants nothing. An
+option that the first-word reading already offered is read exactly as before.
+
+**Targeted review.** One reviewer probed this boundary only and reproduced blocking defects in the first
+version: it overturned every discussion verdict (so "Hold it until the owner picks …", "Talk to the designer
+first" and "not in scope yet" became changes); a loose "no", "without" or "not" before a word counted as ruling
+it out ("with no decision yet", "does not touch production data, but run it once on production"); many waiting,
+decision and outside-action phrasings were missing; and a file, a name and "Add tests" passed as a patch. The
+first version also applied decision and outside-action words to every option, which refused ordinary changes
+such as "Fix the production settings loader in settings.py …" that `c4086d3` offered; that was reverted, so an
+option that starts with its instruction ("Add backfill_owner() … and run it against production") is still read
+as at `c4086d3`. All reproduced inputs are now regression tests. Over every string literal in the repository,
+five readings differ from `c4086d3`, all intended: the two UI patches, two other concrete patches, and one
+outside-store write that the patch reading refuses.
+
+**Tests:** `test_actions.ConcretePatchTests` and `test_conversation.ConcretePatchFlowTests`. At `c4086d3` the
+two UI patches and the engine patch fail; the refusal cases already failed closed there and guard the boundary.
+The flow test shows both buttons, a typed "Implement option 2" refused when routing returns option 1, and a
+ready candidate for option 2 when it returns 2.
+
 ## Step 2 stabilization: seven corrections from the live pilot
 
 Base: `f1d7c2f` (Step 2). One commit. Each correction was reproduced through public behavior on the base

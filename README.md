@@ -229,7 +229,12 @@ means an instruction to edit whose object is a thing a repository holds
 ("add a warning", "change the status mapping") or that names code ("guard
 the division in `per_serving()`"). A method to try, a label set to build, a
 person to ask, an abstract "fix the code" and a change put off until later
-are not that. An option
+are not that. A detailed patch counts too when its instruction comes after a
+label or a location, or a tradeoff says "could": it must name a file or a
+function, order an edit to named code, say which tests check it, and say
+nothing, outside a plain "this does not change ..." statement, about evidence,
+an evaluation, waiting or deciding, or acting outside the repository. A label
+such as "code change" counts for nothing. An option
 that proposes an experiment or evaluation has **Plan this evaluation**: a
 read-only follow-up that writes a plan and runs nothing. An option that asks
 for evidence RockFlow has not seen, or for a decision or clarification, has

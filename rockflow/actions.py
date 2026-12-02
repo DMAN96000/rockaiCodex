@@ -120,7 +120,11 @@ def _edit(text):
 
 
 def classify(text):
-    """The kind an option's wording points at. Unclear wording, and wording that points two ways, is a discussion."""
+    """The kind an option's wording points at. Unclear wording, and wording that points two ways, is a discussion.
+
+    A detailed option that the reading below leaves a discussion only because its instruction is not the first
+    word, or because a tradeoff says "could", is also read for a concrete patch; see _patch().
+    """
     if not isinstance(text, str) or not text.strip():
         return DISCUSS
     prose = _CODE.sub(" ", text)  # A function called evaluate() is code, not an evaluation.
@@ -131,7 +135,115 @@ def classify(text):
             return DISCUSS if edit or _WITHOUT.search(prose[:found.start()]) else kind
     if _DISCUSS.search(prose):
         return DISCUSS
-    return IMPLEMENT if edit else DISCUSS
+    return IMPLEMENT if edit or _patch(text) else DISCUSS
+
+
+# A concrete patch. The reading above takes an edit only as the first word, and lets a hedge anywhere ("could" in a
+# tradeoff) veto it; a detailed patch often opens with a label and a location ("CODE CHANGE. In panel.py add ...").
+# _patch() relaxes only those two vetoes, and only for an option that is a patch in substance. A label grants
+# nothing. Every requirement must hold:
+#   - a target: a repository file or a function, and code named in an edit order: some sentence, after an optional
+#     "Label:" and "In <file>,", orders an edit (add, change, update, extend, ...) whose object is code;
+#   - verification: a test file, or tests or an assertion that say what they check;
+#   - nothing that the reading above treats as evidence, an evaluation or a discussion, no question, and no word of
+#     waiting, deciding, vagueness or acting outside the repository, in any sentence but a plain scope statement
+#     ("This does not change the cascade or saved data.", "Schemas are unchanged.");
+#   - "could", "would", "might" only outside the edit order, and words of later work only in a labelled tradeoff
+#     or qualification.
+_FILE = re.compile(r"\b[\w-]+(?:/[\w.-]+)*\.(?:py|js|jsx|ts|tsx|sql|json|csv|html?|css|md|ya?ml|toml|ini|cfg|sh|ipynb|java|go|rs|"
+                   r"rb|c|cc|cpp|h|hpp|php|kt|swift|scala|txt|xml)\b")
+_FUNCTION = re.compile(r"(?<![\w.])[a-z_]\w{2,}\([^()]{0,80}\)")
+_SENTENCES = re.compile(r"(?<=[.!?])\s+|[;\n]+")
+_LABEL = re.compile(r"^\W*([A-Za-z][A-Za-z /-]{0,30}):\s+")
+_WHERE = re.compile(r"^\W*(?:\d{1,2}[.)]\s*)?(?:(?:in|inside|within|to|for)\s+(?:the\s+)?(?:`[^`]+`|[\w./-]+(?:\([^()]{0,80}\))?)"
+                    r"(?:\s+(?:file|module|function|helper|class))?\s*,?\s*){0,2}", re.I)
+_ORDER = re.compile(r"(add|remove|delete|rename|replace|rewrite|refactor|move|extract|introduce|create|write|implement|update|"
+                    r"modify|change|fix|extend|edit|insert|append|register|wire|guard|reject|show|display|hide|mark|store|"
+                    r"persist|log|warn|raise|enforce|require|correct)\b", re.I)
+_SPECIFIC_TEST = re.compile(r"(?<![\w/])(?:tests?/[\w/.-]+|test_\w+\.\w+)|(?<!\w)\w+_test\.\w+|(?<!\w)[\w-]+\.(?:test|spec)\.\w+"
+                            r"|\bassert\w*|\btests?\b[^.;]{0,80}\b(?:check|cover|verif|expect|fail|pass)\w*", re.I)
+_MODAL = re.compile(r"\b(?:could|would|might|may want|possibly|perhaps)\b", re.I)
+_LATER = re.compile(r"\b(?:consider|eventually|later|future|next (?:release|version|iteration|sprint)|at some point|if needed)\b", re.I)
+_QUALIFIER = re.compile(r"^(?:tradeoffs?|trade-offs?|qualifications?|caveats?|risks?|downsides?|limitations?|notes?)$", re.I)
+_REFUSED = (
+    # Waiting or deciding.
+    re.compile(r"\b(?:decid\w*|decision|agreed|agreement|sign(?:s|ed)?[- ]off|approv\w+|confirm (?:with|that)|confirmation from|"
+               r"consult\w*|stakeholders?|product owner|unresolved|undecided|to be (?:decided|determined|confirmed)|tbd|"
+               r"(?:open|product|design) questions?|wait\w*|hold (?:it|this|off|the (?:change|patch|merge))|until|unless|"
+               r"only (?:when|if|after|once)|once|before (?:merging|changing|deciding|anything)|pending|subject to|talk to|ask\w*)\b"
+               r"|\b(?:owner|team|product|designer|stakeholders?|business|someone|they|we)\s+(?:\w+\s+){0,2}"
+               r"(?:picks?|chooses?|prefers?|says?)\b", re.I),
+    # Evidence from somewhere else.
+    re.compile(r"\b(?:collect|obtain|gather|acquire|supply|get|fetch|download|export)\b[^.;]{0,60}\bfrom (?:the |a |an )?"
+               r"(?:\w+ ){0,2}(?:team|owner|department|vendor|provider|stakeholders?|business)\b"
+               r"|\b(?:research|investigate|find out|look into|survey)\b", re.I),
+    # Acting outside the repository.
+    re.compile(r"\b(?:prod|production|staging|live|external|crm|slack|email\w*|deploy\w*|releas\w*|ship\w*|publish\w*|"
+               r"roll\w*\s+(?:it\s+|this\s+)?out|purg\w+|backfill\w*|overwrit\w+|notif(?:y|ies|ied)|migrat\w+|api|https?|"
+               r"watch\w*|monitor\w*)\b|\bpush\w*\s+(?:it|this|the (?:change|branch|commit|code)|to (?:main|master|origin|"
+               r"remote|prod\w*))\b|\b(?:run|execute|apply)\s+(?:it|this|them|the \w+)\b|\bwarehouse\b"
+               r"|\b(?:writ|updat|delet|insert)\w*\s+(?:\w+\s+){0,4}(?:to|into|in)\s+(?:the\s+)?(?:\w+\s+)?(?:database|table|crm)\b",
+               re.I),
+)
+# Vague: not a patch, wherever it is written, code included.
+_VAGUE = re.compile(r"\b(?:as (?:appropriate|needed|required|necessary)|somehow|something|whatever|etc|and so on|"
+                    r"make (?:it|this|them) better|clean ?up|tidy|todo|fixme|tbd|placeholder)\b", re.I)
+# CSS selectors and hyphenated names are code too: ".waiting-summary" is not the word "waiting".
+_MARKUP = re.compile(r"(?<![\w.])[.#][A-Za-z][\w-]*|\b[A-Za-z][\w]*(?:-[\w]+)+\b")
+# A scope statement: what the patch leaves alone, and nothing else. A contrast ("but", "until") makes it no longer one.
+_SCOPE = re.compile(r"^(?:(?:it|this|the (?:patch|change|option|helper|filter))\s+)?(?:does|do|will)\s+not\s+(?:change|touch|"
+                    r"alter|modify|affect|write(?:\s+to)?|access|send|deploy|call|need|require|depend\s+on|use)\b[^?]*$"
+                    r"|^(?:no|neither)\b[^?]*\b(?:is|are)\s+(?:needed|required|changed|touched|affected)$"
+                    r"|^[^?]*\b(?:is|are|stays?|remains?)\s+(?:unchanged|untouched|unaffected|as (?:it is|they are)|not "
+                    r"(?:needed|required|changed|touched|affected))$", re.I)
+_CONTRAST = re.compile(r"\b(?:but|however|although|though|yet|except|instead|still|until|unless|because|once|after|before|"
+                       r"later|first|then|and (?:run|deploy|send|push|apply|execute))\b", re.I)
+
+
+def _scope(sentence):
+    plain = " ".join(_CODE.sub(" ", sentence).split()).rstrip(".!")
+    return bool(_SCOPE.match(plain)) and not _CONTRAST.search(plain)
+
+
+def _order(sentence):
+    """Whether a sentence orders an edit whose object is code: "In panel.py add `badge(item)`", "update build_payload()"."""
+    label = _LABEL.match(sentence)
+    rest = sentence[label.end():] if label else sentence
+    rest = rest[_WHERE.match(rest).end():]
+    verb = _ORDER.match(rest)
+    if not verb or _HEDGE.search(_CODE.sub(" ", rest)):
+        return False
+    after = rest[verb.end():]
+    if _NOT_AN_ORDER.search(after) or _NOTHING.search(after):
+        return False
+    # The object of the verb, each piece of code standing as one word so "`badge(item)`" is not cut at its "(".
+    codes = [match[0] for match in _CODE.finditer(after)]
+    thing = _OBJECT_END.split(_CODE.sub(" \0 ", after), 1)[0]
+    named = codes[:thing.count("\0")]
+    return any(len(re.sub(r"\W", "", code)) >= 3 and not _FILE.fullmatch(code.strip("`")) for code in named)
+
+
+def _patch(text):
+    """True when an option is a concrete repository patch in substance; see the comment above _FILE."""
+    if not (_FILE.search(text) or _FUNCTION.search(text)) or not _SPECIFIC_TEST.search(text):
+        return False
+    ordered = False
+    for sentence in filter(str.strip, _SENTENCES.split(text)):
+        if _scope(sentence):
+            continue
+        label = _LABEL.match(sentence)
+        body = sentence[label.end():] if label else sentence
+        prose = _MARKUP.sub(" ", _CODE.sub(" ", body))
+        if ("?" in prose or _VAGUE.search(body) or _EVALUATE.search(prose) or _EVIDENCE.search(prose) or _DISCUSS.search(prose)
+                or any(pattern.search(prose) for pattern in _REFUSED)):
+            return False
+        if _order(sentence):
+            ordered = True
+        elif _LATER.search(prose) and not (label and _QUALIFIER.match(label[1].strip())):
+            return False  # Later work is a qualification only where the option labels it as one.
+        elif _HEDGE.search(_MODAL.sub(" ", _LATER.sub(" ", prose))):
+            return False  # Any other hedge ("only when", "before deciding") still vetoes.
+    return ordered
 
 
 def open_kind(text):

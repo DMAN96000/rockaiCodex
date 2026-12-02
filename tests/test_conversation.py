@@ -1050,3 +1050,58 @@ class StabilizationTests(unittest.TestCase):
         huge = hypothesis(state, 1, {"claim": "c" * 2000, "evidence": ["a.py"], "qualification": "q " * 1000})
         self.assertLessEqual(len(huge), NOTE_CHARS)
         self.assertTrue(huge.endswith("(shortened; the full qualification is in analysis 20261201-000000-aaaaaaaaaa)"))
+
+
+class ConcretePatchFlowTests(unittest.TestCase):
+    """Live: two implementation-ready UI patches were recorded as discussions, so no implementation was offered."""
+
+    setUp, talk = StabilizationTests.setUp, ConversationTests.talk
+    branches, turn = StabilizationTests.branches, StabilizationTests.turn
+
+    def answer(self, routes):
+        """JourneyModel answering PATCHES with the two patches, and routing the given messages as scripted."""
+        from example.conversations.scripted import PATCH_ONE, PATCH_TWO, PATCHES
+        actual = JourneyModel.complete
+
+        def complete(model, role, system, context):
+            if role == "intake" and context["message"] in routes:
+                return dict(routes[context["message"]])
+            if role == "intake" and context["message"] == PATCHES:
+                return {"action": "analysis"}
+            if role == "analysis" and context["request"] == PATCHES:
+                if not context["observations"]:
+                    return {"inspect": {"reads": [{"path": "tracker.py"}]}}
+                return {"summary": "Two independent patches to the waiting panel.",
+                        "findings": [{"claim": "view() prints only the title and status of an item.", "evidence": ["tracker.py"],
+                                      "qualification": "Read in view()."}],
+                        "recommendation": PATCH_ONE, "alternatives": [PATCH_TWO],
+                        "tradeoffs": ["A taller panel.", "One more control."], "open_questions": [],
+                        "verification": "Run the two new test files."}
+            return actual(model, role, system, context)
+
+        return patch.object(JourneyModel, "complete", complete)
+
+    def test_both_patches_are_offered_and_a_typed_option_2_binds_to_option_2(self):
+        from example.conversations.scripted import PATCH_TWO, PATCHES
+        from rockflow.dashboard import view as V
+        wrong = {"action": "followup", "target": "tracker", "recommendation": 1}
+        right = dict(wrong, recommendation=2)
+        with self.answer({}):
+            self.talk(PATCHES, "tracker")
+        analysed = current(self.root)
+        self.assertEqual(analysed["next_actions"]["options"], ["implement_change", "implement_change"])
+        items = V.option_actions({"run": analysed, "turn": {}})
+        self.assertEqual([item["button"] for item in items], ["Implement option 1", "Implement option 2"])
+        # The typed selection reaches the existing binding: routing that picks option 1 is refused before planning.
+        with self.answer({"Implement option 2": wrong}):
+            self.assertIn("explicit recommendation number: return followup with recommendation 2",
+                          self.talk("Implement option 2", code=1))
+        self.assertFalse(self.branches())
+        with self.answer({}):
+            self.talk(PATCHES, "tracker", fresh=True)
+        with self.answer({"Implement option 2": right}):
+            self.talk("Implement option 2")
+        state = current(self.root)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(state["trigger"]["prior_analysis"]["selected_recommendation"], PATCH_TWO)
+        self.assertNotIn("acceptance", state)  # Acceptance stays explicit.
