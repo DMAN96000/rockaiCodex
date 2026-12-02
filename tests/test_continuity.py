@@ -6,15 +6,17 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from rockflow import continuity
 from rockflow.__main__ import main
 from rockflow.core import Settings, Stop, load, save
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
+from rockflow.memory import read_notes
 from rockflow.model import COMMON, ROLES
 
 REVIEW = "Review how this tally decides that a response is coded. Is the approach sound?"
@@ -161,13 +163,18 @@ class ReferenceTests(unittest.TestCase):
                  "What would the second experiment cost?": [("experiment", 2)], "Why recommendation 2?": [("option", 2)],
                  "Explain findings 1, 3 and 5.": [("finding", 1), ("finding", 3), ("finding", 5)],
                  "What evidence would disprove that assumption?": [("assumption", None)],
-                 "Is the first assumption safe?": [("assumption", 1)]}
+                 "What evidence would disprove the assumption about the unit?": [("assumption", None)],
+                 "Is the first assumption safe?": [("assumption", 1)],
+                 # A number nothing can have is still a reference, so it is asked about and not passed over.
+                 "Challenge finding 0.": [("finding", 0)], "Challenge finding 100.": [("finding", 100)]}
         for message, items in cases.items():
             with self.subTest(message):
                 self.assertEqual([(item["kind"], item["number"]) for item in continuity.references(message)[0]], items)
-        # Everyday wording is not a reference, and neither is an identifier that ends in a digit.
+        # Everyday wording is not a reference, and neither is an identifier that ends in a digit, a year, or a
+        # premise of the new question itself.
         for message in ("Give me 3 options for caching.", "Rename option1 in the parser.", "Are there unsafe assumptions here?",
-                        "Why would a blank status count as coded?", "", None):
+                        "Why would a blank status count as coded?", "Does the code make the assumption that rows are sorted?",
+                        "On the assumption that rows are sorted, is tally() right?", "Was option 2024 ever used?", "", None):
             with self.subTest(message):
                 self.assertEqual(continuity.references(message), ([], None))
         self.assertEqual(continuity.references("Expand on the second one."), ([], 2))
@@ -179,6 +186,23 @@ class ReferenceTests(unittest.TestCase):
         # An analysis that labels none leaves the word to the model: nothing is asked and nothing is focused.
         plain = recorded("20260101-000200-cccccccccc", reply({}))
         self.assertNotIn("focus", self.resolved("What evidence would disprove that assumption?", [plain]))
+
+    def test_a_label_is_read_through_markup_and_only_with_its_delimiter(self):
+        marked = review(findings=[finding("**Assumed:** Every response appears once.", "export.py", "q"),
+                                  finding("- Assumption: Statuses never change.", "export.py", "q"),
+                                  finding("Observed: tally() assumes nothing about order.", "tally.py", "q"),
+                                  finding("Assumes too much, said a reviewer; observed in tally().", "tally.py", "q"),
+                                  finding("1. _Assumed_ - nobody edits the export by hand.", "export.py", "q"),
+                                  finding("[Assumed] The export is complete.", "export.py", "q"),
+                                  finding("Unverified assumption: identifiers are unique.", "export.py", "q"),
+                                  # A claim that only begins with the word is a statement about the source.
+                                  finding("Assumed defaults are set in export.py: the delimiter is a comma.", "export.py", "q"),
+                                  finding("Assumptions about row order are documented in tally.py.", "tally.py", "q")],
+                        open_questions=["**Experiment 2:** Count duplicates.", "- experiment #1: compare both rules.",
+                                        "An experiment might help.", "Experiment 1.2: a variant of the first.",
+                                        "_Experiment 3_ - time both rules."])
+        found = continuity.outline(recorded("20260101-000000-aaaaaaaaaa", marked))
+        self.assertEqual((found["assumptions"], found["experiments"]), ([1, 2, 5, 6, 7], {2: 1, 1: 2, 3: 5}))
 
     def test_a_missing_number_is_asked_about_and_the_answer_resolves_it(self):
         progress, question = continuity.resolve("Challenge finding 9.", [self.review])
@@ -199,6 +223,45 @@ class ReferenceTests(unittest.TestCase):
         progress, _ = continuity.resolve("Challenge finding 9.", [self.review])
         done, question = continuity.resolve("Challenge finding 9.", [self.review], progress, "None, it is a new question.")
         self.assertEqual((question, continuity.link(done, [self.review])), (None, {"anchor": self.review["id"]}))
+        for message, missing in (("Challenge finding 0.", "finding 0"), ("Challenge finding 100.", "finding 100")):
+            with self.subTest(message):
+                self.assertIn(f"has findings 1 to 5, so there is no {missing}. Which finding", continuity.resolve(message, [self.review])[1])
+
+    def test_a_reply_replaces_only_the_item_that_was_asked_about(self):
+        message = "Compare findings 2 and 9."
+        for answer, numbers in (("finding 4", [2, 4]), ("4", [2, 4]), ("No. 3", [2, 3]), ("Not 9, the fifth.", [2, 5]),
+                                ("Findings 4 and 5.", [2, 4, 5]), ("None of them.", [2])):
+            with self.subTest(answer):
+                progress, question = continuity.resolve(message, [self.review])
+                self.assertIn("so there is no finding 9", question)
+                done, question = continuity.resolve(message, [self.review], progress, answer)
+                self.assertIsNone(question, question)
+                self.assertEqual([item["number"] for item in continuity.link(done, [self.review])["focus"]["items"]], numbers)
+        # A reply may also say which analysis the item is in.
+        both = [self.review, self.answer]
+        progress, question = continuity.resolve("Challenge the latest answer's finding 3.", both)
+        self.assertIn("The latest answer has finding 1, so there is no finding 3", question)
+        done, question = continuity.resolve("", both, progress, "Finding 3 of the review.")
+        self.assertEqual((question, continuity.link(done, both)["focus"]),
+                         (None, {"run": self.review["id"], "items": [{"kind": "finding", "number": 3}]}))
+
+    def test_more_items_than_a_follow_up_can_point_at_are_asked_about(self):
+        many = recorded("20260101-000000-aaaaaaaaaa", review(findings=[
+            finding(f"Observed: claim {number}.", "tally.py", "Read in tally.py.") for number in range(1, 21)]))
+        message = "Summarise findings " + ", ".join(str(number) for number in range(1, 13)) + " and 13."
+        progress, question = continuity.resolve(message, [many])
+        self.assertEqual(question, "That names 13 earlier items, and one follow-up can point at 12. Which ones do you want to "
+                                   "continue with?")
+        again, question = continuity.resolve(message, [many], progress, "The important ones.")
+        self.assertTrue(question.startswith("I could not tell which you mean. That names 13 earlier items"))
+        done, question = continuity.resolve(message, [many], again, "Findings 1, 2 and 3.")
+        self.assertIsNone(question)
+        self.assertEqual([item["number"] for item in continuity.link(done, [many])["focus"]["items"]], [1, 2, 3])
+        twelve = "Summarise findings " + ", ".join(str(number) for number in range(1, 12)) + " and 12."
+        self.assertEqual(len(self.resolved(twelve, [many])["focus"]["items"]), continuity.MAX_ITEMS)
+        progress, _ = continuity.resolve(message, [many])
+        done, question = continuity.resolve(message, [many], progress, "Never mind.")
+        self.assertEqual((question, continuity.link(done, [many])), (None, {"anchor": many["id"]}))
 
     def test_a_number_without_a_kind_is_asked_about(self):
         progress, question = continuity.resolve("Expand on the second one.", [self.review])
@@ -206,9 +269,16 @@ class ReferenceTests(unittest.TestCase):
         done, question = continuity.resolve("Expand on the second one.", [self.review], progress, "The option.")
         self.assertIsNone(question)
         self.assertEqual(continuity.link(done, [self.review])["focus"]["items"], [{"kind": "option", "number": 2}])
+        again, _ = continuity.resolve("Expand on the second one.", [self.review])
+        done, question = continuity.resolve("Expand on the second one.", [self.review], again, "Not the option, the finding.")
+        self.assertEqual((question, continuity.link(done, [self.review])["focus"]["items"]),
+                         (None, [{"kind": "finding", "number": 2}]))
         # Only findings reach five, so "the fifth one" needs no question.
         self.assertEqual(self.resolved("Expand on the fifth one.")["focus"]["items"], [{"kind": "finding", "number": 5}])
         self.assertIn("Nothing in the earlier analysis is numbered 9", continuity.resolve("And the ninth one?", [self.review])[1])
+        # The question names the analysis that was looked in.
+        self.assertIn("Nothing in the latest answer is numbered 9",
+                      continuity.resolve("Expand on the ninth one of the latest answer.", [self.review, self.answer])[1])
 
     def test_the_same_number_in_two_analyses_is_asked_about_and_never_guessed(self):
         both = [self.review, self.answer]
@@ -220,16 +290,21 @@ class ReferenceTests(unittest.TestCase):
         unclear, question = continuity.resolve("", both, progress, "Hmm.")
         self.assertTrue(question.startswith("I could not tell which you mean. There are two recent analyses"))
         for answer, chosen in (("The review.", self.review), ("the latest answer", self.answer), ("2", self.answer),
-                               ("the first one", self.review), ("your follow-up", self.answer), ("the earlier one", self.review)):
+                               ("the first one", self.review), ("your follow-up", self.answer), ("the earlier one", self.review),
+                               ("Not the review, the latest answer.", self.answer), ("Not the latest, the review.", self.review)):
             with self.subTest(answer):
                 again, _ = continuity.resolve("Would Option 1 break historical comparability?", both)
                 done, question = continuity.resolve("", both, again, answer)
                 self.assertIsNone(question)
                 self.assertEqual(continuity.link(done, both), {"anchor": chosen["id"], "focus": {
                     "run": chosen["id"], "items": [{"kind": "option", "number": 1}]}})
-        again, _ = continuity.resolve("Would Option 1 break historical comparability?", both)
-        done, question = continuity.resolve("", both, again, "Neither, it is a new question.")
-        self.assertEqual((question, continuity.link(done, both)), (None, {"anchor": self.review["id"], "latest": self.answer["id"]}))
+        # Neither, or both: no one item is meant, so both analyses are carried and neither is put first.
+        for answer in ("Neither, it is a new question.", "Both."):
+            with self.subTest(answer):
+                again, _ = continuity.resolve("Would Option 1 break historical comparability?", both)
+                done, question = continuity.resolve("", both, again, answer)
+                self.assertEqual((question, continuity.link(done, both)),
+                                 (None, {"anchor": self.review["id"], "latest": self.answer["id"]}))
         # A number only one of them has needs no question.
         self.assertEqual(self.resolved("Expand on the second weakness.", both)["focus"]["run"], self.review["id"])
         self.assertEqual(self.resolved("Turn Experiment 1 into a concrete evaluation plan.", both)["focus"]["run"], self.review["id"])
@@ -255,6 +330,32 @@ class ReferenceTests(unittest.TestCase):
         # Naming one analysis does not invent the item there.
         self.assertIn("The latest answer has finding 1, so there is no finding 3",
                       continuity.resolve("Challenge the latest answer's finding 3.", both)[1])
+
+    def test_words_that_only_sound_like_a_choice_never_pick_an_analysis(self):
+        both = [self.review, self.answer]
+        for message in ("Would option 1 change how the last response is counted?",
+                        "Does finding 1 still hold for the first response in the export?",
+                        "Does option 1 matter when the previous reply was blank?",
+                        "Should option 1 go through the code review first?",
+                        "In the latest answer, is option 1 still right?",  # Not attached to the item it would qualify.
+                        "After the original review, would option 1 still be chosen?"):
+            with self.subTest(message):
+                progress, question = continuity.resolve(message, both)
+                self.assertIn("There are two recent analyses with", question or "")
+                self.assertIsNone(progress["run"])
+        # A word names an analysis only as a whole word of its request: "code" is not "coded".
+        self.assertIn("Which do you want to continue?", continuity.resolve("Challenge the code review's finding 1.", both)[1])
+        # "The review" is the earlier analysis or nothing. A follow-up whose own request says "review" is not it.
+        first = recorded("20260101-000000-aaaaaaaaaa", review(), request="Is the way this share is calculated sound?")
+        second = recorded("20260101-000100-bbbbbbbbbb", reply({}), request="Review finding 3 again.")
+        for message in ("Would the review's option 1 hold?", "Would option 1 of the review hold?"):
+            with self.subTest(message):
+                progress, question = continuity.resolve(message, [first, second])
+                self.assertIn("Which do you want to continue?", question or "")
+                done, question = continuity.resolve(message, [first, second], progress, "The review.")
+                self.assertTrue(question.startswith("I could not tell which you mean."))
+                done, question = continuity.resolve(message, [first, second], done, "The earlier one.")
+                self.assertEqual((question, continuity.link(done, [first, second])["focus"]["run"]), (None, first["id"]))
 
     def test_without_a_reference_both_recent_analyses_are_carried(self):
         self.assertEqual(self.resolved("Why would a blank status count as coded?", [self.review, self.answer]),
@@ -312,11 +413,77 @@ class ContextTests(unittest.TestCase):
         self.assertTrue(left and set(left) <= set(block["omitted"]))
         self.assertEqual(facts["omitted"], [f"{label} of {state['id']}" for label in block["omitted"]])
         self.assertNotIn("omitted", carried["focus"]["items"][0])
-        self.assertIn("…", block["request"] + "…")  # Only the operator's own request is ever shortened, visibly.
+        self.assertEqual(block["request"], REVIEW)
         small, facts = continuity.context([state], {"anchor": state["id"]}, {}, "b" * 40, limit=3000)
         self.assertLessEqual(facts["context_bytes"], 3000)
         with self.assertRaisesRegex(Stop, "does not fit the configured context budget"):
             continuity.context([state], {"anchor": state["id"]}, {}, "b" * 40, limit=200)
+
+    def test_only_the_operators_own_request_is_shortened_and_visibly(self):
+        def request(text):
+            state = recorded("20260101-000000-aaaaaaaaaa", review(), request=text)
+            return continuity.context([state], {"anchor": state["id"]}, {}, "b" * 40)[0]["analyses"][0]["request"]
+
+        wordy = request("Review how " + "the tally counts a response " * 30)
+        self.assertTrue(len(wordy) <= continuity.REQUEST_CHARS and wordy.endswith("…") and wordy.startswith("Review how the tally"))
+        # Measured as the engine measures it: text outside ASCII costs up to twelve bytes a character.
+        for text in ("🙂" * 300, "é" * 300, "統計" * 150):
+            with self.subTest(text[:2]):
+                self.assertLessEqual(len(json.dumps(request(text), ensure_ascii=True)), continuity.REQUEST_BYTES + 2)
+                self.assertTrue(request(text).endswith("…"))
+
+    def test_marking_every_focus_item_that_is_left_out_stays_within_the_bound(self):
+        long = [finding(f"Observed: claim {n} " + "c" * 1800, "tally.py", f"Scoped to the files searched {n}. " + "q" * 1800)
+                for n in range(1, 13)]
+        state = recorded("20260101-000000-aaaaaaaaaa", review(findings=long))
+        focus = continuity.focus({"run": state["id"], "items": [{"kind": "finding", "number": n} for n in range(1, 13)]}, [state])
+        for limit in (continuity.MAX_BYTES, 9000, 6000, 4100):
+            with self.subTest(limit=limit):
+                carried, facts = continuity.context([state], {"anchor": state["id"], "focus": focus},
+                                                    {state["id"]: ["tally.py"]}, "b" * 40, limit)
+                self.assertLessEqual(facts["context_bytes"], limit)
+                self.assertEqual(facts["context_bytes"], len(json.dumps(carried, ensure_ascii=True)))
+                kept = {item["number"] for item in carried["analyses"][0].get("findings", [])}
+                marks = {item["number"]: item.get("omitted", False) for item in carried["focus"]["items"]}
+                self.assertEqual(marks, {number: number not in kept for number in range(1, 13)})
+                self.assertGreaterEqual(sum(marks.values()), 9)
+
+    def test_an_item_the_operator_names_later_is_carried_ahead_of_the_rest(self):
+        long = [finding(f"Observed: claim {n} " + "c" * 1900, "tally.py", f"Scoped to the files searched {n}. " + "q" * 1900)
+                for n in range(1, 21)]
+        state = recorded("20260101-000000-aaaaaaaaaa", review(findings=long))
+        reference = {"anchor": state["id"]}
+        plain, _ = continuity.context([state], reference, {}, "b" * 40)
+        self.assertNotIn(17, {item["number"] for item in plain["analyses"][0]["findings"]})
+        self.assertIn(f"finding 17", plain["analyses"][0]["omitted"])
+        named, facts = continuity.context([state], reference, {}, "b" * 40, also=continuity.references("Finding 17, please.")[0])
+        self.assertEqual(named["analyses"][0]["findings"][-1]["claim"], long[16]["claim"])
+        self.assertLessEqual(facts["context_bytes"], continuity.MAX_BYTES)
+        # A name that fits nothing changes nothing.
+        self.assertEqual(continuity.context([state], reference, {}, "b" * 40, also=[{"kind": "finding", "number": 99},
+                                                                                     {"kind": "experiment", "number": 9}])[0], plain)
+
+    def test_a_cited_input_outside_the_commit_is_never_shown_unchanged(self):
+        state = recorded("20260101-000000-aaaaaaaaaa", review(findings=[
+            finding("Observed: the export copy has two rows, one without a status.", "export.csv", "Counted in this copy only."),
+            *review()["findings"]]), local_references=["export.csv", "notes.txt"])
+        self.assertEqual(continuity.local(state), ["export.csv"])  # Only what a finding cites.
+        carried, _ = continuity.context([state], {"anchor": state["id"]}, {}, state["base"])
+        first, second = carried["analyses"][0]["findings"][:2]
+        self.assertEqual((first.get("local"), second.get("local"), first.get("changed")), (["export.csv"], None, None))
+        # No commit changed, and the finding's input must still be read again.
+        focus = continuity.focus({"run": state["id"], "items": [{"kind": "finding", "number": 1}]}, [state])
+        self.assertEqual(continuity.reread([state], {"focus": focus}, {}), {"export.csv"})
+        focus = continuity.focus({"run": state["id"], "items": [{"kind": "finding", "number": 2}]}, [state])
+        self.assertEqual(continuity.reread([state], {"focus": focus}, {}), set())
+        link = {"anchor": state["id"], "source_changed": True, "reread": ["export.csv"],
+                "sources": [{"run": state["id"], "commit": "c" * 40, "changed_files": [], "local_files": ["export.csv"]}]}
+        self.assertEqual(continuity.describe({"follow_up": link})[1:], [
+            "The source has changed since. The tracked files that analysis cited are unchanged.",
+            "It also cited read-only inputs outside the commit, which cannot be compared: export.csv (read again)."])
+        link.update(source_changed=False, reread=[])
+        self.assertEqual(continuity.describe({"follow_up": link})[1:], [
+            "It also cited read-only inputs outside the commit, which cannot be compared: export.csv (not read again)."])
 
     def test_an_item_too_long_to_carry_is_asked_about_before_it_is_left_out(self):
         huge = finding("Observed: " + "é" * 1990, "tally.py", "Scoped to the files searched. " + "é" * 1900)
@@ -369,11 +536,19 @@ class ContextTests(unittest.TestCase):
                        "An assumption stays an assumption", "re-read every file listed under a finding's changed",
                        "return only a question"):
             self.assertIn(phrase, text)
+        self.assertIn("every file under its local", text)
         self.assertTrue(text.isascii() and len(text.encode()) < 1200)
 
     def test_describe_reads_only_a_well_formed_record(self):
         for state in (None, {}, {"follow_up": None}, {"follow_up": {"anchor": 7}}, {"follow_up": "x"}, []):
             self.assertEqual(continuity.describe(state), [])
+        # A record with a field of the wrong shape is described as far as it can be, and never raises.
+        for odd in ({"sources": None, "focus": {"run": "a", "items": None}, "omitted": None, "reread": None},
+                    {"source_changed": True, "sources": [{"run": "a", "changed_files": None, "local_files": 7}, 3],
+                     "omitted": "x", "reread": 5, "unreadable": {}, "focus": "finding 3"}):
+            with self.subTest(odd=odd):
+                self.assertTrue(continuity.describe({"follow_up": dict(odd, anchor="a")})[0].startswith("Follows up on analysis a"))
+        self.assertEqual(continuity._guidance({"guidance_selection": ["methodology-review"], "guidance": "x"}), [])
         state = {"follow_up": {"anchor": "20260101-000000-aaaaaaaaaa", "source_changed": True, "reread": ["tally.py"],
                                "focus": {"run": "20260101-000000-aaaaaaaaaa", "items": [{"kind": "finding", "number": 3}]},
                                "sources": [{"run": "20260101-000000-aaaaaaaaaa", "commit": "c" * 40,
@@ -382,6 +557,8 @@ class ContextTests(unittest.TestCase):
             "Follows up on finding 3 of analysis 20260101-000000-aaaaaaaaaa, read at cccccccccccc.",
             "The source has changed since. Cited files that changed: export.py (not read again), tally.py (read again).",
             "1 earlier item(s) were left out to keep the follow-up within its size limit."])
+        state["follow_up"].update(reread=[], unreadable=["tally.py"])
+        self.assertIn("tally.py (could not be read again)", continuity.describe(state)[1])
 
 
 class EngineFollowUpTests(unittest.TestCase):
@@ -485,6 +662,135 @@ class EngineFollowUpTests(unittest.TestCase):
         self.repo.git("commit", "-m", "Add a file")
         self.assertEqual(self.follow(PHRASES[1])["follow_up"]["sources"][0]["changed_files"], ["export.py"])
 
+    def test_a_changed_file_the_engine_cannot_deliver_is_recorded_and_does_not_block(self):
+        with (self.settings.repo / "tally.py").open("a") as stream:
+            stream.write("# " + "x" * 500100 + "\n")  # Past the engine's read limit.
+        self.repo.git("commit", "-am", "Grow the file")
+        seen = []
+
+        def answer(context):
+            seen.append([item for page in context["observations"] for item in page["reads"] if item["path"] == "tally.py"])
+            said = reply(context)
+            said["findings"] = [finding("Observed: read() returns every row.", "export.py", "Read now.")]
+            return said
+
+        self.model.replies[PHRASES[0]] = answer
+        state = self.follow(PHRASES[0], [{"kind": "finding", "number": 3}])
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        self.assertIn("exceeds the source read limit", seen[0][0]["error"])
+        link = state["follow_up"]
+        self.assertEqual((link["sources"][0]["changed_files"], link["reread"], link["unreadable"]), (["tally.py"], [], ["tally.py"]))
+        self.assertEqual(continuity.describe(state)[1],
+                         "The source has changed since. Cited files that changed: tally.py (could not be read again).")
+        # A file that was never asked for is still demanded.
+        self.model.reads = ["export.py"]
+        self.model.replies[PHRASES[1]] = answer
+        blocked = self.follow(PHRASES[1], [{"kind": "finding", "number": 2}])
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertIn("Read tally.py again at the current revision before answering", blocked["error"])
+        self.assertNotIn("unreadable", blocked["follow_up"])
+
+    def test_a_cited_file_that_was_deleted_is_disclosed_and_cannot_be_demanded(self):
+        self.repo.git("rm", "-q", "export.py")
+        self.repo.git("commit", "-m", "Remove the export reader")
+        self.model.reads = ["tally.py"]
+        state = self.follow("What evidence would disprove that assumption?", [{"kind": "assumption", "number": None}])
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        link = state["follow_up"]
+        self.assertEqual((link["sources"][0]["changed_files"], link["reread"]), (["export.py"], []))
+        self.assertIn("export.py (not read again)", continuity.describe(state)[1])
+
+    def test_a_question_may_come_before_the_changed_file_is_read(self):
+        self.advance("tally.py")
+        self.model.reads = ["export.py"]
+        self.model.replies[PHRASES[0]] = lambda context: {"question": "Which export should this use?"}
+        state = self.follow(PHRASES[0], [{"kind": "finding", "number": 3}])
+        self.assertEqual((state["status"], state["question"]), ("needs_input", "Which export should this use?"))
+
+    def test_a_cited_input_outside_the_commit_must_be_read_again_and_is_never_called_unchanged(self):
+        raw = load(self.root / "survey.json")
+        raw.update(read=["*.py", "*.csv"], local_read=["export.csv"])
+        (self.settings.repo / "export.csv").write_text("id,status\n1,coded\n2,\n")
+        engine = Engine(Settings.parse(raw, self.root), self.model)
+        self.model.reads = ["tally.py", "export.csv"]
+        self.model.replies["Review the export copy."] = lambda context: review(findings=[
+            finding("Observed: the export copy has two rows, one without a status.", "export.csv", "Counted in this copy only."),
+            review()["findings"][0]])
+        first = engine.analyze("Review the export copy.")
+        self.assertEqual((first["status"], first["local_references"]), ("analyzed", ["export.csv"]), first.get("error"))
+        (self.settings.repo / "export.csv").write_text("id,status\n1,coded\n")  # Rewritten, and no commit records it.
+        seen = []
+
+        def careless(context):
+            read = sorted({item["path"] for page in context["observations"] for item in page["reads"]})
+            seen.append((read, context.get("response_error", "")))
+            if "export.csv" not in read and context.get("response_error"):
+                return {"inspect": {"reads": [{"path": "export.csv"}]}}
+            return reply(context)
+
+        self.model.replies[PHRASES[0]] = careless
+        self.model.reads = ["tally.py"]
+        state = engine.analyze(PHRASES[0], follow_up={"anchor": first["id"], "focus": {
+            "run": first["id"], "items": [{"kind": "finding", "number": 1}]}})
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        self.assertIn("Read export.csv again before answering", seen[1][1])
+        self.assertIn("an input outside the commit cannot be shown unchanged", seen[1][1])
+        link = state["follow_up"]
+        self.assertEqual((link["source_changed"], link["sources"][0]["changed_files"], link["sources"][0]["local_files"],
+                          link["reread"]), (False, [], ["export.csv"], ["export.csv"]))
+        carried = self.model.analyses(PHRASES[0])[-1]["follow_up"]["analyses"][0]["findings"]
+        self.assertEqual((carried[0]["local"], carried[1].get("local")), (["export.csv"], None))
+        self.assertEqual(continuity.describe(state)[1:], [
+            "It also cited read-only inputs outside the commit, which cannot be compared: export.csv (read again)."])
+
+    def test_a_follow_up_takes_at_most_a_quarter_of_the_context_budget(self):
+        raw = load(self.root / "survey.json")
+        raw["budgets"] = {"context_bytes": 6000}
+        small = Engine(Settings.parse(raw, self.root), self.model)
+        self.assertEqual((small.follow_up_limit, self.engine.follow_up_limit), (1500, continuity.MAX_BYTES))
+        first = small.analyze(REVIEW)
+        self.assertEqual(first["status"], "analyzed", first.get("error"))
+        state = small.analyze(PHRASES[2], follow_up={"anchor": first["id"]})
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        self.assertLessEqual(state["follow_up"]["context_bytes"], 1500)
+        self.assertTrue(state["follow_up"]["omitted"])  # The same review fits whole in the default budget.
+        self.assertEqual(self.follow(PHRASES[2])["follow_up"]["omitted"], [])
+        # A run recorded under other settings is not this project's to continue.
+        with self.assertRaisesRegex(Stop, "different project or configuration"):
+            small.analyze(PHRASES[2], follow_up={"anchor": self.review["id"]})
+
+    def test_an_omitted_item_the_operator_names_is_carried_when_the_run_continues(self):
+        long = review(findings=[finding(f"Observed: claim {n} " + "c" * 1900, "tally.py", f"Scoped to the files searched {n}. "
+                                        + "q" * 1900) for n in range(1, 21)])
+        self.model.replies[SECOND_REVIEW] = lambda context: long
+        big = self.engine.analyze(SECOND_REVIEW)
+        self.assertEqual(big["status"], "analyzed", big.get("error"))
+
+        def ask_first(context):
+            return reply(context) if context["answers"] else {"question": "Finding 17 was left out. Do you need it?"}
+
+        self.model.replies[PHRASES[2]] = ask_first
+        state = self.engine.analyze(PHRASES[2], follow_up={"anchor": big["id"]})
+        self.assertEqual(state["status"], "needs_input")
+        first = self.model.analyses(PHRASES[2])[-1]["follow_up"]["analyses"][0]
+        self.assertIn("finding 17", first["omitted"])
+        resumed = self.engine.resume(state["id"], "Yes, finding 17.")
+        self.assertEqual(resumed["status"], "analyzed", resumed.get("error"))
+        last = self.model.analyses(PHRASES[2])[-1]["follow_up"]["analyses"][0]
+        self.assertIn(17, [item["number"] for item in last["findings"]])
+        self.assertNotIn("finding 17", last["omitted"])
+        self.assertLessEqual(resumed["follow_up"]["context_bytes"], continuity.MAX_BYTES)
+
+    def test_which_cited_files_differ_is_worked_out_between_the_two_commits(self):
+        base = self.review["base"]
+        self.advance("tally.py")
+        head = self.repo.head("main")
+        self.assertEqual(Engine._changed(self.repo, base, head, ["tally.py", "export.py"]), ["tally.py"])
+        self.assertEqual(Engine._changed(self.repo, base, base, ["tally.py"]), [])
+        self.assertEqual(Engine._changed(self.repo, base, head, []), [])
+        # A commit that cannot be compared shows no cited file as unchanged.
+        self.assertEqual(Engine._changed(self.repo, "0" * 40, head, ["tally.py", "export.py"]), ["tally.py", "export.py"])
+
     def test_a_question_resumes_and_a_stopped_follow_up_retries_with_the_same_context(self):
         def ask_first(context):
             return reply(context) if context["answers"] else {"question": "Which export should the plan use?"}
@@ -532,8 +838,33 @@ class EngineFollowUpTests(unittest.TestCase):
         self.assertEqual(foreign["status"], "analyzed")
         with self.assertRaisesRegex(Stop, "Unknown run"):
             self.follow_reference({"anchor": foreign["id"]})
+        # A run of this storage that is not a completed analysis of this repository is refused as well: an
+        # analysis that stopped, a copy recorded for another repository, and a change.
+        self.model.replies[PHRASES[1]] = lambda context: (_ for _ in ()).throw(Stop("Adapter offline"))
+        stopped = self.engine.analyze(PHRASES[1])
+        self.assertEqual((stopped["status"], stopped["kind"]), ("blocked", "analysis"))
+        source = self.engine.status_path(self.review["id"]).parent
+        copied = source.with_name("20260101-000000-cccccccccc")
+        shutil.copytree(source, copied)
+        save(copied / "run.json", dict(load(copied / "run.json"), id=copied.name, repo=str(other_root / "ledger")))
+
+        class Planner(ReviewModel):
+            def complete(model, role, system, context):
+                if not context["observations"]:
+                    return {"inspect": {"reads": [{"path": "tally.py"}]}}
+                return {"no_change": "Nothing to do in this scripted check."}
+
+        change = Engine(self.settings, Planner()).change("Count only listed statuses.")
+        self.assertEqual(change["status"], "no_change", change.get("error"))
+        before = sorted(path.name for path in (self.settings.storage / "runs").iterdir())
+        for key in (stopped["id"], copied.name, change["id"]):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(Stop, "A follow-up needs a completed analysis of this project"):
+                    self.follow_reference({"anchor": key})
+                with self.assertRaisesRegex(Stop, "A follow-up needs a completed analysis of this project"):
+                    self.follow_reference({"anchor": self.review["id"], "latest": key})
         runs = sorted(path.name for path in (self.settings.storage / "runs").iterdir())
-        self.assertEqual(runs, [self.review["id"]])  # A refused reference leaves no run behind.
+        self.assertEqual(runs, before)  # A refused reference leaves no run behind.
 
     def follow_reference(self, reference):
         return self.engine.analyze(PHRASES[0], follow_up=reference)
@@ -666,6 +997,74 @@ class ConversationFollowUpTests(unittest.TestCase):
         self.assertEqual(len(self.model.analyses("Expand on the first one.")), len(self.model.analyses()) - analysed)
         self.untouched()
 
+    def test_saying_which_item_was_meant_is_not_kept_as_a_decision_about_the_project(self):
+        self.talk(REVIEW)
+        self.model.routes["Is the tally right?"] = {"question": "Right for which report?"}
+        self.talk("Is the tally right?", code=2)
+        del self.model.routes["Is the tally right?"]
+        self.talk("The weekly report.")  # An answer to a routing question is a decision, as before.
+        self.talk("Challenge finding 9.", code=2)
+        self.talk("Finding 3.")  # Which earlier item was meant settles that message only.
+        state = self.state()
+        self.assertEqual([(answer["answer"], answer.get("about")) for answer in state["answers"]], [("Finding 3.", "reference")])
+        self.assertEqual(self.model.analyses("Challenge finding 9.")[-1]["answers"], state["answers"])  # Still sent with it.
+        self.talk(PHRASES[2])  # The next message is when the previous turn's answers are remembered.
+        engine = Engine(Settings.parse(load(self.config), self.root), None)
+        kept = read_notes(engine)["user_decisions"]
+        self.assertEqual(kept, ["Right for which report? — The weekly report."])
+        decisions = load(self.root / "conversation" / (engine.policy + ".decisions.json"))
+        self.assertEqual([item["answer"] for item in decisions], ["The weekly report."])
+        for context in self.model.analyses(PHRASES[2]):
+            self.assertNotIn("Which finding do you mean", json.dumps([context["project_decisions"], context.get("project_notes")]))
+
+    def test_too_many_items_are_asked_about_and_a_stop_never_repeats_the_routing_call(self):
+        self.model.replies[REVIEW] = lambda context: review(findings=[
+            finding(f"Observed: claim {number}.", "tally.py", "Read in tally.py.") for number in range(1, 21)])
+        self.talk(REVIEW)
+        message = "Summarise findings " + ", ".join(str(number) for number in range(1, 13)) + " and 13."
+        self.assertIn("That names 13 earlier items, and one follow-up can point at 12.", self.talk(message, code=2))
+        self.talk("Findings 1, 2 and 3.")
+        self.assertEqual([item["number"] for item in self.state()["follow_up"]["focus"]["items"]], [1, 2, 3])
+        # Whatever stops while the reference is worked out, the routing decision is kept: continuing asks no model again.
+        before = len(self.model.calls)
+        with patch("rockflow.conversation.continuity.resolve", side_effect=Stop("The records could not be read")):
+            self.assertIn("The records could not be read", self.talk("Challenge finding 2.", code=1))
+            self.assertEqual(self.turn()["status"], "routing")
+            self.talk("continue", code=1)
+        self.assertEqual([role for role, _, _ in self.model.calls[before:]], ["intake"])
+        self.talk("continue")
+        self.assertEqual(self.state()["follow_up"]["focus"]["items"], [{"kind": "finding", "number": 2}])
+        self.assertEqual([role for role, _, _ in self.model.calls[before:]].count("intake"), 1)
+        self.untouched()
+
+    def test_after_three_unclear_replies_both_analyses_are_carried_and_neither_is_preferred(self):
+        self.talk(REVIEW)
+        review_id = self.state()["id"]
+        self.talk(PHRASES[0])
+        answer_id = self.state()["id"]
+        self.assertIn("There are two recent analyses with an option 1", self.talk(PHRASES[3], code=2))
+        self.talk("Hmm.", code=2)
+        self.assertIn("I could not tell which you mean.", self.talk("Not sure.", code=2))
+        analysed = len(self.model.analyses())
+        self.talk("Whichever.")  # A fourth question could not be answered, so none is asked.
+        state = self.state()
+        self.assertEqual((state["status"], state["request"]), ("analyzed", PHRASES[3]))
+        self.assertEqual({key: state["follow_up"].get(key) for key in ("anchor", "latest", "focus")},
+                         {"anchor": review_id, "latest": answer_id, "focus": None})
+        self.assertGreater(len(self.model.analyses()), analysed)
+        self.untouched()
+
+    def test_a_budget_too_small_to_carry_an_analysis_leaves_the_request_standing_alone(self):
+        self.talk(REVIEW)
+        with patch.object(Engine, "follow_up_limit", new_callable=PropertyMock, return_value=150):
+            self.talk(PHRASES[0])
+            state = self.state()
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        self.assertNotIn("follow_up", state)  # As before this step: answered on its own, not blocked.
+        self.assertNotIn("reference", self.turn())
+        self.assertNotIn("follow_up", self.model.analyses(PHRASES[0])[-1])
+        self.untouched()
+
     def test_natural_wording_resolves_two_recent_analyses_without_a_question(self):
         self.talk(REVIEW)
         review_id = self.state()["id"]
@@ -698,7 +1097,7 @@ class ConversationFollowUpTests(unittest.TestCase):
         self.assertNotIn("branch", state)
         self.untouched()
 
-    def test_another_conversation_and_another_project_see_nothing_of_the_review(self):
+    def test_another_conversation_and_another_project_get_no_follow_up_context(self):
         self.talk(REVIEW)
         marker = "Two spellings of one status"
         self.talk(PHRASES[0], session="second")  # The same project, a different conversation.
@@ -707,6 +1106,9 @@ class ConversationFollowUpTests(unittest.TestCase):
         self.assertNotIn("follow_up", state)
         for context in self.model.analyses(PHRASES[0]):
             self.assertNotIn("follow_up", context)
+            # The project's notes are its existing memory, unchanged by this step: they hold each recorded claim,
+            # shortened, as a hypothesis, for every conversation of the project. Nothing else of the review arrives.
+            self.assertIn(marker, json.dumps(context["project_notes"]["hypotheses"]))
             self.assertNotIn(marker, json.dumps({key: value for key, value in context.items() if key != "project_notes"}))
         _, ledger = make_project(self.root, "ledger")  # The same conversation, a different project.
         self.talk(PHRASES[1], config=ledger)

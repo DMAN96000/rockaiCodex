@@ -62,8 +62,9 @@ def read_notes(engine):
 
 
 def remember(engine, state):
+    # Which earlier item a follow-up meant is not a decision about the project, so it is not kept as one.
     additions = {"user_decisions": [
-        (a["question"][:500] + " — " + a["answer"][:600]) for a in state.get("answers", [])]}
+        (a["question"][:500] + " — " + a["answer"][:600]) for a in state.get("answers", []) if a.get("about") != "reference"]}
     if state["status"] == "ready":
         additions["verified_facts"] = [f"Run {state['id']} produced candidate {state['commit']} from {state['base']} "
                                        f"with verification {state['verification']}."]

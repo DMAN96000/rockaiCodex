@@ -175,7 +175,8 @@ analysis-only question, whose guidance one small call chooses. The seventh is
 an assessment that rests only on an assumption, which cannot become a candidate.
 The default adapter scripts all model decisions. Use `--destination /fresh/directory` to retain a known location.
 In an integration environment, supply `--model-config /path/to/approved-project.json` to repeat the
-exercise with that config's adapter and model options on the fictional repos.
+exercise with that config's adapter and model options on the fictional repos. The seventh journey is
+scripted only: a real model is not asked to produce an assessment that rests on an assumption.
 The workbook reader in the fixture handles its fixed inline-text template. Use
 the host's actual template and approved spreadsheet reader to validate that integration.
 
@@ -221,7 +222,12 @@ passes after.
 An answer's options say what RockFlow would do with each, and the
 conversation and Details show the same thing. Only an option that plainly
 asks for a change to the repository has an **Implement option N** button,
-which starts the usual candidate, checks, review and acceptance. An option
+which starts the usual candidate, checks, review and acceptance. Plainly
+means an instruction to edit whose object is a thing a repository holds
+("add a warning", "change the status mapping") or that names code ("guard
+the division in `per_serving()`"). A method to try, a label set to build, a
+person to ask, an abstract "fix the code" and a change put off until later
+are not that. An option
 that proposes an experiment or evaluation has **Plan this evaluation**: a
 read-only follow-up that writes a plan and runs nothing. An option that asks
 for evidence RockFlow has not seen, or for a decision or clarification, has
@@ -234,10 +240,14 @@ open with its kind, the suggested verification, and which specialist
 guidance was used, for example "Methodology review · selected automatically".
 
 An assumption is not evidence for a change. When every finding of an
-assessment is labelled as an assumption, or the option you pick says it rests
-on one, RockFlow refuses to build a candidate from it and says why. The
-assessment stays in the conversation, so you can ask what evidence would
-support it, or describe the change you want directly.
+assessment is labelled as an assumption, RockFlow refuses to build a candidate
+from it and says why, whichever way it is asked: a button, a typed message or
+`change --from-analysis`. When only some findings are assumptions, an option
+is refused if it is worded as resting on one, or cites only such findings.
+The assessment stays in the conversation, so you can ask what evidence would
+support it, or describe the change you want directly. A change you describe
+directly then starts on its own: an assessment made only of assumptions is
+not attached to it as prior analysis.
 
 ### Other ways to start the dashboard
 
@@ -431,11 +441,21 @@ still reads the current source and cites only what it reads now. Nothing else
 of the conversation is carried, and notes are unchanged.
 
 When the number you name is not in the earlier analysis, or is in two recent
-ones, RockFlow asks which you mean before any analysis runs. Saying "the
-review's option 1" or "the latest answer's option 1" settles it up front. If
-the source changed since the earlier analysis, `talk` says so and lists the
+ones, RockFlow asks which you mean before any analysis runs, and never picks
+one. Saying "the review's option 1" or "option 1 of the latest answer"
+settles it up front. The phrase has to be attached to the item like that: the
+same words elsewhere in a question ("how the last review cycle works") are
+part of the question, not a choice. "The review" means the earlier analysis,
+and only when its request alone asked for a review. One follow-up can point at
+up to 12 items. An answer to one of these questions settles that message only
+and is not kept as a project decision.
+
+If the source changed since the earlier analysis, `talk` says so and lists the
 cited files that changed, and the follow-up must read those files again before
-it answers about a finding that cites them.
+it answers about a finding that cites them. A cited file that the engine can no
+longer deliver (too large, or no longer text) is recorded as "could not be read
+again". A cited read-only input outside the commit cannot be compared at all,
+so it is never reported as unchanged and must be read again as well.
 
 **Specialist guidance.** An analysis can carry a short guidance text that the
 engine owns. The one text is `methodology-review`, for questions such as
@@ -444,13 +464,18 @@ test an alternative. It is chosen the same way wherever an analysis starts:
 
 - You can ask for it or decline it in your own words. "Review this as a
   measurement problem" or "focus on methodology" selects it. "Use ordinary
-  analysis, not a specialist review" selects none, and that is final.
+  analysis, not a specialist review", "no methodology review, please" and "I
+  don't want a methodology review" select none, and that is final: neither
+  the word "methodology" in the message nor the model can bring it back.
 - Otherwise the model that routes messages names the text that fits, or none.
   A message that starts with "Analysis only." is fixed as a read-only analysis
   first. One small call then asks only which text fits, and nothing else in
-  its reply is read. `python -m rockflow analyze` does the same.
+  its reply is read. It is a single call and is never repeated.
+  `python -m rockflow analyze` does the same.
 - If that reply names nothing at all, or the call fails, the text applies when
-  the request contains "methodology" or another word from that stem.
+  the request contains "methodology" or another word from that stem. If the
+  provider reports a rate limit on that call, the analysis stops like any
+  rate-limited call, with nothing chosen yet, and `talk continue` asks again.
 
 The text is added to the analysis instructions for that one run. It asks for
 findings labelled Observed, Inferred or Assumed and for proposed experiments,

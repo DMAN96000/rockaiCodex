@@ -2,16 +2,24 @@
 
 ## Step 2: follow-up continuity, guidance selection and provenance, truthful next actions
 
-Base: `9eb4a65` (specialist guidance for analyses). At `9eb4a65` the suite ran 328 tests. The three
-commits of this step add 76: 33 for follow-up continuity, 15 for guidance selection and provenance and
-28 for next actions and the assumption guard. All model replies are scripted, with fictional projects
-and identifiers; the dashboard fixture's model and the subprocess runner are test doubles.
+Base: `9eb4a65` (specialist guidance for analyses). The step is four commits: one for each part, then
+one with the corrections from an independent review of those three. The suite ran 328 tests at
+`9eb4a65`, 404 after the three part commits and 438 after the corrections. All model replies are
+scripted, with fictional projects and identifiers; the dashboard fixture's model and the subprocess
+runner are test doubles.
+
+The fourth commit's code was run once, on a clean export, after it was committed:
 
 | Setup | `python -m unittest discover -s tests` |
 | --- | --- |
-| Python 3.13.18, Git 2.43.0, isolated `HOME`, no Streamlit | 404 run: 331 passed, 0 failed, 0 errors, 73 skipped |
-| Python 3.9.25, Git 2.43.0, isolated `HOME`, no Streamlit | 404 run: 330 passed, 0 failed, 0 errors, 74 skipped |
-| Python 3.9.25 venv with Streamlit 1.50.0, Git 2.43.0, isolated `HOME` | 404 run: 402 passed, 0 failed, 0 errors, 2 skipped |
+| Python 3.13.18, Git 2.43.0, isolated `HOME`, no Streamlit | 438 run: 365 passed, 0 failed, 0 errors, 73 skipped |
+| Python 3.9.25, Git 2.43.0, isolated `HOME`, no Streamlit | 438 run: 364 passed, 0 failed, 0 errors, 74 skipped |
+| Python 3.9.25 venv with Streamlit 1.50.0, Git 2.43.0, isolated `HOME` | 438 run: 436 passed, 0 failed, 0 errors, 2 skipped |
+
+On the same export, with Python 3.13.18 and with Python 3.9.25, these exited 0: `python -m rockflow demo`,
+`python -m rockflow demo --weekly` and `python -m example.conversations.demo` (seven journeys). The
+offline smoke was not repeated for the fourth commit, which changes no adapter code; it passed on the
+third. This table was added afterwards, and nothing but this file differs from the code that was run.
 
 **Not run on Git 2.25.1.** Only Git 2.43.0 was available where this step was made, so this record does
 not establish compatibility with Git 2.25.1. The step adds one Git invocation,
@@ -20,67 +28,117 @@ not establish compatibility with Git 2.25.1. The step adds one Git invocation,
 2.25.1 first on `PATH` and an isolated `HOME` before relying on it there.
 
 Without Streamlit the 72 dashboard UI tests skip by design; the other skips are the existing packaging
-skips. Each part was also run on a clean export of its own commit on the same three setups, with no
-failure: 361 tests after the first commit, 376 after the second and 404 after the third. On Python
-3.13.18 and on Python 3.9.25, both with Git 2.43.0, these all exited 0 and left the checkout unchanged:
-`python -m rockflow demo`, `python -m rockflow demo --weekly`, `python -m example.conversations.demo`
-(now seven journeys), `./offline_smoke.sh --check` and `./offline_smoke.sh`.
+skips. Before the review each part commit was also run on a clean export of itself on the same three
+setups, with no failure: 361 tests after the first, 376 after the second and 404 after the third.
 
-What the new tests cover, by part:
+**Independent review.** Two reviewers that did not write the code read the three part commits and ran
+their own probes. Neither found a path by which a read-only request writes, creates a branch or changes
+its routing, or by which model-written text reaches a system prompt. They did find one blocking defect
+and a number of smaller ones, and the fourth commit corrects them:
+
+- **Next actions.** The reading offered "Implement" for options that are not repository changes: a
+  verb counted as its own object ("Test."), everyday and statistical nouns counted as code ("a second
+  reviewer", "the weighting variable", "a placebo test"), an abstract "fix the code", a negated or
+  deferred change, and letters that only look like an identifier ("pH"). An edit now needs an object
+  that is a thing a repository holds, or code named in the option. An evaluation the option says to
+  skip is no longer offered as one to plan.
+- **Assumption guard.** It ran only on the routed follow-up, so `change --from-analysis` could still
+  start from an assessment made only of assumptions, and an assessment that had just been refused was
+  attached to the next change described directly. Both are closed. It also refused ordinary options
+  for the word "assuming" or for a finding number that belongs to another answer, and read a claim
+  that only begins with "Assumed" as a label; a label now needs its delimiter, and the wording rule
+  applies only where the assessment labels an assumption. The dashboard hint no longer suggests a
+  hand-off that would be refused, and a refusal keeps the candidate the assessment was about.
+- **Follow-ups.** Ordinary wording ("the last response", "the code review") could pick one of two
+  analyses without a question; a phrase now names an analysis only where it is attached to the item.
+  More than 12 named items stranded the turn and repeated the routing call; they are asked about, and
+  the routing decision is kept whatever stops. The 12,000-byte bound could be passed by the marks on
+  omitted focus items. A cited file too large to read made the re-read rule impossible to meet. A cited
+  input outside the commit was reported as unchanged. Answers to the engine's own "which item?"
+  questions were saved as project decisions.
+- **Guidance.** A text the operator declined ("no methodology review, please") could still be selected
+  by the keyword. The selector call could be repeated and take the calls the analysis needed, and a
+  rate limit on it fixed the choice for every retry. A run that died right after it was opened looked
+  like a record from before selections were recorded. Refreshing an analysis recorded with no guidance
+  could come back guided.
+
+A third reviewer then made a targeted check of those corrections against the reported findings, on
+Python 3.13.18 with Git 2.43.0: all 86 of its listed probes passed and it confirmed the nine engine and
+conversation corrections by reading them. Variants of its own found further wording that was still read
+wrongly: an option whose last word only ends like a repository thing ("spot-check", "profile"), "mmHg"
+read as an identifier, a change that waits for a definition to be settled, a finding number of another
+answer read as this one's, "I would rather not have a methodology review" not read as declining, and
+"why not do a methodology review?" read as declining. Those are corrected in the same commit and added
+as tests. That last round of corrections has had no independent check. Two readings it reported are left
+as they are and are limitations: "update the interviewer script" reads as a repository change, because
+"script" is one of the requested examples, and a typed "Implement option N" is tied to the
+recommendation only when the routing model treats it as a follow-up.
+
+What the tests cover, by part:
 
 - **Follow-ups.** The five requested messages ("Challenge finding 3.", "Expand on the second
   weakness.", "Why would a blank status count as coded?", "Would Option 1 break historical
   comparability?", "Turn Experiment 1 into a concrete evaluation plan.") on a fictional review;
-  references to a finding, an option, an experiment and an assumption; a number that is missing, a bare
-  ordinal that fits several kinds, and the same number in two recent analyses, each asked about with
-  no analysis call until answered and with routing run once; wording such as "the review's option 1"
-  or "the latest answer's option 1" settling it without a question; another project and another
-  conversation seeing nothing of the review; a changed source recorded with the cited files that
-  changed, and a final answer rejected until the changed files of the finding in focus are read
-  again; the context staying within 12,000 bytes with every item whole or named as omitted, including
-  an item too long to carry, which is asked about first; a scoped absence claim and its qualification
-  arriving unchanged; guidance present and absent on the earlier analysis; resume, retry and refresh;
-  an explicit analysis-only follow-up staying read-only; no other turn of the conversation being
-  carried; and the implementation hand-off context being exactly what it was.
+  references to a finding, an option, an experiment and an assumption; a number that is missing
+  (including 0 and 100), a bare ordinal that fits several kinds, more than 12 items, and the same number
+  in two recent analyses, each asked about with no analysis call until answered and with routing run
+  once, also when something stops meanwhile; wording such as "the review's option 1" or "option 1 of
+  the latest answer" settling it without a question, and the same words elsewhere in a sentence never
+  choosing an analysis; replies that replace only the item asked about, rule one analysis out, or say
+  both; three unclear replies ending in both analyses carried and neither preferred; another project
+  and another conversation receiving no follow-up context, with the project's notes as they always
+  were; a changed source recorded with the cited files that changed, and a final answer rejected until
+  the changed files of the finding in focus are read again; a cited file that can no longer be
+  delivered, one that was deleted, and a cited input outside the commit; the context staying within its
+  bound with every item whole or named as omitted, including when every focus item is marked omitted
+  and for requests outside ASCII; an item the operator names later being carried when the run resumes;
+  a scoped absence claim and its qualification arriving unchanged; guidance present and absent on the
+  earlier analysis; resume, retry and refresh; an explicit analysis-only follow-up staying read-only; no
+  other turn of the conversation being carried; reference clarifications kept out of project notes;
+  and the implementation hand-off context being exactly what it was.
 - **Selection and provenance.** One order of precedence (trusted host, the operator's own wording,
-  the names a reply chose, the keyword); an explicit choice of none never reaching the keyword; a near
-  miss left unguided when the selector says none; unknown names and wrong value types ignored; one
-  primary and one declared, non-overlapping complement, with fictional fixture entries; the per-text
-  and per-request size limits; the record's id, revision, role, source, digest and suffix size; the
-  selector call's size, outcome, time and reported tokens; a selector that fails, asks for tools,
-  returns text or reroutes, none of which changes the action or fails the analysis; resume and retry
-  keeping the saved words after the registry is given new ones; a missing or altered saved text
-  stopping the run; a run recorded by Step 1 resuming and retrying with the revision-1 text, pinned
-  by digest; a refresh keeping the choice and taking the current revision; and the unguided analysis
-  and routing prompts being byte-identical to Step 1, pinned by digest.
-- **Next actions.** The four kinds on fictional wording, including every case that must not read as
-  an implementation; kinds recorded with the analysis and used as recorded, with an older record read
-  conservatively and never rewritten; the conversation and Details offering the same action per
-  option; "Plan this evaluation" and "Plan Experiment N" creating read-only follow-ups with no branch
-  or edit; a guided and an unguided option still becoming reviewed candidates, with acceptance
-  unchanged; the verification recommendation, the friendly guidance wording and the recorded technical
-  detail in Details; no new selector, mode or page; and an assessment resting only on assumptions, or
-  an option that says it rests on one, being refused before any candidate exists while a supported
-  option of the same assessment still becomes one.
+  the names a reply chose, the keyword); an explicit choice of none, including a declined text, never
+  reaching the keyword or a selector; words about the subject of a question not read as a choice; a
+  near miss left unguided when the selector says none; unknown names and wrong value types ignored;
+  one primary and one declared, non-overlapping complement, with fictional fixture entries; the
+  per-text and per-request size limits; the record's id, revision, role, source, digest and suffix
+  size, present from the record's first save; the selector call's size, outcome, time and reported
+  tokens; a selector that fails, asks for tools, returns text or reroutes, none of which changes the
+  action or fails the analysis, and none of which is tried again; the smallest call budget that allows
+  a selector call; a rate limit that leaves the choice open for the retry; resume and retry keeping the
+  saved words after the registry is given new ones; a missing or altered saved text, or a selection
+  that cannot be read, stopping the run with a reason; a run recorded by Step 1 resuming and retrying
+  with the revision-1 text, pinned by digest; a refresh keeping the choice, including a choice of none,
+  and taking the current revision; and the unguided analysis and routing prompts being byte-identical
+  to Step 1, pinned by digest.
+- **Next actions.** The four kinds on fictional wording, with the requested examples as given and the
+  reviewers' counterexamples by category; kinds recorded with the analysis and used as recorded, with
+  an older record read conservatively and never rewritten; the conversation and Details offering the
+  same action per option; "Plan this evaluation" and "Plan Experiment N" creating read-only follow-ups
+  with no branch or edit; a guided and an unguided option still becoming reviewed candidates, with
+  acceptance unchanged; the verification recommendation, the friendly guidance wording and the
+  recorded technical detail in Details; a damaged record shown as far as it can be; no new selector,
+  mode or page; an assessment resting only on assumptions refused before any candidate exists by the
+  routed follow-up, a typed message and `change --from-analysis`, and not attached to a change
+  described directly; an option that is worded as resting on an assumption, or cites only such
+  findings, refused while a supported option of the same assessment still becomes a candidate; and
+  ordinary options that are not refused for a word or for another answer's number.
 
 One-off checks, not committed tests:
 
-- The same public calls were run on an export of `9eb4a65` and on this step's tree, with one scripted
-  model. A follow-up to a review: before, the analysis received the earlier finding only as an
-  unnumbered project note; after, as a numbered analysis with finding 3 in focus. An explicit
-  analysis-only question for which the routing reply names the text: before, no routing call and no
-  guidance; after, one call and a guided analysis, with no branch either way. "Implement the first
-  recommendation" after an assessment whose one finding is an assumption: before, the planner was
-  reached; after, the hand-off is refused.
-- Sizes, measured from the code: the routing suffix is 873 bytes (411 before) and the selector call's
-  instructions are 4,240 bytes; a guided analysis sends 7,401 bytes of instructions (7,055 before),
-  3,980 of them guidance (3,634 before); a follow-up adds 1,092 bytes of instructions and at most
-  12,000 bytes of context, 2,173 for the fictional five-finding review used in the tests. With the
-  scripted model the selector call took under 0.01 s; with a real model it is one more round trip,
-  recorded per run as `guidance_selection.selector.elapsed_seconds`.
-
-An independent review of the three-commit diff, by a reviewer that did not write it, is reported with
-the hand-off of this step; its findings were applied before the runs above.
+- Before the review, the same public calls were run on an export of `9eb4a65` and on the tree of the
+  third commit, with one scripted model. A follow-up to a review: before, the analysis received the
+  earlier finding only as an unnumbered project note; after, as a numbered analysis with finding 3 in
+  focus. An explicit analysis-only question for which the routing reply names the text: before, no
+  routing call and no guidance; after, one call and a guided analysis, with no branch either way.
+  "Implement the first recommendation" after an assessment whose one finding is an assumption: before,
+  the planner was reached; after, the hand-off is refused.
+- Sizes, measured from the code of the fourth commit: the routing suffix is 873 bytes (411 before the
+  step) and the selector call's instructions are 4,240 bytes; a guided analysis sends 7,401 bytes of
+  instructions (7,055 before), 3,980 of them guidance (3,634 before); a follow-up adds 1,179 bytes of
+  instructions and at most 12,000 bytes of context, 2,173 for the fictional five-finding review used
+  in the tests. With the scripted model the selector call took under 0.01 s; with a real model it is
+  one more round trip, recorded per run as `guidance_selection.selector.elapsed_seconds`.
 
 Remaining validation needs a real model and the integration environment: the suite on Git 2.25.1;
 whether the routing model treats "Challenge finding 3." and "Turn Experiment 1 into a concrete
@@ -89,8 +147,9 @@ and re-reads changed files without being corrected; how often two recent analyse
 question is asked; whether the selector call names the text for an analysis-only methodology question
 and none for an unrelated explanation, and what it adds in time and tokens; whether a runner accepts
 the 7.4 KB guided instructions and a 12 KB larger context; whether revision 2 of the text changes the
-quality of a review; and how real option wording falls into the four kinds, in particular how often a
-real code change is worded so that no Implement button appears.
+quality of a review; whether real findings carry the "Assumed:" label in a form the guard reads; and
+how real option wording falls into the four kinds, in particular how often a real code change is
+worded so that no Implement button appears.
 
 ## Specialist guidance for analyses: methodology review
 

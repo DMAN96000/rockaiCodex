@@ -83,12 +83,24 @@ GUIDANCE = {
 LEGACY = {("methodology-review", 1): _METHOD + "\n\n" + _METHOD_OUTPUT}
 
 _HEADER = "\n\nSpecialist guidance selected for this request:\n\n"
-# The operator asks, in their own words, for ordinary analysis without a specialist text.
-_ORDINARY = re.compile(r"\b(?:ordinary|plain|regular|standard|normal|general|unguided)\s+(?:source\s+|code\s+)?analysis\b"
-                       r"|\b(?:no|not\s+an?|without\s+an?|skip\s+the)\s+(?:specialist|specialised|specialized)\b"
-                       r"|\b(?:no|without)\s+(?:specialist\s+)?guidance\b", re.IGNORECASE)
+# The operator asks, in their own words, for ordinary analysis without a specialist text. Each form is a request
+# about how to answer: "a standard analysis technique" and "users get no guidance" are the subject of a question.
+_ORDINARY = re.compile(
+    r"(?:^\W*|\b(?:use|do|run|give\s+me|want|need|with|just|only|as|for|prefer)\s+(?:an?\s+|the\s+)?)"
+    r"(?:ordinary|plain|unguided|non-specialist)\s+(?:source\s+|code\s+)?analysis\b"
+    r"|\b(?:no|not\s+an?|without\s+an?|without|skip\s+the)\s+(?:specialist|specialised|specialized)\s+(?:\w+\s+)?"
+    r"(?:review|guidance|analysis|text|lens)\b"
+    r"|(?:^\W*|\b(?:use|with|apply|add|want|need)\s+)no\s+guidance\b"
+    r"|\bwithout\s+(?:any\s+)?guidance\b(?=\s*(?:[.,;:!?]|$|please\b))", re.IGNORECASE)
+# Words that decline the request for a text that follows them: "not as a measurement problem", "I don't want a
+# methodology review". And the same directly in front of a text's keyword: "no methodology review, please".
 _NEGATED = re.compile(r"\b(?:not|no|never|without|rather\s+than|instead\s+of|don['’]?t|do\s+not|isn['’]?t)\s+(?:\w+\s+){0,3}$",
                       re.IGNORECASE)
+_DECLINED = re.compile(r"\b(?:no|not|never|without|skip(?:ping)?|rather\s+than|instead\s+of"
+                       r"|(?:don['’]?t|do\s+not|rather\s+not)\s+(?:want|need|do|run|use|apply|have))"
+                       r"\s+(?:(?:a|an|the|any|another|that|this|about|about\s+the)\s+)?$", re.IGNORECASE)
+# A negation that is about something else: a suggestion ("why not ...") or a fact ("there is no ... section").
+_ASIDE = re.compile(r"\b(?:why\s+not|there\s+(?:is|are|was|were)\s+no|has\s+no|have\s+no)\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
 _SOURCE_WORDS = {"automatic": "selected automatically", "keyword": "selected by keyword",
                  "explicit_user": "requested in the message", "trusted_host": "set by the host application"}
 
@@ -161,16 +173,27 @@ def matching(request):
 
 
 def explicit(request):
-    """What the operator asked for in their own words: [] for ordinary analysis, [name] for a text, else None."""
+    """What the operator asked for in their own words: [] for ordinary analysis, [name] for a text, else None.
+
+    Declining a text is a choice of none too, and as final: "no methodology review, please" is not undone by
+    the keyword in it or by a selector's reply.
+    """
     if not isinstance(request, str):
         return None
     if _ORDINARY.search(request):
         return []
+    declined = False
     for name, entry in GUIDANCE.items():
-        match = entry["asks"].search(request)
-        if match and not _NEGATED.search(request[:match.start()]):
-            return [name]
-    return None
+        for match in entry["asks"].finditer(request):
+            before = request[:match.start()]
+            if _ASIDE.search(before):
+                continue  # "Why not do a methodology review?" neither asks for the text nor declines it.
+            if not _NEGATED.search(before):
+                return [name]
+            declined = True
+        declined = declined or any(_DECLINED.search(request[:match.start()]) and not _ASIDE.search(request[:match.start()])
+                                   for match in entry["keyword"].finditer(request))
+    return [] if declined else None
 
 
 def nominated(reply):
@@ -275,7 +298,10 @@ def provenance(state):
         return recorded(state), {}
     chosen = [item for item in selection.get("selected", []) if isinstance(item, dict) and isinstance(item.get("id"), str)] \
         if isinstance(selection.get("selected"), list) else []
-    return [item["id"] for item in chosen], dict(selection, selected=chosen)
+    kept = dict(selection, selected=chosen)
+    if not isinstance(kept.get("source"), str):
+        kept.pop("source", None)  # Readers look the source up by name; a damaged value is treated as not recorded.
+    return [item["id"] for item in chosen], kept
 
 
 def summary(state):

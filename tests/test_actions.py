@@ -40,6 +40,12 @@ class ClassificationTests(unittest.TestCase):
             "Document the rule in README.md.", "Add a regression test for a blank status.",
             "Option 2: Rename is_coded to counts_as_coded.",
             "Fix evaluate() in rules.py so zero is accepted.",  # A function called evaluate() is code, not an evaluation.
+            # The requested examples as they were given.
+            "Change status mapping.", "Modify grouping logic.", "Implement a selected code recommendation.",
+            # What the program should do is an edit where the option names the code.
+            "Show the owner beside each item in tracker.py instead of assuming the lead opens every item.",
+            "Add a reviewer field to the form.", "Add a test.", "Add unit tests for is_coded().",
+            "Remove the duplicate check in tally.py.",
         ))
 
     def test_a_discussion_or_clarification_is_never_an_implementation(self):
@@ -65,6 +71,44 @@ class ClassificationTests(unittest.TestCase):
             "", "   ", None, 7, ["Add a warning."],
         ))
 
+    def test_a_verb_alone_or_an_everyday_noun_is_not_a_repository_change(self):
+        self.kinds(DISCUSS, (
+            # The verb is not its own object.
+            "Test.", "Guard.", "Test the hypothesis that blanks are rare.", "Test the idea with three users.",
+            "Guard against overfitting.", "Store the exports somewhere safe.", "Raise it at the next planning session.",
+            # People and process.
+            "Add a second reviewer to check 10% of coded responses.", "Validate the mapping with the survey team.",
+            "Create a ticket for the data team to add the field upstream.",
+            # An analytical method, in words that also name code things.
+            "Change the weighting variable to household size.", "Replace the significance test with a permutation test.",
+            "Add a placebo test.", "Change the smoothing parameter to 0.3.", "Add an argument for keeping the rule.",
+            # Labels or evidence to produce.
+            "Create a test set of 200 responses coded by hand.", "Add a validation set of 100 manually coded responses.",
+            # An abstract fix or change.
+            "Fix the code.", "Change the logic.", "Update the code accordingly.", "Fix the implementation itself.",
+            # A negation, or the first word used as a noun.
+            "Change nothing in the code until the definition is settled.", "Add no new checks; the existing guards are enough.",
+            "Change is not warranted by the evidence in the files read.", "Fix would be premature in tally.py.",
+            # Put off, or dependent on somebody.
+            "Add a check in a future release.", "Add a check after the team signs off.",
+            "Implement the check only when the owner approves.", "Add a warning pending approval.",
+            "Remove the check unless the import step fills the status.",
+            # Letters that only look like an identifier.
+            "Change the pH cutoff to 7.2.", "Add a kNN baseline.", "Change the mmHg cutoff to 140.",
+            # A word that only ends like a repository thing, and a change that waits for a decision.
+            "Add a spot-check of 10% of coded responses by a second reviewer.", "Create a risk profile for each survey site.",
+            "Write a message to the survey team about the blank statuses.", "Add a check after the definition is settled.",
+        ))
+
+    def test_an_evaluation_or_evidence_the_option_does_without_is_not_offered(self):
+        self.kinds(DISCUSS, (
+            "Skip the experiment and keep the current rule.", "No experiment is needed: the rule is fine.",
+            "Remove the trial banner from the header.", "Drop the benchmark job from the pipeline.",
+            "Do not collect more labels yet.", "Export the shopping list as a PDF.", "Provide an example of a blank status.",
+        ))
+        # Said after the evaluation, the same words describe it.
+        self.kinds(EVALUATE, ("Run Experiment 1 without the outliers.", "Compare both rules on the same export, not on two."))
+
     def test_missing_evidence_and_evaluations_are_told_apart(self):
         self.kinds(EVIDENCE, (
             "Supply the missing export history.", "Obtain human-reviewed labels.", "Confirm the status vocabulary.",
@@ -89,12 +133,25 @@ class SupportTests(unittest.TestCase):
     def test_an_assessment_without_a_finding_or_with_only_assumptions_supports_nothing(self):
         self.assertEqual(actions.unsupported(analysis([], CHANGE)), "The assessment recorded no supported findings to implement.")
         for findings in ([ASSUMED], [ASSUMED, finding("Assumption: Statuses never change after export.")],
-                         [finding("  assumed - nobody edits the export by hand.")]):
+                         [finding("  assumed - nobody edits the export by hand.")],
+                         [finding("**Assumed:** Every response appears once."), finding("- ASSUMPTIONS: none are checked.")],
+                         [finding("1. Assumed: Every response appears once."), finding("_Assumed_: Statuses never change."),
+                          finding("[Assumed] The export is complete."), finding("Unverified assumption: identifiers are unique."),
+                          finding("Assumed (not checked): nobody edits the export by hand.")]):
             with self.subTest(findings=findings):
+                self.assertTrue(actions.assumed_only(analysis(findings, CHANGE)))
                 for number in (None, 1):
                     reason = actions.unsupported(analysis(findings, CHANGE), number)
                     self.assertIn("Every finding in that assessment is labelled as an assumption", reason)
                     self.assertIn("describe the change you want directly", reason)
+        # A claim that only begins with the word is a statement about the source, read from it.
+        for claim in ("Assumed defaults are set in config.py: the delimiter is a comma.",
+                      "Assumption checks run in validate() before anything is saved.",
+                      "Assumptions about time zones are documented in tally.py.", "Assumes that rows arrive sorted; see tally()."):
+            with self.subTest(claim):
+                self.assertEqual(actions.unsupported(analysis([finding(claim)], CHANGE), 1), "")
+                self.assertFalse(actions.assumed_only(analysis([finding(claim)], CHANGE)))
+        self.assertFalse(actions.assumed_only(analysis([], CHANGE)))  # No findings is its own case, not this one.
 
     def test_an_observed_or_inferred_finding_supports_an_option_that_states_no_assumption(self):
         for findings in ([OBSERVED], [INFERRED], [ASSUMED, OBSERVED], [UNLABELLED]):
@@ -113,11 +170,43 @@ class SupportTests(unittest.TestCase):
                        "As findings 2 and 2 show, remove the duplicate check in tally.py."):
             with self.subTest(option):
                 reason = actions.unsupported(analysis(mixed, option, CHANGE), 1)
-                self.assertIn("Recommendation 1 rests on an assumption, not on a finding read from the source", reason)
+                self.assertRegex(reason, "^Recommendation 1 (cites only findings that are labelled as assumptions|is worded as "
+                                         "resting on an assumption and cites no finding that was read from the source), and an "
+                                         "assumption is not evidence for a change. Ask what evidence would support it")
                 self.assertEqual(actions.unsupported(analysis(mixed, option, CHANGE), 2), "")  # The other option stands.
+        for option in ("Remove the duplicate check in tally.py; this assumes no response repeats.",
+                       "Under the assumption that no response repeats, remove the duplicate check in tally.py.",
+                       "Given the assumption that no response repeats, remove the duplicate check in tally.py.",
+                       "Remove the duplicate check in tally.py, since identifiers are assumed unique.",
+                       "Remove the duplicate check in tally.py (see Finding #2).",
+                       "Remove the duplicate check in tally.py (findings 2-2)."):
+            with self.subTest(option):
+                self.assertTrue(actions.unsupported(analysis(mixed, option, CHANGE), 1).startswith("Recommendation 1 "))
         # An option that also cites what was read is supported by that.
         for option in ("Assuming every response appears once (finding 2), add the blank check that finding 1 calls for.",
-                       "Add a check for a blank status in tally.py (findings 1 and 2)."):
+                       "Add a check for a blank status in tally.py (findings 1 and 2).",
+                       "Add a check for a blank status in tally.py (findings 1-2).",
+                       "Add a check for a blank status in tally.py (finding 1 or 2)."):
+            with self.subTest(option):
+                self.assertEqual(actions.unsupported(analysis(mixed, option), 1), "")
+
+    def test_an_ordinary_option_is_not_refused_for_a_word_or_for_another_answers_number(self):
+        plain = [UNLABELLED, finding("Two spellings of one status are counted apart.")]
+        option = "Show the owner in tracker.py instead of assuming the lead opens every item."
+        # No finding is labelled as an assumption: "assuming" is an ordinary word there, as it always was.
+        self.assertEqual(actions.unsupported(analysis(plain, option), 1), "")
+        self.assertEqual(actions.unsupported(analysis(plain, "Assuming statuses are stable, add a check in tally.py."), 1), "")
+        self.assertEqual(actions.next_actions(analysis(plain, option))["options"], [IMPLEMENT])
+        mixed = [OBSERVED, ASSUMED]
+        for option in (option,  # Said of what the code does, not of the option's own basis.
+                       "Add a check in tally.py rather than assuming the import step fills the status.",
+                       "Add a check in tally.py without assuming anything about the export.",
+                       # A number this assessment does not have, or one that is plainly another answer's.
+                       "Add a check in tally.py, which settles finding 7.",
+                       "Add a check in tally.py, which settles finding 2 of the earlier answer.",
+                       "Add a check in tally.py, which settles the earlier finding 2.",
+                       "Add a check in tally.py (finding 22 of the earlier answer).",
+                       "Add a check in tally.py (findings 2 and 1 of the earlier answer)."):
             with self.subTest(option):
                 self.assertEqual(actions.unsupported(analysis(mixed, option), 1), "")
         # The reply does not link an option to findings, so an option that states no basis is not refused.

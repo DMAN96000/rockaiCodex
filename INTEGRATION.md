@@ -61,24 +61,37 @@ host see:
   earlier analyses (`run_id`, `source_commit`, the request, numbered `findings` with claim,
   qualification, evidence and the cited files that `changed`, `options`, `tradeoffs`,
   `open_questions`, `verification`, recorded guidance), an optional `focus` and the
-  `current_commit`. It is at most 12,000 bytes, or a quarter of `context_bytes` if that is
-  smaller. An item is carried whole or listed under `omitted`. A first analysis is unchanged.
-- The analysis `system` of a follow-up ends with one fixed engine paragraph of about 1.1 KB,
+  `current_commit`. A finding that cites a read-only input outside the commit lists it under
+  `local`. The whole is at most 12,000 bytes, or a quarter of `context_bytes` if that is
+  smaller. An item is carried whole or listed under `omitted`, and an item the operator names
+  when the model asks which omitted one is needed is carried ahead of the rest when the run
+  resumes. A first analysis is unchanged. If the budget cannot hold even the outline of an
+  earlier analysis, the conversation answers the request on its own, as before this step.
+- The analysis `system` of a follow-up ends with one fixed engine paragraph of about 1.2 KB,
   placed before any guidance text. Earlier model output never enters `system`.
 - The conversation resolves the reference after routing and only for an analysis. A numbered
-  item that is missing, or present in both recent analyses, becomes a `route_question` turn.
-  The turn keeps `pending_decision` and `reference`, so routing is not repeated and no analysis
-  call is made until the operator answers.
+  item that is missing, present in both recent analyses, or one of more than 12, becomes a
+  `route_question` turn. A phrase names an analysis only where it is attached to the item
+  ("the review's option 1", "option 1 of the latest answer"). The turn keeps
+  `pending_decision` and `reference`, so routing is not repeated, whatever stops meanwhile,
+  and no analysis call is made until the operator answers. Such an answer is recorded with
+  `"about": "reference"` and is not saved as a project decision or note. After three unclear
+  answers no fourth question is asked: both analyses are carried and neither is preferred.
 - A host can call `Engine.analyze(request, follow_up={"anchor": RUN_ID, "focus": {"run":
   RUN_ID, "items": [{"kind": "finding", "number": 3}]}})`. Only a completed analysis of the
   same project is accepted, and a refused reference leaves no run behind.
-- The run record gains `follow_up`: `anchor`, `latest`, `focus`, `sources` (run, commit and
-  `changed_files`), `source_changed`, `context_bytes`, `omitted` and `reread`. `talk` and
-  `talk show` print what was continued and, when the source changed, which cited files
-  changed and whether they were read again.
-- When the focus is a finding whose cited files changed, a final answer is rejected until
-  those files have been read in the new run. Resume and retry rebuild the same context from
-  the records. A refresh keeps the reference and works out the changed files again.
+- The run record gains `follow_up`: `anchor`, `latest`, `focus`, `sources` (run, commit,
+  `changed_files`, and `local_files` for cited inputs outside the commit), `source_changed`,
+  `context_bytes`, `omitted`, `reread` and, when a required file could not be delivered,
+  `unreadable`. `talk` and `talk show` print what was continued and, when the source changed,
+  which cited files changed and whether they were read again. A cited input outside the
+  commit is never reported as unchanged.
+- When the focus is a finding whose cited files changed, or that cites an input outside the
+  commit, a final answer is rejected until those files have been read in the new run. A file
+  the engine itself refuses to deliver (over the read limit, or not text) satisfies the rule
+  once the read was asked for, and is recorded under `unreadable`. Resume and retry rebuild
+  the same context from the records. A refresh keeps the reference and works out the changed
+  files again.
 
 **What an option leads to.** When an analysis completes, `rockflow/actions.py` reads each
 option and open question and the run records the result as `next_actions`: `options` and
@@ -91,12 +104,20 @@ offered. A record without `next_actions` is read from its wording each time and 
 rewritten. No prompt and no reply field changed.
 
 A follow-up that implements a recommendation is refused, before any candidate exists, when
-the assessment has no finding, when every finding's claim starts with "Assumed" or
-"Assumption", or when the chosen option says it rests on an assumption (or cites only such
-findings by number) and cites no other finding. The reply has no field linking an option to
-its findings, so an option that states no basis is accepted as before, and a finding without
-a label counts as before. The turn ends as `handoff_stopped` with
-`failure_category: "unsupported"`, and the assessment stays available to the next message.
+the assessment has no finding or when every finding's claim starts with the label "Assumed"
+or "Assumption" (followed by a colon, a dash or a closing bracket; markup and a list number
+may come first). When some findings carry that label and others do not, the chosen option is
+refused if the findings it cites by number are all assumptions, or if it is worded as resting
+on an assumption and cites no finding. The reply has no field linking an option to its
+findings, so an option that states no basis is accepted as before, and in an assessment that
+labels no assumption every option is accepted as before. The turn ends as `handoff_stopped`
+with `failure_category: "unsupported"`, and the assessment, with the candidate it assessed,
+stays available to the next message.
+
+`Engine.change(request, from_analysis=id)` applies the first rule on every route: an
+assessment whose findings are all labelled as assumptions raises `Stop` with category
+`unsupported`. The conversation does not attach such an assessment to a change the operator
+describes directly, so that change starts with no `prior_analysis`.
 
 **Specialist guidance.** `rockflow/guidance.py` holds short instruction texts for analyses.
 It has one, `methodology-review`, now at revision 2. What an adapter and a host see:
@@ -111,12 +132,18 @@ It has one, `methodology-review`, now at revision 2. What an adapter and a host 
   make **one extra `intake`-role call** inside the analysis run. The action is fixed before
   it. Its `system` says so and asks only for the list, and its `context` has the routing keys
   with `message` set to the request and `action` set to `analysis`. The engine reads the list
-  and nothing else from the reply. A failed, refused or malformed reply never fails the
-  analysis, and the call is skipped when the run has fewer than three model calls left.
+  and nothing else from the reply. It is a single call: a reply that cannot be used, or a
+  temporary failure, is not tried again, and the call is skipped when the run has fewer than
+  three model calls left, so it never takes a call the analysis needs. A failed, refused or
+  malformed reply does not fail the analysis: the keyword decides and the record says the
+  call failed. A provider rate limit is different, because the analysis could not run
+  either: the run stops as for any rate-limited call with the selection still pending, and
+  the retry asks again. A retry also asks again when the earlier run chose nothing only
+  because its selector call failed.
 - Order of precedence for a new analysis: a trusted host's choice, the operator's own wording
-  (which can also choose none), the names a routing or selector reply chose (an empty list is
-  a choice of none), and only when that reply named nothing at all, a narrow keyword: the
-  word stem "methodolog".
+  (which can also choose none, including by declining the text: "no methodology review,
+  please"), the names a routing or selector reply chose (an empty list is a choice of none),
+  and only when that reply named nothing at all, a narrow keyword: the word stem "methodolog".
 - A host can call `Engine.analyze(request, guidance=["methodology-review"])`, or pass
   `guidance="none"` for ordinary analysis whatever the request says. A value that names
   nothing registered is handled as if none was given, and `guidance=None` lets the engine
@@ -131,15 +158,18 @@ It has one, `methodology-review`, now at revision 2. What an adapter and a host 
   recorded before this), each text's `id`, `revision`, `role` and `sha256`, then
   `suffix_bytes` and `suffix_sha256`. The extra call is described under `selector`:
   `outcome`, `calls`, `elapsed_seconds` and `token_usage` when the adapter reports usage.
-  The exact suffix is saved as `guidance.json` beside `run.json`, written atomically. `talk`
-  and `talk show` print the name, revision and source.
+  The exact suffix is saved as `guidance.json` beside `run.json`, written atomically and
+  before the record that names it. The selection, or `{"source": "pending"}` while it is still
+  to be made, is in the record from its first save. `talk` and `talk show` print the name,
+  revision and source.
 - Resume uses the saved suffix after checking its digest. Retry copies it to the new run and
   records `reused_from`. Neither takes newer words from the registry: if the saved text is
   missing or altered, the run stops and says so. A run that Step 1 recorded has no saved
   text. It resumes and retries with the revision-1 text, which the registry keeps for that
   purpose, and the record then says so. A refresh is a new analysis of new source: it keeps
   what was chosen and what chose it, records `refreshed_from`, and takes each text at the
-  revision registered now.
+  revision registered now. An analysis that was recorded with no guidance stays without one:
+  a refresh never selects anew.
 
 A guidance text changes how an analysis investigates and reports. It cannot change the reply
 format, the citation rule or any permission. Notes are unchanged: findings are still saved as

@@ -496,7 +496,8 @@ class ConversationTests(unittest.TestCase):
             # Worded as a change, but its stated basis is an assumption: recorded as a discussion.
             self.assertEqual(review["next_actions"]["options"], ["discuss_or_clarify", "discuss_or_clarify"])
             refused = self.talk(IMPLEMENT, code=1)  # Recommendation 1, typed outright.
-            self.assertIn("Recommendation 1 rests on an assumption, not on a finding read from the source", refused)
+            self.assertIn("Recommendation 1 cites only findings that are labelled as assumptions, and an assumption is not "
+                          "evidence for a change.", refused)
             self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
             # A recommendation the assessment does support still enters the usual candidate workflow.
             self.talk("Implement the second recommendation")
@@ -507,6 +508,82 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual([(check["name"], check["code"]) for check in change["attempts"][-1]["checks"]], [("missing-only", 0)])
         self.assertEqual(change["attempts"][-1]["review"]["verdict"], "pass")
         self.assertEqual(repo.head("main"), base)  # Nothing reaches the base branch without acceptance.
+
+    ASSUMED_ONLY = ("Nothing was established about who reads this view.",
+                    [("Assumed: Every item has an owner who reads this view.", "tracker.py", "Nothing in the source shows it.")],
+                    "Show Waiting on beside each item so the lead can see the next dependency.",
+                    "Every row gets longer.", "Ask the people who use the view.")
+
+    def assumed_only(self):
+        from example.conversations.scripted import assessment, finding
+        summary, findings, *rest = self.ASSUMED_ONLY
+        return assessment(summary, [finding(*item) for item in findings], *rest)
+
+    def test_an_assumption_only_assessment_cannot_seed_a_change_by_any_route(self):
+        repo = GitRepo(self.root / "tracker")
+        with self.scripted_assessment(self.assumed_only()):
+            self.talk(ASSESS, "tracker")
+            review = current(self.root)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                status = main(["--config", str(self.configs["tracker"]), "change", "Show an owner beside each item.",
+                               "--from-analysis", review["id"]])
+        self.assertEqual(status, 1, output.getvalue())
+        self.assertIn("Every finding in that assessment is labelled as an assumption", output.getvalue())
+        self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+        self.assertEqual([path.name for path in (self.root / "tracker-runs" / "runs").iterdir()], [review["id"]])
+
+    def test_an_assumption_only_assessment_is_no_evidence_for_the_change_described_next(self):
+        for refused_first in (True, False):
+            with self.subTest(refused_first=refused_first):
+                with self.scripted_assessment(self.assumed_only()):
+                    self.talk(ASSESS, "tracker", fresh=True)
+                    review = current(self.root)
+                    if refused_first:
+                        self.assertIn("is labelled as an assumption", self.talk(IMPLEMENT, code=1))
+                    self.talk(DIRECT)  # The operator describes the change, as the refusal advises.
+                change = current(self.root)
+                self.assertEqual((change["kind"] if "kind" in change else "change", change["status"]), ("change", "ready"),
+                                 change.get("error"))
+                # The assessment did not ride along as "prior model analysis based on source inspection".
+                self.assertNotIn("prior_analysis", change.get("trigger") or {})
+                self.assertNotEqual(change["id"], review["id"])
+        # An assessment that read something still accompanies a change described after it: tests/test_analysis.py.
+
+    def test_a_refusal_keeps_the_candidate_the_assessment_was_about(self):
+        from example.conversations.scripted import assessment, finding, read
+        actual = JourneyModel.complete
+        ask = "Is the candidate's list honest about what it hides?"
+        report = assessment("The candidate marks an item that lacks a dependency.",
+                            [finding("Observed: view() marks an item without a dependency.", "tracker.py", "Read in the candidate."),
+                             finding("Assumed: Leads read the list every day.", "tracker.py", "Nothing in the source shows it.")],
+                            "Assuming leads read the list every day (finding 2), remove the detail view in tracker.py.",
+                            "The detail is lost.", "Ask the leads.")
+        report["alternatives"] = ["Add a legend line to view() in tracker.py."]
+
+        def script(model, role, system, context):
+            if role == "intake" and context["message"] == ask:
+                return {"action": "analysis"}
+            if role == "analysis" and context["request"] == ask:
+                return report if context["observations"] else read("tracker.py")
+            return actual(model, role, system, context)
+
+        self.talk(ASSESS, "tracker")
+        self.talk("Implement the second recommendation")
+        candidate = current(self.root)
+        self.assertEqual(candidate["status"], "ready", candidate.get("error"))
+        with patch.object(JourneyModel, "complete", script):
+            self.talk(ask)
+            about = current(self.root)
+            self.assertEqual((about["status"], about["base"]), ("analyzed", candidate["commit"]), about.get("error"))
+            self.assertIn("cites only findings that are labelled as assumptions", self.talk(IMPLEMENT, code=1))
+            self.talk(ask)  # Still about the candidate: the refusal did not drop it.
+        session = self.root / "conversation"
+        turn = load(session / load(session / "current.json")["turn"] / "run.json")
+        self.assertEqual((turn["previous_change"]["id"], turn["source"]["id"]), (candidate["id"], about["id"]))
+        again = current(self.root)
+        self.assertEqual((again["status"], again["base"]), ("analyzed", candidate["commit"]), again.get("error"))
+        self.assertEqual(GitRepo(self.root / "tracker").head("main"), candidate["base"])
 
     def test_a_turn_routed_before_selections_were_recorded_still_starts(self):
         """Step 1 stored the names a routing reply chose as a list on the turn. Such a turn, continued now before
@@ -565,6 +642,37 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(first["guidance_selection"]["selected"][0]["revision"], 2)
         self.assertEqual({role for role, _ in roles}, {"analysis"})  # No routing call: the record supplied the choice.
         self.assertTrue(all("REWRITTEN FOR A LATER RELEASE" in system for _, system in roles))
+
+    def test_refreshing_an_assessment_recorded_without_guidance_selects_none_anew(self):
+        actual = JourneyModel.complete
+        self.talk(HISTORY, "history")
+        first = current(self.root)
+        self.assertNotIn("guidance", first)
+        # As a release before selections were recorded left it: no selection at all.
+        session = self.root / "conversation"
+        turn = load(session / load(session / "current.json")["turn"] / "run.json")
+        path = self.root / load(Path(turn["config"]))["storage"] / "runs" / turn["run"] / "run.json"
+        save(path, {key: value for key, value in first.items() if key != "guidance_selection"})
+        repo = GitRepo(self.root / "history")
+        (self.root / "history" / "history.csv").write_text("withdrawn\n")
+        repo.git("commit", "-am", "Withdraw records")
+        self.assertIn("source revision changed", self.talk(TRANSFER, "tranche", code=1))
+        repo.git("revert", "--no-edit", "HEAD")
+        roles = []
+
+        def nominate(model, role, system, context):
+            roles.append(role)
+            reply = actual(model, role, system, context)
+            return {**reply, "guidance": ["methodology-review"]} if role == "intake" else reply
+
+        with patch.object(JourneyModel, "complete", nominate):
+            self.talk("refresh")
+        refreshed = current(self.root)
+        self.assertNotEqual(refreshed["id"], first["id"])
+        self.assertEqual((refreshed["status"], refreshed["request"]), ("analyzed", HISTORY))
+        self.assertNotIn("guidance", refreshed)
+        self.assertEqual(refreshed["guidance_selection"], {"source": "unrecorded", "selected": [], "refreshed_from": first["id"]})
+        self.assertEqual(set(roles), {"analysis"})  # Nobody was asked: the record's choice of none stands.
 
     def test_routing_prompt_lists_the_guidance_only_while_the_registry_holds_a_text(self):
         from rockflow import guidance

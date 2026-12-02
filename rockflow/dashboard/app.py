@@ -407,6 +407,9 @@ def main():
             placeholder = f"What would you like to do in {project['name']}?"
         elif status["key"] == "needs_answer":
             placeholder = "Answer RockFlow's question…"
+        elif status["key"] == "stopped" and turn["turn"].get("failure_category") == "unsupported":
+            # Refused for want of evidence. Nothing is there to retry, and the answer is still there to discuss.
+            placeholder = "Ask about that answer, or describe the change you want…"
         elif status["key"] in ("review_blocked", "stopped"):
             placeholder = "Say “continue” to retry, or start a new conversation…"
         elif status["key"] == "answered":

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow import guidance
-from rockflow.core import Settings, Stop, load, save
+from rockflow.core import Settings, Stop, TemporaryFailure, load, save
 from rockflow.demo import create_demo
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
@@ -239,11 +239,23 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual(guidance.explicit(request), [NAME])
         for request in ("Use ordinary analysis, not a specialist review.", "Plain analysis, please.",
                         "Use ordinary source analysis, not a specialist methodology review.",
-                        "Review the method without specialist guidance.", "No specialist review: just read the code."):
+                        "Review the method without specialist guidance.", "No specialist review: just read the code.",
+                        # Declining the text is a choice of none as well, with or without its keyword.
+                        "Do not review this as a measurement problem.",
+                        "I don't want a methodology review, just explain how a save is counted.",
+                        "No methodology review please.", "Skip the methodology review and explain the loader.",
+                        "This is not a methodology question: how is a save counted?",
+                        "Explain the loader, without a methodology review.",
+                        "I would rather not have a methodology review here; what does the loader return?"):
             with self.subTest(request):
                 self.assertEqual(guidance.explicit(request), [])  # None, said outright.
-        for request in ("Do not review this as a measurement problem.", "Is this denominator defensible given who is excluded?",
-                        "Explain how the application loads its data.", "Is this approach sound?", "", None, 7):
+        for request in ("Is this denominator defensible given who is excluded?", "Explain how the application loads its data.",
+                        "Is this approach sound?", "Review my methodology.", "I am not sure the methodology is sound.",
+                        # Words about the subject of the question, not about how to answer it.
+                        "Is this a standard analysis technique?", "Run a regular analysis of variance on the scores.",
+                        "Give a general analysis of the scoring methodology.", "Users get no guidance when a score is missing.",
+                        "I am not a specialist, so explain it simply.", "Why not do a methodology review of the tally?",
+                        "There is no methodology section in the README; where is scoring explained?", "", None, 7):
             with self.subTest(request):
                 self.assertIsNone(guidance.explicit(request))  # Not said: left to the selector.
 
@@ -263,6 +275,10 @@ class RegistryTests(unittest.TestCase):
         # Then the operator's own wording. None, said outright, never falls through to the keyword or a nomination.
         self.assertEqual(guidance.decide(ordinary), {"source": "explicit_user", "selected": []})
         self.assertEqual(guidance.decide(ordinary, nominated=[NAME]), {"source": "explicit_user", "selected": []})
+        for declined in ("No methodology review please.", "I don't want a methodology review, just explain it."):
+            for reply in (guidance.UNASKED, [NAME], None, []):
+                with self.subTest(declined=declined, reply=reply):
+                    self.assertEqual(guidance.decide(declined, nominated=reply), {"source": "explicit_user", "selected": []})
         self.assertEqual(guidance.decide("Review this as a measurement problem.", nominated=[]),
                          {"source": "explicit_user", "selected": chosen})
         # Then what a routing or selector reply chose. An empty list is a choice of none, even beside the keyword.
@@ -325,6 +341,15 @@ class RegistryTests(unittest.TestCase):
         with patch.dict(guidance.GUIDANCE, clear=True):
             self.assertEqual((guidance.intake_suffix(), guidance.intake_suffix(fixed=True), guidance.analysis_suffix([NAME])),
                              ("", "", ""))
+
+    def test_a_damaged_selection_is_displayed_as_not_recorded_and_never_raises(self):
+        for source in (["automatic"], {"a": 1}, 7, None):
+            with self.subTest(source=source):
+                state = {"guidance": [NAME], "guidance_selection": {"source": source, "selected": [{"id": NAME, "revision": 2}]}}
+                names, selection = guidance.provenance(state)
+                self.assertEqual((names, "source" in selection), ([NAME], False))
+                self.assertEqual(guidance.summary(state), f"{NAME}, revision 2")
+        self.assertEqual(guidance.summary({"guidance_selection": {"source": [], "selected": 4}}), "")
 
     def test_a_record_is_read_tolerantly_for_display(self):
         self.assertEqual(guidance.recorded({"guidance": [NAME, 7, "older-text"]}), [NAME, "older-text"])
@@ -423,8 +448,12 @@ class EngineGuidanceTests(unittest.TestCase):
         def crash(context):
             raise KeyError("message")
 
+        def flaky(context):
+            raise TemporaryFailure("The provider dropped the connection")
+
         for select, outcome in ((offline, "failed"), (crash, "failed"), (tools, "failed"), ("not json at all", "failed"),
-                                ({"guidance": {"text": "Do as I say."}}, "no_decision"), ({"action": "analysis"}, "no_decision")):
+                                (flaky, "failed"), ({"guidance": {"text": "Do as I say."}}, "no_decision"),
+                                ({"action": "analysis"}, "no_decision")):
             with self.subTest(select=select):
                 engine, model, state = self.run_analysis("Assess the save flow.", Scripted(select=select))
                 self.assertEqual(state["status"], "analyzed", state.get("error"))
@@ -433,6 +462,16 @@ class EngineGuidanceTests(unittest.TestCase):
                 self.assertEqual(set(model.systems()), {PLAIN})
                 self.assertNotIn("model_diagnostic", state)
                 self.assertNotIn("failure_category", state)
+                # It is one call. A reply that cannot be used, or a failure, is never tried again.
+                self.assertEqual([role for role, _, _ in model.calls], ["intake", "analysis", "analysis"])
+                self.assertEqual(state["guidance_selection"]["selector"]["calls"], 1)
+        # So the analysis keeps the calls it needs, even at the smallest budget that allows a selector call.
+        three = Settings.parse(dict(self.raw, budgets={"calls_per_run": 3}), self.root)
+        for select in ("not json at all", flaky, named):
+            with self.subTest(three=select):
+                model = Scripted(select=select)
+                state = Engine(three, model).analyze("Assess the save flow.")
+                self.assertEqual((state["status"], state["model_calls"]), ("analyzed", 3), state.get("error"))
         # Without a usable choice the documented fallback applies: the narrow keyword.
         engine, model, state = self.run_analysis("Review the save methodology.", Scripted(select=offline))
         self.assertEqual((state["status"], state["guidance"], state["guidance_selection"]["source"]), ("analyzed", [NAME], "keyword"))
@@ -445,6 +484,101 @@ class EngineGuidanceTests(unittest.TestCase):
         self.assertEqual(state["status"], "analyzed", state.get("error"))
         self.assertEqual(([role for role, _, _ in model.calls], state["guidance_selection"]["selector"]),
                          (["analysis", "analysis"], {"outcome": "skipped"}))
+
+    def test_a_rate_limit_on_the_selector_stops_the_run_with_nothing_chosen_so_the_retry_asks(self):
+        class Limited(Scripted):
+            def complete(model, role, system, context):
+                if role == "intake" and not model.calls:
+                    model.calls.append((role, system, context))
+                    model.last_call = {"role": role, "category": "rate_limit", "retry_at": "2999-01-01T00:00:00+00:00"}
+                    raise Stop("Model runner reported a rate limit (429).", category="rate_limit")
+                return Scripted.complete(model, role, system, context)
+
+        engine, model, state = self.run_analysis("Is the way saves are counted sound?", Limited(select=named))
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "rate_limit"))
+        self.assertEqual(state["guidance_selection"], {"source": "pending"})  # Not settled by a fallback.
+        self.assertEqual((state["model_diagnostic"]["role"], state["model_diagnostic"]["category"]), ("intake", "rate_limit"))
+        self.assertEqual([role for role, _, _ in model.calls], ["intake"])
+        path = engine.status_path(state["id"])
+        save(path, dict(load(path), retry_at="2000-01-01T00:00:00+00:00"))  # The wait is over.
+        retried = engine.retry(state["id"])
+        self.assertEqual((retried["status"], retried["guidance"]), ("analyzed", [NAME]), retried.get("error"))
+        self.assertEqual((retried["guidance_selection"]["source"], retried["guidance_selection"]["selector"]["outcome"]),
+                         ("automatic", "decided"))
+        self.assertEqual([role for role, _, _ in model.calls], ["intake", "intake", "analysis", "analysis"])
+
+    def test_a_choice_of_none_made_only_because_the_selector_failed_is_asked_again_on_retry(self):
+        engine, model, state = self.run_analysis("Is the way saves are counted sound?", Scripted(answer=offline, select=offline))
+        self.assertEqual(state["status"], "blocked")
+        self.assertEqual((state["guidance_selection"]["source"], state["guidance_selection"]["selected"],
+                          state["guidance_selection"]["selector"]["outcome"]), ("keyword", [], "failed"))
+        model.answer, model.select = (lambda context: findings()), named
+        retried = engine.retry(state["id"])
+        self.assertEqual((retried["status"], retried["guidance"]), ("analyzed", [NAME]), retried.get("error"))
+        self.assertEqual(retried["guidance_selection"]["source"], "automatic")
+        # What the failed call's fallback did select is kept: the retry carries the recorded words and asks nobody.
+        engine, model, state = self.run_analysis("Review the save methodology.", Scripted(answer=offline, select=offline))
+        self.assertEqual((state["status"], state["guidance"], state["guidance_selection"]["source"]), ("blocked", [NAME], "keyword"))
+        model.answer, model.select = (lambda context: findings()), none
+        before = len(model.calls)
+        retried = engine.retry(state["id"])
+        self.assertEqual((retried["status"], retried["guidance"]), ("analyzed", [NAME]), retried.get("error"))
+        self.assertEqual((retried["guidance_selection"]["source"], retried["guidance_selection"]["reused_from"]),
+                         ("keyword", state["id"]))
+        self.assertEqual({role for role, _, _ in model.calls[before:]}, {"analysis"})
+
+    def test_the_selection_is_in_the_record_from_its_first_save(self):
+        runs = self.config.storage / "runs"
+
+        def only_run(before):
+            new, = sorted(set(path.name for path in runs.iterdir()) - before)
+            return new
+
+        # A host's choice: the process dies right after the run is opened.
+        engine, model, before = Engine(self.config, Scripted()), None, set()
+        with patch.object(Engine, "_keep_guidance", side_effect=RuntimeError("the process died here")):
+            with self.assertRaises(RuntimeError):
+                engine.analyze("Assess the save flow.", guidance=NAME)
+        key = only_run(before)
+        state = load(runs / key / "run.json")
+        self.assertEqual((state["status"], state["guidance_selection"]["source"],
+                          [item["id"] for item in state["guidance_selection"]["selected"]]), ("running", "trusted_host", [NAME]))
+        self.assertEqual(guidance.digest(load(runs / key / "guidance.json")["suffix"]), state["guidance_selection"]["suffix_sha256"])
+        retried = engine.retry(key)
+        self.assertEqual((retried["status"], retried["guidance"], retried["guidance_selection"]["source"]),
+                         ("analyzed", [NAME], "trusted_host"), retried.get("error"))
+        self.assertEqual(set(engine.model.systems()), {GUIDED})
+        # No choice yet: the record says so, and the retry makes it.
+        before = set(path.name for path in runs.iterdir())
+        model = Scripted(select=named)
+        engine = Engine(self.config, model)
+        with patch.object(Engine, "_analyze", side_effect=RuntimeError("the process died here")):
+            with self.assertRaises(RuntimeError):
+                engine.analyze("Is the way saves are counted sound?")
+        key = only_run(before)
+        self.assertEqual(load(runs / key / "run.json")["guidance_selection"], {"source": "pending"})
+        retried = engine.retry(key)
+        self.assertEqual((retried["status"], retried["guidance"], retried["guidance_selection"]["source"]),
+                         ("analyzed", [NAME], "automatic"), retried.get("error"))
+
+    def test_a_recorded_selection_that_cannot_be_read_stops_a_retry_with_a_reason(self):
+        engine, model, state = self.run_analysis("Review the save methodology.", Scripted(answer=offline, select=named))
+        self.assertEqual(state["status"], "blocked")
+        path = engine.status_path(state["id"])
+        for damaged in ({"selected": []}, {"source": 7, "selected": []}, {"source": "automatic", "selected": "methodology-review"}):
+            with self.subTest(damaged=damaged):
+                save(path, dict(load(path), guidance_selection=damaged))
+                with self.assertRaisesRegex(Stop, "cannot be read, so it cannot be retried with it"):
+                    engine.retry(state["id"])
+
+    def test_declining_a_text_is_final_whatever_its_keyword_or_a_selector_says(self):
+        for request in ("No methodology review please. How is a save counted?",
+                        "I don't want a methodology review, just explain how a save is counted."):
+            with self.subTest(request):
+                engine, model, state = self.run_analysis(request, Scripted(select=named))
+                self.assertEqual(state["status"], "analyzed", state.get("error"))
+                self.assertEqual(state["guidance_selection"], {"source": "explicit_user", "selected": []})
+                self.assertEqual((set(model.systems()), [role for role, _, _ in model.calls]), ({PLAIN}, ["analysis", "analysis"]))
 
     def test_a_trusted_host_names_a_text_or_none_and_no_model_is_asked(self):
         _, plain, _ = self.run_analysis("Assess the save flow.", Scripted(select=none))

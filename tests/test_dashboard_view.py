@@ -287,8 +287,47 @@ class WordingTests(unittest.TestCase):
         self.assertEqual([(item["tag"], item["button"]) for item in items],
                          [("evaluation", "Plan this evaluation"), ("code change", None), ("for discussion", None)])
         self.assertFalse(V.offers_change(view))
-        self.assertTrue(V.options_hint(view, items).startswith("You asked for an explanation only"))
+        # Worded for a turn a button started as well as one the operator typed.
+        self.assertTrue(V.options_hint(view, items).startswith("This was an explanation only, so nothing here changes the code."))
+        self.assertIn("“Implement recommendation 2”", V.options_hint(view, items))
+        self.assertIn("“Implement recommendation 1”", V.options_hint(view, items[:1]))  # Never an option that is not there.
         self.assertTrue(all(item["message"].startswith("Analysis only.") for item in items if item["message"]))
+
+    def test_the_hint_never_suggests_a_hand_off_that_would_be_refused(self):
+        def hint(view):
+            return V.options_hint(view, V.option_actions(view))
+
+        assumed = {"claim": "Assumed: every response appears once.", "evidence": ["a.py"], "qualification": "q"}
+        for message in ("How should saving work?", "Analysis only. How should saving work?"):
+            with self.subTest(message):
+                view = self.answered(message)
+                view["run"]["analysis"]["findings"] = [assumed]
+                self.assertEqual(hint(view), "Every finding in this answer is labelled as an assumption, so RockFlow will not "
+                                             "start a change from it. Ask what evidence would support one, or describe the "
+                                             "change you want directly.")
+                view["run"]["analysis"]["findings"] = []
+                self.assertTrue(hint(view).startswith("This answer recorded no findings, so RockFlow will not start a change"))
+                self.assertNotIn("Implement recommendation", hint(view))
+        # With mixed findings an option that says it rests on the assumption is not the example. Another is.
+        view = self.answered()
+        view["run"]["analysis"]["findings"].append(assumed)
+        view["run"]["analysis"]["recommendation"] = "Assuming every response appears once (finding 2), drop the check in a.py."
+        self.assertEqual([item["kind"] for item in V.option_actions(view)],
+                         ["discuss_or_clarify", "implement_change", "discuss_or_clarify"])
+        self.assertIn("“Implement recommendation 3”", hint(view))
+        self.assertNotIn("“Implement recommendation 1”", hint(view))
+        view["run"]["analysis"]["alternatives"] = []
+        self.assertEqual(hint(view), "An option without a button is not offered as a code change: it reads as something to "
+                                     "discuss or to find evidence for.")
+
+    def test_a_damaged_record_is_shown_as_far_as_it_can_be(self):
+        run = ready_run(status="analyzed", kind="analysis", guidance=["methodology-review"],
+                        guidance_selection={"source": ["automatic"], "selected": [{"id": "methodology-review", "revision": 2}]},
+                        follow_up={"anchor": "20261130-090000-bbbbbbbbbb", "sources": None, "omitted": 4,
+                                   "focus": {"run": "x", "items": None}})
+        self.assertEqual(V.guidance_note(run), "Methodology review")
+        self.assertEqual(V.engine_details(run), ["Guidance: methodology-review, revision 2"])
+        self.assertEqual(V.follow_up_note(run), "Follows up on analysis 20261130-090000-bbbbbbbbbb.")
 
     def test_follow_up_note_says_what_was_continued_and_whether_the_source_changed(self):
         key = "20261130-090000-bbbbbbbbbb"

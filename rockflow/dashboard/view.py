@@ -231,15 +231,29 @@ def offers_change(view):
 
 
 def options_hint(view, items):
-    """One line under the options when some have no button, saying why and what still works."""
+    """One line under the options when some have no button, saying why and what still works.
+
+    It never suggests a hand-off the engine would refuse: an option is named as an example only if asking for it
+    would start a change.
+    """
+    analysis = view["run"]["analysis"]
+    if actions.unsupported(analysis):
+        why = ("Every finding in this answer is labelled as an assumption" if actions.assumed_only(analysis)
+               else "This answer recorded no findings")
+        return (why + ", so RockFlow will not start a change from it. Ask what evidence would support one, or describe "
+                "the change you want directly.")
+    allowed = [item["number"] for item in items if not actions.unsupported(analysis, item["number"])]
     if read_only(view):
-        return ("You asked for an explanation only, so nothing here changes the code. To go ahead with one, "
-                "say so, for example “Implement recommendation 2”.")
+        example = 2 if 2 in allowed else allowed[0] if allowed else None
+        return ("This was an explanation only, so nothing here changes the code."
+                + (f" To go ahead with one, say so, for example “Implement recommendation {example}”." if example else ""))
     plain = [item["number"] for item in items if not item["button"]]
     if not plain:
         return ""
+    offer = [number for number in plain if number in allowed]
     return ("An option without a button is not offered as a code change: it reads as something to discuss or to find "
-            f"evidence for. To make a change from one anyway, say so, for example “Implement recommendation {plain[0]}”.")
+            "evidence for." + (f" To make a change from one anyway, say so, for example “Implement recommendation {offer[0]}”."
+                               if offer else ""))
 
 
 def guidance_note(run):

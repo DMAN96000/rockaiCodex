@@ -447,10 +447,18 @@ class DashboardAppTests(unittest.TestCase):
         self.run_app()
         self.assertEqual(self.actions("do-", "plan-"), [])
         self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
+        # The hint does not suggest the hand-off that would be refused.
+        shown = self.reply_text(self.shown_turn()["id"]).replace("\\", "")
+        self.assertIn("Every finding in this answer is labelled as an assumption, so RockFlow will not start a change from it.",
+                      shown)
+        self.assertNotIn("for example “Implement recommendation", shown)
         self.say("Implement recommendation 2")  # Typed outright, it is still refused, and it says why.
         self.assertIn("**Stopped**", self.header())
         self.assertIn("Every finding in that assessment is labelled as an assumption", self.page().replace("\\", ""))
         self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+        # Nothing is there to retry, so the composer says what still works.
+        self.assertEqual(self.at.chat_input(key="composer").placeholder,
+                         "Ask about that answer, or describe the change you want…")
 
     def test_no_skill_picker_mode_or_extra_page_is_introduced(self):
         self.say(scripted.REVIEW)

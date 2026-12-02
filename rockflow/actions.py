@@ -15,37 +15,94 @@ from .continuity import ASSUMED, EXPERIMENT
 DISCUSS, EVIDENCE, EVALUATE, IMPLEMENT = "discuss_or_clarify", "collect_evidence", "prepare_evaluation", "implement_change"
 KINDS = (DISCUSS, EVIDENCE, EVALUATE, IMPLEMENT)
 
-# A file path, a quoted identifier, a call, a snake_case or camelCase name: the option names code.
+# A file path, a quoted identifier, a call, a snake_case or camelCase name: the option names code. Two lower-case
+# letters must come before the capital and two after it, so "pH", "kNN" and "mmHg" are not names.
 _CODE = re.compile(r"`[^`]+`|\b[\w./-]+\.(?:py|js|jsx|ts|tsx|sql|json|csv|html?|css|md|ya?ml|toml|ini|cfg|sh|ipynb|java|go|rs|rb|"
-                   r"c|cc|cpp|h|hpp|php|kt|swift|scala|txt|xml)\b|\b\w+\(\)|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|\b[a-z]+[A-Z]\w*\b")
-# An instruction to edit, as the first word, and a thing in a repository to edit.
-_EDIT = re.compile(r"^\W*(?:(?:option|recommendation)\s*\d+\s*[:.-]\s*)?(?:add|remove|delete|rename|replace|rewrite|refactor|move|"
-                   r"extract|introduce|create|write|implement|update|modify|change|fix|correct|guard|validate|reject|show|"
-                   r"display|hide|mark|store|persist|log|warn|raise|document|test|cover|enforce|require)\b", re.I)
-_ARTIFACT = re.compile(r"\b(?:functions?|class(?:es)?|modules?|files?|scripts?|tests?|columns?|fields?|parameters?|arguments?|"
-                       r"flags?|config(?:uration)?|settings?|constants?|variables?|quer(?:y|ies)|schemas?|migrations?|"
-                       r"endpoints?|handlers?|routes?|templates?|validations?|checks?|guards?|mappings?|lookups?|logic|code|"
-                       r"implementation|branch(?:es)?|conditions?|helpers?|wrappers?|interfaces?|api|cli|commands?|"
-                       r"warnings?|exceptions?|messages?|imports?|regex(?:es)?|enums?|index(?:es)?)\b", re.I)
-# Wording that puts a change off, or only says what code could do.
-_HEDGE = re.compile(r"\b(?:could|might|may want|would|consider|eventually|later|in (?:the )?future|at some point|possibly|"
-                    r"perhaps|if needed|once (?:it|that|this|the|a)|before (?:changing|deciding))\b", re.I)
+                   r"c|cc|cpp|h|hpp|php|kt|swift|scala|txt|xml)\b|\b\w+\(\)|\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b"
+                   r"|\b[a-z]{2,}[A-Z][a-z]{2,}\w*\b")
+_LEAD = r"^\W*(?:(?:option|recommendation)\s*\d+\s*[:.-]\s*)?"
+# An instruction to edit a thing in the repository, as the first word. Its object must be that thing.
+_EDIT = re.compile(_LEAD + r"(add|remove|delete|rename|replace|rewrite|refactor|move|extract|introduce|create|write|implement|"
+                   r"update|modify|change|fix)\b", re.I)
+# A verb that says what the program should do. People do these things too ("store the exports somewhere safe",
+# "raise it with the team"), so it is an edit only where the option names code.
+_BEHAVE = re.compile(_LEAD + r"(guard|reject|show|display|hide|mark|store|persist|log|warn|raise|document|cover|enforce|"
+                     r"require|correct)\b", re.I)
+# Where the object of the verb ends: "Add a second reviewer | to check ...", "Add tests | or a script".
+_OBJECT_END = re.compile(r"\b(?:to|for|in|on|at|with|from|by|into|onto|so|that|which|when|where|while|if|until|unless|after|"
+                         r"before|because|and|or|but|as|of|about|against|over|under|via|per|than)\b|[,;:.()—–]", re.I)
+_NOT_AN_ORDER = re.compile(r"^\s*(?:is|are|was|were|be|been|will|would|should|must|can|could|may|might|does|do|did|has|have)\b", re.I)
+_NOTHING = re.compile(r"^\s*(?:no|nothing|none|neither|zero|not)\b", re.I)
+_DETERMINER = r"(?:a|an|the|some|more|new|another|additional|extra|any|each|every|its|their|this|that|these|those|one|two|\d+)"
+# What an edit's object must be, as the last word of it: a thing a repository holds. Words with an everyday or a
+# statistical sense as well ("variable", "parameter", "argument", "validation", "method", "error") are not here.
+_ARTIFACT = re.compile(r"^(?:functions?|class(?:es)?|modules?|files?|scripts?|columns?|fields?|flags?|config(?:uration)?|"
+                       r"settings?|constants?|quer(?:y|ies)|schemas?|migrations?|endpoints?|handlers?|routes?|templates?|"
+                       r"checks?|guards?|mappings?|lookups?|branch(?:es)?|conditions?|helpers?|wrappers?|interfaces?|api|cli|"
+                       r"commands?|warnings?|exceptions?|imports?|regex(?:es)?|enums?|index(?:es)?|docstrings?|"
+                       r"comments?|assertions?|fixtures?)$", re.I)
+# "Tests" is a repository thing only as software: "a regression test", "tests". "A placebo test" is a method.
+_TESTS = re.compile(r"^(?:" + _DETERMINER + r"\s+)*(?:(?:unit|regression|integration|automated|characteri[sz]ation|smoke|"
+                    r"end-to-end|failing|doc)\s+)*tests?(?:\s+(?:cases?|suite|file|module|coverage))?$", re.I)
+# "The code", "the logic" and "the implementation" alone name nothing in particular: "fix the code" is abstract.
+_GENERIC = re.compile(r"\b(?:code|logic|implementation)\b", re.I)
+# Wording that puts a change off, makes it depend on someone, or only says what code could do.
+_HEDGE = re.compile(r"\b(?:could|might|may want|would|consider|eventually|later|future|next (?:release|version|iteration|sprint)|"
+                    r"at some point|possibly|perhaps|if needed|once (?:it|that|this|the|a)|before (?:changing|deciding)|"
+                    r"only (?:when|if|after|once)|until|unless|pending|subject to|sign(?:s|ed)?[- ]off|approv\w+|"
+                    r"(?:after|once|when) .{0,40}\b(?:is|are|been) (?:settled|agreed|decided|confirmed))\b", re.I)
 _EVALUATE = re.compile(r"\b(?:experiments?|evaluat\w+|pilot\w*|benchmark\w*|back-?test\w*|a/b|trial|(?:held|hold)[- ]out|"
                        r"labell?ed sample|sample of|measure (?:how|whether|the (?:share|rate|accuracy|error|difference|impact|"
                        r"effect|size|number))|compare .{0,60}\b(?:on|against|with|over) the same)\b", re.I)
-_EVIDENCE = re.compile(r"\b(?:collect|obtain|gather|supply|provide|request|export|retrieve|acquire)\b.{0,80}\b(?:labels?|"
+_EVIDENCE = re.compile(r"\b(?:collect|obtain|gather|supply|request|retrieve|acquire)\b.{0,80}\b(?:labels?|"
                        r"histor(?:y|ies)|records?|data|samples?|exports?|logs?|evidence|lists?|vocabular(?:y|ies)|notes?|"
                        r"examples?|figures|numbers|counts?)\b|\bhuman[- ](?:reviewed|labell?ed|checked)\b"
                        r"|\bnot (?:currently |yet )?in (?:the )?(?:repository|scope)\b"
                        r"|\b(?:missing|absent) (?:\w+ ){0,2}(?:histor(?:y|ies)|data|records?|labels?|evidence)\b"
                        r"|\bconfirm the\b.{0,60}\b(?:vocabular(?:y|ies)|values|list)\b|\bask\b.{0,40}\bfor\b", re.I)
+# An evaluation or evidence that the option says to do without: "skip the experiment", "no experiment is needed".
+_WITHOUT = re.compile(r"\b(?:no|not|never|without|skip\w*|avoid\w*|drop\w*|cancel\w*|stop\w*|remove|delete|unnecessary|"
+                      r"needless|instead of|rather than)\b[^.;:]{0,40}$", re.I)
 _DISCUSS = re.compile(r"\b(?:clarif\w+|decid\w+|discuss\w*|agree\w*|define what|confirm with|check with|talk to|consult\w*|"
                       r"whether|challenge|explain)\b|\?\s*$|^\W*(?:should|is|are|does|do|what|which|who|when|why|how|can|"
                       r"could|would)\b|\b(?:keep|leave)\b.{0,30}\b(?:current|existing|as (?:is|it is|they are))\b"
                       r"|\bdo nothing\b|\bno change\b", re.I)
-# How an option says that it rests on an assumption, and how it cites findings by number.
-_ASSUMES = re.compile(r"\b(?:assuming|on the assumption|if we assume|presum(?:ing|ably)|taking (?:it|that) as given)\b", re.I)
-_CITES = re.compile(r"\bfindings?\s+\d{1,2}(?:\s*(?:,|and|&)\s*\d{1,2})*", re.I)
+# How an option says that it rests on an assumption, and how it cites its own findings by number.
+_ASSUMES = re.compile(r"\b(?:assuming|(?:on|under|given|with) the assumption|if we assume|this assumes|(?:is|are|was|were) assumed|"
+                      r"presum(?:ing|ably)|taking (?:it|that) as given)\b", re.I)
+_NOT_ASSUMING = re.compile(r"\b(?:instead of|rather than|without|not|never|no longer|stops?|avoids?)\s+(?:\w+\s+){0,2}$", re.I)
+_NUMBER = r"#?\s*\d{1,2}"
+_CITES = re.compile(r"\bfindings?\s+(" + _NUMBER + r"\b(?:\s*(?:,|and|or|&|to|-|\u2013)\s*" + _NUMBER + r"\b)*)", re.I)
+_EARLIER = re.compile(r"\b(?:earlier|previous|prior|original)\s+$", re.I)
+_ELSEWHERE = re.compile(r"\s+(?:of|in|from)\s+(?:the\s+|an?\s+|your\s+)?(?:earlier|previous|prior|original|first|last|other|latest)\b",
+                        re.I)
+
+
+def _edit(text):
+    """Whether an option plainly orders a change to the repository: an edit whose object is a thing the repository holds."""
+    prose = _CODE.sub(" ", text)
+    order = _EDIT.search(text)
+    behave = None if order else _BEHAVE.search(text)
+    verb = order or behave
+    if not verb or _HEDGE.search(prose):
+        return False
+    rest = text[verb.end():]
+    if _NOT_AN_ORDER.search(rest) or _NOTHING.search(rest):
+        return False  # "Change is not warranted", "Add no new checks": the first word is not an order to edit.
+    if _CODE.search(rest):
+        return True
+    if behave:
+        return False
+    thing = " ".join(_OBJECT_END.split(rest, 1)[0].split())
+    if _TESTS.search(thing):
+        return True
+    words = [word for word in re.sub(r"^(?:" + _DETERMINER + r"\s+)+", "", thing, flags=re.I).split()
+             if not re.fullmatch(r"\w+ly|itself|too|instead|again|now|here|there|first", word, re.I)]
+    if not words:
+        return False
+    if _GENERIC.search(thing):  # With a word that says which: "the grouping logic", "the selected code recommendation".
+        return len(words) > 1 and not _TESTS.search(thing)
+    return bool(_ARTIFACT.search(words[-1])) and "test" not in words[-1].lower()
 
 
 def classify(text):
@@ -53,11 +110,11 @@ def classify(text):
     if not isinstance(text, str) or not text.strip():
         return DISCUSS
     prose = _CODE.sub(" ", text)  # A function called evaluate() is code, not an evaluation.
-    edit = bool(_EDIT.search(text)) and bool(_CODE.search(text) or _ARTIFACT.search(prose)) and not _HEDGE.search(prose)
-    if _EVALUATE.search(prose):
-        return DISCUSS if edit else EVALUATE
-    if _EVIDENCE.search(prose):
-        return DISCUSS if edit else EVIDENCE
+    edit = _edit(text)
+    for kind, pattern in ((EVALUATE, _EVALUATE), (EVIDENCE, _EVIDENCE)):
+        found = pattern.search(prose)
+        if found:
+            return DISCUSS if edit or _WITHOUT.search(prose[:found.start()]) else kind
     if _DISCUSS.search(prose):
         return DISCUSS
     return IMPLEMENT if edit else DISCUSS
@@ -70,30 +127,58 @@ def open_kind(text):
     return EVIDENCE if isinstance(text, str) and _EVIDENCE.search(text) else DISCUSS
 
 
+def assumed_only(analysis):
+    """True when an assessment has findings and every one of them is labelled as an assumption."""
+    findings = analysis.get("findings") or []
+    return bool(findings) and all(ASSUMED.match(finding["claim"]) for finding in findings)
+
+
+def _cited(text, count):
+    """The numbers of this assessment's own findings that an option cites: "finding 2", "findings 1-3", "finding 1 or 2"."""
+    numbers = set()
+    for match in _CITES.finditer(text):
+        if _EARLIER.search(text[:match.start()]) or _ELSEWHERE.match(text, match.end()):
+            continue  # "The earlier finding 2" and "finding 2 of the earlier answer" belong to another answer.
+        values, span = [], False
+        for part in re.findall(r"\d{1,2}|to|-|–", match[1].lower()):
+            if not part.isdigit():
+                span = True
+                continue
+            value = int(part)
+            numbers.update(range(values[-1], value + 1) if span and values else [value])
+            values.append(value)
+            span = False
+    return {number for number in numbers if 1 <= number <= count}  # A number it does not have is another answer's.
+
+
 def unsupported(analysis, number=None):
     """Why an analysis, or its option `number`, may not seed a change. "" when it may.
 
     An assumption is not evidence. An analysis whose findings are all labelled as assumptions supports nothing.
     With mixed findings the reply does not say which finding backs which option, so only what the option itself
-    states is used: it is refused when it cites findings by number and all of them are assumptions, or when it
-    says it rests on an assumption and cites no other finding. A finding without a label counts as before.
+    states is used: it is refused when the findings it cites by number are all assumptions, or when it is worded
+    as resting on an assumption and cites no other finding. Neither rule applies to an assessment that labels
+    no assumption: there "assuming" is an ordinary word and a finding without a label counts as before.
     """
     findings = analysis.get("findings") or []
     if not findings:
         return "The assessment recorded no supported findings to implement."
     backed = {position for position, finding in enumerate(findings, 1) if not ASSUMED.match(finding["claim"])}
+    advice = " Ask what evidence would support it, or describe the change you want directly."
     if not backed:
         return ("Every finding in that assessment is labelled as an assumption, and an assumption is not evidence for a "
-                "change. Ask what evidence would support it, or describe the change you want directly.")
+                "change." + advice)
     options = [analysis["recommendation"], *analysis.get("alternatives", [])]
-    if type(number) is int and 1 <= number <= len(options):
+    if type(number) is int and 1 <= number <= len(options) and len(backed) < len(findings):
         text = options[number - 1]
-        cited = {int(digits) for match in _CITES.finditer(text) for digits in re.findall(r"\d{1,2}", match[0])}
-        stated = bool(ASSUMED.match(text) or _ASSUMES.search(text))
-        if (cited and not cited & backed) or (stated and not cited & backed):
-            return (f"Recommendation {number} rests on an assumption, not on a finding read from the source, and an "
-                    "assumption is not evidence for a change. Ask what evidence would support it, or describe the change "
-                    "you want directly.")
+        cited = _cited(text, len(findings))
+        if cited and not cited & backed:
+            return (f"Recommendation {number} cites only findings that are labelled as assumptions, and an assumption is "
+                    "not evidence for a change." + advice)
+        stated = ASSUMED.match(text) or any(not _NOT_ASSUMING.search(text[:match.start()]) for match in _ASSUMES.finditer(text))
+        if stated and not cited:
+            return (f"Recommendation {number} is worded as resting on an assumption and cites no finding that was read "
+                    "from the source, and an assumption is not evidence for a change." + advice)
     return ""
 
 

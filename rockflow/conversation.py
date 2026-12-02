@@ -2,7 +2,7 @@
 import re
 from pathlib import Path
 
-from . import continuity
+from . import actions, continuity
 from . import guidance as specialist
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
 from .engine import Engine
@@ -132,6 +132,8 @@ class Conversation:
         memory = self.directory / (owner.policy + ".decisions.json")
         decisions = load(memory) if memory.exists() else []
         for answer in prior["answers"]:
+            if answer.get("about") == "reference":
+                continue  # Which earlier item a follow-up meant settles that one message and decides nothing else.
             item = {"request": prior["request"], **answer}
             if item not in decisions:
                 decisions.append(item)
@@ -199,8 +201,11 @@ class Conversation:
                     source = {"config": old["config"], "id": result["id"]}
                 elif ((status != "handoff_stopped" or old.get("failure_category") == "unsupported")
                       and old.get("source") and engine.policy == old_engine.policy):
-                    # A hand-off refused for want of evidence leaves its assessment there to discuss.
+                    # A hand-off refused for want of evidence leaves its assessment there to discuss, with the
+                    # candidate it assessed, so another of its options can still be taken up.
                     source = old["source"]
+                    if status == "handoff_stopped":
+                        candidate = old.get("previous_change")
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
             return self._start_turn(config, engine, message, source, candidate=candidate, model=model)
 
@@ -223,11 +228,11 @@ class Conversation:
             record.state["decision"] = {"action": "analysis"}
             # A refreshed assessment is a new analysis of new source. It keeps what its original was given and
             # what chose it, and takes each text at the revision registered now, which the new run records.
+            # An analysis recorded with none stays without one: a refresh never selects anew.
             names, selection = specialist.provenance(analysis)
-            if selection or names:
-                record.state["decision"]["guidance"] = {"source": selection.get("source", "unrecorded"),
-                                                        "selected": [{"id": name} for name in names],
-                                                        "refreshed_from": analysis["id"]}
+            record.state["decision"]["guidance"] = {"source": selection.get("source", "unrecorded"),
+                                                    "selected": [{"id": name} for name in names],
+                                                    "refreshed_from": analysis["id"]}
             link = analysis.get("follow_up")
             if link:  # And what it followed up on. Which cited files changed is worked out again for the new source.
                 record.state["decision"]["follow_up"] = {field: link[field] for field in ("anchor", "latest", "focus")
@@ -252,7 +257,8 @@ class Conversation:
         elif status == "route_question":
             if len(state["answers"]) >= 3:
                 raise Stop("Clarification limit reached. Use talk --new with a revised objective.")
-            state["answers"].append({"question": state.pop("question"), "answer": message})
+            state["answers"].append({"question": state.pop("question"), "answer": message,
+                                     **({"about": "reference"} if state.get("pending_decision") else {})})
             record.finish("routing")
         elif status == "needs_input":
             return engine.resume(state["run"], message)
@@ -290,10 +296,28 @@ class Conversation:
                 pass  # The analysis it continued is gone; the latest answer is still in scope.
         progress = state.get("reference")
         answer = state["answers"][-1]["answer"] if progress and progress.get("asked") and state["answers"] else None
-        state["reference"], question = continuity.resolve(state["message"], earlier, progress, answer,
-                                                          limit=engine.follow_up_limit, project=engine.cfg.repo.name)
-        if question is None:
-            decision["follow_up"] = continuity.link(state["reference"], earlier)
+        try:
+            progress, question = continuity.resolve(state["message"], earlier, progress, answer,
+                                                    limit=engine.follow_up_limit, project=engine.cfg.repo.name)
+            if question and len(state["answers"]) >= 3:
+                # No fourth question: it could not be answered. Both analyses are carried and none is preferred.
+                progress.update(refs=[], loose=None, run=None, asked=None)
+                question = None
+            link = continuity.link(progress, earlier) if question is None else None
+            if link:  # Whether even the outline fits is settled here, before a run exists.
+                continuity.context([found for found in earlier if found["id"] in (link["anchor"], link.get("latest"))],
+                                   dict(link, focus=continuity.focus(link.get("focus"), earlier)),
+                                   {found["id"]: continuity.cited(found) for found in earlier}, "0" * 64,
+                                   engine.follow_up_limit)
+        except Stop as exc:
+            if exc.category != "budget":
+                raise
+            # The project's context budget is too small to carry an earlier analysis: the request stands alone, as before.
+            state.pop("reference", None)
+            return None
+        state["reference"] = progress
+        if link:
+            decision["follow_up"] = link
         return question
 
     def _dispatch(self, engine, record):
@@ -322,6 +346,8 @@ class Conversation:
                         decision = route(engine, record, assessment)
                 question = None
                 if decision.get("action") == "analysis":
+                    # Kept before the reference is resolved, so nothing that stops there repeats the routing call.
+                    state["pending_decision"] = decision
                     question = self._refer(engine, source_engine, assessment, state, decision)
             except (Stop, OSError) as exc:
                 record.finish("routing", error=str(exc), failure_category=getattr(exc, "category", "tool"))
@@ -363,5 +389,10 @@ class Conversation:
                               **({"failure_category": exc.category} if exc.category == "unsupported" else {}))
                 raise
         same_source = source_engine and source_engine.cfg.repo == engine.cfg.repo and source_engine.policy == engine.policy
+        if same_source:
+            try:  # The operator describes this change directly. An assessment of assumptions only is no evidence for it.
+                same_source = not actions.assumed_only(source_engine.status(source["id"]).get("analysis") or {})
+            except Stop:
+                pass  # Not readable here: the engine refuses it with its own reason, as before.
         return engine.change(message, key=state["run"], answers=state["answers"],
                              from_analysis=source["id"] if same_source else None, model_selection=selection)

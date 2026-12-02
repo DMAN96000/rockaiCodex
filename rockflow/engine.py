@@ -130,8 +130,12 @@ class Engine:
         if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
             raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
 
-    def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix=""):
-        """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it."""
+    def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None):
+        """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it.
+
+        attempts caps the calls of this one request below the role's budget. With 1 the request is a single
+        call: a reply that cannot be used, or a temporary failure, ends it and is not tried again.
+        """
         self.check_retry_time(record.state)
         budgets = self.cfg.budgets
         observations = []
@@ -141,6 +145,7 @@ class Engine:
         omitted = 0
         delivered_paths = set(context.get("candidate_patch_paths", ()))
         reads = set()  # Files read in this role, as opposed to files a search only matched.
+        refused = set()  # Files a read was asked for and the engine could not deliver at all (too large, not text).
         patch_requires_read = context.get("patch_requires_read", False)
         delivered_source = bool(delivered_paths) and not patch_requires_read
         error = ""
@@ -153,12 +158,13 @@ class Engine:
             if not notes[field]:
                 del notes[field]
         temporary_left = budgets.temporary_retries
-        for call in range(1, budgets.calls_per_role + 1):
+        limit = min(attempts, budgets.calls_per_role) if attempts else budgets.calls_per_role
+        for call in range(1, limit + 1):
             run_calls = record.state.get("model_calls", 0)
             if run_calls >= budgets.calls_per_run:
                 raise Stop(f"{role} reached the run model call limit", category="budget")
             progress = {
-                "calls_remaining": min(budgets.calls_per_role - call, budgets.calls_per_run - run_calls - 1),
+                "calls_remaining": min(limit - call, budgets.calls_per_run - run_calls - 1),
                 "inspections_remaining": budgets.inspections_per_role - len(requests),
                 "omitted_observations": omitted,
             }
@@ -198,6 +204,7 @@ class Engine:
                 read_paths = {item["path"] for item in page["reads"] if "text" in item}
                 delivered_paths.update(read_paths)
                 reads.update(read_paths)
+                refused.update(item["path"] for item in page["reads"] if "error" in item and "total_lines" not in item)
                 if context.get("candidate_patch_paths"):
                     if read_paths.intersection(context["candidate_patch_paths"]):
                         delivered_source = True
@@ -208,6 +215,7 @@ class Engine:
             if explorer is not None:
                 explorer.delivered_paths = delivered_paths
                 explorer.read_paths = reads
+                explorer.refused_paths = refused - reads
             # The suffix is outside the context budget, so its size is recorded whenever one is sent.
             record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
                         **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix else {}))
@@ -311,7 +319,7 @@ class Engine:
                     record.note("inspection_budget", role=role, error=error)
                 else:
                     record.note("invalid_response", role=role, error=error, category=exc.category)
-                if invalid >= budgets.invalid_responses or repeated or output_limits >= 2:
+                if invalid >= budgets.invalid_responses or repeated or output_limits >= 2 or (attempts and call >= limit):
                     if exc.category == "budget":
                         raise Stop(f"{role} exhausted its inspection budget", category="budget") from exc
                     raise Stop(f"{role} returned invalid responses: {str(exc).rstrip('.')}." + self._invalid_cause(
@@ -564,9 +572,13 @@ class Engine:
         if focus:
             link["focus"] = focus
         repo = self.repository(self.cfg.repo)
-        link["sources"] = [{"run": state["id"], "commit": state["base"],
-                            "changed_files": self._changed(repo, state["base"], base, continuity.cited(state))}
-                           for state in states]
+        link["sources"] = []
+        for state in states:
+            outside = continuity.local(state)  # Read-only inputs outside the commit: no commit can compare them.
+            tracked = [path for path in continuity.cited(state) if path not in outside]
+            link["sources"].append({"run": state["id"], "commit": state["base"],
+                                    "changed_files": self._changed(repo, state["base"], base, tracked),
+                                    **({"local_files": outside} if outside else {})})
         link["source_changed"] = any(state["base"] != base for state in states)
         return link
 
@@ -624,7 +636,10 @@ class Engine:
         """Settle the guidance of a run nothing chose for: one small routing-role call, then the narrow keyword.
 
         The action is already fixed. This runs inside a read-only analysis, reads registered names from the
-        reply and nothing else, and a failed or unusable reply never fails the analysis.
+        reply and nothing else. It is one call, never repeated, and made only while the analysis keeps the calls
+        it needs. A failed or unusable reply does not fail the analysis: the keyword decides, and the record
+        says the call failed. A provider rate limit stops the run as it stops any call, with nothing chosen
+        yet, so the retry asks again.
         """
         state, budgets = record.state, self.cfg.budgets
         choice = specialist.decide(state["request"])
@@ -644,9 +659,11 @@ class Engine:
                     if specialist.recorded(earlier):
                         context["assessment_guidance"] = specialist.recorded(earlier)
                 named = self._ask("intake", context, None, record, lambda reply: {"guidance": specialist.nominated(reply)},
-                                  suffix=specialist.intake_suffix(fixed=True))["guidance"]
+                                  suffix=specialist.intake_suffix(fixed=True), attempts=1)["guidance"]
                 details = {"outcome": "no_decision" if named is None else "decided"}
             except Stop as exc:
+                if exc.category == "rate_limit":
+                    raise
                 details = {"outcome": "failed", "category": exc.category}
                 record.note("guidance_selector_failed", category=exc.category, error=str(exc)[:500])
             details.update(calls=state.get("model_calls", 0) - calls, elapsed_seconds=round(time.monotonic() - started, 3))
@@ -711,13 +728,17 @@ class Engine:
                 state["model_selection"] = selection
             if follow_up:
                 state["follow_up"] = follow_up
+            # The selection, or that one is still to be made, is in the record from its first save, and the words
+            # are saved before the record that names them. A run that dies here is never mistaken for an older
+            # record that kept names only.
+            state["guidance_selection"] = guidance[0] if guidance else {"source": "pending"}
+            if guidance and guidance[1]:
+                save(directory / "guidance.json", {"suffix": guidance[1], "sha256": guidance[0]["suffix_sha256"]})
             record = Record(directory, state)
             record.note("started", base=base, model=self.model.label, kind="analysis")
             try:
                 if guidance:
                     self._keep_guidance(record, *guidance)
-                else:
-                    state["guidance_selection"] = {"source": "pending"}  # Chosen before the first analysis call.
                 return self._analyze(record, self.repository(self.cfg.repo, record))
             except KeyboardInterrupt:
                 return self._interrupt(record)
@@ -749,19 +770,26 @@ class Engine:
             # Built again from the records on every entry, so a resumed or retried run carries the same context.
             earlier = [self.prior_analysis(key) for key in (link["anchor"], link.get("latest")) if key]
             changed = {source["run"]: source["changed_files"] for source in link["sources"]}
-            evidence["follow_up"], facts = continuity.context(earlier, link, changed, state["base"], self.follow_up_limit)
+            # An item the operator names in a reply (asked which omitted one is needed) is carried ahead of the rest.
+            named = [item for answer in state["answers"] for item in continuity.references(str(answer.get("answer", "")))[0]]
+            evidence["follow_up"], facts = continuity.context(earlier, link, changed, state["base"], self.follow_up_limit,
+                                                              also=named)
             link.update(facts)
             instruction = "\n\n" + continuity.INSTRUCTION
-            required = continuity.reread(earlier, link, changed) & explorer.files
+            required = continuity.reread(earlier, link, changed) & (explorer.files | explorer.local_files)
             record.note("follow_up_context", anchor=link["anchor"], bytes=facts["context_bytes"], omitted=facts["omitted"])
 
         def validate(value):
             result = self._analysis(value, explorer.delivered_paths)
-            unread = sorted(required - explorer.read_paths) if "question" not in result else []
+            # A file the engine itself refused to deliver (too large, not text) cannot be read again: asking was enough.
+            unread = sorted(required - explorer.read_paths - explorer.refused_paths) if "question" not in result else []
             if unread:
-                raise Stop("Read " + ", ".join(unread[:8]) + " again at the current revision before answering: the earlier "
-                           "finding this request points at cites " + ("it" if len(unread) == 1 else "them")
-                           + ", and the source has changed since")
+                cites = "the earlier finding this request points at cites " + ("it" if len(unread) == 1 else "them")
+                if explorer.local_files.issuperset(unread):
+                    raise Stop("Read " + ", ".join(unread[:8]) + f" again before answering: {cites}, and an input outside "
+                               "the commit cannot be shown unchanged")
+                raise Stop("Read " + ", ".join(unread[:8]) + f" again at the current revision before answering: {cites}, "
+                           "and the source has changed since")
             return result
 
         if (state.get("guidance_selection") or {}).get("source") == "pending":
@@ -774,8 +802,10 @@ class Engine:
             suffix=instruction + self._guidance_suffix(record),
         )
         if link:
-            differing = {path for paths in changed.values() for path in paths}
+            differing = {path for source in link["sources"] for path in source["changed_files"] + source.get("local_files", [])}
             link["reread"] = sorted(differing & explorer.read_paths)
+            if required & explorer.refused_paths:
+                link["unreadable"] = sorted(required & explorer.refused_paths)
         if "question" in result:
             return self._question(record, result["question"])
         if prior:
@@ -970,6 +1000,9 @@ class Engine:
                 reason = actions.unsupported(findings, recommendation)
                 if reason:
                     raise Stop(reason, category="unsupported")
+            elif actions.assumed_only(findings):
+                # By whatever route it is named as the basis of a change: findings that are all assumptions are not one.
+                raise Stop(actions.unsupported(findings), category="unsupported")
             if source.cfg.repo == self.cfg.repo and analysis["base"] != base:
                 context["note"] += " The target repository has changed since the analysis."
             if len(json.dumps(context, ensure_ascii=True)) > 60000:
@@ -1108,11 +1141,15 @@ class Engine:
                 # A retry keeps the guidance the original run recorded, at the revision and with the words it
                 # recorded, and never selects any anew. Only a run that stopped before it chose still chooses.
                 chosen = state.get("guidance_selection")
+                asked = chosen.get("selector") if isinstance(chosen, dict) and isinstance(chosen.get("selector"), dict) else {}
                 if not isinstance(chosen, dict):  # Step 1 kept names only: its text is revision 1.
                     entry, suffix = specialist.legacy(specialist.recorded(state))
                     guidance = (dict(entry, reused_from=key), suffix)
-                elif chosen.get("source") == "pending":
-                    guidance = None
+                elif chosen.get("source") == "pending" or (not chosen.get("selected") and asked.get("outcome") == "failed"):
+                    guidance = None  # Nothing was chosen, or nothing only because the one selector call failed: this run asks.
+                elif not isinstance(chosen.get("source"), str) or not isinstance(chosen.get("selected"), list):
+                    raise Stop("The guidance this analysis recorded cannot be read, so it cannot be retried with it. "
+                               "Ask again as a new request.", category="guidance")
                 else:
                     entry = {field: value for field, value in specialist.provenance(state)[1].items() if field != "selector"}
                     guidance = (dict(entry, reused_from=key), self._saved_guidance(directory, entry))
