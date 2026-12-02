@@ -1125,6 +1125,14 @@ class Engine:
                         raise Stop(reason, category="unsupported")
                     context["selected_item"] = contract.selected_context(published, item, selection)
                     context["selected_recommendation"] = contract.option_text(item)
+                    earlier = (((self.status(from_change).get("trigger") or {}).get("prior_analysis") or {})
+                               .get("selected_item") if from_change else None)
+                    if earlier and earlier.get("item_id") != item["id"]:
+                        # Another option is an alternative to the unaccepted candidate, never a layer on it: it starts
+                        # from the configured base, so the candidate cannot carry the other option's code.
+                        from_change = None
+                        context["note"] += (" It starts from the configured base, not from the unaccepted candidate "
+                                            "for another option.")
                 else:
                     reason = contract.transfer_refusal(published, item)
                     if reason:
@@ -1463,7 +1471,11 @@ class Engine:
             tree, paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             attempt.update(tree=tree, paths=paths)
             if self.selected_targets is not None:  # For the review of the selected item: which targets changed.
-                attempt["target_changes"] = {path: path in paths for path in sorted(self.selected_targets)}
+                # Measured from the configured base when this candidate builds on an earlier one, so the review sees
+                # everything acceptance would bring, not only this layer.
+                origin = (trigger.get("prior_change") or {}).get("configured_base")
+                whole = set(repo.output("diff", "--name-only", "--no-renames", origin, tree).splitlines()) if origin else paths
+                attempt["target_changes"] = {path: path in whole for path in sorted(self.selected_targets)}
             state.update(checkpoint=tree, verify_checkpoint=bool(paths))
             if not paths:
                 state["feedback"] = {"edit_error": "There is no change to verify"}
@@ -1521,6 +1533,9 @@ class Engine:
             correction = {"correction_diff": repo.diff(blocked[-1], tree, limit=12000, truncate=True)} if blocked else {}
             chosen = (trigger.get("prior_analysis") or {}).get("selected_item") if self.selected_targets is not None else None
             subject = contract.review_subject(chosen, attempt.get("target_changes")) if chosen else None
+            stacked_on = (trigger.get("prior_change") or {}).get("configured_base")
+            if subject and stacked_on:  # What acceptance would bring: earlier layers included.
+                subject["whole_diff"] = repo.diff(stacked_on, tree, limit=40000, truncate=True)
             review = self._ask("review", {
                 **shared, **correction, "test_comparisons": obligations, "proof_of_fix": proof_summary(proof),
                 "check_contracts": check_catalog, "diff": diff,

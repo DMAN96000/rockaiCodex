@@ -397,3 +397,72 @@ class EngineContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFindingTests(unittest.TestCase):
+    """Reproductions from the targeted contract review, each fixed in the review-fixes commit."""
+    setUp, engine, damage = EngineContractTests.setUp, EngineContractTests.engine, EngineContractTests.damage
+
+    def test_an_unknown_field_named_with_a_lone_surrogate_is_refused_not_a_crash(self):
+        broken = report(change())
+        broken["note\ud800"] = "x"
+        engine = self.engine(broken)
+        state = engine.analyze("Assess the save flow.")
+        self.assertEqual(state["status"], "blocked")
+        self.assertIn("unknown field", state["contract_validation"]["error"])
+        self.assertEqual(load(engine.status_path(state["id"]))["status"], "blocked")
+
+    def test_a_record_whose_base_differs_from_its_snapshot_is_damaged(self):
+        engine = self.engine(report(change()))
+        state = engine.analyze("Assess the save flow.")
+        self.damage(engine, state, lambda r: r.update(base="f" * 40))
+        with self.assertRaises(Stop) as caught:
+            engine.prior_analysis(state["id"])
+        self.assertEqual(caught.exception.category, "integrity")
+
+    def redigest(self, record):
+        published = record["published"]
+        published.pop("digest")
+        published["digest"] = items._digest(published)
+        record["analysis"] = items.project(published)
+        record["next_actions"] = items.next_actions(published)
+
+    def test_a_structurally_broken_snapshot_with_a_matching_digest_is_damaged(self):
+        engine = self.engine(report(change()))
+        damages = {"missing title": lambda p: p["items"][0].pop("title"),
+                   "dangling support": lambda p: p["items"][0].update(support=["fd-nonexistent"]),
+                   "finding without basis": lambda p: p["findings"][0].pop("basis")}
+        for name, damage in damages.items():
+            with self.subTest(name):
+                state = engine.analyze("Assess the save flow.")
+                path = engine.status_path(state["id"])
+                record = load(path)
+                damage(record["published"])
+                record["published"].pop("digest")
+                record["published"]["digest"] = items._digest(record["published"])
+                save(path, record)  # analysis/next_actions left as they were, or regenerated: both must refuse.
+                with self.assertRaises(Stop) as caught:
+                    engine.prior_analysis(state["id"])
+                self.assertEqual(caught.exception.category, "integrity")
+
+    def test_an_item_marked_eligible_while_it_declares_a_blocker_is_never_implementable(self):
+        blocked = change(blockers=[{"type": "production_action", "explanation": "Run it on the live server."}])
+        engine = self.engine(report(blocked))
+        state = engine.analyze("Assess the save flow.")
+        path = engine.status_path(state["id"])
+        record = load(path)
+        record["published"]["items"][0].update(effective_action="implement_change", validation_status="eligible",
+                                               reason_codes=[])
+        self.redigest(record)
+        save(path, record)
+        published = engine.completed_analysis(load(path))
+        with self.assertRaises(Stop) as caught:
+            items.refusal(published, published["items"][0])
+        self.assertEqual(caught.exception.category, "integrity")
+
+    def test_a_created_file_under_a_directory_that_differs_only_in_case_collides(self):
+        scope = items.Scope({"data/a.csv": "100644", "records.py": "100644"}, ("*",), ("*.py", "*/*.py"), (), set(),
+                            (), set(), {"records.py"})
+        self.assertEqual(items.target_problems({"path": "DATA/b.py", "operation": "create", "change": "x"}, scope),
+                         ["target_collision"])
+        self.assertEqual(items.target_problems({"path": "data/b.py", "operation": "create", "change": "x"}, scope), [])

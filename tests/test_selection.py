@@ -281,6 +281,20 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertNotIn("selected_item", (state["trigger"] or {}).get("prior_analysis", {}))
 
+    def test_a_damaged_answer_is_never_read_through_its_summary(self):
+        """Review reproductions: routing and the direct-change path read the stored summary before checking it."""
+        damages = {"bases edited": lambda r: [f.update(basis="assumed") for f in r["analysis"]["findings"]],
+                   "summary removed": lambda r: r.pop("analysis")}
+        for number, (name, damage) in enumerate(damages.items()):
+            for message in (DIRECT, "Implement option 2"):
+                with self.subTest(name, message=message):
+                    state = self.analysed(fresh=True)
+                    self.rewrite(self.engine(), state["id"], damage)
+                    with self.never_started():
+                        output = self.talk(message, code=1)
+                    self.assertIn("damaged or incomplete", output)
+                    self.assertFalse(self.branches())
+
     # ------------------------------------------------------------------ typed and button bindings
     def test_typed_and_button_bindings_share_one_structure_and_gate(self):
         state = self.analysed()
@@ -318,6 +332,25 @@ class SelectionTests(unittest.TestCase):
         Conversation(self.root / "conversation").send("Recommendation 2, please",
                                                       selection=items.binding(latest["published"], 2, "button"))
         self.assertEqual(current(self.root)["trigger"]["prior_analysis"]["selected_item"]["run"], latest["id"])
+
+    def test_a_refused_selection_ends_its_turn_and_the_answer_can_still_be_chosen_from(self):
+        """Review reproduction: a refused button left the turn pending in routing; every later message was refused."""
+        state = self.analysed()
+        for stale in (dict(items.binding(state["published"], 2, "button"), digest="0" * 64),
+                      items.binding(state["published"], 3, "button")):  # A mismatched digest; a discussion item.
+            with self.subTest(stale["display_number"]), self.never_started(), self.assertRaises(Stop) as caught:
+                Conversation(self.root / "conversation").send("Implement recommendation %d" % stale["display_number"],
+                                                              selection=stale)
+            self.assertEqual(caught.exception.category, "selection")
+            refused = self.turn()
+            self.assertEqual((refused["status"], refused["failure_category"]), ("handoff_stopped", "selection"))
+            self.assertEqual(refused["source"]["id"], state["id"])
+        self.assertFalse(self.branches())
+        self.talk("Implement option 2")  # The same answer, chosen from again: nothing is pending.
+        candidate = current(self.root)
+        self.assertEqual(candidate["status"], "ready", candidate.get("error"))
+        self.assertEqual(candidate["trigger"]["prior_analysis"]["selected_item"]["item_id"],
+                         items.item_at(state["published"], 2)["id"])
 
     # ------------------------------------------------------------------ retry, resume and refresh
     def test_retry_uses_the_saved_item_not_the_latest_answer(self):

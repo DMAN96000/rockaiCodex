@@ -130,7 +130,9 @@ When selected_option is supplied, the change implements that one option of an ea
 "absent":true or false,"evidence":"specific diff evidence"}]} with one verification row per required_verification
 and one unselected row per unselected option, in order. Compare the actual diff, the targets it changes, the check
 results and the behavior the code produces with the selected option, not with its wording alone. Mark absent
-false when the candidate produces the distinct behavior of an unselected option, even partly.""",
+false when the candidate produces the distinct behavior of an unselected option, even partly. When selected_option
+has whole_diff, the candidate builds on an earlier unaccepted one: compare whole_diff, everything acceptance would
+bring, not only the latest layer.""",
     "weekly": """Inspect the supplied recent range and affected app behavior. Return
 {"summary":"observed changes and limitations","findings":[{"check":"configured reproduction name",
 "path":"changed application path","task":"precise repair request with expected and observed behavior",

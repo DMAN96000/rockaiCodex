@@ -71,7 +71,7 @@ class OptionsJourneyTests(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), self.base)
         self.assertEqual(self.repo.git("status", "--porcelain"), b"")
 
-    def assert_option_2_only(self, run):
+    def assert_option_2_only(self, run, files=("rulebook/panel.py", "tests/test_panel_summary.py")):
         """Option 2's diff, tests and behavior are in the candidate; option 1's are not."""
         code = "\n".join(options.added_code(self.diff(run)))  # What the candidate adds outside its tests.
         self.assertIn("def why_summary(members):", code)
@@ -79,7 +79,7 @@ class OptionsJourneyTests(unittest.TestCase):
         self.assertNotIn("why_grouped", code)
         self.assertNotIn("why-grouped", code)
         self.assertNotIn("tests/test_panel_why.py", self.diff(run))
-        self.assertEqual(sorted(run["files_modified"]), ["rulebook/panel.py", "tests/test_panel_summary.py"])
+        self.assertEqual(sorted(run["files_modified"]), list(files))  # This candidate's own layer.
         html = rendered(self.root / "rulebook", run["commit"])
         self.assertEqual(html.count('<span class="why-summary">All 2 share type concentration; subgroups: issuer, '
                                     'sector.</span>'), 1)
@@ -106,6 +106,10 @@ class OptionsJourneyTests(unittest.TestCase):
         self.assertFalse(self.repo.output("branch", "--list", "rockflow/*"))
         shown = V.option_actions({"run": state, "turn": {}})
         self.assertEqual([item["button"] for item in shown], ["Implement option 1", "Implement option 2"])
+        # The conversation's tooltip names the files each option may change, as Details does.
+        self.assertEqual([V.option_note(item).split("\n\n")[1] for item in shown],
+                         ["Files: rulebook/panel.py, tests/test_panel_why.py",
+                          "Files: rulebook/panel.py, tests/test_panel_summary.py"])
         self.talk("Implement option 2")
         run = self.current()
         self.assertEqual(run["status"], "ready", run.get("error"))
@@ -205,6 +209,59 @@ class OptionsJourneyTests(unittest.TestCase):
                 self.assertEqual(run["trigger"]["prior_analysis"]["selected_item"]["item_id"], self.option_2(state)["id"])
                 self.assert_option_2_only(run)
                 self.assert_destination_unchanged()
+
+    def test_other_ways_of_holding_implementation_are_routed_and_shown_the_same_way(self):
+        """Review reproduction: these were answered by routing (which could start a change) or shown as held while
+        a change started. The router and the published answer now use one rule."""
+        OptionsModel.EAGER = True  # Were routing asked to decide, it would start a change.
+        for number, hold in enumerate(("Do not implement it yet.", "Don't implement anything yet, just list options.",
+                                       "Do not implement yet; compare them first.", "No implementation yet, please.",
+                                       "No implementation for now.", "Explain only. Do not change anything, just list options.")):
+            with self.subTest(hold):
+                self.assertTrue(items.held(hold))
+                state = self.answered(REQUEST + " " + hold, session=f"hold-{number}")
+                self.assertTrue(items.checked(state)["presentation"]["implementation_held"])
+                self.assertEqual([item["button"] for item in V.option_actions({"run": state, "turn": {}})], [None, None])
+                self.assertEqual(self.repo.output("branch", "--list", "rockflow/*"), "")
+                self.assert_destination_unchanged()
+        for request in ("Don't change the API, but make saving faster.", "Which of these is safest to change?",
+                        "Make the export read-only.", "Just investigate the crash and fix it.",
+                        "Don't change it, but make saving faster.", "Fix the bug. Don't modify the tests."):
+            with self.subTest(request):  # Change requests and questions still reach routing.
+                self.assertFalse(items.held(request))
+
+    def test_option_1_after_option_2_is_an_alternative_never_a_layer_on_it(self):
+        """Review reproduction: option 1 was built on option 2's unaccepted candidate, and both reached acceptance."""
+        self.answered()
+        self.talk("Implement option 2")
+        first = self.current()
+        self.assertEqual(first["status"], "ready", first.get("error"))
+        self.talk("Implement option 1")
+        run = self.current()
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(run["base"], self.base)  # From the configured base, not from option 2's commit.
+        self.assertNotIn("prior_change", run["trigger"])
+        html = rendered(self.root / "rulebook", run["commit"])
+        self.assertEqual(html.count('class="why-grouped"'), 3)
+        self.assertNotIn("why-summary", html)  # Option 2's behavior is not carried along.
+        self.assertNotIn("why_summary", "\n".join(options.added_code(self.diff(run))))
+        self.assert_destination_unchanged()
+
+    def test_a_revision_of_the_selected_option_is_reviewed_as_the_whole_change(self):
+        """Review reproduction: a one-file revision was always blocked, its untouched target counted as unchanged."""
+        self.answered()
+        self.talk("Implement option 2")
+        first = self.current()
+        self.talk("Revise the module docstring wording")
+        run = self.current()
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(run["base"], first["commit"])  # A revision builds on its candidate.
+        self.assertEqual(run["attempts"][-1]["target_changes"],
+                         {"rulebook/panel.py": True, "tests/test_panel_summary.py": True})
+        self.assertEqual(run["trigger"]["prior_analysis"]["selected_item"],
+                         first["trigger"]["prior_analysis"]["selected_item"])
+        # The whole change from the configured base is still option 2 alone; this layer touched one file.
+        self.assert_option_2_only(run, files=("rulebook/panel.py",))
 
     # ------------------------------------------------------------------ the wrong option is never acceptable
     def assert_never_acceptable(self, run):

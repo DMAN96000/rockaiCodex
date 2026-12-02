@@ -31,14 +31,15 @@ def changed(engine, state):
 
 
 # A request that holds implementation for this turn ("Analysis only.", "Do not implement yet.", "No implementation
-# yet.") is answered as an analysis without the intake call. Its options may describe changes; nothing starts until a
-# later, explicit selection. The same expression is recorded in the published answer's presentation policy.
+# yet.", "Explain only.") is answered as an analysis without the intake call. Its options may describe changes;
+# nothing starts until a later, explicit selection. The same rule is recorded in the published answer's presentation
+# policy, so the router and the conversation never disagree about a hold.
 ANALYSIS_ONLY = contract.HELD
 
 
 def analysis_only(message):
     """The operator explicitly asked for an assessment and no changes; intake is not consulted."""
-    return bool(ANALYSIS_ONLY.search(message or ""))
+    return contract.held(message)
 
 
 _ORDINAL_WORDS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
@@ -153,6 +154,8 @@ def route(engine, record, assessment):
     state = record.state
     if analysis_only(state["message"]):
         return {"action": "analysis"}
+    if assessment and contract.is_contract(assessment):
+        engine.completed_analysis(assessment)  # Its summary is read below only once its snapshot is checked.
     choices = options(assessment["analysis"]) if assessment else []
     same_project = assessment and assessment["repo"] == str(engine.cfg.repo)
     context = {
@@ -362,10 +365,11 @@ class Conversation:
                     if engine.policy == old_engine.policy:
                         candidate = old.get("previous_change")
                     source = {"config": old["config"], "id": result["id"]}
-                elif ((status != "handoff_stopped" or old.get("failure_category") == "unsupported")
+                elif ((status != "handoff_stopped" or old.get("failure_category") in ("unsupported", "selection"))
                       and old.get("source") and engine.policy == old_engine.policy):
-                    # A hand-off refused for want of evidence leaves its assessment there to discuss, with the
-                    # candidate it assessed, so another of its options can still be taken up.
+                    # A hand-off refused for want of evidence, or a refused selection (stale, mismatched, ineligible),
+                    # leaves its assessment there to discuss, with the candidate it assessed, so another of its options
+                    # can still be taken up.
                     source = old["source"]
                     if status == "handoff_stopped":
                         candidate = old.get("previous_change")
@@ -618,7 +622,13 @@ class Conversation:
                     state["pending_decision"] = decision
                     question = self._refer(engine, source_engine, assessment, state, decision, recent)
             except (Stop, OSError) as exc:
-                record.finish("routing", error=str(exc), failure_category=getattr(exc, "category", "tool"))
+                category = getattr(exc, "category", "tool")
+                if category in ("selection", "integrity"):
+                    # A refused selection or a damaged answer is final for this turn: continuing would refuse it again.
+                    # The answer stays to choose from again (or, if damaged, to refresh).
+                    record.finish("handoff_stopped", error=str(exc), failure_category=category)
+                else:
+                    record.finish("routing", error=str(exc), failure_category=category)
                 raise
             if "select_project" in decision:
                 target = decision["select_project"]
@@ -664,13 +674,22 @@ class Conversation:
                                      model_selection=selection, selection=state.get("selection"))
             except Stop as exc:
                 record.finish("handoff_stopped", error=str(exc),
-                              **({"failure_category": exc.category} if exc.category == "unsupported" else {}))
+                              **({"failure_category": exc.category}
+                                 if exc.category in ("unsupported", "selection", "integrity") else {}))
                 raise
         same_source = source_engine and source_engine.cfg.repo == engine.cfg.repo and source_engine.policy == engine.policy
         if same_source:
             try:  # The operator describes this change directly. An assessment of assumptions only is no evidence for it.
-                same_source = not actions.assumed_only(source_engine.status(source["id"]).get("analysis") or {})
-            except Stop:
-                pass  # Not readable here: the engine refuses it with its own reason, as before.
+                assessed = source_engine.status(source["id"])
+                if contract.is_contract(assessed):  # Read from its checked snapshot; a damaged one stops here.
+                    same_source = any(finding["counts_as_evidence"]
+                                      for finding in source_engine.completed_analysis(assessed)["findings"])
+                else:
+                    same_source = not actions.assumed_only(assessed.get("analysis") or {})
+            except Stop as exc:
+                if exc.category == "integrity":
+                    record.finish("handoff_stopped", error=str(exc), failure_category=exc.category)
+                    raise
+                # Otherwise not readable here: the engine refuses it with its own reason, as before.
         return engine.change(message, key=state["run"], answers=state["answers"],
                              from_analysis=source["id"] if same_source else None, model_selection=selection)

@@ -241,6 +241,8 @@ class OptionsModel:
             for number in (1, 2):
                 if message in (f"Implement option {number}", f"Implement recommendation {number}"):
                     return {"action": "followup", "target": context["selected_name"], "recommendation": number}
+            if message.startswith("Revise"):
+                return {"action": "revise", "target": context["selected_name"]}
             if OptionsModel.EAGER:  # Routing that would start a change if it were asked.
                 return {"action": "change", "target": context.get("selected_name", "rulebook")}
             return {"action": "analysis"}
@@ -256,6 +258,10 @@ class OptionsModel:
             if OptionsModel.INTERRUPT:
                 OptionsModel.INTERRUPT -= 1
                 raise KeyboardInterrupt
+            if context["request"].startswith("Revise"):  # A small revision of the ready candidate: one file.
+                return {"summary": "Reword the module docstring", "edits": [
+                    {"path": "rulebook/panel.py", "old": PANEL.split("\n", 1)[0],
+                     "new": '"""The breakdown panel: rules grouped by type, each group explained, rendered as HTML."""'}]}
             title = ROW_TITLE if OptionsModel.WRONG else chosen["title"]
             edits = [dict(edit) for edit in EDITS[title]]
             if OptionsModel.WRONG:  # Option 1's code, in the files option 2 may change.
@@ -272,7 +278,8 @@ class OptionsModel:
         With PASS_ANYWAY it reports what it found and still says pass, as a careless reviewer might: the engine
         must not accept that. With LAZY it says pass without any comparison: the engine must not accept that either.
         """
-        subject, diff = context["selected_option"], context["diff"]
+        subject = context["selected_option"]
+        diff = subject.get("whole_diff") or context["diff"]  # Everything acceptance would bring.
         added = "\n".join(added_code(diff))  # The application code the candidate adds, not its tests' words.
         selected = MARKERS[subject["title"]] in added
         present = [other for other in subject["unselected"] if MARKERS[other["title"]] in added]

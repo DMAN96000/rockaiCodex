@@ -268,11 +268,14 @@ def option_actions(view):
 
 
 def option_note(item):
-    """The tooltip beside an option in the conversation: its tradeoffs, verification and the limits of the findings it
-    rests on, from the same item Details shows in full. An older record has only its tradeoff."""
+    """The tooltip beside an option in the conversation: its tradeoffs, the files it may change, its verification and
+    the limits of the findings it rests on, from the same item Details shows in full. An older record has only its
+    tradeoff."""
     if item["item_id"] is None:
         return item["tradeoff"]
     parts = [("Tradeoffs: " + "; ".join(item["tradeoffs"])) if item["tradeoffs"] else "No tradeoff stated."]
+    if item["targets"]:
+        parts.append("Files: " + ", ".join(item["targets"]))
     if item["verification"]:
         parts.append("Verification: " + " ".join(item["verification"]))
     if item["qualifications"]:

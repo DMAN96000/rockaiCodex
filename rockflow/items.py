@@ -96,17 +96,27 @@ REASONS = {
 # Wording that holds implementation for this turn: the answer may describe changes, and nothing starts until a
 # later, explicit selection. rockflow.conversation routes such a request as an analysis, and the published answer
 # records it in its presentation policy, so the conversation and Details offer no Implement for it.
-HELD = re.compile(r"(?:^|[.!?]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
-                  r"|\b(?:do not|don’t|don't) (?:edit|implement|make changes|modify)"
-                  r"(?: anything| any files)?(?: yet)?\s*(?:[.!?]|$)"
-                  r"|\bno implementation(?: yet)?\s*(?:[.!?]|$)", re.I)
-DISPLAY_ONLY = re.compile(r"\bread[ -]only\b|\b(?:just|only) (?:explain|describe|investigate|trace)\b|\bexplain only\b"
-                          r"|\b(?:do not|don[’']t) (?:change|touch)(?: anything| any (?:code|files))?(?: yet)?\s*(?:[.!?,;]|$)"
+# A hold ends its clause, or is followed by what to do instead ("..., just list options."): "Don't change it, but make
+# saving faster" and "Don't change the API" are change requests, not holds.
+_HOLD_END = r"\s*(?:[.!?;:]|$|,\s*(?:just|only|please|first|instead)\b)"
+_NOW = r"(?: (?:yet|for now|right now|now))?"
+HELD = re.compile(r"(?:^|[.!?;]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
+                  r"|\b(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?changes|modify|change|touch)"
+                  r"(?: (?:it|this|that|them|these|anything|any of (?:it|them|these)|any files|any code|the code))?"
+                  + _NOW + _HOLD_END +
+                  r"|\bno implementation" + _NOW + r"(?:,?\s*please)?" + _HOLD_END, re.I)
+# Wording that asks only for an explanation. "Make the export read-only." is a change request; "Read-only." and
+# "Just investigate the crash and fix it." are not holds of the same kind, so neither matches.
+_THEN_CHANGE = r"(?![^.!?]*\b(?:and|then)\s+(?:fix|change|implement|update|edit|modify|patch|add|remove|make)\b)"
+DISPLAY_ONLY = re.compile(r"(?:^|[.!?;,]\s*)read[ -]only(?:,?\s*please)?\s*(?:[.!?;:]|$)"
+                          r"|\b(?:just|only) (?:explain|describe|investigate|trace)\b" + _THEN_CHANGE +
+                          r"|\bexplain only\b" + _THEN_CHANGE +
                           r"|\bwithout (?:changing|modifying|editing|touching) anything\b|\bno code changes\b", re.I)
 
 
 def held(request):
-    """True when the request asked for an answer and no implementation in this turn."""
+    """True when the request asked for an answer and no implementation in this turn. The router (which then answers
+    the request as an analysis, without intake) and the published answer's presentation policy both use this."""
     return bool(HELD.search(request or "") or DISPLAY_ONLY.search(request or ""))
 
 
@@ -120,7 +130,8 @@ def _keys(value, where, required, optional=()):
     if not isinstance(value, dict):
         _fail(where, "must be an object")
     missing = [key for key in required if key not in value]
-    unknown = sorted(set(value) - set(required) - set(optional))
+    unknown = sorted(str(key).encode("utf-8", "backslashreplace").decode("utf-8")[:80]
+                     for key in set(value) - set(required) - set(optional))
     if missing:
         _fail(where, "is missing " + ", ".join(missing))
     if unknown:
@@ -276,10 +287,16 @@ def target_problems(target, scope):
     else:
         folded = path.casefold()
         existing = {name.casefold() for name in scope.entries}
+        # Directories are not entries: a new file may go into an existing directory spelled exactly the same, never
+        # into one that differs only in case.
+        directories = {parent.as_posix() for name in scope.entries for parent in PurePosixPath(name).parents}
         if path in scope.entries:
             problems.append("target_exists")
         elif (folded in existing or any(parent.as_posix().casefold() in existing for parent in PurePosixPath(path).parents)
-              or any(name.startswith(folded + "/") for name in existing)):
+              or any(name.startswith(folded + "/") for name in existing)
+              or any(parent.as_posix() not in directories
+                     and parent.as_posix().casefold() in {d.casefold() for d in directories}
+                     for parent in PurePosixPath(path).parents)):
             problems.append("target_collision")
     return problems
 
@@ -365,6 +382,11 @@ def publish(reply, scope, *, run, project, source_commit, origin=None, request="
     return snapshot
 
 
+FINDING_FIELDS = {"id", "claim", "basis", "evidence", "qualification", "counts_as_evidence"}
+ITEM_FIELDS = {"id", "title", "description", "proposed_intent", "effective_action", "validation_status", "reason_codes",
+               "support", "tradeoffs", "blockers", "targets", "verification"}
+
+
 def is_contract(state):
     """True when a run record was started under a contract version: it is never read as an older record."""
     return isinstance(state, dict) and ("analysis_contract_version" in state or "published" in state)
@@ -388,6 +410,13 @@ def verify(published):
     display = published.get("display")
     if not isinstance(items, list) or not items or not isinstance(display, list) or len(display) != len(items):
         raise damaged("its items and display numbers do not correspond")
+    findings = published.get("findings")
+    if (not isinstance(findings, list) or any(not isinstance(f, dict) or set(f) != FINDING_FIELDS for f in findings)
+            or any(not isinstance(item, dict) or set(item) != ITEM_FIELDS for item in items)):
+        raise damaged("its findings or items do not have the published fields")
+    finding_ids = {finding["id"] for finding in findings}
+    if any(not isinstance(item["support"], list) or not set(item["support"]) <= finding_ids for item in items):
+        raise damaged("an item rests on a finding it does not have")
     known = {item.get("id") for item in items if isinstance(item, dict)}
     numbers = [entry.get("number") for entry in display if isinstance(entry, dict)]
     targets = [entry.get("item") for entry in display if isinstance(entry, dict)]
@@ -405,6 +434,8 @@ def read(state):
     published = verify(state.get("published"))
     if published["contract_version"] != version or published.get("run") != state.get("id"):
         raise damaged("its snapshot belongs to another run or version")
+    if published.get("source_commit") != state.get("base"):
+        raise damaged("its snapshot was answered at another commit than the record names")
     return published
 
 
@@ -529,8 +560,12 @@ _WORDS = {DISCUSS: "a discussion", EVIDENCE: "a request for more evidence", EVAL
 
 def refusal(published, item):
     """Why an item cannot start a change in its own project, or "" when it can. Read from the published record only."""
-    if item["effective_action"] == IMPLEMENT and item["validation_status"] == "eligible" and not item["reason_codes"]:
+    if (item["effective_action"] == IMPLEMENT and item["validation_status"] == "eligible" and not item["reason_codes"]
+            and not item["blockers"] and item["targets"]
+            and any(check.get("required") is True for check in item["verification"])):
         return ""
+    if item["effective_action"] == IMPLEMENT and item["validation_status"] == "eligible":
+        raise damaged("an item recorded as eligible does not meet the rules for a change")
     number = number_of(published, item["id"])
     if "assumption_only_support" in item["reason_codes"] and not any(
             finding["counts_as_evidence"] for finding in published["findings"]):
