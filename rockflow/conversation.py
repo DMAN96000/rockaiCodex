@@ -38,6 +38,114 @@ def analysis_only(message):
     return bool(ANALYSIS_ONLY.search(message or ""))
 
 
+_ORDINAL_WORDS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
+_PICK = r"(?:option|recommendation)s?"
+_WHICH = r"(?:number\s+|no\.\s*|#\s*)?(\d{1,3})\b"
+# "Implement option 2", "Implement recommendation 2", "go with the second option": the operator names one displayed
+# item. Only an instruction to implement, apply or take it counts: "add a second option to the menu" does not.
+_SELECT = re.compile(r"^\W*(?:please\s+|ok(?:ay)?,?\s+|yes,?\s+)?(?:implement|apply|do|go\s+(?:ahead\s+)?with|proceed\s+with|"
+                     r"choose|pick|take|use)\s+(?:the\s+)?(?:" + _PICK + r"\s*" + _WHICH
+                     + r"|(" + "|".join(_ORDINAL_WORDS) + r")\s+" + _PICK + r"\b)", re.I)
+# "Recommendation 2" anywhere names that item, as it always has.
+_RECOMMENDATION = re.compile(r"\b(" + "|".join(_ORDINAL_WORDS) + r") recommendation\b|\brecommendation (?:number |#)?(\d{1,3})\b",
+                             re.I)
+# Another number joined to a selection: "option 2 or 3", "options 2 and 3". An ordinal joins only with its noun:
+# "and the third option", never "and first run the tests".
+_ALSO = re.compile(r"\s*(?:,|and|or|&|/|then|plus|to|through|-|–)\s*(?:(?:the\s+)?" + _PICK + r"\s*)?(?:number\s+|#\s*)?"
+                   r"(\d{1,3}\b|(?:" + "|".join(_ORDINAL_WORDS) + r")(?=\s+" + _PICK + r"\b))", re.I)
+# Any other item an instruction to implement names: "option 2, then option 3", "the second option and the third option".
+_ANY = re.compile(r"\b" + _PICK + r"\s*(?:number\s+|no\.\s*|#\s*)?(\d{1,3})\b|\b(" + "|".join(_ORDINAL_WORDS) + r")\s+"
+                  + _PICK + r"\b", re.I)
+
+
+# A reply that is only an item: "2", "option 3", "the second", "2 please".
+_BARE = re.compile(r"\W*(?:the\s+)?(?:" + _PICK + r"\s*)?(?:number\s+|#\s*)?(\d{1,3}|" + "|".join(_ORDINAL_WORDS)
+                   + r")\b(?:\s+" + _PICK + r"\b)?", re.I)
+SELECT_AGAIN = "That names more than one option. Which one displayed option do you want to implement?"
+
+
+def _missing(number, count):
+    if not count:
+        return (f"There is no answer with numbered options here, so there is no option {number}. Which displayed option "
+                "do you mean?")
+    return (f"That recommendation is unavailable: the latest answer has "
+            f"{'option 1' if count == 1 else f'options 1 to {count}'}, so there is no option {number}. "
+            "Which displayed option do you mean?")
+
+
+def _ordinal(token):
+    token = token.lower()
+    return int(token) if token.isdigit() else _ORDINAL_WORDS.index(token) + 1
+
+
+def selected(message, *, bare=False):
+    """The displayed item an operator's message selects, as (number, problem, implement).
+
+    number is the item as typed, checked against the displayed items by the caller; problem is "ambiguous" when
+    two different numbers are named, and nothing is chosen for the operator then; implement is True when the
+    message is an instruction to implement, apply or take it. bare also reads a reply that is only a number, an
+    ordinal or "option N": the answer to SELECT_AGAIN or to the missing-item question.
+    """
+    numbers, implement = set(), False
+    for pattern in (_SELECT, _RECOMMENDATION):
+        for match in pattern.finditer(message or ""):
+            numbers.add(_ordinal(next(group for group in match.groups() if group)))
+            implement = implement or pattern is _SELECT
+            joined = _ALSO.match(message, match.end())
+            if joined:
+                numbers.add(_ordinal(joined[1]))
+    if implement:  # An instruction to implement one item names no other: a second one makes it ambiguous.
+        numbers.update(_ordinal(next(group for group in match.groups() if group)) for match in _ANY.finditer(message))
+    if bare and not numbers:
+        only = _BARE.match(message or "")
+        joined = _ALSO.match(message, only.end()) if only else None
+        if joined:
+            numbers.update({_ordinal(only[1]), _ordinal(joined[1])})
+        elif only and re.fullmatch(r"\W*(?:please)?\W*", message[only.end():], re.I):
+            numbers.add(_ordinal(only[1]))
+            implement = True
+    if len(numbers) > 1:
+        return None, "ambiguous", implement
+    return (numbers.pop() if numbers else None), None, implement
+
+
+# A request to explain rather than to change: "Explain the assumption about the unit."
+_EXPLAIN = re.compile(r"^\W*(?:please\s+)?(?:explain|describe|challenge|expand\s+on|elaborate\s+on|justify|clarify|discuss|"
+                      r"summari[sz]e|tell\s+me|what|why|how|which|is|are|does|do|can|could|would|should)\b", re.I)
+# Words that ask for a change: such a message is left to routing, even when it also names an assumption.
+_CHANGE = re.compile(r"\b(?:add|remove|delete|change|fix|implement|update|edit|rename|rewrite|refactor|create|write|modify|"
+                     r"replace|guard|apply|make)\b", re.I)
+_TURN = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{10}")
+_SEPARATE = re.compile(r"^\s*--new(?:\s+|$)")
+_TIMED_OUT = re.compile(r"\btimed out\b|\btimeout\b", re.I)
+
+
+def separate(message):
+    """(fresh, message): a message that starts with --new asks for a separate request, as talk --new does.
+
+    For a composer that has no command-line flags, such as the dashboard's. A message that is only --new names
+    no request, so it is refused rather than sent empty.
+    """
+    if not isinstance(message, str) or not _SEPARATE.match(message):
+        return False, message
+    rest = message[_SEPARATE.match(message).end():].strip()
+    if not rest:
+        raise Stop("Write the separate request after --new, for example “--new Where is the total computed?”.")
+    return True, rest
+
+
+def smaller_step(state):
+    """A suggestion after a model call timed out: ask a bounded first step as a separate request. "" otherwise.
+
+    Nothing is retried or planned for the operator. Continue would send the same request again.
+    """
+    if ((state or {}).get("status") != "blocked" or state.get("failure_category") != "temporary_failure"
+            or not _TIMED_OUT.search(str(state.get("error", "")))):
+        return ""  # Only a model call that timed out: a Git or check timeout is not helped by a smaller question.
+    return ("Continuing would send the same request again, which may time out again. To make progress, start a separate, "
+            "smaller first step with --new, for example: --new Which files implement this? Then ask about those files.")
+
+
 def route(engine, record, assessment):
     state = record.state
     if analysis_only(state["message"]):
@@ -53,6 +161,22 @@ def route(engine, record, assessment):
     }
     if same_project and specialist.recorded(assessment):  # So a follow-up can be chosen for in the light of it.
         context["assessment_guidance"] = specialist.recorded(assessment)
+    # "Implement option 2" selects displayed item 2, deterministically. The latest message or answer that names an
+    # item decides, except that once one is an instruction to implement, only another such instruction (or the bare
+    # number answering a selection question) replaces it: "keep recommendation 1's wording" selects nothing.
+    number, problem, implement = None, None, False
+    for said, bare in [(state["message"], False)] + [(answer["answer"], answer.get("about") == "selection")
+                                                     for answer in state["answers"]]:
+        found = selected(said, bare=bare)
+        if found[:2] != (None, None) and (found[2] or not implement):
+            number, problem, implement = found
+    # An instruction to implement an item that is ambiguous or missing is asked about before any routing call.
+    # A mention of one ("Explain recommendation 2 of the earlier review") may be about another analysis, so it is
+    # checked only if routing turns it into a change.
+    if implement and problem:
+        return {"question": SELECT_AGAIN, "about": "selection"}
+    if implement and number is not None and not 1 <= number <= len(choices):
+        return {"question": _missing(number, len(choices)), "about": "selection"}
 
     def validate(reply):
         # Specialist guidance is optional and never part of routing: it is taken out before the strict checks,
@@ -67,17 +191,14 @@ def route(engine, record, assessment):
             fields = ("action", "target", "recommendation") if followup else ("action", "target")
             object_keys(reply, fields)
             target = text(reply["target"], "Intended project name", 200)
-            # Never silently substitute a different option for a numbered user choice.
-            operator_text = state["answers"][-1]["answer"] if state["answers"] else state["message"]
-            ordinal = re.search(r"\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth) recommendation\b"
-                                r"|\brecommendation (?:number |#)?([1-9]\d?)\b", operator_text, re.I)
-            if ordinal:
-                words = "first second third fourth fifth sixth seventh eighth ninth".split()
-                selected = words.index(ordinal[1].lower()) + 1 if ordinal[1] else int(ordinal[2])
-                if not 1 <= selected <= len(choices):
-                    return {"question": "That recommendation is unavailable. Which displayed option do you mean?"}
-                if not followup or selected != reply["recommendation"]:
-                    raise Stop("Honor the operator's explicit recommendation number.")
+            if problem:
+                return {"question": SELECT_AGAIN}
+            if number is not None and not 1 <= number <= len(choices):
+                return {"question": _missing(number, len(choices))}
+            if number is not None and (not followup or reply["recommendation"] != number):
+                # Never substitute a different option for the one the operator typed, or start a change in its place.
+                raise Stop(f"Honor the operator's explicit recommendation number: return followup with recommendation "
+                           f"{number}, or a question.")
             if followup:
                 index = reply["recommendation"]
                 if type(index) is not int or not 1 <= index <= len(choices):
@@ -90,6 +211,9 @@ def route(engine, record, assessment):
             object_keys(reply, ("action",))
             if reply["action"] != "analysis":
                 raise Stop("Choose analysis, change, followup, or a question.")
+            if implement:  # "Implement option 2" is not answered by an analysis in its place.
+                raise Stop(f"Honor the operator's explicit recommendation number: return followup with recommendation "
+                           f"{number}, or a question.")
             # The operator's own wording comes first, then the names this reply chose (an empty list is a
             # choice of none), and only a reply without a list leaves it to the narrow keyword.
             reply["guidance"] = specialist.decide(state["message"], nominated=named)
@@ -116,28 +240,6 @@ class Conversation:
         if state["status"] == "dispatched" and engine.status_path(key).exists():
             return engine.status(key)
         return state
-
-    def _remember_answers(self, previous):
-        if not previous:
-            return
-        config = Path(previous.state["config"])
-        if not config.is_file():
-            return
-        owner = project(config)
-        if not owner.matches_policy(previous.state):
-            return
-        prior = self._result(previous, owner)
-        if not prior.get("answers") or not prior.get("request"):
-            return
-        memory = self.directory / (owner.policy + ".decisions.json")
-        decisions = load(memory) if memory.exists() else []
-        for answer in prior["answers"]:
-            if answer.get("about") == "reference":
-                continue  # Which earlier item a follow-up meant settles that one message and decides nothing else.
-            item = {"request": prior["request"], **answer}
-            if item not in decisions:
-                decisions.append(item)
-        save(memory, decisions[-12:])
 
     def send(self, message, config=None, *, fresh=False, model=None):
         """Send one operator message. model applies only to a message that starts a new task."""
@@ -169,8 +271,9 @@ class Conversation:
                 raise Stop("Select a project with --config PROJECT.json on the first turn")
             config = config.resolve()
             engine = project(config)
-            # The authoritative answer is already in the run, including after an interrupted resume.
-            self._remember_answers(previous)
+            # A clarification answer settles its own request and stays with its run. It is not saved as one of the
+            # project_decisions for later requests: "assume one open rule" would become a decision. A decisions file
+            # written before this is still read, and never rewritten.
             memory = self.directory / (engine.policy + ".decisions.json")
             engine.decisions = load(memory) if memory.exists() else []
             source = None
@@ -257,13 +360,15 @@ class Conversation:
         elif status == "route_question":
             if len(state["answers"]) >= 3:
                 raise Stop("Clarification limit reached. Use talk --new with a revised objective.")
-            state["answers"].append({"question": state.pop("question"), "answer": message,
-                                     **({"about": "reference"} if state.get("pending_decision") else {})})
+            about = state.pop("question_about", None)
+            about = "reference" if state.get("pending_decision") else about
+            state["answers"].append({"question": state.pop("question"), "answer": message, **({"about": about} if about else {})})
             record.finish("routing")
         elif status == "needs_input":
             return engine.resume(state["run"], message)
         elif not retry:
-            raise Stop("A turn is pending. Use talk for status, talk continue to retry, or --new for a separate request.")
+            raise Stop("A turn is pending. Use talk for status, talk continue to retry, or --new for a separate request "
+                       "(in the dashboard, start the message with --new).")
         elif status == "finalizing":
             return engine.resume(state["run"])
         elif status in ("running", "interrupted", "blocked"):
@@ -276,11 +381,11 @@ class Conversation:
         return self._dispatch(engine, record)
 
     @staticmethod
-    def _refer(engine, source_engine, assessment, state, decision):
-        """Give a new analysis the earlier analysis it follows up on. Returns a question when that is unclear.
+    def _scope(engine, source_engine, assessment):
+        """The analyses a follow-up is resolved against by default, earlier first, or None when there are none.
 
         Only an analysis of the same project in this conversation is in scope: the latest one and, when that
-        one was itself a follow-up, the analysis it continued. Nothing else of the conversation is carried.
+        one was itself a follow-up, the analysis it continued.
         """
         if not assessment or source_engine.cfg.repo != engine.cfg.repo or source_engine.policy != engine.policy:
             return None
@@ -294,14 +399,105 @@ class Conversation:
                 earlier.insert(0, engine.prior_analysis(anchor))
             except Stop:
                 pass  # The analysis it continued is gone; the latest answer is still in scope.
+        return earlier
+
+    def _recent(self, engine, current, limit=6):
+        """Completed analyses of this project in this conversation, newest first. Nothing outside it is read."""
+        found = []
+        turns = sorted((path for path in self.directory.iterdir() if path.is_dir() and _TURN.fullmatch(path.name)), reverse=True)
+        for directory in turns[:24]:
+            if directory.name == current:
+                continue
+            try:
+                found.append(engine.prior_analysis(load(directory / "run.json")["run"]))
+            except (Stop, OSError, ValueError, KeyError, TypeError):
+                continue  # Not a completed analysis of this project and settings.
+            if len(found) >= limit:
+                break
+        return found
+
+    @staticmethod
+    def _when(engine, found):
+        """When an analysis was recorded, for ordering. Run ids and times have one-second resolution, so two runs of
+        one second are told apart by when their records were last written."""
+        try:
+            written = engine.status_path(found["id"]).stat().st_mtime_ns
+        except (OSError, Stop):
+            written = 0
+        return str(found.get("created", "")), written, found["id"]
+
+    @staticmethod
+    def _about(earlier, recent, state, progress, answer, order=lambda found: found["id"]):
+        """Resolve "the assumption about the unit" against the eligible recent analyses. Returns (progress, states,
+        question), or the arguments unchanged when the message names no assumption by what it is about.
+
+        Eligible are the analyses in scope and this conversation's other recent analyses of the project. One that
+        states an assumption about those words is chosen; when several do, the operator is asked which.
+        """
+        words = continuity.topic(state["message"])
+        if not words or (progress is not None and not progress.get("pool")):
+            return progress, earlier, None
+        known = {found["id"]: found for found in recent + earlier}
+        if progress is not None:
+            pool = [known[key] for key in progress["pool"] if key in known]
+            if progress.get("asked") != "assumption":
+                return progress, pool or earlier, None  # Already settled; a later question is resolve()'s own.
+            chosen = continuity.pick(answer, pool)
+            if chosen is None:
+                if re.match(r"^\W*(?:both|either|all|none|neither|no|not)\b", answer or "", re.I):
+                    return None, earlier, None  # No one analysis is meant: resolved as any other reference.
+                return progress, pool, "I could not tell which you mean. " + continuity.which(pool, words)
+            pool = [known[chosen]]
+        else:
+            candidates = sorted(known.values(), key=order)  # Earlier first.
+            pool = [found for found in candidates if any(continuity.stated(found, words))]
+            if not pool:
+                return progress, earlier, None
+            if len(pool) > 1:
+                return ({"refs": [], "loose": None, "run": None, "asked": "assumption",
+                         "pool": [found["id"] for found in pool]}, pool, continuity.which(pool, words))
+        numbers, _ = continuity.stated(pool[0], words)
+        return ({"refs": [{"kind": "assumption", "number": number} for number in numbers], "loose": None,
+                 "run": pool[0]["id"], "asked": None, "pool": [pool[0]["id"]]}, pool, None)
+
+    def _asks_about_assumption(self, engine, source_engine, assessment, state, recent):
+        """True when the message asks about an earlier assumption that an eligible analysis states.
+
+        Only a question or a request to explain, never an instruction to change anything or a numbered selection.
+        """
+        message = state["message"]
+        words = continuity.topic(message)
+        earlier = self._scope(engine, source_engine, assessment)
+        if (not words or earlier is None or selected(message)[:2] != (None, None) or _CHANGE.search(message)
+                or not (message.rstrip().endswith("?") or _EXPLAIN.match(message))):
+            return False
+        return any(any(continuity.stated(found, words)) for found in earlier + list(recent))
+
+    def _refer(self, engine, source_engine, assessment, state, decision, recent=()):
+        """Give a new analysis the earlier analysis it follows up on. Returns a question when that is unclear.
+
+        Only an analysis of the same project in this conversation is in scope: see _scope(). A message that names
+        an assumption by what it is about may also reach this conversation's other recent analyses of the project.
+        Nothing else of the conversation is carried.
+        """
+        earlier = self._scope(engine, source_engine, assessment)
+        if earlier is None:
+            return None
         progress = state.get("reference")
         answer = state["answers"][-1]["answer"] if progress and progress.get("asked") and state["answers"] else None
         try:
-            progress, question = continuity.resolve(state["message"], earlier, progress, answer,
-                                                    limit=engine.follow_up_limit, project=engine.cfg.repo.name)
+            progress, earlier, question = self._about(earlier, list(recent), state, progress, answer,
+                                                      lambda found: self._when(engine, found))
+            if question is None:
+                progress, question = continuity.resolve(state["message"], earlier, progress,
+                                                        answer if (progress or {}).get("asked") else None,
+                                                        limit=engine.follow_up_limit, project=engine.cfg.repo.name)
             if question and len(state["answers"]) >= 3:
                 # No fourth question: it could not be answered. Both analyses are carried and none is preferred.
-                progress.update(refs=[], loose=None, run=None, asked=None)
+                if progress.get("pool"):  # Which analysis an assumption is in was the question: the default scope stands.
+                    earlier = self._scope(engine, source_engine, assessment)
+                progress = dict(progress, refs=[], loose=None, run=None, asked=None)
+                progress.pop("pool", None)
                 question = None
             link = continuity.link(progress, earlier) if question is None else None
             if link:  # Whether even the outline fits is settled here, before a run exists.
@@ -341,6 +537,13 @@ class Conversation:
             # Routing is decided once. A question the engine asks about a reference keeps that decision.
             decision = state.get("pending_decision")
             try:
+                recent = []
+                if decision is None or decision.get("action") == "analysis":
+                    recent = self._recent(engine, record.directory.name) if continuity.topic(state["message"]) else []
+                if decision is None and self._asks_about_assumption(engine, source_engine, assessment, state, recent):
+                    # A question about an earlier assumption is a read-only analysis. Routing never sees the earlier
+                    # findings, so it could only say that nothing it was shown mentions the assumption.
+                    decision = {"action": "analysis"}
                 if decision is None:
                     with engine.using_model(choice_selection(state.get("model_choice"), "questions")):
                         decision = route(engine, record, assessment)
@@ -348,7 +551,7 @@ class Conversation:
                 if decision.get("action") == "analysis":
                     # Kept before the reference is resolved, so nothing that stops there repeats the routing call.
                     state["pending_decision"] = decision
-                    question = self._refer(engine, source_engine, assessment, state, decision)
+                    question = self._refer(engine, source_engine, assessment, state, decision, recent)
             except (Stop, OSError) as exc:
                 record.finish("routing", error=str(exc), failure_category=getattr(exc, "category", "tool"))
                 raise
@@ -357,7 +560,9 @@ class Conversation:
                 return record.finish("select_project", proposed_action=decision["proposed_action"],
                                      error=f"Requested project: {target}. Select its config, then talk continue.")
             if "question" in decision:
-                return record.finish("route_question", question=decision["question"], error="")
+                # Which option was meant is recorded, so the reply can be only its number.
+                return record.finish("route_question", question=decision["question"], error="",
+                                     **({"question_about": decision["about"]} if decision.get("about") else {}))
             if question:  # No analysis call is made until the operator says which earlier item is meant.
                 return record.finish("route_question", question=question, pending_decision=decision, error="")
             state.pop("pending_decision", None)

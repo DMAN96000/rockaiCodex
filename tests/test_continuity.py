@@ -18,6 +18,7 @@ from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.memory import read_notes
 from rockflow.model import COMMON, ROLES
+from example.conversations.scripted import comply
 
 REVIEW = "Review how this tally decides that a response is coded. Is the approach sound?"
 SECOND_REVIEW = "Review how the tally export is read. Is that approach sound?"
@@ -107,7 +108,7 @@ class ReviewModel:
             raise AssertionError(role)
         if not context["observations"]:
             return {"inspect": {"reads": [{"path": path} for path in self.reads]}}
-        return self.replies.get(context["request"], reply)(context)
+        return comply(self.replies.get(context["request"], reply)(context), system)
 
     def analyses(self, request=None):
         """Every analysis context sent, optionally for one request."""
@@ -1002,7 +1003,7 @@ class ConversationFollowUpTests(unittest.TestCase):
         self.model.routes["Is the tally right?"] = {"question": "Right for which report?"}
         self.talk("Is the tally right?", code=2)
         del self.model.routes["Is the tally right?"]
-        self.talk("The weekly report.")  # An answer to a routing question is a decision, as before.
+        self.talk("The weekly report.")  # An answer to a routing question settles that request.
         self.talk("Challenge finding 9.", code=2)
         self.talk("Finding 3.")  # Which earlier item was meant settles that message only.
         state = self.state()
@@ -1010,10 +1011,10 @@ class ConversationFollowUpTests(unittest.TestCase):
         self.assertEqual(self.model.analyses("Challenge finding 9.")[-1]["answers"], state["answers"])  # Still sent with it.
         self.talk(PHRASES[2])  # The next message is when the previous turn's answers are remembered.
         engine = Engine(Settings.parse(load(self.config), self.root), None)
-        kept = read_notes(engine)["user_decisions"]
-        self.assertEqual(kept, ["Right for which report? — The weekly report."])
-        decisions = load(self.root / "conversation" / (engine.policy + ".decisions.json"))
-        self.assertEqual([item["answer"] for item in decisions], ["The weekly report."])
+        # A clarification is never saved as a project decision: a later conversation could read it as one.
+        self.assertEqual(read_notes(engine)["user_decisions"], [])
+        # Nor is it saved for later requests of this conversation.
+        self.assertFalse((self.root / "conversation" / (engine.policy + ".decisions.json")).exists())
         for context in self.model.analyses(PHRASES[2]):
             self.assertNotIn("Which finding do you mean", json.dumps([context["project_decisions"], context.get("project_notes")]))
 
@@ -1202,6 +1203,147 @@ class ConversationFollowUpTests(unittest.TestCase):
                          (answered["follow_up"]["anchor"], answered["follow_up"]["focus"]))
         self.assertEqual((refreshed["follow_up"]["source_changed"], refreshed["follow_up"]["sources"][0]["changed_files"]),
                          (True, ["tally.py"]))
+
+
+
+UNIT = "What evidence would disprove the assumption about the unit?"
+NO_UNIT = {"question": "No project note or recommendation mentions a unit. Which unit do you mean?"}
+
+
+def with_unit(**changes):
+    """The review, also stating the assumption the live follow-up asked about."""
+    report = review(**changes)
+    report["findings"] = report["findings"] + [finding("Assumption: the unit is one response per respondent.", "export.py",
+                                                       "If a respondent can answer twice, every share is overstated.")]
+    return report
+
+
+class StabilizationTests(unittest.TestCase):
+    """Step 2 stabilization: numbered ranges and natural references to an assumption, through talk."""
+
+    setUp, talk, turn, state, untouched = (ConversationFollowUpTests.setUp, ConversationFollowUpTests.talk,
+                                           ConversationFollowUpTests.turn, ConversationFollowUpTests.state,
+                                           ConversationFollowUpTests.untouched)
+
+    def routed(self, message):
+        """Routing calls for a message. A guidance selector call, made after the action is fixed, is not one."""
+        return [system for role, system, context in self.model.calls
+                if role == "intake" and context["message"] == message and "already fixed" not in system]
+
+    # 4. A numbered range names every item in it, and findings are shown with the numbers a reply uses.
+    def test_a_range_of_findings_is_carried_whole(self):
+        shown = self.talk(REVIEW)
+        for number in range(1, 6):
+            self.assertIn(f"Finding {number}: ", shown)  # The numbers "finding N" refers to.
+        review_id = self.state()["id"]
+        for message in ("Challenge findings 2 through 4.", "Challenge findings 2-4.", "Challenge the second to fourth findings."):
+            with self.subTest(message):
+                self.talk(message)
+                state = self.state()
+                self.assertEqual(state["follow_up"]["focus"],
+                                 {"run": review_id, "items": [{"kind": "finding", "number": n} for n in (2, 3, 4)]})
+                carried = self.model.analyses(message)[-1]["follow_up"]["focus"]["items"]
+                self.assertEqual([item["number"] for item in carried], [2, 3, 4])
+        # A range past the end is asked about, never cut short silently.
+        asked = self.talk("Challenge findings 4 through 7.", code=2)
+        self.assertIn("has findings 1 to 5", asked)
+        self.assertIn("finding 6", asked)
+        self.assertEqual(self.turn()["status"], "route_question")
+
+    def test_range_wording(self):
+        for message, numbers in (("findings 2 through 4", [2, 3, 4]), ("findings 2 thru 4", [2, 3, 4]),
+                                 ("findings 2–4", [2, 3, 4]), ("findings 4 to 2", [2, 3, 4]), ("findings 1, 3 to 4", [1, 3, 4]),
+                                 ("the second through fourth findings", [2, 3, 4]), ("finding 2 to finding 4", [2, 4])):
+            with self.subTest(message):
+                self.assertEqual([item["number"] for item in continuity.references(message)[0]], numbers)
+        many, _ = continuity.references("findings 1 through 20")
+        self.assertEqual(len(many), 20)  # Asked about as more than one follow-up can carry, not cut to twelve.
+        self.assertIn("That names 20 earlier items", continuity.resolve("findings 1 through 20", [
+            recorded("20260101-000000-aaaaaaaaaa", review(findings=[finding(f"Observed: {n}.", "tally.py", "q")
+                                                                    for n in range(1, 21)]))])[1])
+
+    # 5. "The assumption about the unit" resolves against the eligible recent analyses.
+    def test_a_natural_reference_to_an_assumption_reaches_the_review_that_states_it(self):
+        self.model.replies[REVIEW] = lambda context: with_unit()
+        self.model.routes[UNIT] = NO_UNIT  # What routing said in the live pilot: it is never shown the findings.
+        self.talk(REVIEW)
+        review_id = self.state()["id"]
+        self.talk(UNIT)
+        state = self.state()
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        self.assertEqual(self.routed(UNIT), [])
+        self.assertEqual(state["follow_up"]["focus"],
+                         {"run": review_id, "items": [{"kind": "assumption", "number": 2, "findings": [6]}]})
+        carried = self.model.analyses(UNIT)[-1]["follow_up"]["analyses"][0]["findings"]
+        self.assertIn({"number": 6, "claim": "Assumption: the unit is one response per respondent.", "evidence": ["export.py"],
+                       "qualification": "If a respondent can answer twice, every share is overstated."}, carried)
+        self.untouched()
+
+    def test_an_assumption_outside_the_latest_thread_is_still_found_in_this_conversation(self):
+        self.model.replies[REVIEW] = lambda context: with_unit()
+        self.model.routes[UNIT] = NO_UNIT
+        self.talk(REVIEW)
+        review_id = self.state()["id"]
+        self.talk("Challenge finding 1.")
+        self.talk("Challenge the latest answer's finding 1.")  # The thread now continues the follow-up, not the review.
+        latest = self.state()
+        self.assertNotEqual(latest["follow_up"]["anchor"], review_id)
+        self.talk(UNIT)
+        state = self.state()
+        self.assertEqual(state["follow_up"]["focus"]["run"], review_id)
+        self.assertEqual(self.routed(UNIT), [])
+
+    def test_two_analyses_with_that_assumption_are_asked_about(self):
+        self.model.replies[REVIEW] = lambda context: with_unit()
+        self.model.replies[SECOND_REVIEW] = lambda context: with_unit()
+        self.model.routes[UNIT] = NO_UNIT
+        self.talk(REVIEW)
+        first = self.state()["id"]
+        self.talk(SECOND_REVIEW)
+        second = self.state()["id"]
+        before = len(self.model.analyses())
+        shown = self.talk(UNIT, code=2)
+        self.assertIn("More than one recent analysis states an assumption about unit: 1. “Review how this tally", shown)
+        self.assertIn("2. “Review how the tally export", shown)
+        self.assertEqual(len(self.model.analyses()), before)  # Nothing is analysed until the operator says which.
+        self.assertIn("I could not tell which you mean.", self.talk("Hmm.", code=2))
+        self.talk("2")
+        self.assertEqual(self.state()["follow_up"]["focus"]["run"], second)
+        self.assertNotEqual(first, second)
+        self.assertEqual([answer.get("about") for answer in self.state()["answers"]], ["reference", "reference"])
+
+    def test_a_change_that_names_an_assumption_is_left_to_routing(self):
+        self.model.replies[REVIEW] = lambda context: with_unit()
+        message = "Can you add a guard in export.py for the assumption about the unit?"
+        self.model.routes[message] = {"question": "Which guard do you want?"}
+        self.talk(REVIEW)
+        self.talk(message, code=2)
+        self.assertEqual(len(self.routed(message)), 1)  # Routing decides; it is not turned into an analysis.
+        self.assertEqual(self.turn()["status"], "route_question")
+
+    def test_another_conversation_or_project_never_reaches_the_assumption(self):
+        self.model.replies[REVIEW] = lambda context: with_unit()
+        self.model.routes[UNIT] = NO_UNIT
+        self.talk(REVIEW)
+        self.talk(UNIT, session="second", code=2)  # A new conversation: routing decides, and nothing is carried.
+        self.assertEqual(len(self.routed(UNIT)), 1)
+        self.assertEqual(self.turn("second")["status"], "route_question")
+        _, ledger = make_project(self.root, "ledger")  # The same conversation, another project.
+        self.talk(UNIT, config=ledger, code=2)
+        self.assertEqual(len(self.routed(UNIT)), 2)
+        self.assertNotIn("follow_up", json.dumps(self.turn()))
+
+    def test_topic_words(self):
+        self.assertEqual(continuity.topic(UNIT), ["unit"])
+        self.assertEqual(continuity.topic("Is the unit assumption safe?"), ["unit"])
+        self.assertEqual(continuity.topic("What evidence would disprove that assumption?"), [])
+        self.assertEqual(continuity.topic("Is the first assumption safe?"), [])
+        state = recorded("20260101-000000-aaaaaaaaaa", with_unit())
+        self.assertEqual(continuity.stated(state, ["unit"]), ([2], True))
+        self.assertEqual(continuity.stated(state, ["units"]), ([2], True))
+        self.assertEqual(continuity.stated(state, ["owner"]), ([], False))
+        summary = recorded("20260101-000000-aaaaaaaaaa", review(summary="Assumption: the unit is one open rule. Otherwise sound."))
+        self.assertEqual(continuity.stated(summary, ["unit"]), ([], True))  # Stated in prose: the analysis, not an item.
 
 
 if __name__ == "__main__":

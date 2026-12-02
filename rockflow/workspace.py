@@ -26,7 +26,7 @@ import re
 import threading
 import time
 
-from .conversation import Conversation, project as open_project
+from .conversation import Conversation, project as open_project, separate, smaller_step
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
 from .git import GitRepo
 from .memory import FIELDS, notes_path, read_notes
@@ -198,9 +198,11 @@ def task_status(view, *, live=False, eligibility=None):
         if state.get("failure_category") == "rate_limit":
             return result("stopped", f"The model provider asked RockFlow to wait until {state.get('retry_at', 'later')}",
                           continuable=True, retry_at=state.get("retry_at"))
-        return result("stopped", state.get("error") or "The task stopped", continuable=True)
+        hint = smaller_step(state)
+        return result("stopped", (state.get("error") or "The task stopped") + (" " + hint if hint else ""), continuable=True)
     if status in ("interrupted", "running"):
-        return result("stopped", "The task was interrupted. Continue picks it up from its records", continuable=True)
+        return result("stopped", "The task was interrupted. Continue picks it up from its records, or start a separate "
+                                 "request with --new", continuable=True)
     if status == "finalizing":
         return result("stopped", "The reviewed candidate was not finalized. Continue completes it", continuable=True)
     if status == "select_project":
@@ -542,6 +544,8 @@ class Workspace:
         if entry["error"]:
             raise Stop(entry["error"])
         choice = self.model_choice(model)
+        # "--new …" starts a separate request, as talk --new does. The previous turn and its run stay as they are.
+        fresh, message = separate(message)
         self.note_turn(conversation_id)  # The previous turn keeps its place before a new one starts.
         if conversation["title"] == NEW_TITLE and not conversation.get("turns"):
             def name(data):
@@ -550,7 +554,7 @@ class Workspace:
                         item["title"] = short_title(message)
             self._update_index(name)  # The first message names the conversation while it runs.
         try:
-            _, state = Conversation(self.session(conversation)).send(message, entry["config"], model=choice)
+            _, state = Conversation(self.session(conversation)).send(message, entry["config"], fresh=fresh, model=choice)
         finally:
             self.refresh_index(conversation_id)
         return state

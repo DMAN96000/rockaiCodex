@@ -411,7 +411,7 @@ def main():
             # Refused for want of evidence. Nothing is there to retry, and the answer is still there to discuss.
             placeholder = "Ask about that answer, or describe the change you want…"
         elif status["key"] in ("review_blocked", "stopped"):
-            placeholder = "Say “continue” to retry, or start a new conversation…"
+            placeholder = "Say “continue” to retry, or start with --new for a separate request…"
         elif status["key"] == "answered":
             placeholder = ("Say which option to do, or ask something else…" if V.offers_change(turn)
                            else "Ask a follow-up question…")
@@ -645,8 +645,9 @@ def main():
         analysis = run["analysis"]
         st.markdown(md(analysis["summary"]))
         label("What was found")
-        for finding in analysis["findings"]:
-            st.markdown(f"- {md(finding['claim'])} :gray[{md(finding['qualification'])}]  \n  "
+        # Numbered as a follow-up refers to them: "finding 2" is the second one shown here.
+        for number, finding in enumerate(analysis["findings"], 1):
+            st.markdown(f"**{number}.** {md(finding['claim'])} :gray[{md(finding['qualification'])}]  \n  "
                         + " ".join(f"`{path}`" for path in finding["evidence"]))
         label("Options")
         options_block(turn, latest, key_prefix="panel-do")  # The same actions as in the conversation.

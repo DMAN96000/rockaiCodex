@@ -1,5 +1,66 @@
 # Verification record
 
+## Step 2 stabilization: seven corrections from the live pilot
+
+Base: `f1d7c2f` (Step 2). One commit. Each correction was reproduced through public behavior on the base
+first; the new tests below fail there for that behavioral reason (none from a missing import), and pass
+here. Model replies are scripted, with fictional projects.
+
+1. **Typed option numbers.** "Implement option 2" was not bound at all, so routing could pick option 1
+   and a candidate for option 1 followed. "Implement option N" and "Implement recommendation N" now
+   select displayed item N: a missing or ambiguous number is asked about before any model call, and
+   a routing reply with another item, a direct change or an analysis in its place stops before
+   planning. `test_conversation.StabilizationTests`.
+2. **Structured evidence.** "We assume every item has an owner…" passed the wording rule and reached a
+   ready candidate. A guided analysis now records each finding's `basis` and each option's `support`,
+   required by the validator for that run, and the hand-off reads only those. Runs recorded before,
+   and unguided replies without the structure, keep the wording rule. `test_actions.StructuredEvidenceTests`,
+   `test_conversation.StabilizationTests`.
+3. **Implementation hints.** Answers with only evaluation, evidence and discussion options still said
+   "for example “Implement recommendation 2”". The hint now names only an option read as a supported
+   repository change. `test_dashboard_view.WordingTests.test_no_implementation_hint_when_no_option_is_a_change`.
+4. **Ranges.** "Challenge findings 2 through 4" focused on finding 2 only. A range (through, thru, to,
+   a hyphen or a dash) names every item; findings are shown numbered in `talk` and in Details.
+   `test_continuity.StabilizationTests`.
+5. **Assumption references.** "The assumption about the unit" went to routing, which sees no findings
+   and asked about a unit it could not find. A question naming an assumption by its topic is now a
+   read-only analysis resolved against this conversation's recent analyses of the project; two matches
+   are asked about. `test_continuity.StabilizationTests`.
+6. **After a timeout.** `--new` in the dashboard composer was sent as text and refused as a pending
+   turn. The composer now starts a separate request with it; the stopped run stays as recorded, nothing
+   is retried, and a timeout suggests a smaller first step. `test_workspace.WorkspaceTests`.
+7. **Project notes.** Answers to clarifying questions were saved as project `user_decisions`, which a
+   new conversation reads; that is how "the unit is one open rule, per the earlier decision" can arise
+   from a clarification. They are no longer saved there, nor in the conversation's decisions file that
+   later requests received as `project_decisions`. Files written before are read and never rewritten. Findings stay hypotheses, now with their kind
+   ("assumption, not evidence") and their whole qualification instead of the first 300 characters.
+   No path promoted an assumption to a verified fact. `test_conversation.StabilizationTests`.
+
+**Targeted review.** One reviewer that did not write the code read the commit against these seven findings
+only and probed it. It found 3, 4 and 6 adequate and reproduced gaps that the commit now closes:
+an answer that only mentioned "recommendation 1" replaced a typed "Implement option 2" and produced a
+candidate for option 1; "option 2, then option 3" and similar were read as option 2 alone; a recorded
+basis of "assumed" was ignored when the reply had no support list; "Can you add a guard … for the
+assumption about the unit?" was turned into an analysis without routing; any "timed out" error, Git's
+included, suggested a smaller model question; clarifications still reached later requests of the same
+conversation as `project_decisions`. Each has a regression test. Not changed: "finding 2 to 3 people"
+still widens to findings 2 and 3 (read-only focus only); the reported gap after a ready candidate did not
+reproduce (the conversation keeps the review as its source, and the question resolved to its assumption).
+
+The final commit's code was run once, on a clean `git archive` export of it, each setup with an isolated
+`HOME`. Git 2.25.1 is Ubuntu 20.04's `git 1:2.25.1-1ubuntu3` binary, first on `PATH`:
+
+| Setup | `python -m unittest discover -s tests` |
+| --- | --- |
+| Python 3.13.18, Git 2.43.0, no Streamlit | 464 run: 391 passed, 0 failed, 0 errors, 73 skipped |
+| Python 3.9.25, Git 2.25.1, no Streamlit | 464 run: 390 passed, 0 failed, 0 errors, 74 skipped |
+| Python 3.9.25 venv with Streamlit 1.50.0, Git 2.25.1 | 464 run: 462 passed, 0 failed, 0 errors, 2 skipped |
+
+In each of the three setups these exited 0: `python -m rockflow demo`, `python -m rockflow demo --weekly`
+and `python -m example.conversations.demo` (seven journeys; the seventh ends in its expected refusal).
+`./offline_smoke.sh --check` and `./offline_smoke.sh` passed with Python 3.9.25 and Git 2.25.1. This
+table was added afterwards, and nothing but this file differs from the code that was run.
+
 ## Step 2: follow-up continuity, guidance selection and provenance, truthful next actions
 
 Base: `9eb4a65` (specialist guidance for analyses). The step is four commits: one for each part, then

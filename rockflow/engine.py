@@ -518,11 +518,17 @@ class Engine:
         return self.cfg.storage / "runs" / key
 
     @staticmethod
-    def _analysis(value, inspected):
+    def _analysis(value, inspected, structured=False):
+        """Validate an analysis reply. structured: the run asked for the evidence structure, so it is required.
+
+        Without it the structure is optional, but checked whenever it is given, so a record never holds a basis or
+        a support list that the engine would misread.
+        """
         if "question" in value:
             object_keys(value, ("question",))
             return {"question": text(value["question"], "Analysis question")}
-        object_keys(value, ("summary", "findings", "recommendation", "tradeoffs", "open_questions", "verification"), ("alternatives",))
+        object_keys(value, ("summary", "findings", "recommendation", "tradeoffs", "open_questions", "verification"),
+                    ("alternatives", "support"))
         strings(value.get("alternatives", []), "Alternative recommendation", 8)
         text(value["summary"], "Analysis summary", 4000)
         text(value["recommendation"], "Recommendation", 4000)
@@ -531,13 +537,29 @@ class Engine:
         strings(value["open_questions"], "Open question", 12)
         if not isinstance(value["findings"], list) or len(value["findings"]) > 20:
             raise Stop("Analysis findings must be a list of at most 20 entries")
+        bases = []
         for finding in value["findings"]:
-            object_keys(finding, ("claim", "evidence", "qualification"))
+            object_keys(finding, ("claim", "evidence", "qualification"), ("basis",))
             text(finding["claim"], "Finding", 2000)
             text(finding["qualification"], "Qualification", 2000)
             evidence = strings(finding["evidence"], "Evidence path", 12)
             if not evidence or not set(evidence) <= inspected:
                 raise Stop("Each finding must cite a source path inspected during this analysis")
+            if "basis" in finding and finding["basis"] not in actions.BASES:
+                raise Stop('A finding\'s basis must be "observed", "inferred" or "assumed"')
+            bases.append("basis" in finding)
+        if structured or any(bases):
+            if not all(bases):
+                raise Stop('Give every finding a basis: "observed", "inferred" or "assumed"')
+        if structured or "support" in value:
+            options = 1 + len(value.get("alternatives", []))
+            support = value.get("support")
+            if (not isinstance(support, list) or len(support) != options
+                    or not all(isinstance(numbers, list) and len(set(map(repr, numbers))) == len(numbers)
+                               and all(type(number) is int and 1 <= number <= len(value["findings"]) for number in numbers)
+                               for numbers in support)):
+                raise Stop(f"support must hold {options} list(s), one per option in option order, each with the distinct "
+                           f"numbers (1 to {len(value['findings'])}) of the findings that option rests on")
         return value
 
     @property
@@ -705,13 +727,16 @@ class Engine:
                                     guidance=specialist.freeze(choice) if choice else None, follow_up=link)
 
     def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=None,
-                        follow_up=None):
-        """guidance is (entry, suffix) as recorded, or None when the run still has to choose."""
+                        follow_up=None, structure=None):
+        """guidance is (entry, suffix) as recorded, or None when the run still has to choose. structure is what a
+        retried run recorded about its evidence structure, so a retry asks for exactly what its original asked for."""
         selection = model_selection(selection)
         with self.using_model(selection):
-            return self._open_analysis(request, base, key, answers, retry_of, prior, selection, guidance, follow_up)
+            return self._open_analysis(request, base, key, answers, retry_of, prior, selection, guidance, follow_up,
+                                       structure)
 
-    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=None, follow_up=None):
+    def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=None, follow_up=None,
+                       structure=None):
         directory = self._run_directory(key)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
@@ -732,6 +757,12 @@ class Engine:
             # are saved before the record that names them. A run that dies here is never mistaken for an older
             # record that kept names only.
             state["guidance_selection"] = guidance[0] if guidance else {"source": "pending"}
+            # A guided analysis records its evidence structure. Settled once guidance is known, and only for runs
+            # started here: a run recorded without this field is never asked for it on resume, nor its retry.
+            if structure is None or (structure == "pending" and guidance):
+                structure = ("pending" if not guidance else
+                             "requested" if guidance[0].get("selected") else "not_requested")
+            state["evidence_structure"] = structure
             if guidance and guidance[1]:
                 save(directory / "guidance.json", {"suffix": guidance[1], "sha256": guidance[0]["suffix_sha256"]})
             record = Record(directory, state)
@@ -780,7 +811,7 @@ class Engine:
             record.note("follow_up_context", anchor=link["anchor"], bytes=facts["context_bytes"], omitted=facts["omitted"])
 
         def validate(value):
-            result = self._analysis(value, explorer.delivered_paths)
+            result = self._analysis(value, explorer.delivered_paths, state.get("evidence_structure") == "requested")
             # A file the engine itself refused to deliver (too large, not text) cannot be read again: asking was enough.
             unread = sorted(required - explorer.read_paths - explorer.refused_paths) if "question" not in result else []
             if unread:
@@ -794,12 +825,15 @@ class Engine:
 
         if (state.get("guidance_selection") or {}).get("source") == "pending":
             self._choose_guidance(record)
+        if state.get("evidence_structure") == "pending":
+            state["evidence_structure"] = "requested" if (state.get("guidance_selection") or {}).get("selected") else "not_requested"
+        structure = "\n\n" + actions.EVIDENCE_INSTRUCTION if state.get("evidence_structure") == "requested" else ""
         result = self._ask(
             "analysis",
             {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
              "source_commit": state["base"], "previous_candidate": prior, **evidence},
             explorer, record, validate, inspect=True,
-            suffix=instruction + self._guidance_suffix(record),
+            suffix=instruction + self._guidance_suffix(record) + structure,
         )
         if link:
             differing = {path for source in link["sources"] for path in source["changed_files"] + source.get("local_files", [])}
@@ -1157,8 +1191,12 @@ class Engine:
                 link = state.get("follow_up")
                 link = {field: link[field] for field in ("anchor", "latest", "focus", "sources", "source_changed")
                         if field in link} if link else None
+                # A run recorded before the evidence structure existed is retried without it, as it started.
+                structure = state.get("evidence_structure", "not_requested")
+                if "evidence_structure" in state and not guidance:
+                    structure = "pending"  # Its guidance is chosen again, and with it whether the structure is asked for.
                 return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key,
-                                            state.get("previous_candidate"), selection=selection,
+                                            state.get("previous_candidate"), selection=selection, structure=structure,
                                             guidance=guidance, follow_up=link)
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",

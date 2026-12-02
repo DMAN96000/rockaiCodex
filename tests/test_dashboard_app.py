@@ -342,9 +342,9 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.actions("do-", "plan-"), [("plan", "Plan this evaluation"), ("do", "Implement option 2")])
         text = self.reply_text(turn["id"]).replace("\\", "")
         for line in ("**Option 1** :gray[recommended] :gray[· evaluation]", "**Option 2**\n",
-                     "**Option 3** :gray[· for discussion]", "An option without a button is not offered as a code change",
-                     "“Implement recommendation 3”"):
+                     "**Option 3** :gray[· for discussion]", "An option without a button is not offered as a code change"):
             self.assertIn(line, text + "\n")
+        self.assertNotIn("Implement recommendation", text)  # Option 3 is a discussion: never advertised as a change.
         self.assertEqual(self.at.chat_input(key="composer").placeholder, "Say which option to do, or ask something else…")
         self.click(key="toggle-details")
         self.click(key="tab-answer")
@@ -449,7 +449,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
         # The hint does not suggest the hand-off that would be refused.
         shown = self.reply_text(self.shown_turn()["id"]).replace("\\", "")
-        self.assertIn("Every finding in this answer is labelled as an assumption, so RockFlow will not start a change from it.",
+        self.assertIn("Every finding in this answer is an assumption, so RockFlow will not start a change from it.",
                       shown)
         self.assertNotIn("for example “Implement recommendation", shown)
         self.say("Implement recommendation 2")  # Typed outright, it is still refused, and it says why.

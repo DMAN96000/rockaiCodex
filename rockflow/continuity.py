@@ -48,8 +48,11 @@ _NOUN = r"(finding|weakness|option|recommendation|experiment|assumption)(?:e?s)?
 _COUNT = "(" + "|".join(_ORDINALS) + r"|\d{1,2}(?:st|nd|rd|th))"
 # "finding 3", "option #2", "findings 2 and 4"; or "the second weakness", "3rd finding". Three digits are read, so
 # "finding 100" is a reference to something that does not exist, which is asked about, and not ordinary words.
+# A range names every item in it: "findings 2 through 4", "findings 2-4", "the second to fourth findings".
+_SPAN = r"(?:through|thru|to|-|\u2013|\u2014)"
 _ITEM = (r"\b" + _NOUN + r"(?:\s+(?:number\s+|no\.\s*)?#?\s*|\s*#\s*)(\d{1,3})\b"
-         r"((?:\s*(?:,|and|or|&)\s*\d{1,3}\b)*)|\b" + _COUNT + r"\s+" + _NOUN + r"\b")
+         r"((?:\s*(?:,|and|or|&|" + _SPAN + r")\s*\d{1,3}\b)*)|\b" + _COUNT + r"\s+" + _NOUN + r"\b"
+         r"|\b" + _COUNT + r"\s*" + _SPAN + r"\s*" + _COUNT + r"\s+" + _NOUN + r"\b")
 _TYPED = re.compile(_ITEM, re.I)
 _LOOSE = re.compile(r"\b" + _COUNT + r"\s+one\b", re.I)  # "the second one": a number without a kind.
 # "that assumption", "the assumption about the unit". "Makes the assumption that" and "on the assumption that"
@@ -86,6 +89,25 @@ def _number(token):
     return _ORDINALS.index(token) + 1 if token in _ORDINALS else int(re.match(r"\d+", token)[0])
 
 
+def _spans(listed):
+    """Every number a list names, with each range in full: "2 through 4, 7" is 2, 3, 4 and 7."""
+    numbers, previous, span = [], None, False
+    for token in re.findall(r"\d{1,3}|" + _SPAN, listed, re.I):
+        if not token.isdigit():
+            span = True
+            continue
+        value = int(token)
+        if span and previous is not None:
+            low, high = sorted((previous, value))
+            numbers.remove(previous)
+            # Bounded so that a typing slip cannot build a huge list; anything past MAX_ITEMS is asked about.
+            numbers.extend(number for number in range(low, min(high, low + 100) + 1) if number not in numbers)
+        elif value not in numbers:
+            numbers.append(value)
+        previous, span = value, False
+    return numbers
+
+
 def references(text):
     """(typed, loose): the earlier items a message names, and a bare ordinal when it names no kind.
 
@@ -94,10 +116,12 @@ def references(text):
     found = []
     for match in _TYPED.finditer(text or ""):
         if match[1]:
-            numbers = [int(match[2])] + [int(n) for n in re.findall(r"\d{1,2}", match[3] or "")]
-            kind = _KINDS[match[1].lower()]
-        else:
+            numbers, kind = _spans(match[2] + (match[3] or "")), _KINDS[match[1].lower()]
+        elif match[4]:
             numbers, kind = [_number(match[4])], _KINDS[match[5].lower()]
+        else:
+            first, last = sorted((_number(match[6]), _number(match[7])))
+            numbers, kind = list(range(first, last + 1)), _KINDS[match[8].lower()]
         for number in numbers:
             item = {"kind": kind, "number": number}
             if item not in found:  # "finding 0" and "finding 100" are references too: to nothing, which is asked about.
@@ -106,6 +130,77 @@ def references(text):
         found.append({"kind": "assumption", "number": None})
     loose = _LOOSE.search(text or "") if not found else None
     return found, (_number(loose[1]) if loose else None)
+
+
+# "the assumption about the unit", "the assumptions regarding row order", "the unit assumption": what it is about.
+_ABOUT = re.compile(r"\bassumptions?\s+(?:about|regarding|concerning|on|for|of|behind|around|that)\s+([^?.!;:,()]{1,80})"
+                    r"|\b(?:the|that|this|your|its)\s+((?:[a-z][\w-]*\s+){1,2}?)assumptions?\b", re.I)
+_PLAIN = {"a", "an", "the", "of", "in", "on", "for", "to", "and", "or", "is", "are", "be", "was", "were", "it", "its",
+          "that", "this", "these", "those", "your", "my", "our", "their", "which", "what", "we", "you", "they",
+          "about", "made", "make", "earlier", "previous", "original", "first", "last", "latest", "same", "one",
+          "review", "analysis", "answer", "assessment", "key", "main", "working", "open", "unverified", "untested",
+          "every", "each", "all", "any", "has", "have", "had", "no", "not", "will", "would", "should", "can", "there",
+          "here", "with", "as", "by", "from", "always", "never", "only"}
+_ASSUMES = re.compile(r"\bassum\w*", re.I)
+
+
+def topic(text):
+    """The words that say which assumption a message means: "the assumption about the unit" gives ["unit"].
+
+    [] when the message names an assumption by number, names none, or says nothing about what it is about.
+    """
+    for match in _ABOUT.finditer(text or ""):
+        words = [word for word in re.findall(r"[a-z0-9][a-z0-9_-]*", (match[1] or match[2] or "").lower())
+                 if word not in _PLAIN and len(word) > 1]
+        if words:
+            return words[:4]
+    return []
+
+
+def _mentions(text, words):
+    """Whether every topic word appears in the text as a whole word, singular or plural."""
+    return all(re.search(r"\b" + re.escape(word.rstrip("s") if len(word) > 3 else word) + r"(?:e?s)?\b", text, re.I)
+               for word in words)
+
+
+def stated(state, words):
+    """(numbers, prose): where an analysis states an assumption about the topic words.
+
+    numbers are the assumption items (counted as "assumption N" is) whose finding mentions every word; prose is
+    True when an assumption about them is stated elsewhere in the answer, for example in its summary.
+    """
+    analysis = state["analysis"]
+    found = outline(state)
+    numbers = [position for position, number in enumerate(found["assumptions"], 1)
+               if _mentions(analysis["findings"][number - 1]["claim"] + " " + analysis["findings"][number - 1]["qualification"],
+                            words)]
+    texts = [analysis["summary"], analysis["recommendation"], analysis["verification"], *analysis.get("alternatives", []),
+             *analysis.get("open_questions", []), *analysis.get("tradeoffs", [])]
+    texts += [finding["claim"] + " " + finding["qualification"] for finding in analysis["findings"]]
+    sentences = [part for value in texts for part in re.split(r"(?<=[.!?])\s+|\n+", str(value))]
+    prose = any(_ASSUMES.search(part) and _mentions(part, words) for part in sentences)
+    return numbers, prose
+
+
+def pick(answer, states):
+    """The analysis a reply chooses from a numbered list of states: by its number, by place, or by request words."""
+    match = re.match(r"^\W*(?:the\s+|analysis\s+|number\s+|#\s*)?(\d{1,2}|" + "|".join(_ORDINALS) + r")\b", answer or "", re.I)
+    if match:
+        number = _number(match[1])
+        return states[number - 1]["id"] if 1 <= number <= len(states) else None
+    if re.match(r"^\W*(?:the\s+)?(?:latest|last|newest|most recent)\b", answer or "", re.I):
+        return states[-1]["id"]
+    words = [word for word in re.findall(r"[a-z0-9]+", (answer or "").lower()) if word not in _FILLER and word not in _PLAIN]
+    fits = [state["id"] for state in states
+            if words and all(re.search(r"\b" + re.escape(word) + r"\b", state.get("request", ""), re.I) for word in words)]
+    return fits[0] if len(fits) == 1 else None
+
+
+def which(states, words):
+    """The question asked when more than one recent analysis states an assumption about the same thing."""
+    listed = " ".join(f"{number}. “{_clip(state.get('request', ''), 70)}”" for number, state in enumerate(states, 1))
+    return (f"More than one recent analysis states an assumption about {' '.join(words)}: {listed} "
+            "Which analysis do you mean? Answer with its number.")
 
 
 def outline(state):
@@ -118,8 +213,12 @@ def outline(state):
             experiments.setdefault(int(match[1]), position)
     return {"id": state["id"], "findings": len(analysis["findings"]),
             "options": 1 + len(analysis.get("alternatives", [])), "experiments": experiments,
-            "assumptions": [number for number, finding in enumerate(analysis["findings"], 1)
-                            if ASSUMED.match(finding["claim"])]}
+            "assumptions": [number for number, finding in enumerate(analysis["findings"], 1) if _assumption(finding)]}
+
+
+def _assumption(finding):
+    """A finding labelled as an assumption, or recorded with the basis "assumed"."""
+    return bool(ASSUMED.match(finding["claim"])) or finding.get("basis") == "assumed"
 
 
 def _has(found, item):
@@ -461,14 +560,20 @@ def _pieces(state, changed):
     for number, finding in enumerate(analysis["findings"], 1):
         value = {"number": number, "claim": finding["claim"], "qualification": finding["qualification"],
                  "evidence": list(finding["evidence"])}
+        if finding.get("basis"):
+            value["basis"] = finding["basis"]
         differs = [path for path in finding["evidence"] if path in changed]
         if differs:
             value["changed"] = differs
         if outside.intersection(finding["evidence"]):
             value["local"] = [path for path in finding["evidence"] if path in outside]
         pieces.append((f"finding {number}", "findings", value))
+    support = analysis.get("support") if isinstance(analysis.get("support"), list) else []
     for number, text in enumerate([analysis["recommendation"], *analysis.get("alternatives", [])], 1):
-        pieces.append((f"option {number}", "options", {"number": number, "text": text}))
+        value = {"number": number, "text": text}
+        if number <= len(support) and isinstance(support[number - 1], list):
+            value["supported_by"] = list(support[number - 1])
+        pieces.append((f"option {number}", "options", value))
     for number, text in enumerate(analysis.get("tradeoffs", []), 1):
         pieces.append((f"tradeoff {number}", "tradeoffs", {"number": number, "text": text}))
     for number, text in enumerate(analysis.get("open_questions", []), 1):

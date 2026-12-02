@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import time
 
+from example.conversations.scripted import comply
 from rockflow.core import Stop
 
 HERE = Path(__file__).resolve().parent
@@ -216,7 +217,8 @@ class PantryModel:
                     self.last_call[option] = self.entry[option]
         if ctx.get("connection_test"):
             return self._connection_test(ctx)
-        return getattr(self, "_" + role)(ctx)
+        reply = getattr(self, "_" + role)(ctx)
+        return comply(reply, system) if role == "analysis" else reply
 
     def _connection_test(self, ctx):
         """The Settings model test: a served identifier echoes the value; any other is refused, as a runner would."""
@@ -262,11 +264,15 @@ class PantryModel:
                         "nothing shows whether scaled amounts reach the shopping list.",
                 findings=[
                     {"claim": "Observed: A recipe stores one servings number beside its ingredient amounts.",
-                     "evidence": ["pantry/recipes.py"], "qualification": "Read in the Recipe class."},
+                     "evidence": ["pantry/recipes.py"], "qualification": "Read in the Recipe class.", "basis": "observed"},
                     {"claim": "Inferred: The shopping list would use unscaled amounts, because it reads stored recipes.",
-                     "evidence": ["pantry/shopping.py"], "qualification": "Does not hold if scaling replaces the stored recipe."},
+                     "evidence": ["pantry/shopping.py"], "qualification": "Does not hold if scaling replaces the stored recipe.",
+                     "basis": "inferred"},
                     {"claim": "Assumed: Every household cooks a recipe for the servings it stores.",
-                     "evidence": ["pantry/recipes.py"], "qualification": "If not, every amount is off by the same factor."}],
+                     "evidence": ["pantry/recipes.py"], "qualification": "If not, every amount is off by the same factor.",
+                     "basis": "assumed"}],
+                # A guided review records the findings behind each option, in option order.
+                support=[[2, 3], [1, 2], []],
                 recommendation="Run Experiment 1 on a week of saved plans before changing how amounts are stored.",
                 alternatives=["Add scale_recipe() in a new pantry/scaling.py that returns a scaled copy, "
                               "and use it wherever amounts are shown or added up.",

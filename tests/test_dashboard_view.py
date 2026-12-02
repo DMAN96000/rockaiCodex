@@ -263,7 +263,9 @@ class WordingTests(unittest.TestCase):
             (3, "discuss_or_clarify", "for discussion", None, None)])
         self.assertEqual([item["tradeoff"] for item in items], ["It takes a month.", "One more branch.", None])
         self.assertTrue(V.offers_change(view))
-        self.assertIn("“Implement recommendation 3”", V.options_hint(view, items))
+        # Option 3 is a discussion: it is never advertised as an implementation.
+        self.assertEqual(V.options_hint(view, items), "An option without a button is not offered as a code change: it reads "
+                                                      "as something to discuss or to find evidence for.")
         self.assertEqual([(item["tag"], item["button"]) for item in V.open_items(view)],
                          [("experiment", "Plan Experiment 1"), ("evidence needed", None), ("question", None)])
         self.assertEqual(V.open_items(view)[0]["message"],
@@ -290,7 +292,8 @@ class WordingTests(unittest.TestCase):
         # Worded for a turn a button started as well as one the operator typed.
         self.assertTrue(V.options_hint(view, items).startswith("This was an explanation only, so nothing here changes the code."))
         self.assertIn("“Implement recommendation 2”", V.options_hint(view, items))
-        self.assertIn("“Implement recommendation 1”", V.options_hint(view, items[:1]))  # Never an option that is not there.
+        # Never an option that is not there, nor one that is an evaluation rather than a change.
+        self.assertEqual(V.options_hint(view, items[:1]), "This was an explanation only, so nothing here changes the code.")
         self.assertTrue(all(item["message"].startswith("Analysis only.") for item in items if item["message"]))
 
     def test_the_hint_never_suggests_a_hand_off_that_would_be_refused(self):
@@ -302,7 +305,7 @@ class WordingTests(unittest.TestCase):
             with self.subTest(message):
                 view = self.answered(message)
                 view["run"]["analysis"]["findings"] = [assumed]
-                self.assertEqual(hint(view), "Every finding in this answer is labelled as an assumption, so RockFlow will not "
+                self.assertEqual(hint(view), "Every finding in this answer is an assumption, so RockFlow will not "
                                              "start a change from it. Ask what evidence would support one, or describe the "
                                              "change you want directly.")
                 view["run"]["analysis"]["findings"] = []
@@ -314,11 +317,31 @@ class WordingTests(unittest.TestCase):
         view["run"]["analysis"]["recommendation"] = "Assuming every response appears once (finding 2), drop the check in a.py."
         self.assertEqual([item["kind"] for item in V.option_actions(view)],
                          ["discuss_or_clarify", "implement_change", "discuss_or_clarify"])
-        self.assertIn("“Implement recommendation 3”", hint(view))
-        self.assertNotIn("“Implement recommendation 1”", hint(view))
+        self.assertNotIn("Implement recommendation", hint(view))  # Option 2 has its button; 1 and 3 are not changes.
         view["run"]["analysis"]["alternatives"] = []
         self.assertEqual(hint(view), "An option without a button is not offered as a code change: it reads as something to "
                                      "discuss or to find evidence for.")
+
+    def test_no_implementation_hint_when_no_option_is_a_change(self):
+        """Live: an answer of evaluations, evidence to collect and discussions still said "Implement recommendation 2"."""
+        kinds = {"options": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"],
+                 "open_questions": ["prepare_evaluation", "collect_evidence", "discuss_or_clarify"]}
+        for message in ("Analysis only. How should saving work?", "How should saving work?"):
+            with self.subTest(message):
+                view = self.answered(message, next_actions=kinds)
+                items = V.option_actions(view)
+                hint = V.options_hint(view, items)
+                self.assertNotIn("Implement", hint)
+                self.assertFalse(V.offers_change(view))
+                self.assertEqual([item["button"] for item in items], ["Plan this evaluation", None, None])
+                # Planning the evaluation stays a read-only follow-up.
+                self.assertTrue(items[0]["message"].startswith("Analysis only."))
+        # An eligible change in a read-only turn is still named, and only that one.
+        view = self.answered("Analysis only. How should saving work?",
+                             next_actions=dict(kinds, options=["prepare_evaluation", "implement_change", "discuss_or_clarify"]))
+        hint = V.options_hint(view, V.option_actions(view))
+        self.assertIn("“Implement recommendation 2”", hint)
+        self.assertEqual(hint.count("Implement recommendation"), 1)
 
     def test_a_damaged_record_is_shown_as_far_as_it_can_be(self):
         run = ready_run(status="analyzed", kind="analysis", guidance=["methodology-review"],

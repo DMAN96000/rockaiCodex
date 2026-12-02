@@ -1,4 +1,5 @@
 import contextlib
+import json
 import io
 from pathlib import Path
 import tempfile
@@ -675,7 +676,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(set(roles), {"analysis"})  # Nobody was asked: the record's choice of none stands.
 
     def test_routing_prompt_lists_the_guidance_only_while_the_registry_holds_a_text(self):
-        from rockflow import guidance
+        from rockflow import actions, guidance
         from rockflow.model import COMMON, ROLES
         actual = JourneyModel.complete
         seen = []
@@ -699,7 +700,9 @@ class ConversationTests(unittest.TestCase):
         self.assertFalse([key for _, _, keys in seen for key in keys if "guidance" in key])
         analysis = [system for role, system, _ in seen if role == "analysis"]
         plain_analysis = COMMON + "\n\n" + ROLES["analysis"]
-        self.assertEqual(analysis, [plain_analysis] * 2 + [plain_analysis + guidance.analysis_suffix(["methodology-review"])] * 2)
+        structure = "\n\n" + actions.EVIDENCE_INSTRUCTION  # A new guided analysis is asked for its evidence structure.
+        self.assertEqual(analysis, [plain_analysis] * 2
+                         + [plain_analysis + guidance.analysis_suffix(["methodology-review"]) + structure] * 2)
 
     def test_cross_project_intake_gets_only_option_count_before_handoff(self):
         self.talk(HISTORY, "history")
@@ -791,7 +794,8 @@ class ConversationTests(unittest.TestCase):
             self.assertNotIn("PRIVATE HARNESS", str(received))
             received.clear()
             self.talk(ASSESS, fresh=True)
-            self.assertEqual(received[-1][1]["project_decisions"][-1]["answer"], answer)
+            # A clarification settled that request only: a separate request does not receive it as a decision.
+            self.assertNotIn(answer, json.dumps(received[-1][1]["project_decisions"]))
 
     def test_changed_requirement_revises_reviewed_tree_with_alternative_check(self):
         from example.conversations.scripted import WAIT_VIEW
@@ -824,3 +828,225 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(new["baseline_checks"].keys(), {"missing-only"})
         self.assertEqual([c["name"] for c in new["selected_checks"]], ["missing-only"])
         self.assertEqual(GitRepo(self.root / "tracker").head("main"), first["base"])
+
+
+class StabilizationTests(unittest.TestCase):
+    """Step 2 stabilization, through the public talk flow: typed selections, structured evidence and notes."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.configs = setup(self.root)
+        self.calls = []
+
+    talk = ConversationTests.talk
+
+    def branches(self):
+        return GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*")
+
+    def turn(self):
+        session = self.root / "conversation"
+        return load(session / load(session / "current.json")["turn"] / "run.json")
+
+    def intake(self, routes):
+        """JourneyModel, with these intake replies by message and every call recorded."""
+        actual = JourneyModel.complete
+
+        def complete(model, role, system, context):
+            self.calls.append((role, context.get("message") or context.get("request")))
+            if role == "intake" and context["message"] in routes:
+                return dict(routes[context["message"]])
+            return actual(model, role, system, context)
+
+        return patch.object(JourneyModel, "complete", complete)
+
+    # 1. A typed option number selects that displayed item, deterministically.
+    def test_a_typed_option_that_routing_replaces_is_rejected_before_any_repository_work(self):
+        self.talk(ASSESS, "tracker")
+        follow = {"action": "followup", "target": "tracker"}
+        for message in ("Implement option 2", "Implement recommendation 2", "implement the second option"):
+            for wrong in (dict(follow, recommendation=1), {"action": "change", "target": "tracker"}, {"action": "analysis"}):
+                with self.subTest(message=message, wrong=wrong):
+                    self.calls.clear()
+                    with self.intake({message: wrong}):
+                        shown = self.talk(message, code=1)
+                    self.assertIn("explicit recommendation number: return followup with recommendation 2", shown)
+                    self.assertEqual({role for role, _ in self.calls}, {"intake"})  # No plan, edit or analysis call.
+                    self.assertEqual(self.turn()["status"], "routing")
+                    self.assertFalse(self.branches())
+                    self.talk(ASSESS, "tracker", fresh=True)
+
+    def test_a_typed_option_that_routing_honours_produces_that_option(self):
+        for message in ("Implement option 2", "Implement recommendation 2"):
+            with self.subTest(message):
+                self.talk(ASSESS, "tracker", fresh=True)
+                with self.intake({message: {"action": "followup", "target": "tracker", "recommendation": 2}}):
+                    self.talk(message)
+                state = current(self.root)
+                self.assertEqual(state["status"], "ready", state.get("error"))
+                self.assertIn("Mark only missing", state["trigger"]["prior_analysis"]["selected_recommendation"])
+                # Acceptance stays explicit: the target branch is untouched until the operator accepts.
+                self.assertEqual(GitRepo(self.root / "tracker").head("main"), state["base"])
+                self.assertNotIn("acceptance", state)
+
+    def test_a_missing_or_ambiguous_option_is_asked_about_before_routing(self):
+        self.talk(ASSESS, "tracker")
+        for message, question in (("Implement option 5", "the latest answer has options 1 to 2, so there is no option 5"),
+                                  ("Implement option 1 or 2", "That names more than one option"),
+                                  ("Implement options 1 and 2", "That names more than one option"),
+                                  ("Implement option 2 and recommendation 1", "That names more than one option")):
+            with self.subTest(message):
+                self.calls.clear()
+                with self.intake({}):
+                    self.assertIn(question, self.talk(message, code=2))
+                self.assertEqual(self.calls, [])  # Asked before any model call.
+                self.assertEqual(self.turn()["status"], "route_question")
+                self.talk(ASSESS, "tracker", fresh=True)
+        # The answer may be only the number, and it is bound as the selection.
+        self.talk("Implement option 5", code=2)
+        with self.intake({"Implement option 5": {"action": "followup", "target": "tracker", "recommendation": 1}}):
+            self.assertIn("explicit recommendation number: return followup with recommendation 2", self.talk("2", code=1))
+        self.assertFalse(self.branches())
+        self.talk(ASSESS, "tracker", fresh=True)
+        self.talk("Implement option 5", code=2)
+        with self.intake({"Implement option 5": {"action": "followup", "target": "tracker", "recommendation": 2}}):
+            self.talk("2")
+        self.assertIn("Mark only missing", current(self.root)["trigger"]["prior_analysis"]["selected_recommendation"])
+        self.assertNotIn("user_decisions", json.dumps(self.turn().get("answers")))
+        self.assertEqual([answer.get("about") for answer in self.turn()["answers"]], ["selection"])
+
+    def test_a_later_answer_that_only_mentions_an_option_never_replaces_the_typed_one(self):
+        """Review: "Implement option 2", then an answer mentioning recommendation 1, ended in a candidate for 1."""
+        self.talk(ASSESS, "tracker")
+        actual = JourneyModel.complete
+
+        def complete(model, role, system, context):
+            if role == "intake" and context["message"] == "Implement option 2":
+                if not context["clarifications"]:
+                    return {"question": "Keep the existing summary wording?"}
+                return {"action": "followup", "target": "tracker", "recommendation": 1}
+            return actual(model, role, system, context)
+
+        with patch.object(JourneyModel, "complete", complete):
+            self.talk("Implement option 2", code=2)
+            shown = self.talk("Yes, and keep recommendation 1's summary wording", code=1)
+        self.assertIn("explicit recommendation number: return followup with recommendation 2", shown)
+        self.assertFalse(self.branches())
+
+    def test_selection_wording(self):
+        from rockflow.conversation import selected
+        cases = {"Implement option 2": (2, None, True), "Implement recommendation 2": (2, None, True),
+                 "Please implement option #3.": (3, None, True), "Go with the second option": (2, None, True),
+                 "Implement option 1 or 2": (None, "ambiguous", True), "Implement options 2-3": (None, "ambiguous", True),
+                 "Please implement option 2, then option 3": (None, "ambiguous", True),
+                 "Implement option 2 as well as option 3": (None, "ambiguous", True),
+                 "Implement the second option and the third option": (None, "ambiguous", True),
+                 "Implement option 2. Then implement option 3.": (None, "ambiguous", True),
+                 "Implement option 2 and first run the tests": (2, None, True),
+                 "Explain recommendation 2": (2, None, False),  # Named, but not an instruction to implement it.
+                 "Add a second option to the export menu": (None, None, False),
+                 "Change option parsing in cli.py": (None, None, False), "Implement one of these": (None, None, False)}
+        for message, expected in cases.items():
+            with self.subTest(message):
+                self.assertEqual(selected(message), expected)
+        self.assertEqual(selected("2", bare=True), (2, None, True))
+        self.assertEqual(selected("the second", bare=True), (2, None, True))
+        self.assertEqual(selected("2 and 3", bare=True)[1], "ambiguous")
+        self.assertEqual(selected("2 because it is simpler", bare=True), (None, None, False))
+
+    # 2. A guided analysis records structured evidence, and the hand-off reads only that.
+    UNSEEN = "Should this tracker show who owns each implementation? Review the methodology."
+
+    def guided(self, structured):
+        actual = JourneyModel.complete
+        reply = {"summary": "Nothing in the tracker records an owner.",
+                 "findings": [{"claim": "We assume every implementation has an owner who reads this view.",
+                               "evidence": ["tracker.py"],
+                               "qualification": "The source contains no evidence of an owner: no field, no column."}],
+                 "recommendation": "Add an owner column to view() in tracker.py.", "tradeoffs": ["Longer rows."],
+                 "open_questions": [], "verification": "Ask who reads the view."}
+        if structured:
+            reply["findings"][0]["basis"] = "assumed"
+            reply["support"] = [[1]]
+
+        def complete(model, role, system, context):
+            if role == "intake" and context["message"] == self.UNSEEN:
+                return {"action": "analysis", "guidance": ["methodology-review"]}
+            if role == "intake" and context["message"] == "Implement option 1":
+                return {"action": "followup", "target": "tracker", "recommendation": 1}
+            if role == "analysis" and context["request"] == self.UNSEEN:
+                if not context["observations"]:
+                    return {"inspect": {"reads": [{"path": "tracker.py"}]}}
+                self.calls.append(system)
+                return json.loads(json.dumps(reply))
+            return actual(model, role, system, context)
+
+        return patch.object(JourneyModel, "complete", complete)
+
+    def test_an_assumption_in_ordinary_words_cannot_reach_a_candidate(self):
+        with self.guided(structured=True):
+            self.talk(self.UNSEEN, "tracker")
+            analysed = current(self.root)
+            self.assertEqual(analysed["status"], "analyzed", analysed.get("error"))
+            self.assertEqual(analysed["evidence_structure"], "requested")
+            self.assertIn("Evidence structure.", self.calls[-1])
+            self.assertEqual(analysed["next_actions"]["options"], ["discuss_or_clarify"])
+            shown = self.talk("Implement option 1", code=1)
+        self.assertIn("recorded as an assumption, and an assumption is not evidence for a change", shown)
+        self.assertEqual(self.turn()["status"], "handoff_stopped")
+        self.assertFalse(self.branches())
+
+    def test_a_guided_reply_without_its_evidence_structure_is_not_recorded(self):
+        with self.guided(structured=False):
+            self.talk(self.UNSEEN, "tracker", code=2)
+            stopped = current(self.root)
+        self.assertEqual(stopped["status"], "blocked")
+        self.assertIn('Give every finding a basis: "observed", "inferred" or "assumed"', stopped["error"])
+        self.assertNotIn("analysis", stopped)
+        self.assertFalse(self.branches())
+
+    # 7. Clarifications are not project decisions, and a finding's qualification is kept with it.
+    def test_a_clarification_is_not_saved_as_a_project_decision(self):
+        self.talk(ASSESS, "tracker")
+        actual = JourneyModel.complete
+
+        def ask(model, role, system, context):
+            if role == "intake" and context["message"] == "Implement one of these" and not context["clarifications"]:
+                return {"question": "Which unit should it count?"}
+            if role == "intake" and context["message"] == "Implement one of these":
+                return {"action": "followup", "target": "tracker", "recommendation": 2}
+            return actual(model, role, system, context)
+
+        with patch.object(JourneyModel, "complete", ask):
+            self.talk("Implement one of these", code=2)
+            self.talk("Assume one open rule.")
+            self.talk(HISTORY, "history", fresh=True)  # The next turn is when answers were remembered before.
+        from rockflow.conversation import project
+        from rockflow.memory import read_notes
+        for name in ("tracker", "history"):
+            notes = read_notes(project(self.configs[name]))
+            self.assertEqual(notes["user_decisions"], [], name)
+            self.assertNotIn("one open rule", json.dumps(notes))
+        notes = read_notes(project(self.configs["tracker"]))
+        self.assertTrue(all("not verified" in note or "not evidence" in note for note in notes["hypotheses"]))
+
+    def test_a_hypothesis_note_keeps_the_qualification_and_says_what_it_is(self):
+        from rockflow.memory import NOTE_CHARS, hypothesis
+        state = {"id": "20261201-000000-aaaaaaaaaa"}
+        assumed = hypothesis(state, 2, {"claim": "Assumption: the unit is one open rule.", "evidence": ["rules.py"],
+                                        "qualification": "If a rule can be reopened, every count is overstated."})
+        self.assertEqual(assumed, "Analysis 20261201-000000-aaaaaaaaaa, finding 2 (assumption, not evidence): Assumption: the "
+                                  "unit is one open rule. Qualification: If a rule can be reopened, every count is overstated.")
+        worded = hypothesis(state, 1, {"claim": "We assume every item has an owner.", "evidence": ["a.py"],
+                                       "qualification": "No owner field exists.", "basis": "assumed"})
+        self.assertIn("(assumption, not evidence)", worded)
+        read = hypothesis(state, 1, {"claim": "Observed: c.", "evidence": ["a.py"], "qualification": "q.", "basis": "observed"})
+        self.assertIn("(observed, not verified)", read)
+        # A qualification longer than the old 300-character cut is kept whole.
+        middle = "word " * 150
+        self.assertIn(middle.strip(), hypothesis(state, 1, {"claim": "c", "evidence": ["a.py"], "qualification": middle}))
+        # One too long for a note is cut with a mark that says so, and the note stays within the limit.
+        huge = hypothesis(state, 1, {"claim": "c" * 2000, "evidence": ["a.py"], "qualification": "q " * 1000})
+        self.assertLessEqual(len(huge), NOTE_CHARS)
+        self.assertTrue(huge.endswith("(shortened; the full qualification is in analysis 20261201-000000-aaaaaaaaaa)"))

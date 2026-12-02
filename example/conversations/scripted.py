@@ -38,6 +38,20 @@ def assessment(summary, findings, recommendation, tradeoff, verification):
                 tradeoffs=[tradeoff], open_questions=[], verification=verification)
 
 
+def comply(reply, system):
+    """What a compliant model adds when the engine asks a guided analysis for its evidence structure: each finding's
+    basis, read from its label, and the findings behind each option (all of them, unless the script says)."""
+    if "Evidence structure." not in system or not isinstance(reply, dict) or "findings" not in reply:
+        return reply
+    reply = dict(reply, findings=[dict(item) for item in reply["findings"]])
+    for item in reply["findings"]:
+        label = item["claim"].split(":", 1)[0].strip("*_ ").lower()
+        item.setdefault("basis", {"assumed": "assumed", "assumption": "assumed", "inferred": "inferred"}.get(label, "observed"))
+    every = list(range(1, len(reply["findings"]) + 1))
+    reply.setdefault("support", [list(every) for _ in range(1 + len(reply.get("alternatives", [])))])
+    return reply
+
+
 class JourneyModel:
     label = "scripted conversation fixture"
 
@@ -45,6 +59,10 @@ class JourneyModel:
         pass
 
     def complete(self, role, system, context):
+        reply = self._complete(role, system, context)
+        return comply(reply, system) if role == "analysis" else reply
+
+    def _complete(self, role, system, context):
         if role == "intake":
             msg = context["message"]
             if msg in (METHOD, ONLY):  # ONLY arrives here only to choose guidance: its action is already fixed.
@@ -101,6 +119,10 @@ class JourneyModel:
                     "Every row gets longer, including rows with nothing to chase.",
                     "Run Experiment 1 on a larger sample of items before choosing a display.")
                 result["alternatives"] = ["Mark only missing dependencies in the list and keep populated rows compact."]
+                # A guided review records each finding's basis and the findings behind each option.
+                for item, basis in zip(result["findings"], ("observed", "observed", "inferred", "assumed")):
+                    item["basis"] = basis
+                result["support"] = [[1, 4], [3]]
                 result["tradeoffs"].append("A recorded dependency stays hidden, so the lead must open the item to see it.")
                 result["open_questions"] = [
                     "Experiment 1: Does marking only missing dependencies hide what a lead needs? Compare both displays "

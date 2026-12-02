@@ -14,7 +14,7 @@ from rockflow.conversation import Conversation, project as open_project
 from rockflow.core import Settings, Stop, load, save
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
-from rockflow.memory import identity_notes_path, legacy_notes_path, notes_path, read_notes, remember
+from rockflow.memory import identity_notes_path, legacy_notes_path, notes_path, read_notes
 from rockflow.workspace import Workspace
 
 COMMAND = "{python} -m unittest discover -s tests -v"
@@ -65,7 +65,8 @@ class ProjectIdentityTests(unittest.TestCase):
     # ------------------------------------------------------------------ notes
     def test_notes_stay_with_the_project_when_its_checks_change(self):
         engine = self.engine()
-        remember(engine, {"status": "needs_input", "answers": [{"question": "Leftovers?", "answer": "Allowed."}]})
+        # A decision the operator wrote in the notes. RockFlow does not save clarification answers as decisions.
+        save(identity_notes_path(engine), dict(read_notes(engine), user_decisions=["Leftovers? — Allowed."]))
         self.assertEqual(read_notes(engine)["user_decisions"], ["Leftovers? — Allowed."])
         self.edit(checks="manual", command=COMMAND)
         edited = self.engine()

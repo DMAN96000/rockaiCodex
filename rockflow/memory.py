@@ -6,6 +6,7 @@ policy; that file is still read while it matches the current settings, and is ne
 """
 import json
 
+from .continuity import ASSUMED
 from .core import Stop, load, lock, save, text
 
 
@@ -61,16 +62,47 @@ def read_notes(engine):
     return data
 
 
+NOTE_CHARS = 1600  # The most one note may hold; read_notes() refuses a longer one.
+
+
+def _clipped(value, limit):
+    flat = " ".join(str(value).split())
+    return flat if len(flat) <= limit else flat[:limit - 1].rstrip() + "…"
+
+
+def hypothesis(state, number, finding):
+    """One analysis finding as a project note: never more than a lead, its kind stated and its qualification kept.
+
+    An assumption (labelled, or recorded with the basis "assumed") says so in words, so a later reader cannot take
+    it for a decision or a verified fact. The qualification is kept whole whenever the note can hold it; one too
+    long to keep is cut with a mark that says where the rest is, never silently.
+    """
+    assumed = bool(ASSUMED.match(finding["claim"])) or finding.get("basis") == "assumed"
+    kind = "assumption, not evidence" if assumed else (finding.get("basis") or "model finding") + ", not verified"
+    head = f"Analysis {state['id']}, finding {number} ({kind}): "
+    claim = _clipped(finding["claim"], 600)
+    room = NOTE_CHARS - len(head) - len(claim) - len(" Qualification: ")
+    qualification = " ".join(str(finding["qualification"]).split())
+    if len(qualification) > room:
+        marker = f"… (shortened; the full qualification is in analysis {state['id']})"
+        qualification = qualification[:room - len(marker)].rstrip() + marker
+    return head + claim + " Qualification: " + qualification
+
+
 def remember(engine, state):
-    # Which earlier item a follow-up meant is not a decision about the project, so it is not kept as one.
-    additions = {"user_decisions": [
-        (a["question"][:500] + " — " + a["answer"][:600]) for a in state.get("answers", []) if a.get("about") != "reference"]}
+    """Add what a finished run leaves to the project's notes.
+
+    A clarification answer is not kept as a project decision: it settled one request, and a later conversation
+    could otherwise read it as a decision the operator made for the project. Decisions are what the operator
+    writes in the notes. An analysis adds its findings as hypotheses only, never as decisions or verified facts.
+    """
+    additions = {}
     if state["status"] == "ready":
         additions["verified_facts"] = [f"Run {state['id']} produced candidate {state['commit']} from {state['base']} "
                                        f"with verification {state['verification']}."]
     if state["status"] == "analyzed":
-        additions["hypotheses"] = [f"Analysis {state['id']}: {f['claim'][:600]} ({f['qualification'][:300]})"
-                                   for f in state["analysis"]["findings"]]
+        additions["hypotheses"] = [hypothesis(state, number, finding)
+                                   for number, finding in enumerate(state["analysis"]["findings"], 1)]
     path = identity_notes_path(engine)
     with lock(path.with_suffix(".lock")):
         notes = read_notes(engine)

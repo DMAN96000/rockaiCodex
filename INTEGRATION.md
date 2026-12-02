@@ -103,7 +103,18 @@ from the recorded kinds, so a later change to the reading does not alter what a 
 offered. A record without `next_actions` is read from its wording each time and is never
 rewritten. No prompt and no reply field changed.
 
-A follow-up that implements a recommendation is refused, before any candidate exists, when
+A guided analysis (one that carries specialist guidance) is also asked, by an engine-owned
+instruction after the guidance text, for its evidence structure: a `basis` on every finding
+(`observed`, `inferred` or `assumed`) and a top-level `support`, one list per option in option
+order holding the 1-based numbers of the findings that option rests on. The run records
+`evidence_structure: "requested"` and the analysis validator then requires both fields; an
+unguided reply may include them and they are checked when present. When an analysis has that
+structure, support is read from it alone: an option may seed a change only when its support
+names a finding recorded as observed or inferred whose claim is not labelled as an assumption.
+A run recorded without `evidence_structure` (including its retry) is never asked for it, and
+the rules below apply to it unchanged.
+
+Without that structure, a follow-up that implements a recommendation is refused, before any candidate exists, when
 the assessment has no finding or when every finding's claim starts with the label "Assumed"
 or "Assumption" (followed by a colon, a dash or a closing bracket; markup and a list number
 may come first). When some findings carry that label and others do not, the chosen option is
@@ -585,9 +596,15 @@ in the model input.
 
 **Project notes.** `talk show` prints the editable JSON path scoped to the
 registration policy. It contains preferences, user decisions, rejected approaches,
-known issues, verified facts and hypotheses. Clarification answers are attributed
-to the user; recorded commits are facts about specific runs; analysis claims
-retain their qualifications under hypotheses. Edit the notes directly for durable
+known issues, verified facts and hypotheses. Clarification answers are not saved as
+decisions: they settle one request and are kept only with that run, never in the notes
+and never as `project_decisions` for later requests. Notes and conversation decision files
+written by earlier versions may still hold such answers (under `user_decisions`, as
+"question — answer"); they are read as before and never rewritten, so review them and
+remove any that were not decisions. Recorded commits are facts
+about specific runs; analysis findings are hypotheses, each with its finding number, its
+kind ("assumption, not evidence" for an assumption) and its whole qualification, or a
+marked cut when a qualification is too long for one note. Edit the notes directly for durable
 preferences or design decisions. The newest entries are included within the model
 context budget. Each list has room for 32 notes; prune it when full.
 

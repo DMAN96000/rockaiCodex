@@ -51,7 +51,9 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 - Offer "Implement" only for an option that plainly asks for a repository change. When the
   wording is unclear it is a discussion. Render options from the kinds recorded with the
   analysis, in the conversation and in Details alike, and never rewrite a record to add them.
-  An assumption is not evidence: do not let one authorize a hand-off.
+  An assumption is not evidence: do not let one authorize a hand-off. Decide support from the recorded
+  `basis` and `support` fields when an analysis has them; the wording rules are only for records without.
+  An operator's typed "Implement option N" binds item N; never let routing substitute another.
 - After changing lifecycle behavior, run `python -m unittest discover -s tests -v`,
   `python -m rockflow demo`, and `python -m rockflow demo --weekly`. Add
   `python -m example.conversations.demo` for conversation, memory, or acceptance

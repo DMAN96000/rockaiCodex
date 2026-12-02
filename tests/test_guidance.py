@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from rockflow import guidance
+from rockflow import actions, guidance
 from rockflow.core import Settings, Stop, TemporaryFailure, load, save
 from rockflow.demo import create_demo
 from rockflow.engine import Engine
@@ -16,7 +16,9 @@ from rockflow.model import COMMON, ROLES
 NAME = "methodology-review"
 PLAIN = COMMON + "\n\n" + ROLES["analysis"]
 ROUTING = COMMON + "\n\n" + ROLES["intake"]
-GUIDED = PLAIN + guidance.analysis_suffix([NAME])
+# A new guided analysis also carries the engine's evidence-structure instruction, after the guidance.
+STRUCTURE = "\n\n" + actions.EVIDENCE_INSTRUCTION
+GUIDED = PLAIN + guidance.analysis_suffix([NAME]) + STRUCTURE
 # The prompts and the one text as Step 1 shipped them. An analysis without guidance must still send these bytes,
 # and a run that Step 1 recorded must still get that text.
 STEP_1 = {"analysis": "933510bb6e157ddca662ca41c7dd99a2a126619d7883139b7c0904aaf91fc809",
@@ -50,8 +52,8 @@ THIRD = fictional(name="Third check")
 def findings():
     return {"summary": "The save path lacks validation.",
             "findings": [{"claim": "Observed: A username is accepted unchecked.", "evidence": ["records.py"],
-                          "qualification": "Changes if a caller validates first."}],
-            "recommendation": "Validate before persistence.", "tradeoffs": ["Callers must handle rejection."],
+                          "qualification": "Changes if a caller validates first.", "basis": "observed"}],
+            "recommendation": "Validate before persistence.", "support": [[1]], "tradeoffs": ["Callers must handle rejection."],
             "open_questions": ["Experiment 1: Does validation reject real names? Compare both on the same inputs."],
             "verification": "Run Experiment 1 first."}
 
@@ -650,14 +652,14 @@ class EngineGuidanceTests(unittest.TestCase):
         self.assertEqual([(event["source"], event["suffix_bytes"], event["selected"]) for event in chosen],
                          [("automatic", len(suffix.encode("utf-8")), [{"id": NAME, "revision": 2, "role": "primary"}])])
         sizes = [event["suffix_bytes"] for event in self.events(engine, state) if event["role"] == "analysis"]
-        self.assertEqual(sizes, [selection["suffix_bytes"]] * 2)
+        self.assertEqual(sizes, [selection["suffix_bytes"] + len(STRUCTURE.encode("utf-8"))] * 2)
         with patch.dict(guidance.GUIDANCE, {"second-check": SECOND}):
             engine, model, state = self.run_analysis("Assess the save flow.", guidance=[NAME, "second-check", "second-check"])
             self.assertEqual([(item["id"], item["role"]) for item in state["guidance_selection"]["selected"]],
                              [(NAME, "primary"), ("second-check", "complementary")])
             self.assertEqual(state["guidance_selection"]["selected"][1]["reason"], "a second, distinct fictional check")
             self.assertEqual(state["guidance"], [NAME, "second-check"])
-            self.assertEqual(set(model.systems()), {PLAIN + guidance.analysis_suffix([NAME, "second-check"])})
+            self.assertEqual(set(model.systems()), {PLAIN + guidance.analysis_suffix([NAME, "second-check"]) + STRUCTURE})
             self.assertLessEqual(state["guidance_selection"]["suffix_bytes"], guidance.MAX_TOTAL_BYTES)
 
     def revise(self):
@@ -674,12 +676,13 @@ class EngineGuidanceTests(unittest.TestCase):
             self.assertNotEqual(guidance.analysis_suffix([NAME]), original)
             resumed = engine.resume(asked["id"], "Yes")
             self.assertEqual(resumed["status"], "analyzed", resumed.get("error"))
-            self.assertEqual(set(model.systems()), {PLAIN + original})  # Before and after the registry changed.
+            self.assertEqual(set(model.systems()), {PLAIN + original + STRUCTURE})  # Before and after the registry changed.
             self.assertEqual(resumed["guidance_selection"]["selected"][0]["revision"], 2)
             fresh = Scripted()
             retried = Engine(self.config, fresh).retry(blocked["id"])
             self.assertEqual((retried["status"], retried["retry_of"]), ("analyzed", blocked["id"]), retried.get("error"))
-            self.assertEqual(([role for role, _, _ in fresh.calls], set(fresh.systems())), (["analysis", "analysis"], {PLAIN + original}))
+            self.assertEqual(([role for role, _, _ in fresh.calls], set(fresh.systems())),
+                             (["analysis", "analysis"], {PLAIN + original + STRUCTURE}))
             selection = retried["guidance_selection"]
             self.assertEqual((selection["source"], selection["reused_from"], selection["selected"]),
                              ("automatic", blocked["id"], blocked["guidance_selection"]["selected"]))
@@ -714,6 +717,7 @@ class EngineGuidanceTests(unittest.TestCase):
         path = engine.status_path(state["id"])
         record = load(path)
         record.pop("guidance_selection", None)
+        record.pop("evidence_structure", None)  # Step 1 never asked for the evidence structure either.
         save(path, record)
         saved = self.saved(engine, state)
         if saved.exists():

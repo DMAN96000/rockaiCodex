@@ -142,7 +142,9 @@ assessed ref advanced, use `python -m rockflow talk refresh` to repeat the
 question against the current source. Review that result before requesting a
 change again. An assessment with zero findings cannot seed an implementation.
 
-Use `talk --new "objective"` for a separate request. An independent change starts from the configured base. A request to revise the last
+Use `talk --new "objective"` for a separate request; in the dashboard, start the message with `--new`. It works
+after a turn that timed out or was interrupted too: that turn and its run records stay as they were, and nothing
+is retried for you. After a model timeout RockFlow suggests asking a smaller first step this way. An independent change starts from the configured base. A request to revise the last
 reviewed change in this project starts from its reviewed commit. A reviewed task commit becomes part of that base through your
 normal integration process. To keep two conversations active across unrelated
 requests, pass a distinct `--session /trusted/directory` before `talk` each time.
@@ -232,18 +234,29 @@ that proposes an experiment or evaluation has **Plan this evaluation**: a
 read-only follow-up that writes a plan and runs nothing. An option that asks
 for evidence RockFlow has not seen, or for a decision or clarification, has
 no button and a short tag instead. When the wording is unclear the option is
-treated as a discussion. You can still say "Implement recommendation 2" to
-go ahead with any option the assessment supports. A question that explicitly
+treated as a discussion. You can still say "Implement option 2" or
+"Implement recommendation 2" to go ahead with any option the assessment
+supports: RockFlow implements exactly the displayed item you name, asks when
+the number does not exist or more than one is named, and stops before any
+planning if routing picks a different item. The line under the options gives
+such an example only when an option is a supported repository change, never
+for an evaluation, evidence to collect, a clarification or a discussion. A question that explicitly
 asks only for an explanation, such as "Analysis only" or "don't change
 anything", offers no Implement button at all. Details also lists what stays
 open with its kind, the suggested verification, and which specialist
 guidance was used, for example "Methodology review · selected automatically".
 
-An assumption is not evidence for a change. When every finding of an
-assessment is labelled as an assumption, RockFlow refuses to build a candidate
-from it and says why, whichever way it is asked: a button, a typed message or
-`change --from-analysis`. When only some findings are assumptions, an option
-is refused if it is worded as resting on one, or cites only such findings.
+An assumption is not evidence for a change. A guided analysis, such as a
+methodology review, records for each finding whether it was observed, inferred
+or assumed, and which findings each option rests on. RockFlow decides from that
+record alone: an option is a candidate for a change only when it rests on at
+least one observed or inferred finding, however it is worded. When every
+finding of an assessment is an assumption, RockFlow refuses to build a
+candidate from it and says why, whichever way it is asked: a button, a typed
+message or `change --from-analysis`. For an older or unguided assessment, which
+records no such structure, a finding is an assumption when it is labelled as
+one, and an option is refused if it is worded as resting on one, or cites only
+such findings.
 The assessment stays in the conversation, so you can ask what evidence would
 support it, or describe the change you want directly. A change you describe
 directly then starts on its own: an assessment made only of assumptions is
@@ -447,8 +460,17 @@ settles it up front. The phrase has to be attached to the item like that: the
 same words elsewhere in a question ("how the last review cycle works") are
 part of the question, not a choice. "The review" means the earlier analysis,
 and only when its request alone asked for a review. One follow-up can point at
-up to 12 items. An answer to one of these questions settles that message only
-and is not kept as a project decision.
+up to 12 items, and a range names every item in it: "findings 2 through 4" (or
+"2-4") is findings 2, 3 and 4. Findings are shown numbered, with the numbers a
+follow-up uses. "The assumption about the unit" is matched against what this
+conversation's recent analyses of the project state as assumptions: one that
+states it is used even when it is not the latest answer, and when two do,
+RockFlow asks which. An answer to one of these questions settles that message
+only and is not kept as a project decision. Neither is an answer to any other
+clarifying question: project notes keep only what you write in them as
+decisions (notes saved by an earlier version may hold clarification answers as
+decisions; review and remove those), and keep an analysis finding as a hypothesis with its qualification
+and with assumptions named as such.
 
 If the source changed since the earlier analysis, `talk` says so and lists the
 cited files that changed, and the follow-up must read those files again before

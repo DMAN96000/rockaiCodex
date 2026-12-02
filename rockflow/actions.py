@@ -5,8 +5,11 @@ reading is deliberately conservative. An option is an implementation only when i
 to the repository; a number, an abstract "fix" or "improve", a method worth trying, a request for data and an
 experiment are not that. Anything unclear is a discussion: no button is better than a misleading one.
 
-The analysis reply has no field that ties an option to the findings behind it, so support is judged by the
-smallest rule that field-less structure allows; see unsupported(). Nothing here reads or writes a record.
+Support for a change is read from structure when the analysis recorded it: a "basis" on every finding (observed,
+inferred or assumed) and a "support" list naming the findings behind each option, which a guided analysis is
+asked for (EVIDENCE_INSTRUCTION) and must return. An older record, or an unguided reply without that structure,
+has no field that ties an option to its findings, so there support is judged by the smallest rule the field-less
+structure allows, from the wording; see unsupported(). Nothing here reads or writes a record.
 """
 import re
 
@@ -14,6 +17,17 @@ from .continuity import ASSUMED, EXPERIMENT
 
 DISCUSS, EVIDENCE, EVALUATE, IMPLEMENT = "discuss_or_clarify", "collect_evidence", "prepare_evaluation", "implement_change"
 KINDS = (DISCUSS, EVIDENCE, EVALUATE, IMPLEMENT)
+BASES = ("observed", "inferred", "assumed")  # A finding's recorded evidence status.
+
+# Engine-owned, appended to a guided analysis's instructions. It asks for the two fields the analysis validator
+# then requires of that run, and says nothing about what they permit.
+EVIDENCE_INSTRUCTION = (
+    "Evidence structure. Give every finding a \"basis\": \"observed\" when you read it in a cited file, \"inferred\" "
+    "when it follows from what you read, or \"assumed\" when it is taken as true without evidence in the source. It "
+    "must agree with the finding's label. Also return \"support\": one list per option in option order (the "
+    "recommendation first, then each alternative), each holding the numbers of the findings that option rests on, "
+    "counting findings from 1. Use an empty list for an option that no finding supports."
+)
 
 # A file path, a quoted identifier, a call, a snake_case or camelCase name: the option names code. Two lower-case
 # letters must come before the capital and two after it, so "pH", "kNN" and "mmHg" are not names.
@@ -127,10 +141,41 @@ def open_kind(text):
     return EVIDENCE if isinstance(text, str) and _EVIDENCE.search(text) else DISCUSS
 
 
-def assumed_only(analysis):
-    """True when an assessment has findings and every one of them is labelled as an assumption."""
+def structured(analysis):
+    """True when an analysis recorded a basis for every finding and the findings behind every option."""
     findings = analysis.get("findings") or []
-    return bool(findings) and all(ASSUMED.match(finding["claim"]) for finding in findings)
+    support = analysis.get("support")
+    return (all(isinstance(finding, dict) and finding.get("basis") in BASES for finding in findings)
+            and isinstance(support, list) and len(support) == 1 + len(analysis.get("alternatives", []))
+            and all(isinstance(numbers, list) and all(type(number) is int and 1 <= number <= len(findings)
+                                                      for number in numbers) for numbers in support))
+
+
+def evidence(finding):
+    """Whether a structured finding is evidence: recorded as observed or inferred, and not labelled as an assumption.
+
+    A label and a basis that disagree are read as the assumption: the conservative of the two.
+    """
+    return finding.get("basis") in ("observed", "inferred") and not ASSUMED.match(finding["claim"])
+
+
+def _assumption(finding):
+    """A finding labelled as an assumption, or recorded with the basis "assumed", with or without a support list."""
+    return bool(ASSUMED.match(finding["claim"])) or finding.get("basis") == "assumed"
+
+
+def assumed(analysis):
+    """The numbers of the findings that are assumptions: by recorded basis when structured, else by label or basis."""
+    findings = analysis.get("findings") or []
+    if structured(analysis):
+        return [number for number, finding in enumerate(findings, 1) if not evidence(finding)]
+    return [number for number, finding in enumerate(findings, 1) if _assumption(finding)]
+
+
+def assumed_only(analysis):
+    """True when an assessment has findings and every one of them is an assumption (recorded, or labelled)."""
+    findings = analysis.get("findings") or []
+    return bool(findings) and len(assumed(analysis)) == len(findings)
 
 
 def _cited(text, count):
@@ -154,21 +199,39 @@ def _cited(text, count):
 def unsupported(analysis, number=None):
     """Why an analysis, or its option `number`, may not seed a change. "" when it may.
 
-    An assumption is not evidence. An analysis whose findings are all labelled as assumptions supports nothing.
-    With mixed findings the reply does not say which finding backs which option, so only what the option itself
-    states is used: it is refused when the findings it cites by number are all assumptions, or when it is worded
-    as resting on an assumption and cites no other finding. Neither rule applies to an assessment that labels
-    no assumption: there "assuming" is an ordinary word and a finding without a label counts as before.
+    An assumption is not evidence. An analysis whose findings are all assumptions supports nothing.
+
+    When the analysis recorded its structure, that alone decides: option `number` is supported only when the
+    findings its support list names include one recorded as observed or inferred. Its wording plays no part.
+
+    An older record, or a reply without that structure, does not say which finding backs which option, so only
+    what the option itself states is used: it is refused when the findings it cites by number are all
+    assumptions, or when it is worded as resting on an assumption and cites no other finding. Neither rule
+    applies to an assessment that labels no assumption: there "assuming" is an ordinary word and a finding
+    without a label counts as before.
     """
     findings = analysis.get("findings") or []
     if not findings:
         return "The assessment recorded no supported findings to implement."
-    backed = {position for position, finding in enumerate(findings, 1) if not ASSUMED.match(finding["claim"])}
     advice = " Ask what evidence would support it, or describe the change you want directly."
+    options = [analysis["recommendation"], *analysis.get("alternatives", [])]
+    if structured(analysis):
+        backed = {position for position, finding in enumerate(findings, 1) if evidence(finding)}
+        if not backed:
+            return ("Every finding in that assessment is recorded as an assumption, and an assumption is not evidence for "
+                    "a change." + advice)
+        if type(number) is int and 1 <= number <= len(options):
+            behind = set(analysis["support"][number - 1])
+            if not behind:
+                return f"Recommendation {number} is supported by no finding of that assessment." + advice
+            if not behind & backed:
+                return (f"Recommendation {number} rests only on findings recorded as assumptions, and an assumption is not "
+                        "evidence for a change." + advice)
+        return ""
+    backed = {position for position, finding in enumerate(findings, 1) if not _assumption(finding)}
     if not backed:
         return ("Every finding in that assessment is labelled as an assumption, and an assumption is not evidence for a "
                 "change." + advice)
-    options = [analysis["recommendation"], *analysis.get("alternatives", [])]
     if type(number) is int and 1 <= number <= len(options) and len(backed) < len(findings):
         text = options[number - 1]
         cited = _cited(text, len(findings))

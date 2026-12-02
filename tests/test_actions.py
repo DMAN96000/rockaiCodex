@@ -254,5 +254,91 @@ class RecordedKindsTests(unittest.TestCase):
         self.assertNotIn("next_actions", self.analysis)
 
 
+
+def based(claim, basis):
+    return dict(finding(claim), basis=basis)
+
+
+class StructuredEvidenceTests(unittest.TestCase):
+    """A guided analysis records each finding's basis and the findings behind each option. That decides support."""
+
+    def test_the_structure_decides_and_the_wording_plays_no_part(self):
+        owner = based("We assume every item has an owner.", "assumed")
+        read = based("tally() counts a blank status as coded.", "observed")
+        # Worded as nothing but an ordinary change, resting only on an assumption: refused.
+        plain = dict(analysis([read, owner], CHANGE, "Add an owner column in tally.py."), support=[[1], [2]])
+        self.assertEqual(actions.unsupported(plain, 1), "")
+        self.assertIn("Recommendation 2 rests only on findings recorded as assumptions", actions.unsupported(plain, 2))
+        self.assertEqual(actions.next_actions(plain)["options"], [IMPLEMENT, DISCUSS])
+        # Worded as resting on an assumption, but recorded as resting on what was read: supported.
+        worded = dict(analysis([read, owner], "Assuming every response appears once, " + CHANGE[0].lower() + CHANGE[1:]),
+                      support=[[1, 2]])
+        self.assertEqual(actions.unsupported(worded, 1), "")
+        # An option no finding supports cannot seed a change.
+        none = dict(analysis([read], CHANGE), support=[[]])
+        self.assertIn("Recommendation 1 is supported by no finding", actions.unsupported(none, 1))
+        self.assertEqual(actions.next_actions(none)["options"], [DISCUSS])
+
+    def test_every_finding_recorded_as_an_assumption_supports_nothing(self):
+        both = dict(analysis([based("We assume every item has an owner.", "assumed")], CHANGE), support=[[1]])
+        self.assertTrue(actions.assumed_only(both))
+        self.assertIn("Every finding in that assessment is recorded as an assumption", actions.unsupported(both))
+        self.assertIn("recorded as an assumption", actions.unsupported(both, 1))
+
+    def test_a_label_and_a_basis_that_disagree_count_as_the_assumption(self):
+        conflicting = dict(analysis([based("Assumed: Every response appears once.", "observed")], CHANGE), support=[[1]])
+        self.assertTrue(actions.assumed_only(conflicting))
+        self.assertTrue(actions.unsupported(conflicting, 1))
+
+    def test_a_recorded_assumed_basis_counts_without_a_support_list(self):
+        owner = based("We assume every item has an owner.", "assumed")
+        partial = analysis([owner], "Add an owner column in tally.py.")
+        self.assertFalse(actions.structured(partial))
+        self.assertTrue(actions.assumed_only(partial))
+        self.assertTrue(actions.unsupported(partial, 1))
+        self.assertEqual(actions.next_actions(partial)["options"], [DISCUSS])
+        mixed = analysis([based("Observed: c.", "observed"), owner], "Assuming every item has an owner, add a check in tally.py.")
+        self.assertTrue(actions.unsupported(mixed, 1))  # The wording rule now sees finding 2 as the assumption.
+
+    def test_a_record_without_the_structure_keeps_the_wording_rules(self):
+        legacy = analysis([OBSERVED, ASSUMED], "Assuming every response appears once, remove the duplicate check in tally.py.")
+        self.assertFalse(actions.structured(legacy))
+        self.assertIn("is worded as resting on an assumption", actions.unsupported(legacy, 1))
+        # A support list that does not fit the options is not structure: the wording rules apply.
+        self.assertFalse(actions.structured(dict(legacy, support=[[1], [2]])))
+        self.assertFalse(actions.structured(dict(legacy, support=[[1]])))  # No basis on the findings.
+
+    def test_the_engine_requires_the_structure_of_a_run_that_asked_for_it(self):
+        from rockflow.core import Stop
+        from rockflow.engine import Engine
+        inspected = {"tally.py"}
+        good = dict(analysis([based("Observed: c.", "observed")], CHANGE, "Clarify what coded means."), support=[[1], []])
+        self.assertEqual(Engine._analysis(copy.deepcopy(good), inspected, True)["support"], [[1], []])
+        broken = {
+            "no basis": dict(good, findings=[finding("Observed: c.")]),
+            "unknown basis": dict(good, findings=[based("Observed: c.", "certain")]),
+            "no support": {key: value for key, value in good.items() if key != "support"},
+            "one list short": dict(good, support=[[1]]),
+            "a finding it lacks": dict(good, support=[[2], []]),
+            "a repeated number": dict(good, support=[[1, 1], []]),
+            "not a number": dict(good, support=[["1"], []]),
+            "a flag for a number": dict(good, support=[[True], []]),
+        }
+        for name, value in broken.items():
+            with self.subTest(name):
+                with self.assertRaises(Stop):
+                    Engine._analysis(copy.deepcopy(value), inspected, True)
+        # Without the request the structure is optional, and checked whenever it is given.
+        self.assertTrue(Engine._analysis(copy.deepcopy(broken["no support"]), inspected))
+        self.assertTrue(Engine._analysis(analysis([finding("Observed: c.")], CHANGE), inspected))
+        mixed = dict(good, findings=[based("Observed: c.", "observed"), finding("Observed: d.")], support=[[1], []])
+        for name in ("a finding it lacks", "unknown basis"):
+            with self.subTest(name):
+                with self.assertRaises(Stop):
+                    Engine._analysis(copy.deepcopy(broken[name]), inspected)
+        with self.assertRaises(Stop):
+            Engine._analysis(mixed, inspected)  # Some findings with a basis and some without.
+
+
 if __name__ == "__main__":
     unittest.main()

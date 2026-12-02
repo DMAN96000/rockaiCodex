@@ -233,27 +233,25 @@ def offers_change(view):
 def options_hint(view, items):
     """One line under the options when some have no button, saying why and what still works.
 
-    It never suggests a hand-off the engine would refuse: an option is named as an example only if asking for it
-    would start a change.
+    It never advertises implementation for an option that is not one: an option is named as an example only when
+    it is read as a repository change and its findings support one. An evaluation, evidence to collect, a
+    clarification or a discussion is never offered as "Implement".
     """
     analysis = view["run"]["analysis"]
     if actions.unsupported(analysis):
-        why = ("Every finding in this answer is labelled as an assumption" if actions.assumed_only(analysis)
+        why = ("Every finding in this answer is an assumption" if actions.assumed_only(analysis)
                else "This answer recorded no findings")
         return (why + ", so RockFlow will not start a change from it. Ask what evidence would support one, or describe "
                 "the change you want directly.")
-    allowed = [item["number"] for item in items if not actions.unsupported(analysis, item["number"])]
+    eligible = [item["number"] for item in items
+                if item["kind"] == actions.IMPLEMENT and not actions.unsupported(analysis, item["number"])]
     if read_only(view):
-        example = 2 if 2 in allowed else allowed[0] if allowed else None
+        example = 2 if 2 in eligible else eligible[0] if eligible else None
         return ("This was an explanation only, so nothing here changes the code."
                 + (f" To go ahead with one, say so, for example “Implement recommendation {example}”." if example else ""))
-    plain = [item["number"] for item in items if not item["button"]]
-    if not plain:
+    if all(item["button"] for item in items):
         return ""
-    offer = [number for number in plain if number in allowed]
-    return ("An option without a button is not offered as a code change: it reads as something to discuss or to find "
-            "evidence for." + (f" To make a change from one anyway, say so, for example “Implement recommendation {offer[0]}”."
-                               if offer else ""))
+    return "An option without a button is not offered as a code change: it reads as something to discuss or to find evidence for."
 
 
 def guidance_note(run):

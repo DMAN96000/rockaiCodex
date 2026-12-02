@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from example.dashboard import fixture, scripted
-from rockflow.core import Stop, load, save
+from rockflow.core import Stop, TemporaryFailure, load, save
 from rockflow.git import GitRepo
 from rockflow.workspace import AUTOMATIC, RUNNER, Workspace, short_title, task_status
 
@@ -205,6 +205,50 @@ class WorkspaceTests(unittest.TestCase):
                 "sys.exit(1 if 'streamlit' in sys.modules else 0)")
         result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+    def test_a_separate_request_can_start_after_a_timed_out_turn(self):
+        """Live: a request timed out, the turn stayed pending, and the composer did not act on --new as it said to."""
+        conversation = self.new()
+        long = "Trace every caller of the scaling code across the repository and explain each one in detail."
+        actual, timed = scripted.PantryModel.complete, []
+
+        def complete(model, role, system, ctx):
+            if role == "analysis" and ctx.get("request") == long and ctx.get("observations"):
+                timed.append(role)
+                raise TemporaryFailure("Model runner timed out after 240 seconds")
+            return actual(model, role, system, ctx)
+
+        with patch.object(scripted.PantryModel, "complete", complete):
+            self.ws.send(conversation, long)
+            stopped = self.latest(conversation)
+            self.assertEqual((stopped["run"]["status"], stopped["status"]["key"]), ("blocked", "stopped"))
+            self.assertIn("timed out after 240 seconds", stopped["status"]["detail"])
+            self.assertIn("smaller first step with --new", stopped["status"]["detail"])  # Suggested, never done for you.
+            attempts = len(timed)
+            with self.assertRaisesRegex(Stop, "A turn is pending.*start the message with --new"):
+                self.ws.send(conversation, "How is a recipe scaled?")
+            with self.assertRaisesRegex(Stop, "Write the separate request after --new"):
+                self.ws.send(conversation, "--new  ")
+            state = self.ws.send(conversation, "--new " + scripted.ASK)
+        self.assertEqual((state["status"], state["request"]), ("analyzed", scripted.ASK))
+        self.assertEqual(len(timed), attempts)  # The timed-out request was not sent again.
+        turns = self.ws.view(conversation)["turns"]
+        self.assertEqual([turn["run"]["status"] for turn in turns], ["blocked", "analyzed"])
+        self.assertEqual(turns[0]["run"]["id"], stopped["run"]["id"])  # The interrupted run and its records remain.
+        self.assertTrue(Path(turns[0]["run_directory"]).is_dir())
+        self.assertNotIn("follow_up", turns[1]["run"])  # A separate request carries nothing of the stopped one.
+
+    def test_an_interrupted_turn_says_how_to_start_a_separate_request(self):
+        view = {"turn": {"status": "dispatched"}, "run": {"status": "interrupted", "error": "Interrupted."}}
+        self.assertIn("--new", task_status(view)["detail"])
+        timed = {"turn": {"status": "dispatched"},
+                 "run": {"status": "blocked", "error": "Model runner timed out after 240 seconds",
+                         "failure_category": "temporary_failure"}}
+        self.assertIn("smaller first step", task_status(timed)["detail"])
+        for error, category in (("A check failed.", "tool"), ("Git fetch timed out after 60 seconds", "tool")):
+            other = {"turn": {"status": "dispatched"}, "run": {"status": "blocked", "error": error, "failure_category": category}}
+            self.assertNotIn("smaller first step", task_status(other)["detail"])  # Only a model call that timed out.
 
 
 if __name__ == "__main__":

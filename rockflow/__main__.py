@@ -8,7 +8,7 @@ import tempfile
 from .continuity import describe as describe_follow_up
 from .memory import notes_path
 from .core import Settings, Stop, load
-from .conversation import Conversation, options, project
+from .conversation import Conversation, options, project, smaller_step
 from .demo import REQUEST, create_demo
 from .guidance import summary as guidance_summary
 
@@ -93,6 +93,8 @@ def show_change(engine, state):
         print(f"Product question: {state['question']}")
     if state.get("error"):
         print(state["error"])
+        if smaller_step(state):
+            print(smaller_step(state).replace("--new", "talk --new"))
     return 0 if state["status"] in ("ready", "no_change", "analyzed") else 2
 
 
@@ -101,8 +103,8 @@ def show_turn(engine, result):
     if result["status"] == "analyzed":
         report = result["analysis"]
         print(report["summary"])
-        for finding in report["findings"]:
-            print(f"- {finding['claim']} [{', '.join(finding['evidence'])}] {finding['qualification']}")
+        for number, finding in enumerate(report["findings"], 1):  # Numbered as a follow-up refers to them.
+            print(f"Finding {number}: {finding['claim']} [{', '.join(finding['evidence'])}] {finding['qualification']}")
         for index, recommendation in enumerate(options(report), 1):
             print(f"Recommendation {index}: {recommendation}")
         for field, label in (("tradeoffs", "Tradeoff"), ("open_questions", "Open question")):
