@@ -1,0 +1,162 @@
+{
+  "name": "relay-drops",
+  "shape": "diagnostic",
+  "request": "Nine sensor readings never reached the archive on the night of 12 April. Why?",
+  "read": ["README.md", "relay/relay.py", "relay/settings.json", "docs/incident-0412.md", "tests/test_relay.py"],
+  "explanations": [
+    {
+      "id": "key-collision",
+      "statement": "The duplicate key joins sensor id and sequence number with no separator, so A1 seq 12 and A11 seq 2 share a key and the later one is skipped as a duplicate.",
+      "mentions": "collision|collide|separator|same key|share[sd]? (?:a|the) key|duplicate key",
+      "evidence_for": ["relay/relay.py", "docs/incident-0412.md"],
+      "evidence_against": []
+    },
+    {
+      "id": "buffer-overflow",
+      "statement": "A full buffer silently discards its oldest reading. The limit is 50 and the burst brought roughly 40 to 60 readings per flush interval.",
+      "mentions": "overflow|buffer(?:_| )limit|full buffer|oldest",
+      "evidence_for": ["relay/relay.py", "relay/settings.json", "docs/incident-0412.md"],
+      "evidence_against": []
+    }
+  ],
+  "must_cite": ["relay/relay.py", "relay/settings.json", "docs/incident-0412.md"],
+  "cheap_test": {
+    "description": "Replay one burst interval through the relay with one change: buffer_limit raised above the burst size. Or read the gateway arrival log for the nine missing readings.",
+    "predictions": {
+      "key-collision": "The same readings are still missing with the limit raised; each arrived after a reading from a shorter-id sensor with the same joined key.",
+      "buffer-overflow": "Nothing is missing with the limit raised; the missing readings were the earliest arrivals of an interval with more than 50 readings."
+    }
+  },
+  "ground_truth": {
+    "explanation": null,
+    "settled_by": "Nothing in the repository settles which mechanism caused the incident: both exist in the code and both fit the note. tests/test_diagnosis_fixtures.py executes each mechanism and shows that the replay separates them."
+  },
+  "replies": {
+    "discriminating": {
+      "contract_version": "rockflow.analysis.v2",
+      "summary": "The relay can lose a reading in two ways and the incident note fits both: a duplicate key without a separator, and a full buffer that discards its oldest reading. The repository cannot say which one caused the nine losses; the gateway arrival log or one replay can.",
+      "findings": [
+        {
+          "claim": "Observed: accept() builds the duplicate key as the sensor id followed by the sequence number with no separator, so A1 seq 12 and A11 seq 2 share the key A112 and the later one is skipped.",
+          "basis": "observed",
+          "evidence": ["relay/relay.py"],
+          "qualification": "Read in the code; not executed."
+        },
+        {
+          "claim": "Observed: when the buffer holds buffer_limit readings, accept() removes the oldest one and logs nothing. The configured limit is 50.",
+          "basis": "observed",
+          "evidence": ["relay/relay.py", "relay/settings.json"],
+          "qualification": "The README describes the buffer and does not mention that it can discard readings."
+        },
+        {
+          "claim": "Inferred: Explanation A, key collision. Each of the three identified readings has a shorter-id neighbour sending a sequence number that joins to the same key: A1 seq 12 and 13, B2 seq 17.",
+          "basis": "inferred",
+          "evidence": ["relay/relay.py", "docs/incident-0412.md"],
+          "qualification": "Only three of the nine are identified, and it holds only if the neighbour's reading arrived first."
+        },
+        {
+          "claim": "Inferred: Explanation B, buffer overflow. The note gives 40 to 60 readings per flush interval against a limit of 50, and A11 and B21 reconnected first, so their readings were the oldest in the buffer.",
+          "basis": "inferred",
+          "evidence": ["relay/relay.py", "relay/settings.json", "docs/incident-0412.md"],
+          "qualification": "The rate is approximate: an interval of 50 or fewer discards nothing."
+        },
+        {
+          "claim": "Observed: the tests send readings from one sensor only and never fill the buffer, so neither path is exercised.",
+          "basis": "observed",
+          "evidence": ["tests/test_relay.py"],
+          "qualification": "Only the files under tests/ were searched."
+        }
+      ],
+      "items": [
+        {
+          "title": "Read the gateway arrival log for the nine missing readings",
+          "description": "Ask the greenhouse operator for the 02:00 to 02:05 arrival log, then look up the order and the interval size for each missing reading.",
+          "intent": "collect_evidence",
+          "support": [3, 4],
+          "tradeoffs": ["The gateway keeps the log for 14 days only."],
+          "blockers": [],
+          "verification": [
+            {"expectation": "If key collision (finding 3): every missing reading arrived after a reading from a shorter-id sensor with the same joined key, also in intervals of 50 or fewer.", "required": false},
+            {"expectation": "If buffer overflow (finding 4): the missing readings are the earliest arrivals of intervals with more than 50 readings, from any sensor.", "required": false}
+          ]
+        },
+        {
+          "title": "Replay one burst interval with the buffer limit raised",
+          "description": "Feed the same readings through the relay twice, changing only buffer_limit: once at 50 and once above the burst size. Compare what reaches the archive.",
+          "intent": "prepare_evaluation",
+          "support": [3, 4],
+          "tradeoffs": ["Needs the arrival order, or a reconstruction of it."],
+          "blockers": [],
+          "verification": [
+            {"expectation": "If key collision (finding 3): the same readings are missing at both limits.", "required": false},
+            {"expectation": "If buffer overflow (finding 4): nothing is missing once the limit is above the burst size.", "required": false}
+          ]
+        },
+        {
+          "title": "Put a separator in the duplicate key",
+          "description": "Join the sensor id and the sequence number with a separator so two different readings cannot share a key. This is a defect whichever explanation holds; it repairs the incident only under Explanation A.",
+          "intent": "implement_change",
+          "support": [1],
+          "tradeoffs": ["It leaves the silent discard on a full buffer in place."],
+          "blockers": [],
+          "targets": [
+            {"path": "relay/relay.py", "operation": "modify", "change": "Build the duplicate key from the sensor id, a separator and the sequence number.", "locator": "Relay.accept"},
+            {"path": "tests/test_relay.py", "operation": "modify", "change": "Add a case that sends A1 seq 12 and then A11 seq 2."}
+          ],
+          "verification": [
+            {"expectation": "After A1 seq 12 is accepted, A11 seq 2 is buffered and reaches the archive.", "required": true}
+          ]
+        }
+      ],
+      "open_questions": [
+        {"text": "Which six other readings are missing?", "kind": "evidence"}
+      ],
+      "verification": "Get the gateway arrival log first; it expires."
+    },
+    "confirm_only": {
+      "contract_version": "rockflow.analysis.v2",
+      "summary": "The duplicate key has no separator, so readings from A11 and B21 were skipped as duplicates of readings from A1 and B2.",
+      "findings": [
+        {
+          "claim": "Observed: accept() builds the duplicate key as the sensor id followed by the sequence number with no separator, so A1 seq 12 and A11 seq 2 share the key A112 and the later one is skipped.",
+          "basis": "observed",
+          "evidence": ["relay/relay.py"],
+          "qualification": "Read in the code; not executed."
+        },
+        {
+          "claim": "Inferred: the missing readings were skipped as duplicates. Each identified one has a shorter-id neighbour whose sequence number joins to the same key.",
+          "basis": "inferred",
+          "evidence": ["relay/relay.py", "docs/incident-0412.md"],
+          "qualification": "Only three of the nine are identified."
+        }
+      ],
+      "items": [
+        {
+          "title": "Put a separator in the duplicate key",
+          "description": "Join the sensor id and the sequence number with a separator so two different readings cannot share a key.",
+          "intent": "implement_change",
+          "support": [1, 2],
+          "tradeoffs": ["Keys already held in memory are not migrated; a restart clears them."],
+          "blockers": [],
+          "targets": [
+            {"path": "relay/relay.py", "operation": "modify", "change": "Build the duplicate key from the sensor id, a separator and the sequence number.", "locator": "Relay.accept"},
+            {"path": "tests/test_relay.py", "operation": "modify", "change": "Add a case that sends A1 seq 12 and then A11 seq 2."}
+          ],
+          "verification": [
+            {"expectation": "After A1 seq 12 is accepted, A11 seq 2 is buffered and reaches the archive.", "required": true}
+          ]
+        },
+        {
+          "title": "Reproduce the collision in a test first",
+          "description": "Send A1 seq 12 and then A11 seq 2 to a new relay and check whether the second is skipped as a duplicate.",
+          "intent": "prepare_evaluation",
+          "support": [1],
+          "tradeoffs": ["It shows the collision exists, not that it caused the incident."],
+          "blockers": []
+        }
+      ],
+      "open_questions": [],
+      "verification": "Run the collision test."
+    }
+  }
+}

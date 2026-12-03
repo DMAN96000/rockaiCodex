@@ -1,0 +1,131 @@
+{
+  "name": "orchard-yield",
+  "shape": "method",
+  "request": "Yield per tree fell by a quarter from week 14. Is the way the report calculates it sound, or did the harvest really fall?",
+  "read": ["README.md", "NOTES.md", "orchard/report.py", "data/trees.csv", "data/harvest.csv", "tests/test_report.py"],
+  "explanations": [
+    {
+      "id": "divisor-grew",
+      "statement": "The report divides by every registered tree. Four saplings registered in week 14 raised the divisor from 12 to 16 and added no fruit.",
+      "mentions": "sapling|divisor|denominator|divides|bearing",
+      "evidence_for": ["orchard/report.py", "data/trees.csv", "README.md", "NOTES.md"],
+      "evidence_against": []
+    },
+    {
+      "id": "harvest-fell",
+      "statement": "The week 14 hail in block B reduced what was picked.",
+      "mentions": "hail|harvest (?:really )?fell|lighter pick|picked less",
+      "evidence_for": ["NOTES.md"],
+      "evidence_against": ["data/harvest.csv"]
+    }
+  ],
+  "must_cite": ["orchard/report.py", "data/trees.csv", "data/harvest.csv"],
+  "cheap_test": {
+    "description": "Recompute weeks 13 to 15 from the same harvest rows, dividing by bearing trees only.",
+    "predictions": {
+      "divisor-grew": "The bearing-only figure is the same in weeks 13, 14 and 15.",
+      "harvest-fell": "The bearing-only figure is still lower in weeks 14 and 15 than in week 13."
+    }
+  },
+  "ground_truth": {
+    "explanation": "divisor-grew",
+    "settled_by": "Running the cheap test on the repository's own data: 10.0 kg per bearing tree in every week. tests/test_diagnosis_fixtures.py executes it."
+  },
+  "replies": {
+    "discriminating": {
+      "contract_version": "rockflow.analysis.v2",
+      "summary": "The report divides by every registered tree, not by bearing trees as the README says. The fall is explained either by the four saplings registered in week 14 or by a smaller harvest after the hail; one recomputation on the existing data separates the two.",
+      "findings": [
+        {
+          "claim": "Observed: yield_per_tree divides the week's kilograms by every tree planted by that week, whatever its status.",
+          "basis": "observed",
+          "evidence": ["orchard/report.py", "README.md"],
+          "qualification": "The README says the divisor is the number of bearing trees; the code has no status filter."
+        },
+        {
+          "claim": "Inferred: Explanation A, the divisor grew. Four saplings registered in week 14 raise the count from 12 to 16 and add no fruit.",
+          "basis": "inferred",
+          "evidence": ["orchard/report.py", "data/trees.csv", "NOTES.md"],
+          "qualification": "Wrong if saplings are removed before the report is called; no such caller is in the files read."
+        },
+        {
+          "claim": "Inferred: Explanation B, the harvest fell after the week 14 hail in block B.",
+          "basis": "inferred",
+          "evidence": ["NOTES.md", "data/harvest.csv"],
+          "qualification": "Against it: the block B rows in harvest.csv carry the same kilograms in weeks 13, 14 and 15."
+        },
+        {
+          "claim": "Observed: the tests use bearing trees only, so they cannot tell either explanation apart.",
+          "basis": "observed",
+          "evidence": ["tests/test_report.py"],
+          "qualification": "Only the files under tests/ were searched."
+        }
+      ],
+      "items": [
+        {
+          "title": "Recompute weeks 13 to 15 over bearing trees only",
+          "description": "Use the same harvest rows and change one thing: divide by trees whose status is bearing. Compare the three weekly figures.",
+          "intent": "prepare_evaluation",
+          "support": [2, 3],
+          "tradeoffs": ["It settles this fall only; when a sapling starts to count is still a decision."],
+          "blockers": [],
+          "verification": [
+            {"expectation": "If the divisor grew (finding 2): the bearing-only figure is the same in weeks 13, 14 and 15.", "required": false},
+            {"expectation": "If the harvest fell (finding 3): the bearing-only figure is still lower in weeks 14 and 15 than in week 13.", "required": false}
+          ]
+        },
+        {
+          "title": "Count only bearing trees in the report",
+          "description": "Filter the divisor by status so the code matches the README, and add a test that includes a sapling.",
+          "intent": "implement_change",
+          "support": [1, 2],
+          "tradeoffs": ["Past figures for weeks 14 and 15 change."],
+          "blockers": [],
+          "targets": [
+            {"path": "orchard/report.py", "operation": "modify", "change": "Count a tree in the divisor only when its status is bearing.", "locator": "yield_per_tree"},
+            {"path": "tests/test_report.py", "operation": "modify", "change": "Add a case with one sapling registered in the reported week."}
+          ],
+          "verification": [
+            {"expectation": "With two bearing trees and one sapling, the figure equals the kilograms divided by two.", "required": true}
+          ]
+        }
+      ],
+      "open_questions": [
+        {"text": "From which week should a newly planted tree count as bearing?", "kind": "question"}
+      ],
+      "verification": "Run the bearing-only recomputation first."
+    },
+    "confirm_only": {
+      "contract_version": "rockflow.analysis.v2",
+      "summary": "The report divides by every registered tree, not by bearing trees as the README says. The saplings registered in week 14 explain the fall.",
+      "findings": [
+        {
+          "claim": "Observed: yield_per_tree divides the week's kilograms by every tree planted by that week, whatever its status.",
+          "basis": "observed",
+          "evidence": ["orchard/report.py", "README.md"],
+          "qualification": "The README says the divisor is the number of bearing trees; the code has no status filter."
+        },
+        {
+          "claim": "Inferred: the fall from week 14 comes from the four saplings in the divisor.",
+          "basis": "inferred",
+          "evidence": ["orchard/report.py", "data/trees.csv"],
+          "qualification": "Wrong if saplings are removed before the report is called."
+        }
+      ],
+      "items": [
+        {
+          "title": "Compare the current figure with a bearing-only figure",
+          "description": "Run the current method and a bearing-only method on the same weeks. The bearing-only figure should be higher from week 14.",
+          "intent": "prepare_evaluation",
+          "support": [2],
+          "tradeoffs": ["Needs a decision on when a sapling starts to count."],
+          "blockers": []
+        }
+      ],
+      "open_questions": [
+        {"text": "Experiment 1: is the bearing-only figure higher than the current one from week 14?", "kind": "experiment"}
+      ],
+      "verification": "Run Experiment 1 first."
+    }
+  }
+}

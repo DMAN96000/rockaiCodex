@@ -1,0 +1,4 @@
+{
+  "buffer_limit": 50,
+  "flush_seconds": 60
+}
