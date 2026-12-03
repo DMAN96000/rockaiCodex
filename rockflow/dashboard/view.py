@@ -77,12 +77,21 @@ def checks_summary(run):
     failed = [row for row in rows if check_outcome(row) != "Passed"]
     if failed:
         return f"{plural(len(failed), 'check')} failed: " + ", ".join(row["name"] for row in failed)
-    counted = [row for row in rows if row.get("tests_run") is not None]
-    if not counted:
-        return "Passed (" + ", ".join(row["name"] for row in rows) + ")"
-    total = sum(row["tests_run"] for row in counted)
-    skipped = sum(row.get("tests_skipped") or 0 for row in counted)
-    return plural(total, "test") + " passed" + (f", {skipped} skipped" if skipped else "")
+    recorded = [row.get("test_counts") or {} for row in rows]
+    passed = [counts["passed"] for counts in recorded if "passed" in counts]
+    skipped = sum(counts.get("skipped", 0) for counts in recorded)
+    totals = [row["tests_run"] for row, counts in zip(rows, recorded)
+              if "passed" not in counts and row.get("tests_run") is not None]
+
+    outcomes = []
+    if passed:
+        outcomes.append(f"{sum(passed)} passed" if skipped else f"{plural(sum(passed), 'test')} passed")
+    if skipped:
+        outcomes.append(f"{skipped} skipped")
+    summary = [", ".join(outcomes)] if outcomes else []
+    if totals:
+        summary.append(f"{plural(sum(totals), 'test')} run")
+    return " · ".join(summary) or "Passed (" + ", ".join(row["name"] for row in rows) + ")"
 
 
 def open_findings(run):

@@ -395,7 +395,7 @@ def main():
             st.markdown(f":{tone}[●] **{decision}** · `{run['commit'][:12]}`")
             st.markdown(md(attempt.get("summary", run.get("commit_message", "").split("\n")[0])) + ".")
             stages = ["Proposed"] if prior.get("selected_recommendation") else []
-            stages.append("Tested" if attempt.get("checks") else "Checks not recorded")
+            stages.append("Checks recorded" if attempt.get("checks") else "Checks not recorded")
             stages.append(decision_stage)
             st.html('<ul class="rf-review-stages" aria-label="Candidate lifecycle">' + "".join(
                 f"<li>{stage}</li>" for stage in stages) + "</ul>")

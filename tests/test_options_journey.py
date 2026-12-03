@@ -96,7 +96,7 @@ class OptionsJourneyTests(unittest.TestCase):
         self.assertEqual([(row["name"], row["code"], row["tests_run"], row["tests_skipped"]) for row in checks],
                          [("regression", 0, 5, 1)])
         # The optional browser-runner case is reported as skipped, never as passed.
-        self.assertEqual(V.checks_summary(run), "5 tests passed, 1 skipped")
+        self.assertEqual(V.checks_summary(run), "4 passed, 1 skipped")
         self.assertIn("1 test skipped in regression.", V.caveats(run))
 
     # ------------------------------------------------------------------ the journey

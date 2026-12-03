@@ -22,7 +22,8 @@ def ready_run(**changes):
            "request": "Fix the crash", "answers": [],
            "plan": {"summary": "Guard the division.", "steps": ["Guard it."], "paths": ["a.py"], "checks": []},
            "selected_checks": [{"name": "regression", "purpose": "Run the suite."}],
-           "attempts": [{"number": 1, "summary": "Guard the division", "checks": [check(skipped=1)],
+           "attempts": [{"number": 1, "summary": "Guard the division",
+                         "checks": [dict(check(run=5, skipped=1), test_counts={"passed": 4, "skipped": 1})],
                          "review": {"verdict": "pass", "summary": "Correct. One caveat: zero is untested.", "findings": []}}],
            "proof_of_fix": {"status": "demonstrated", "category": "bug_fix", "reason_code": "fail_before_pass_after",
                             "fail_to_pass": ["t.py::A.test_x"], "pass_on_both": []}}
@@ -158,7 +159,7 @@ class WordingTests(unittest.TestCase):
 
     def test_the_conversation_gets_one_line_each_and_a_pointer_to_caveats(self):
         run = ready_run()
-        self.assertEqual(V.evidence_lines(run), [("Checks", "4 tests passed, 1 skipped", None),
+        self.assertEqual(V.evidence_lines(run), [("Checks", "4 passed, 1 skipped", None),
                                                  ("Review", "Passed", None), ("Proof", "Fix demonstrated", "green")])
         self.assertEqual(V.caveat_hint(run), "1 thing worth knowing in Details")  # The skipped test.
         clean = ready_run(attempts=[dict(ready_run()["attempts"][0], checks=[check()])])
@@ -166,6 +167,19 @@ class WordingTests(unittest.TestCase):
         self.assertNotIn("zero is untested", str(V.evidence_lines(run)))  # The reviewer's note stays in Details.
         self.assertIn("zero is untested", dict((r[0], r[2]) for r in V.summary_rows(
             dict(turn_view(run), status={"key": "ready"}), DIFF))["review"])
+
+    def test_check_counts_keep_recorded_outcomes_separate_from_unknown_outcomes(self):
+        counted = dict(check(run=None), test_counts={"passed": 2, "skipped": 1})
+        legacy = check(run=5)
+        partial = dict(check(run=6, skipped=1), test_counts={"skipped": 1})
+        for rows, expected in (
+            ([counted], "2 passed, 1 skipped"),
+            ([legacy], "5 tests run"),
+            ([partial], "1 skipped · 6 tests run"),
+            ([counted, legacy], "2 passed, 1 skipped · 5 tests run"),
+        ):
+            with self.subTest(rows=rows):
+                self.assertEqual(V.checks_summary({"attempts": [{"checks": rows}]}), expected)
 
     def test_explanation_only_questions_are_recognized_from_their_wording(self):
         def asked(message):
@@ -198,7 +212,7 @@ class WordingTests(unittest.TestCase):
         self.assertEqual([name for _, name, _ in rows], ["Plan", "Changes", "Checks", "Review", "Proof", "Decision"])
         text = dict((name, value) for _, name, value in rows)
         self.assertEqual(text["Changes"], "2 files, +3 −1: a.py, t.py")
-        self.assertIn("4 tests passed, 1 skipped", text["Checks"])
+        self.assertIn("4 passed, 1 skipped", text["Checks"])
         self.assertIn("1 thing worth knowing", text["Decision"])
         moved = V.summary_rows(view, DIFF, {"eligible": False, "state": "target_moved",
                                             "reason": "Destination branch diverged from the reviewed base"})

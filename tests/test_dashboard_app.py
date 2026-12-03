@@ -295,7 +295,7 @@ class DashboardAppTests(unittest.TestCase):
         self.wait()
         turn = self.latest_turn()
         text = self.reply_text(turn["id"]).replace("\\", "")
-        for line in ("**Checks** 8 tests passed, 1 skipped", "**Review** Passed",
+        for line in ("**Checks** 7 passed, 1 skipped", "**Review** Passed",
                      "**Proof** :gray[●] No before/after test expected", "1 thing worth knowing in Details"):
             self.assertIn(line, text)
         note = turn["run"]["attempts"][-1]["review"]["summary"]
@@ -306,6 +306,29 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="tab-decision")
         self.click(prefix="accept-open")
         self.assertIn("Reviewer's note", self.page())  # And in the acceptance dialog's caveats.
+
+    def test_candidate_checks_use_recorded_counts_or_the_legacy_total(self):
+        self.say(scripted.MOCKUPS)
+        turn = self.latest_turn()
+        path = turn["run_directory"] / "run.json"
+        run = load(path)
+        cases = (
+            ({"name": "regression", "kind": "behavioral", "code": 0, "tests_run": 5, "tests_skipped": 1,
+              "test_counts": {"passed": 4, "skipped": 1}}, "4 passed, 1 skipped"),
+            ({"name": "regression", "kind": "behavioral", "code": 0, "tests_run": 5}, "5 tests run"),
+            ({"name": "compile", "kind": "static", "code": 0}, "Passed (compile)"),
+        )
+        for row, expected in cases:
+            with self.subTest(expected=expected):
+                run["attempts"][-1]["checks"] = [row]
+                run["verification"] = "static_only" if row["kind"] == "static" else "behavioral"
+                save(path, run)
+                self.run_app()
+                reply = self.reply_text(turn["id"]).replace("\\", "")
+                self.assertIn(f"**Checks** {expected}", [line.rstrip() for line in reply.splitlines()])
+                stages = next(e.proto.body for e in self.at.get("html") if 'class="rf-review-stages"' in e.proto.body)
+                self.assertIn("<li>Checks recorded</li>", stages)
+                self.assertNotIn("<li>Tested</li>", stages)
 
     def test_an_explanation_only_question_offers_no_implementation_buttons(self):
         self.say(scripted.EXPLAIN)
@@ -594,7 +617,7 @@ class DashboardAppTests(unittest.TestCase):
         turn = self.latest_turn()
         self.assertIn("**Awaiting review**", self.reply_text(turn["id"]))
         stages = next(e.proto.body for e in self.at.get("html") if 'class="rf-review-stages"' in e.proto.body)
-        self.assertIn("<li>Proposed</li><li>Tested</li><li>Acceptance pending</li>", stages)
+        self.assertIn("<li>Proposed</li><li>Checks recorded</li><li>Acceptance pending</li>", stages)
         self.assertIn("**Candidate ready**", self.header())
         self.assertIn("Model: Birch \\(Automatic\\)", self.header())
         self.assertEqual([b.label for b in self.at.button if (b.key or "").startswith("accept-open")], [])
