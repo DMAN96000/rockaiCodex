@@ -24,6 +24,7 @@ from rockflow import configure
 from rockflow.core import load, save
 from rockflow.dashboard import theme
 from rockflow.dashboard import view as V
+from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, Workspace
 
@@ -557,7 +558,8 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="tab-answer")
         self.assertEqual({box.key for box in self.at.selectbox}, {"project", "model_pick"})
         self.assertEqual((len(self.at.radio), len(self.at.toggle), len(self.at.multiselect), len(self.at.checkbox)), (0, 0, 0, 0))
-        self.assertEqual([p.proto.popover.label for p in self.at.get("popover")], ["Chats", "History"])
+        self.assertEqual([p.proto.popover.label for p in self.at.get("popover")],
+                         ["Chats", "History", "Copy troubleshooting bundle"])
         self.assertEqual(self.at.sidebar.children, {})
         self.assertEqual([b.key for b in self.buttons("tab-")], ["tab-answer"])  # The same detail tabs as before.
         shown = " ".join(b.label for b in self.at.button).lower()
@@ -637,6 +639,64 @@ class DashboardAppTests(unittest.TestCase):
         self.assertNotIn("**Attempt 1**", self.page())
         self.click(key="detail-btn-proof")  # A summary row opens its detail.
         self.assertEqual(self.button(key="tab-proof").proto.type, "primary")
+
+    def test_troubleshooting_bundle_is_read_only_and_handles_older_runs(self):
+        self.say(scripted.ASK)
+        self.click("Implement option 2")
+        self.wait()
+        conversation = self.at.session_state["conversation"]
+        turn = self.ws.view(conversation)["turns"][-1]
+        directory = Path(turn["run_directory"])
+        path = directory / "run.json"
+        run = load(path)
+        secret = "synthetic-private-credential"
+        run.update(model=secret, environment={"TOKEN": secret}, request=secret, log=secret)
+        run["attempts"][-1]["review"]["summary"] = secret
+        run["attempts"][-1]["checks"][0].update(name=secret, argv=[secret], output=secret)
+        save(path, run)
+        repo = GitRepo(self.root / "pantry-planner")
+
+        def rendered_bundle():
+            matches = [code.value for code in self.at.code if code.value.startswith("RockFlow troubleshooting")]
+            self.assertEqual(len(matches), 1)
+            return matches[0]
+
+        def saved_state():
+            return ([p.read_bytes() for p in (path, directory / "events.jsonl", directory / "candidate.diff")],
+                    repo.output("show-ref"), list(scripted.LOG))
+
+        before = saved_state()
+        with patch.multiple(Engine, _ask=self.unexpected_action, _run_check=self.unexpected_action,
+                            _start=self.unexpected_action, accept=self.unexpected_action):
+            self.click(key="toggle-details")
+            self.popover("Copy troubleshooting bundle")
+            report = rendered_bundle()
+            self.assertIn("Review input passed by RockFlow to the model adapter", report)
+            self.assertIn("verdict: pass", report)
+            self.assertIn("counts source: unittest summary", report)
+            for private in (secret, str(self.root), "pantry-planner", "recipes.py", "unittest discover", "sys.executable",
+                            "diff --git", "You assist with ordinary application development"):
+                self.assertNotIn(private, report)
+            self.assertFalse(self.at.success)
+            self.click(key="tab-changes")
+            self.assertTrue(any("diff --git" in c.value for c in self.at.code))
+            self.assertEqual(saved_state(), before)
+
+        for field in ("review_calls", "runtime_identity", "requested_check_ids"):
+            run.pop(field)
+        for row in run["attempts"][-1]["checks"]:
+            for field in ("check_id", "count_source", "test_counts", "runner_invoked"):
+                row.pop(field, None)
+        save(path, run)
+        before = saved_state()
+        self.run_app()
+        report = rendered_bundle()
+        self.assertIn("Review input and call-bound verdict: not retained", report)
+        self.assertIn("passed not retained", report)
+        self.assertEqual(saved_state(), before)
+
+    def unexpected_action(self, *args, **kwargs):
+        self.fail("Reading the troubleshooting bundle must not run an engine action")
 
     def test_previews_render_sandboxed_and_the_choice_continues(self):
         self.say(scripted.MOCKUPS)

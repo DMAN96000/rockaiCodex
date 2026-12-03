@@ -316,6 +316,7 @@ class Result:
     output: str
     error: str = ""
     executed_argv: tuple[str, ...] = ()
+    test_counts: Optional[dict] = None
 
 
 _UNITTEST_SUMMARY = re.compile(
@@ -348,6 +349,66 @@ def _python_module(argv, module):
     return False
 
 
+TEST_COUNTS = ("passed", "failed", "errored", "skipped")
+CHECK_COUNT_SOURCES = ("structured runner result", "pytest summary", "unittest summary")
+_PYTEST_SUMMARY = re.compile(
+    r"(?:=+ )?([0-9]{1,9} [a-z]+(?:, [0-9]{1,9} [a-z]+)*) in [0-9.]+s(?: =+)?"
+)
+
+
+def _reported_counts(check, result, unittest_summary):
+    """Use only runner-supported evidence. Missing categories in a structured result stay unknown."""
+    if isinstance(result.test_counts, dict):
+        counts = {key: result.test_counts[key] for key in TEST_COUNTS
+                  if type(result.test_counts.get(key)) is int and 0 <= result.test_counts[key] <= 999999999}
+        if counts:
+            return {"count_source": "structured runner result", "test_counts": counts}
+    if result.error or result.code is None:
+        return {}
+    if unittest_summary and not result.output[unittest_summary.end():].strip():
+        fields = {}
+        for part in (unittest_summary[3] or "").split(", ") if unittest_summary[3] else ():
+            match = re.fullmatch(r"(failures|errors|skipped|expected failures|unexpected successes)=([0-9]{1,9})", part)
+            if not match or match[1] in fields:
+                return {}
+            fields[match[1]] = int(match[2])
+        counts = {"failed": fields.get("failures", 0), "errored": fields.get("errors", 0),
+                  "skipped": fields.get("skipped", 0)}
+        total = int(unittest_summary[1])
+        if unittest_summary[2] == "NO TESTS RAN" and total == 0:
+            counts["passed"] = 0
+        elif unittest_summary[2] == "OK" and not any(fields.get(key) for key in ("failures", "errors", "unexpected successes")):
+            # Skips in class/module fixtures can be outside "Ran N". Failing subtests can
+            # also outnumber their parent test. A complete progress line resolves normal skips.
+            nonpassing = counts["skipped"] + fields.get("expected failures", 0)
+            if not counts["skipped"] and nonpassing <= total:
+                counts["passed"] = total - nonpassing
+            elif counts["skipped"]:
+                before = result.output[:unittest_summary.start()].rstrip().splitlines()
+                if len(before) >= 2 and re.fullmatch(r"-{10,}", before[-1]):
+                    progress = before[-2].strip()
+                    if (re.fullmatch(r"[.sx]+", progress) and len(progress) == total
+                            and progress.count("s") == counts["skipped"] and progress.count("x") == fields.get("expected failures", 0)):
+                        counts["passed"] = progress.count(".")
+        return {"count_source": "unittest summary", "test_counts": counts}
+    if any(argv and (_python_module(argv, "pytest") or Path(argv[0]).stem == "pytest")
+           for argv in (check.argv, result.executed_argv)):
+        last_line = result.output.rstrip().rpartition("\n")[2].strip()
+        match = _PYTEST_SUMMARY.fullmatch(last_line)
+        fields = {}
+        if match:
+            for part in match[1].split(", "):
+                count, key = part.split(" ")
+                key = {"error": "errored", "errors": "errored"}.get(key, key)
+                if key in fields or key not in (*TEST_COUNTS, "xfailed", "xpassed", "deselected", "warning", "warnings"):
+                    return {}
+                fields[key] = int(count)
+        if any(key in fields for key in (*TEST_COUNTS, "xfailed", "xpassed")) or re.fullmatch(
+                r"(?:=+ )?no tests ran in [0-9.]+s(?: =+)?", last_line):
+            return {"count_source": "pytest summary", "test_counts": {key: fields.get(key, 0) for key in TEST_COUNTS}}
+    return {}
+
+
 def check_evidence(check, result):
     """Summarize known runner evidence without altering its actual exit code."""
     evidence = {
@@ -356,11 +417,12 @@ def check_evidence(check, result):
         "tests_skipped": None,
         "evidence_error": "",
     }
-    if check.kind != "behavioral":
-        return evidence
     summary = None
     for summary in _UNITTEST_SUMMARY.finditer(result.output):
         pass
+    evidence.update(_reported_counts(check, result, summary))
+    if check.kind != "behavioral":
+        return evidence
     successful = result.code == 0 and not result.error
     if summary is None:
         if _python_module(check.argv, "unittest") or _python_module(result.executed_argv, "unittest"):

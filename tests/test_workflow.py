@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
@@ -8,11 +9,12 @@ import sys
 import tempfile
 import unittest
 
-from rockflow.core import Check, LocalRunner, Result, Settings, Stop, load
+from rockflow.core import Check, LocalRunner, Result, Settings, Stop, TemporaryFailure, load
 from rockflow.demo import DemoModel, FAILURE, REQUEST, SAMPLE, create_demo
 from rockflow.engine import Engine
 from rockflow.git import GitRepo, stream_digest
 from rockflow.model import json_object
+from rockflow.troubleshooting import PRIOR_DIFF, bundle
 
 
 class Model:
@@ -113,7 +115,54 @@ class WorkflowTests(unittest.TestCase):
         state = self.engine(override, config=config).change(REQUEST)
         self.assertEqual(state["status"], "ready")
         self.assertEqual([attempt["review"]["verdict"] for attempt in state["attempts"]], ["block", "pass"])
+        self.assertEqual([call["verdict"] for call in state["review_calls"]], ["block", "pass"])
         self.assertTrue(all(attempt["checks"][0]["code"] == 0 for attempt in state["attempts"]))
+
+    def test_direct_stacked_revision_retains_only_the_layer_and_attributes_retry(self):
+        received = []
+
+        class CaptureModel(DemoModel):
+            def complete(self, role, system, context):
+                if role == "implement" and context["observations"]:
+                    return {"summary": "Document validation", "edits": [
+                        replacement("    if not username.strip():", "    # Synthetic comment\n    if not username.strip():")
+                    ]}
+                if role == "review":
+                    received.append(deepcopy(context))
+                    if len(received) == 1:
+                        raise TemporaryFailure("temporary test fault")
+                    return {"verdict": "pass", "summary": "Synthetic approval", "findings": []}
+                return super().complete(role, system, context)
+
+        config = replace(self.config, budgets=replace(self.config.budgets, temporary_retries=0))
+        # Pin both runs to the same policy, also requesting baseline results for this check.
+        config = replace(config, checks=(replace(config.checks[0], baseline=True), *config.checks[1:]))
+        first = self.engine(config=config).change(REQUEST)
+        self.assertEqual(first["status"], "ready", first.get("error"))
+        engine = Engine(config, CaptureModel())
+        stopped = engine.change("Synthetic request", from_change=first["id"])
+        self.assertEqual(stopped["status"], "blocked")
+        ready = engine.retry(stopped["id"])
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual(len(received), 2)
+        for run, payload, result in zip((stopped, ready), received, ("temporary failure", "verdict")):
+            saved = engine.status(run["id"])
+            call, = saved["review_calls"]
+            self.assertEqual(call["result"], result)
+            self.assertEqual(payload["diff"], self.repo.diff(first["commit"], call["reviewed_tree"]))
+            self.assertNotEqual(payload["diff"], self.repo.diff(self.base, call["reviewed_tree"]))
+            self.assertNotIn("selected_option", payload)
+            self.assertEqual([d["scope"] for d in call["diffs"]], [PRIOR_DIFF])
+        self.assertNotIn("verdict", stopped["review_calls"][0])
+        self.assertEqual(ready["review_calls"][0]["verdict"], "pass")
+        self.assertEqual(ready["trigger"]["retry_of"], stopped["id"])
+        self.assertEqual(ready["requested_check_ids"],
+                         {"plan": ["check-1"], "selected": ["check-1"], "baseline": ["check-1"]})
+        report = bundle(ready)
+        self.assertIn("Baseline check-1 | runner called | exit 0", report)
+        self.assertIn("Candidate attempt 1 check-1 | runner called | exit 0", report)
+        self.assertNotIn("save-flow", report)
+        self.assertEqual(self.repo.head("main"), self.base)
 
     def test_repeated_review_rejection_is_bounded(self):
         def override(role, ctx):

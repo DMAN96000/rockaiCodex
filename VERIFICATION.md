@@ -1,5 +1,32 @@
 # Verification record
 
+## Details troubleshooting bundle
+
+The scripted selected-option revision dispatched both the effective-base diff
+and the prior-candidate layer. The direct revision dispatched only the layer.
+Tests captured the adapter arguments, verified both digests and file counts,
+and checked that inspection, rejected replies, and a retry kept their own
+outcomes. The selected-option fixture's unittest check reported four passed,
+zero failed, zero errored, and one skipped.
+
+A separate synthetic pytest fixture ran through the local command runner on
+the baseline and candidate. Both runs exited 1 with one passed, one failed,
+one errored, and one skipped. The bundle retained those four counts and named
+their source. An ambiguous unittest summary and an incomplete structured
+result left the unsupported counts unavailable.
+
+Both dashboard entry points rendered the bundle and the existing Details
+views. In headless Chromium, the native copy control put the displayed bundle
+on the clipboard and showed confirmation. A rejected clipboard write left
+the confirmation hidden. The synthetic run record, event log, candidate diff,
+and Git refs were byte-for-byte unchanged. A record without the new review
+fields displayed “Review input and call-bound verdict: not retained.”
+
+With Python 3.9.25, Git 2.25.1, Streamlit 1.50.0, and an isolated home
+directory, discovery found 563 tests. The 12 tests that accept or merge
+candidates were excluded. All 551 remaining tests passed, with zero failures,
+errors, or skips. Both offline demos exited 0.
+
 ## Step 2C focused release review
 
 The review started at `80fe25f`. The diff from `3238426` contained only

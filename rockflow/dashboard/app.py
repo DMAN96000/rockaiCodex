@@ -18,6 +18,7 @@ from rockflow.core import Stop
 from rockflow.dashboard import settings_page, theme
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
+from rockflow.troubleshooting import COMPLETED, bundle
 from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, task_status
 
 S = st.session_state  # A proxy: each browser session reads its own state.
@@ -714,6 +715,9 @@ def main():
         latest = turn is turns[-1]
         run = turn.get("run") or {}
         panel_head(md(turn["title"]), "close-sheet")
+        if run.get("status") in COMPLETED and not turn["status"].get("live"):
+            with st.popover("Copy troubleshooting bundle"):
+                st.code(bundle(run), language=None)
         diff = ws.diff(project["id"], run["id"]) if run.get("id") else ""
         eligibility = ws.acceptance(project["id"], run["id"]) if run.get("status") == "ready" else None
         rows = V.summary_rows(turn, diff, eligibility)

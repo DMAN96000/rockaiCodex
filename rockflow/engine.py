@@ -17,6 +17,7 @@ from .core import (
 )
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
+from .troubleshooting import review_input, runtime_identity
 from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, ROLES, bind_model, finish_reason, model_object,
                     model_selection, response_shape, usage_counts)
@@ -51,6 +52,7 @@ class Engine:
         self.tests_only = False
         self.selected_targets = None  # The targets of the item a candidate implements, set for each run advanced.
         self.checks = {check.name: check for check in settings.checks}
+        self.check_ids = {name: f"check-{index}" for index, name in enumerate(self.checks, 1)}
         self.hidden_paths = tuple(path for c in settings.checks if c.visibility in ("contract-only", "hidden") for path in c.protected_paths)
         self.cfg.storage.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Bind resumable state to the checked-out project and its configured policy.
@@ -132,7 +134,8 @@ class Engine:
         if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
             raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
 
-    def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None):
+    def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None,
+             review_tree=None, correction_base=None):
         """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it.
         prompt replaces the role's own instructions: a contract analysis is asked for the contract's reply.
 
@@ -219,13 +222,20 @@ class Engine:
                 explorer.delivered_paths = delivered_paths
                 explorer.read_paths = reads
                 explorer.refused_paths = refused - reads
+            system = COMMON + "\n\n" + (prompt or ROLES[role]) + suffix
+            review_call = None
+            if role == "review":
+                review_call = review_input(run_calls + 1, system, payload, review_tree, correction_base)
+                record.state.setdefault("review_calls", []).append(review_call)
             # The suffix is outside the context budget, so its size is recorded whenever one is sent.
             record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
                         **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix else {}))
             record.state.pop("model_diagnostic", None)
             try:
-                reply = self.model.complete(role, COMMON + "\n\n" + (prompt or ROLES[role]) + suffix, payload)
+                reply = self.model.complete(role, system, payload)
             except TemporaryFailure as exc:
+                if review_call is not None:
+                    review_call["result"] = "temporary failure"
                 record.note("temporary_failure", role=role, operation="model", error=str(exc),
                             will_retry=bool(temporary_left and progress["calls_remaining"]))
                 if not temporary_left or not progress["calls_remaining"]:
@@ -233,9 +243,13 @@ class Engine:
                 temporary_left -= 1
                 continue
             except Stop as exc:
+                if review_call is not None:
+                    review_call["result"] = "adapter error"
                 record.note("model_failed", role=role, category=exc.category, error=str(exc))
                 raise
             except Exception as exc:
+                if review_call is not None:
+                    review_call["result"] = "adapter error"
                 raise Stop(f"{role} model adapter failed ({type(exc).__name__})", category="model") from exc
             finally:
                 metadata = getattr(self.model, "last_call", None)
@@ -290,12 +304,15 @@ class Engine:
                     if inspect and not delivered_source:
                         raise Stop("Inspect relevant source before completing this role")
                     try:
+                        adapter_verdict = value.get("verdict") if review_call is not None else None
                         validated = validate(value)
                     except Stop:
                         if role == "review" and context.get("blocking_findings"):
                             record.state["verify_checkpoint"] = False
                         raise
             except Stop as exc:
+                if review_call is not None:
+                    review_call["result"] = "invalid reply"
                 repeated = False
                 if isinstance(reply, str):
                     diagnostic = dict(metadata) if isinstance(metadata, dict) else {}
@@ -332,6 +349,8 @@ class Engine:
                     )) from exc
                 continue
             if "inspect" in value:
+                if review_call is not None:
+                    review_call["result"] = "inspection"
                 while True:
                     try:
                         observation = explorer.inspect(value["inspect"], inspection)
@@ -351,6 +370,10 @@ class Engine:
                 invalid = 0
                 failed_replies, output_limits = set(), 0
                 continue
+            if review_call is not None:
+                review_call.update(result="verdict", verdict=validated["verdict"])
+                if adapter_verdict in ("pass", "block") and adapter_verdict != validated["verdict"]:
+                    review_call["adapter_verdict"] = adapter_verdict
             record.note("model_result", role=role, files=sorted(explorer.seen) if explorer else [])
             return validated
         raise Stop(f"{role} exhausted its model call budget", category="budget")
@@ -492,8 +515,10 @@ class Engine:
 
     def _run_check(self, repo, record, tree, check):
         record.note("check_start", tree=tree, name=check.name, kind=check.kind, argv=check.argv, timeout=check.timeout)
+        invoked = False
         try:
             with repo.snapshot(tree, record.directory) as snapshot:
+                invoked = True
                 result = self.runner.run(check, snapshot)
             if not isinstance(result, Result) or (result.code is not None and type(result.code) is not int):
                 raise Stop("Command runner must return a Result with an integer exit code or None")
@@ -509,6 +534,7 @@ class Engine:
             output = "[earlier output omitted]\n" + output[-14000:].partition("\n")[2]
         outcome = {
             "name": check.name, "kind": check.kind, "argv": check.argv, "tree": tree,
+            "check_id": self.check_ids[check.name], "runner_invoked": invoked,
             "code": result.code, "output": output, "error": (result.error or evidence["evidence_error"])[:2000],
             "executed_argv": result.executed_argv,
             **evidence,
@@ -778,6 +804,7 @@ class Engine:
                 "model": self.model.label, "request": request,
                 "status": "running", "base": base, "repo": str(self.cfg.repo), "kind": "analysis",
                 "created": now(), "answers": list(answers), "attempts": [], "retry_of": retry_of, "previous_candidate": prior,
+                "runtime_identity": runtime_identity(self.cfg.adapter), "review_calls": [],
                 **self.recorded_context(),
             }
             if version is not None:
@@ -1206,6 +1233,7 @@ class Engine:
                 "status": "running", "base": base, "branch": "rockflow/" + key,
                 "checkout": str(checkout), "created": now(), "trigger": trigger,
                 "forced_checks": list(forced), "answers": list(answers), "attempts": [],
+                "runtime_identity": runtime_identity(self.cfg.adapter), "review_calls": [],
                 **self.recorded_context(),
             })
             if selection:
@@ -1428,6 +1456,11 @@ class Engine:
             selected = [c for c in self.checks.values()
                         if c.always or c.name in plan["checks"] or c.name in state["forced_checks"]]
             state["selected_checks"] = [c.contract(state["forced_checks"]) for c in selected]
+            state["requested_check_ids"] = {
+                "plan": [self.check_ids[name] for name in dict.fromkeys(plan["checks"])],
+                "selected": [self.check_ids[c.name] for c in selected],
+                "baseline": [self.check_ids[c.name] for c in selected if c.baseline],
+            }
             baseline = state.setdefault("baseline_checks", {})
             for check in selected:
                 if check.baseline and check.name not in baseline:
@@ -1543,7 +1576,8 @@ class Engine:
                 **({"selected_option": subject} if subject else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
-                state.get("intentional_tests", {}).get(tree, []), subject))
+                state.get("intentional_tests", {}).get(tree, []), subject),
+                review_tree=tree, correction_base=blocked[-1] if blocked else None)
             attempt["review"] = review
             if review.get("test_conflicts") and len(review["findings"]) == len(review["test_conflicts"]):
                 state["pending_test_conflicts"] = review["test_conflicts"]

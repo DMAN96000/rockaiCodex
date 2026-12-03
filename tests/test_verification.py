@@ -127,6 +127,31 @@ class VerificationTests(unittest.TestCase):
         evidence = check_evidence(check, Result(0, "=== 2 passed, 3 skipped in 0.02s ==="))
         self.assertEqual((evidence["tests_run"], evidence["tests_skipped"], evidence["evidence_error"]), (5, 3, ""))
 
+    def test_troubleshooting_counts_from_recognized_summaries(self):
+        pytest = Check("synthetic", ("python", "-m", "pytest"), "behavioral")
+        evidence = check_evidence(pytest, Result(1, "=== 2 failed, 3 passed, 4 skipped, 1 error in 0.02s ==="))
+        self.assertEqual(evidence["count_source"], "pytest summary")
+        self.assertEqual(evidence["test_counts"], {"passed": 3, "failed": 2, "errored": 1, "skipped": 4})
+        unittest_check = Check("synthetic", ("python", "-m", "unittest"), "behavioral")
+        evidence = check_evidence(unittest_check, Result(1, "Ran 4 tests in 0.02s\n\n"
+                                                            "FAILED (failures=2, errors=1, skipped=1)\n"))
+        self.assertEqual(evidence["count_source"], "unittest summary")
+        self.assertEqual(evidence["test_counts"], {"failed": 2, "errored": 1, "skipped": 1})
+        for progress, expected in (("..s", 2), ("...s", None)):
+            evidence = check_evidence(unittest_check, Result(0, f"{progress}\n------{60 * '-'}\n"
+                                                                "Ran 3 tests in 0.02s\n\nOK (skipped=1)\n"))
+            self.assertEqual(evidence["test_counts"].get("passed"), expected)
+
+    def test_troubleshooting_counts_leave_missing_or_unrecognized_fields_unknown(self):
+        check = Check("synthetic", ("python", "-m", "pytest"), "behavioral")
+        for code, output in ((0, ""), (1, "3 passed mock checks in 0.02s"), (1, "2 passed, 1 private in 0.02s"),
+                             (None, "2 passed in 0.02s")):
+            self.assertNotIn("test_counts", check_evidence(check, Result(code, output)))
+        evidence = check_evidence(check, Result(0, "", test_counts={"passed": 7, "failed": True, "errored": -1,
+                                                                    "skipped": 0, "private": "synthetic token"}))
+        self.assertEqual(evidence["count_source"], "structured runner result")
+        self.assertEqual(evidence["test_counts"], {"passed": 7, "skipped": 0})
+
     def test_plan_cannot_edit_paths_protected_by_an_omitted_optional_check(self):
         calls = []
 

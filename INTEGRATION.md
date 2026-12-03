@@ -461,6 +461,18 @@ engine checks the count separately from the exit status and gives the reviewer
 both fields. Configure `protected_paths` for existing tests whose assertions
 must remain fixed across planning, correction, and review.
 
+For the Details troubleshooting bundle, a command adapter can supply
+`Result(..., test_counts={"passed": 3, "failed": 0, "errored": 0, "skipped": 1})`.
+Use observed nonnegative integer counts and omit any category the runner does
+not report. Verification continues to use the existing exit status and evidence
+fields.
+RockFlow also recognizes pytest and unittest summaries. The bundle uses check
+IDs based on configuration order so check names and commands stay private.
+Review digests cover the UTF-8 system prompt and the compact ASCII JSON
+representation of the context passed to `complete()`, preserving key order.
+The reviewed tree identifies the Git snapshot used to assemble the input.
+The adapter can change what it sends to the provider.
+
 For weekly routing, bind a check to relevant paths and reserve the exact marker
 and exit code for a known application behavior. Make the check's assertions and
 setup immutable to the repair by supplying an external harness or configuring

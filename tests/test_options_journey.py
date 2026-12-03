@@ -6,7 +6,10 @@ other option under option 2's identity is never acceptable. Model replies are sc
 and acceptance status are real.
 """
 import contextlib
+from copy import deepcopy
+from hashlib import sha256
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -18,6 +21,7 @@ from rockflow.conversation import Conversation, project
 from rockflow.core import load, save
 from rockflow.dashboard import view as V
 from rockflow.git import GitRepo
+from rockflow.troubleshooting import EFFECTIVE_DIFF, PRIOR_DIFF
 from example.conversations import options
 from example.conversations.options import HEADER_TITLE, NOT_YET, REQUEST, ROW_TITLE, OptionsModel, rendered
 
@@ -263,6 +267,53 @@ class OptionsJourneyTests(unittest.TestCase):
                          first["trigger"]["prior_analysis"]["selected_item"])
         # The whole change from the configured base is still option 2 alone; this layer touched one file.
         self.assert_option_2_only(run, files=("rulebook/panel.py",))
+
+    def test_revision_evidence_binds_both_ranges_and_verdict_to_actual_adapter_calls(self):
+        self.answered()
+        self.talk("Implement option 2")
+        first = self.current()
+        self.assertEqual(first["status"], "ready", first.get("error"))
+        adapter_inputs = []
+        original = OptionsModel.complete
+        request = "Revise the module docstring wording"
+
+        def capture(model, role, system, payload):
+            if role != "review":
+                return original(model, role, system, payload)
+            adapter_inputs.append((system, deepcopy(payload)))
+            # Evidence is already durable when the adapter receives the call.
+            runs = self.root / "rulebook.runs" / "runs"
+            record = next(run for path in runs.glob("*/run.json") if (run := load(path))["request"] == request)
+            self.assertEqual(record["review_calls"][-1]["result"], "prepared")
+            if len(adapter_inputs) == 2:
+                return {"verdict": "pass", "summary": "Incomplete review", "findings": []}
+            return original(model, role, system, payload)
+
+        with patch.object(OptionsModel, "complete", capture):
+            self.talk(request)
+        run = self.current()
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(len(adapter_inputs), 3)
+        self.assertEqual([c["result"] for c in run["review_calls"]], ["inspection", "invalid reply", "verdict"])
+        self.assertEqual([c.get("verdict") for c in run["review_calls"]], [None, None, "pass"])
+        self.assertEqual(len({c["call"] for c in run["review_calls"]}), 3)
+        self.assertIn("response_error", adapter_inputs[-1][1])
+        for (system, payload), call in zip(adapter_inputs, run["review_calls"]):
+            tree = run["candidate_tree"]
+            self.assertEqual(payload["diff"], self.repo.diff(first["commit"], tree))
+            self.assertEqual(payload["selected_option"]["whole_diff"], self.repo.diff(self.base, tree))
+            self.assertEqual((call["effective_base"], call["prior_candidate"], call["reviewed_tree"]),
+                             (self.base, first["commit"], tree))
+            self.assertEqual([(d["scope"], d["start"], d["files"]) for d in call["diffs"]],
+                             [(PRIOR_DIFF, first["commit"], 1), (EFFECTIVE_DIFF, self.base, 2)])
+            self.assertEqual((call["diffs"][0]["added"], call["diffs"][0]["removed"]), (1, 1))
+            self.assertEqual(call["prompt_sha256"], sha256(system.encode()).hexdigest())
+            expected = sha256(json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+            self.assertEqual(call["payload_sha256"], expected)
+            self.assertNotIn(request, json.dumps(call))
+            self.assertNotIn("rulebook/panel.py", json.dumps(call))
+        self.assertEqual(first["review_calls"][-1]["diffs"][0]["scope"], EFFECTIVE_DIFF)
+        self.assert_destination_unchanged()
 
     def test_revision_reviewer_sees_the_header_beyond_a_large_earlier_hunk(self):
         edits = [dict(edit) for edit in options.EDITS[HEADER_TITLE]]
