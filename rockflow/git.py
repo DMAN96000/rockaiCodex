@@ -1,8 +1,9 @@
 """Local Git adapter and the scoped read/edit operations used by the engine."""
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+import errno
 import json
 import os
 import re
@@ -246,10 +247,161 @@ class GitRepo:
     def commit(self, tree, base, message, cwd):
         return self.output("commit-tree", tree, "-p", base, "-F", "-", cwd=cwd, data=message.encode("utf-8"))
 
+    def require_checkout_locks(self):
+        backend = self.output("config", "--get", "extensions.refStorage", ok=(0, 1))
+        if backend.lower() not in ("", "files"):
+            raise Stop("Acceptance needs a Git files ref store to lock the checked-out HEAD")
+
+    @contextmanager
+    def locked_checkout(self, ref):
+        """Exclude Git index writers and HEAD switches until the checked-out ref and files agree."""
+        self.require_checkout_locks()
+        index = self.root / self.output("rev-parse", "--git-path", "index")
+        head = self.root / self.output("rev-parse", "--git-path", "HEAD")
+        with ExitStack() as guards:
+            for path in (index, head):
+                guard = Path(str(path) + ".lock")
+                try:
+                    guard.open("xb").close()
+                except FileExistsError as exc:
+                    raise Stop("Destination checkout is busy. Review a fresh preview before accepting") from exc
+                guards.callback(guard.unlink)
+            # Git 2.25 symbolic-ref recursively resolves aliases. Verify the immediate HEAD itself.
+            if head.read_bytes().rstrip(b"\n") != b"ref: " + os.fsencode(ref):
+                raise Stop("Destination branch changed. Preview the candidate again before accepting")
+            yield index
+
+    def _stage_fast_forward(self, stage, index, old, new):
+        candidate_index = stage / "index"
+        shutil.copy2(index, candidate_index)
+        env = {"GIT_INDEX_FILE": str(candidate_index)}
+        self.git("update-index", "--refresh", env=env)
+        self.git("read-tree", "--dry-run", "-m", "-u", old, new, env=env)
+        # Materialize Git's two-tree checkout privately. Only changed tracked files need worktree
+        # preimages. Git still reads attributes, file modes and sparse-checkout rules from this repo.
+        checkout = stage / "files"
+        checkout.mkdir()
+        changes = self.names("diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", old, new, "--")
+        files = []
+        for meta, name in zip(changes[::2], changes[1::2]):
+            before, after = meta[1:].split()[:2]
+            if not portable_path(name) or any(p.lower() == ".git" for p in PurePosixPath(name).parts):
+                raise Stop("Cannot install a nonportable candidate path")
+            if {before, after} - {"000000", "100644", "100755"}:
+                raise Stop(f"Cannot update a special Git entry: {name}")
+            dest = safe_file(self.root, name)
+            source = checkout / name
+            original = None
+            if before != "000000" and dest.exists():
+                if not dest.is_file():
+                    raise Stop(f"Cannot replace a special tracked file: {name}")
+                source.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dest, source)
+                original = _file_signature(source)
+            files.append((dest, source, original))
+        env["GIT_WORK_TREE"] = str(checkout)
+        self.git("update-index", "--ignore-missing", "--refresh", env=env)
+        self.git("read-tree", "-m", "-u", old, new, env=env)
+        updates = []
+        for dest, source, original in files:
+            if original is None and not source.exists():  # Outside the sparse checkout.
+                continue
+            if original is None and dest.exists():
+                raise Stop(f"Candidate would overwrite an existing path: {dest.relative_to(self.root)}")
+            parent = next(folder for folder in dest.parents if folder.exists())
+            scratch = stage if stage.stat().st_dev == parent.stat().st_dev else parent
+            updates.append((dest, source if source.exists() else None, original, scratch))
+        return candidate_index, updates
+
+    def fast_forward_checkout(self, index, ref, old, new, check_checkout):
+        """Called with the live HEAD and index locked. Prepare the checkout privately before the named-ref CAS."""
+        if self.head(ref) != old or self.output("symbolic-ref", "-q", ref, ok=(0, 1)):
+            raise Stop("Destination changed. Preview the candidate again before accepting")
+        self.git("merge-base", "--is-ancestor", old, new)
+        with tempfile.TemporaryDirectory(dir=index.parent, prefix="accept-") as temp, ExitStack() as cleanup:
+            stage = Path(temp)
+            candidate_index, updates = self._stage_fast_forward(stage, index, old, new)
+
+            # A private per-worktree HEAD lets update-ref take its own locks without releasing the live
+            # HEAD.lock. The common ref store (including packed refs and branch reflogs) is the real one.
+            common = (self.root / self.output("rev-parse", "--git-common-dir")).resolve()
+            (stage / "commondir").write_bytes(os.fsencode(common) + b"\n")
+            (stage / "HEAD").write_text("ref: " + ref + "\n", encoding="utf-8")
+            ref_env = {"GIT_DIR": str(stage), "GIT_WORK_TREE": str(self.root)}
+            head_log = self.root / self.output("rev-parse", "--git-path", "logs/HEAD")
+            if head_log.is_file():
+                (stage / "logs").mkdir()
+                os.link(head_log, stage / "logs/HEAD")
+            check_checkout()
+            prepared = []
+            for number, (dest, source, original, scratch) in enumerate(updates):
+                backup = stage / f"original-{number}"
+                if scratch != stage:  # A linked worktree can be on a different filesystem from its index.
+                    local = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=scratch, prefix=".accept-")))
+                    backup = local / "original"
+                    if source is not None:
+                        shutil.copy2(source, local / "candidate")
+                        source = local / "candidate"
+                prepared.append((dest, source, _file_signature(source) if source else None, original, backup))
+            self.git("update-ref", "--no-deref", "-m", "RockFlow accept: fast-forward", ref, new, old, env=ref_env)
+            with ExitStack() as undo:
+                # A failed CAS has touched no checkout files. If publication itself fails, restore only our
+                # own update. An independent ref writer must never be rewound by recovery.
+                undo.callback(self.git, "update-ref", "--no-deref", "-m", "RockFlow: checkout failed",
+                              ref, old, new, env=ref_env)
+                for dest, source, installed, original, backup in prepared:
+                    safe_file(self.root, dest.relative_to(self.root))
+                    missing = [folder for folder in dest.parents if not folder.exists()]
+                    for folder in reversed(missing):
+                        folder.mkdir()
+                        undo.callback(_remove_empty_directory, folder)
+                    if original is not None:
+                        os.replace(dest, backup)
+                        undo.callback(_restore_original, backup, dest, index.parent)
+                        if backup.is_symlink() or not backup.is_file() or _file_signature(backup) != original:
+                            raise Stop(f"Tracked file changed during acceptance: {dest.name}")
+                    if source is not None:
+                        os.link(source, dest)  # Never overwrite a late ignored/untracked addition.
+                        undo.callback(_remove_installed, source, dest, installed)
+                os.replace(candidate_index, index)
+                undo.pop_all()
+
     def update_task_branch(self, branch, commit, base):
         if not re.fullmatch(r"rockflow/[0-9]{8}-[0-9]{6}-[0-9a-f]{10}|rockflow/weekly-[0-9a-f]{24}", branch):
             raise Stop("Unexpected task branch name")
         self.git("update-ref", "refs/heads/" + branch, commit, base)
+
+
+def _file_signature(path):
+    with path.open("rb") as stream:
+        return stat.S_IMODE(os.fstat(stream.fileno()).st_mode), stream_digest(stream)
+
+
+def _remove_installed(source, dest, signature):
+    # A writer may have replaced or edited this file after installation and before recovery.
+    try:
+        if not dest.is_symlink() and source.samefile(dest) and _file_signature(dest) == signature:
+            dest.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def _restore_original(backup, dest, gitdir):
+    try:
+        os.link(backup, dest, follow_symlinks=False)
+    except OSError as exc:
+        # Never overwrite a concurrent edit or discard the only copy of the captured file.
+        recovery = Path(tempfile.mkdtemp(dir=gitdir, prefix="accept-recovery-")) / "original"
+        shutil.move(str(backup), str(recovery))
+        raise Stop(f"Could not restore {dest}. Its original contents are saved at {recovery}") from exc
+
+
+def _remove_empty_directory(path):
+    try:
+        path.rmdir()
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+            raise
 
 
 def safe_file(root, name):

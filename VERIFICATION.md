@@ -1,5 +1,42 @@
 # Verification record
 
+## Step 2 Accept write race
+
+On `af9a729b902f7d2b89d4c9ca23c9b51e77ff14bd`, switching to another
+branch at the same commit just before the merge advanced the other branch
+and recorded acceptance on the previewed branch. Moving the destination to
+the candidate at the same point also recorded a spurious acceptance.
+
+The regressions inject a branch switch and update the destination from a
+linked worktree at the actual compare-and-swap. Both a divergent head and
+a competing update to the candidate leave the index, files and run history
+untouched by the losing confirmation. When independent processes confirm
+the same preview or compete for the same checkout, only the winner advances
+the branch and records acceptance. Further cases exercise packed refs, linked
+and sparse checkouts, ignored files arriving during publication, and recovery
+after a failed index installation.
+
+The commands ran with Python 3.9.25, Streamlit 1.50.0, an isolated home and
+disposable synthetic repositories. Git 2.25.1 was first on PATH unless the
+row specifies otherwise. The real-dialog smoke used Playwright 1.51.0 and
+Chromium 156.0.8078.79.
+
+| Command | Observed result |
+| --- | --- |
+| `python -m unittest discover -s tests -v` | 583 passed |
+| `PYTHONPATH=tests python -m unittest -v test_acceptance test_refinements.RefinementTests.test_accept_preserves_ignored_file test_workspace test_dashboard_app.DashboardAppTests.test_stacked_dialog_binds_the_displayed_range_and_preserves_history test_dashboard_app.NotebookEntryTests.test_stacked_dialog_binds_the_displayed_range_and_preserves_history` | 35 passed |
+| `PYTHONPATH=tests python -m unittest -v test_acceptance test_refinements.RefinementTests.test_accept_preserves_ignored_file` | 23 passed on Git 2.56.1 |
+| `python -m unittest discover -s tests -p browser_accept.py -v` | 1 passed in Chromium |
+| `python -m rockflow demo` | Exit 0 |
+| `python -m rockflow demo --weekly` | Exit 0 |
+| `python -m example.conversations.demo` | Exit 0, seven journeys completed |
+
+All test commands reported zero failures, errors and skips. The focused tests
+overlap full discovery. On Git 2.56.1, a separate disposable repository
+initialized with `git init --ref-format=reftable` exercised the files-backend
+check and it refused acceptance. Live models, work-side TST and abrupt process
+or machine failure were outside this verification.
+
 ## Step 2 Accept preview
 
 Base `bc48a4681cf01d0874270ef5725b5ec24abe0272` failed the stacked-dialog

@@ -557,9 +557,19 @@ A successful `Engine.accept(run, commit)` now records `acceptance` in
 `run.json`: `status` (`accepted`), `time`, `commit`, `branch`, `previous` and
 `method` (`fast-forward`), plus `actor` only when the caller passes `actor=`
 with an identity the host has established. The run status stays `ready`, and
-preview and CLI output are unchanged. Immediately before the fast-forward,
-accept holds the run lock, re-reads the record, and rechecks the checked-out
-branch and its head, a clean checkout and no in-progress Git operation.
+preview and CLI output are unchanged. Under the run lock, Accept re-reads
+the record, locks the destination worktree's HEAD and index, and checks the
+branch, checkout cleanliness and absence of an in-progress Git operation. It
+prepares the candidate checkout privately, then uses Git's compare-and-swap
+to advance the exact previewed branch from the exact previewed commit. A
+stale confirmation leaves the checkout and run history untouched. This write
+path requires Git's files ref backend.
+
+Accept records success after it installs the files and index. If installation
+fails, it restores the original files and conditionally restores the branch
+if it still points at the candidate. Git's reflog retains both successful
+movements. If a concurrent file edit prevents safe restoration, Accept keeps
+the edit and reports where it saved the original file.
 
 An answered analysis is shown from its published snapshot (`rockflow.dashboard.view.option_actions`,
 which the conversation and Details both render): each option's title and description, effective

@@ -1015,15 +1015,13 @@ class Engine:
             preview = f"{ref} {current} -> {sha}\n" + report["diff"]
             if commit is None:
                 return preview
-            # Older Git cannot autostash during merge and rejects its negated flag.
-            help_text = repo.git("merge", "-h", ok=(0, 129))
-            autostash = ["--no-autostash"] if b"autostash" in help_text else []
-            # A preview or a capability probe can take time. Check the destination again at the write.
-            if self._unclean(repo) or self._operation_in_progress(repo):
-                raise Stop("Destination checkout changed. Preview the candidate again before accepting")
-            if repo.output("symbolic-ref", "-q", "HEAD") != ref or repo.head("HEAD") != current:
-                raise Stop("Destination changed. Preview the candidate again before accepting")
-            repo.git("merge", "--ff-only", *autostash, "--no-overwrite-ignore", sha)
+
+            def check_checkout():
+                if self._unclean(repo) or self._operation_in_progress(repo):
+                    raise Stop("Destination checkout changed. Preview the candidate again before accepting")
+
+            with repo.locked_checkout(ref) as index:
+                repo.fast_forward_checkout(index, ref, current, sha, check_checkout)
             acceptance = {"status": "accepted", "time": now(), "commit": sha, "branch": ref, "previous": current,
                           "method": "fast-forward"}
             if actor:
@@ -1088,6 +1086,8 @@ class Engine:
                 report["permitted_bases"] = sorted(permitted)
                 if target_head not in permitted:
                     block("target_moved", "Destination branch diverged from the reviewed base")
+                if not report["blockers"]:
+                    repo.require_checkout_locks()
                 if include_diff and not report["blockers"]:
                     try:
                         # Both ends are immutable. Use the engine's complete diff, with its existing size limit.

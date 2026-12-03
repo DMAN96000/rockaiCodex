@@ -5,9 +5,13 @@ Model decisions are scripted. Git, unittest checks and the fast-forward are real
 import contextlib
 import fcntl
 import io
+import os
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import subprocess
 import sys
+import threading
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -167,6 +171,218 @@ class AcceptanceTests(unittest.TestCase):
                 self.assertEqual((self.record.read_bytes(), (self.record.parent / "events.jsonl").read_bytes()), saved)
         events = [json.loads(line) for line in saved[1].splitlines()]
         self.assertEqual(sum(e["stage"] == "accepted" for e in events), 1)
+
+    def test_switch_to_same_sha_on_another_branch_at_write_is_refused(self):
+        sha = self.ready["commit"]
+        token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        original = GitRepo.locked_checkout
+        snapshots = []
+
+        def switch_before_lock(repo, ref):
+            repo.git("checkout", "-b", "other")
+            snapshots.append(self.snapshot())
+            return original(repo, ref)
+
+        with patch.object(GitRepo, "locked_checkout", switch_before_lock), self.assertRaisesRegex(Stop, "changed"):
+            self.engine.accept(self.key, sha, preview_id=token)
+        self.assertEqual(self.snapshot(), snapshots[0])
+        self.assertEqual(self.repo.head("other"), self.original)
+        self.assertEqual(self.repo.head("main"), self.original)
+
+    def test_ref_moves_at_the_actual_cas_leave_checkout_and_acceptance_untouched(self):
+        sha = self.ready["commit"]
+        token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        other = self.root / "other-worktree"
+        self.repo.git("worktree", "add", "--detach", str(other), self.original)
+        # Equal trees let the competing writer change the head without dirtying the original checkout.
+        sibling = self.repo.output("commit-tree", "HEAD^{tree}", "-p", self.original, "-m", "Independent move")
+        before = self.snapshot()
+        old_file = (self.repo.root / "rules.py").read_bytes()
+        for moved in (sibling, sha):
+            with self.subTest(moved=moved):
+                native = GitRepo.git
+                attempts = []
+
+                def race(repo, *args, **kwargs):
+                    if args[0] == "update-ref" and args[-3:] == ("refs/heads/main", sha, self.original):
+                        attempts.append(args)
+                        self.assertEqual((repo.root / "rules.py").read_bytes(), old_file)
+                        self.assertFalse((repo.root / "test_rules.py").exists())
+                        self.assertEqual((repo.root / ".git" / "index").read_bytes(), before[3])
+                        native(repo, "update-ref", "-m", "external move", "refs/heads/main", moved, self.original, cwd=other)
+                    return native(repo, *args, **kwargs)
+
+                with patch.object(GitRepo, "git", race), self.assertRaises(Stop):
+                    self.engine.accept(self.key, sha, preview_id=token)
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(self.repo.head("main"), moved)
+                self.assertEqual(self.repo.output("reflog", "-1", "--format=%gs", "main"), "external move")
+                self.assertEqual(self.snapshot()[3:], before[3:])
+                self.assertEqual((self.repo.root / "rules.py").read_bytes(), old_file)
+                self.repo.git("update-ref", "refs/heads/main", self.original, moved, cwd=other)
+                self.assertEqual(self.snapshot(), before)
+
+    def test_concurrent_confirms_record_only_the_winner(self):
+        sha = self.ready["commit"]
+        token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        other_engine = project(self.config, model=True)
+        other = other_engine.change("Correct the boundary")
+        self.assertEqual(other["status"], "ready")
+        other_token = other_engine.acceptance_status(other["id"], include_diff=True)["preview_id"]
+        self.repo.git("branch", "other")
+        entered, release = threading.Event(), threading.Event()
+        install = GitRepo.fast_forward_checkout
+
+        def pause(repo, *args):
+            entered.set()
+            self.assertTrue(release.wait(15))
+            return install(repo, *args)
+
+        with patch.object(GitRepo, "fast_forward_checkout", pause), ThreadPoolExecutor(max_workers=1) as pool:
+            winner = pool.submit(self.engine.accept, self.key, sha, preview_id=token)
+            try:
+                self.assertTrue(entered.wait(15))
+                # Independent processes share neither the Engine nor Python's in-memory state.
+                for key, commit, binding, reason in ((self.key, sha, token, "Already active"),
+                                                     (other["id"], other["commit"], other_token, "busy")):
+                    code = ("from pathlib import Path\nimport sys\nfrom rockflow.conversation import project\n"
+                            "from rockflow.core import Stop\ntry:\n"
+                            "    project(Path(sys.argv[1])).accept(sys.argv[2], sys.argv[3], preview_id=sys.argv[4])\n"
+                            "except Stop as exc:\n    sys.exit(str(exc))")
+                    loser = subprocess.run([sys.executable, "-c", code, str(self.config), key, commit, binding],
+                                           cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=10)
+                    self.assertEqual(loser.returncode, 1)
+                    self.assertIn(reason, loser.stderr)
+                with self.assertRaises(Stop):
+                    self.repo.git("symbolic-ref", "HEAD", "refs/heads/other")
+                self.assertEqual(self.repo.head("main"), self.original)
+            finally:
+                release.set()
+            winner.result(timeout=15)
+        self.assertEqual(self.repo.head("main"), sha)
+        self.assertEqual(self.repo.head("other"), self.original)
+        self.assertEqual(self.repo.output("status", "--porcelain"), "")
+        stages = [json.loads(line)["stage"] for line in (self.record.parent / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(stages.count("accepted"), 1)
+        self.assertNotIn("acceptance", other_engine.status(other["id"]))
+
+    def test_checkout_publication_failure_restores_files_index_and_refs(self):
+        sha = self.ready["commit"]
+        token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        before = self.snapshot()
+        file = self.repo.root / "rules.py"
+        saved = file.read_bytes(), file.stat().st_mtime_ns
+        replace = os.replace
+
+        def fail_index(src, dest):
+            if Path(dest) == self.repo.root / ".git" / "index":
+                self.assertNotEqual(file.read_bytes(), saved[0])  # The checkout was already populated.
+                raise OSError("injected index publication failure")
+            return replace(src, dest)
+
+        with patch("rockflow.git.os.replace", fail_index), self.assertRaisesRegex(OSError, "publication failure"):
+            self.engine.accept(self.key, sha, preview_id=token)
+        self.assertEqual((file.read_bytes(), file.stat().st_mtime_ns), saved)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_late_ignored_file_survives_and_failed_checkout_records_nothing(self):
+        sha = self.ready["commit"]
+        token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        ignored = self.repo.root / "test_rules.py"
+        (self.repo.root / ".git/info/exclude").write_text("test_rules.py\n")
+        before = self.snapshot()
+        native = GitRepo.git
+
+        def collision(repo, *args, **kwargs):
+            result = native(repo, *args, **kwargs)
+            if args[0] == "update-ref" and args[-3:] == ("refs/heads/main", sha, self.original):
+                ignored.write_text("operator content")
+            return result
+
+        with patch.object(GitRepo, "git", collision), self.assertRaises(FileExistsError):
+            self.engine.accept(self.key, sha, preview_id=token)
+        self.assertEqual(ignored.read_text(), "operator content")
+        self.assertEqual(self.snapshot()[:-1], before[:-1])
+        self.assertEqual(self.repo.head("main"), self.original)
+
+    def test_packed_branch_in_linked_checkout_keeps_both_worktrees_consistent(self):
+        sha = self.ready["commit"]
+        self.repo.git("checkout", "-b", "other")
+        linked = GitRepo(self.root / "linked")
+        self.repo.git("worktree", "add", str(linked.root), "main")
+        self.repo.git("pack-refs", "--all")
+        with patch.object(self.engine, "repository", return_value=linked):
+            token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+            self.engine.accept(self.key, sha, preview_id=token)
+        self.assertEqual(linked.head("HEAD"), sha)
+        self.assertEqual(linked.output("reflog", "-1", "--format=%gs", "HEAD"), "RockFlow accept: fast-forward")
+        self.assertEqual(linked.output("status", "--porcelain"), "")
+        self.assertEqual(self.repo.head("HEAD"), self.original)
+        self.assertEqual(self.repo.output("status", "--porcelain"), "")
+        self.assertFalse((self.repo.root / "test_rules.py").exists())
+
+    def test_recovery_preserves_an_ignored_replacement_and_a_concurrent_tracked_edit(self):
+        sha = self.ready["commit"]
+        token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        tracked = self.repo.root / "rules.py"
+        ignored = self.repo.root / "test_rules.py"
+        (self.repo.root / ".git/info/exclude").write_text("test_rules.py\n")
+        original = tracked.read_bytes()
+        replace = os.replace
+
+        def fail_index(src, dest):
+            if Path(dest) == self.repo.root / ".git/index":
+                tracked.write_text("concurrent tracked edit")
+                ignored.unlink()
+                ignored.write_text("ignored replacement")
+                raise OSError("injected publication failure")
+            return replace(src, dest)
+
+        with patch("rockflow.git.os.replace", fail_index), self.assertRaisesRegex(Stop, "original contents are saved"):
+            self.engine.accept(self.key, sha, preview_id=token)
+        self.assertEqual(tracked.read_text(), "concurrent tracked edit")
+        self.assertEqual(ignored.read_text(), "ignored replacement")
+        self.assertEqual(self.repo.head("main"), self.original)
+        self.assertNotIn("acceptance", load(self.record))
+        self.assertEqual([p.read_bytes() for p in (self.repo.root / ".git").glob("accept-recovery-*/original")], [original])
+
+    def test_sparse_checkout_keeps_excluded_candidate_file_out_of_worktree(self):
+        self.repo.git("config", "core.sparseCheckout", "true")
+        (self.repo.root / ".git/info/sparse-checkout").write_text("/*\n!/test_rules.py\n")
+        self.repo.git("read-tree", "-m", "-u", "HEAD")
+        token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        self.engine.accept(self.key, self.ready["commit"], preview_id=token)
+        self.assertEqual(self.repo.output("ls-files", "-t", "--", "test_rules.py"), "S test_rules.py")
+        self.assertFalse((self.repo.root / "test_rules.py").exists())
+        self.assertEqual(self.repo.output("status", "--porcelain"), "")
+
+    def test_failed_publication_never_rewinds_an_independent_ref_update(self):
+        sha = self.ready["commit"]
+        token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        other = self.root / "peer"
+        self.repo.git("worktree", "add", "--detach", str(other), self.original)
+        reverted = self.repo.output("commit-tree", self.original + "^{tree}", "-p", sha, "-m", "Independent revert")
+        before = self.snapshot()
+        replace = os.replace
+
+        def fail_index(src, dest):
+            if Path(dest) == self.repo.root / ".git/index":
+                self.repo.git("update-ref", "refs/heads/main", reverted, sha, cwd=other)
+                raise OSError("injected index publication failure")
+            return replace(src, dest)
+
+        with patch("rockflow.git.os.replace", fail_index), self.assertRaises(Stop):
+            self.engine.accept(self.key, sha, preview_id=token)
+        self.assertEqual(self.repo.head("main"), reverted)
+        self.assertEqual(self.snapshot()[1:], before[1:])
+
+    def test_non_fast_forward_fails_even_with_a_matching_tree_and_permitted_base(self):
+        orphan = self.repo.output("commit-tree", self.ready["candidate_tree"], "-m", "Unrelated candidate")
+        save(self.record, dict(self.ready, commit=orphan))
+        before = self.snapshot()
+        with self.assertRaises(Stop):
+            self.engine.accept(self.key, orphan)
+        self.assertEqual(self.snapshot(), before)
 
     def test_binary_summary_is_not_a_complete_confirmation_preview(self):
         sha = self.ready["commit"]
