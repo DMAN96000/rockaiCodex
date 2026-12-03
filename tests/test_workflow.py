@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rockflow.core import Check, LocalRunner, Result, Settings, Stop, TemporaryFailure, load
 from rockflow.demo import DemoModel, FAILURE, REQUEST, SAMPLE, create_demo
@@ -163,6 +164,70 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("Candidate attempt 1 check-1 | runner called | exit 0", report)
         self.assertNotIn("save-flow", report)
         self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_repeated_review_inspection_records_invalid_reply_before_continuation(self):
+        queries = ["username", "json", "write", "name", "def"]
+        seen = []
+
+        def respond(role, ctx):
+            if role != "review":
+                return None
+            record, = (self.config.storage / "runs").glob("*/run.json")
+            seen.append([c["result"] for c in load(record)["review_calls"]])
+            if len(seen) == 1:
+                return {"inspect": {"queries": queries}}
+            if len(seen) == 2:
+                return {"inspect": {"queries": queries + ["Path"]}}
+            self.assertEqual(ctx["inspection_continuation"]["queries"], ["Path"])
+            return {"verdict": "pass", "summary": "Checked the diff", "findings": []}
+
+        state = self.engine(respond).change(REQUEST)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(seen[-1], ["inspection", "invalid reply", "prepared"])
+        self.assertEqual([c["result"] for c in state["review_calls"]], ["inspection", "invalid reply", "verdict"])
+        report = bundle(state)
+        self.assertIn("prior candidate: not applicable", report)
+        self.assertIn("Retry of: not applicable", report)
+        self.assertIn("prior: not applicable", report)
+        for result in ("inspection", "invalid reply"):
+            self.assertIn(f"{result} | verdict: not applicable", report)
+
+    def test_resume_records_build_that_dispatched_review(self):
+        def question(role, ctx):
+            if role == "plan" and ctx["observations"] and not ctx["answers"]:
+                return {"question": "Reject whitespace?"}
+            return None
+
+        with patch("rockflow.troubleshooting.SOURCE_SHA256", "a" * 64):
+            stopped = self.engine(question).change(REQUEST)
+        self.assertEqual(stopped["status"], "needs_input")
+        with patch("rockflow.troubleshooting.SOURCE_SHA256", "b" * 64):
+            ready = self.engine().resume(stopped["id"], "Yes")
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        report = bundle(ready)
+        self.assertIn("Run-start RockFlow source SHA-256: " + "a" * 64, report)
+        self.assertIn("Review RockFlow source SHA-256: " + "b" * 64, report)
+        self.assertNotIn("Review RockFlow source SHA-256: " + "a" * 64, report)
+        self.assertIn("RockFlow package version:", report)
+
+    def test_bundle_reports_check_error_without_an_exit_or_invented_counts(self):
+        def crash(check, cwd):
+            raise RuntimeError("private-crash-detail")
+
+        def timeout(check, cwd):
+            return Result(None, "", "Timed out after private-timeout-detail")
+
+        for runner in (crash, timeout):
+            with self.subTest(runner=runner.__name__):
+                state = self.engine(runner=Runner(runner), config=replace(self.config, corrections=0)).change(REQUEST)
+                self.assertEqual(state["status"], "blocked")
+                report = bundle(state)
+                self.assertIn("runner called | exit not available | check error", report)
+                for field in ("passed", "failed", "errored", "skipped"):
+                    self.assertIn(field + " not available", report)
+                self.assertIn("counts source: not available", report)
+                for private in ("private-", "Timed out", "RuntimeError", "Command adapter failed"):
+                    self.assertNotIn(private, report)
 
     def test_repeated_review_rejection_is_bounded(self):
         def override(role, ctx):

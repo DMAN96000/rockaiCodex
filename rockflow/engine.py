@@ -288,6 +288,8 @@ class Engine:
                         sort_keys=True,
                     )
                     if key in requests:
+                        if review_call is not None:
+                            review_call["result"] = "invalid reply"
                         record.note("inspection_repeated", role=role)
                         deferred = dict(inspection.get("continuation", {}))
                         if inspection.get("deferred_search_paths"):

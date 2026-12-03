@@ -2,7 +2,9 @@
 from datetime import datetime
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 import json
+import os
 import re
 import sys
 
@@ -10,9 +12,36 @@ from .core import CHECK_COUNT_SOURCES, TEST_COUNTS
 
 COMPLETED = ("ready", "blocked", "no_change", "analyzed")
 ADAPTERS = ("subprocess", "Codex CLI", "custom")
-MISSING = "not retained"
+ABSENT = object()
+NOT_RETAINED = "not retained"
+UNKNOWN = "not available"
+NA = "not applicable"
 EFFECTIVE_DIFF = "effective base to reviewed tree"
 PRIOR_DIFF = "prior candidate to reviewed tree"
+
+
+def _source_digest(root):
+    """Fingerprint the Python source tree of the imported package, independent of its location."""
+    def unreadable(error):
+        raise error
+
+    digest = sha256()
+    try:
+        names = [Path(parent, name).relative_to(root).as_posix()
+                 for parent, _, files in os.walk(root, onerror=unreadable)
+                 for name in files if name.endswith(".py")]
+        if not names:
+            return None
+        for name in sorted(names):
+            digest.update(name.encode("utf-8") + b"\0")
+            digest.update(sha256((root / name).read_bytes()).digest())
+    except (OSError, UnicodeError):
+        return None
+    return digest.hexdigest()
+
+
+# Capture this process's package at import. Rendering a saved run uses only its recorded identities.
+SOURCE_SHA256 = _source_digest(Path(__file__).resolve().parent)
 
 
 def runtime_identity(adapter):
@@ -22,6 +51,7 @@ def runtime_identity(adapter):
         release = None
     return {
         "rockflow": release if _matches(release, r"[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}") else None,
+        "source_sha256": SOURCE_SHA256,
         "python": ".".join(map(str, sys.version_info[:3])),
         "adapter": {"rockflow.subprocess_adapter:SubprocessModel": "subprocess",
                     "rockflow.model:CodexModel": "Codex CLI"}.get(adapter, "custom"),
@@ -61,23 +91,31 @@ def review_input(call, system, payload, tree, correction_base):
     return dict(call=call, effective_base=base, prior_candidate=candidate, reviewed_tree=tree, diffs=diffs,
                 prompt_sha256=sha256(system.encode("utf-8")).hexdigest(),
                 payload_sha256=sha256(json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest(),
-                result="prepared")
+                source_sha256=SOURCE_SHA256, result="prepared")
 
 
 def _matches(value, pattern):
     return isinstance(value, str) and re.fullmatch(pattern, value)
 
 
+def _missing(value):
+    return NOT_RETAINED if value is ABSENT else UNKNOWN
+
+
+def _safe(value, pattern):
+    return value if _matches(value, pattern) else _missing(value)
+
+
 def _fixed(value, choices):
-    return value if isinstance(value, str) and value in choices else MISSING
+    return value if isinstance(value, str) and value in choices else _missing(value)
 
 
 def _id(value):
-    return value if _matches(value, r"[0-9a-f]{40}(?:[0-9a-f]{24})?") else MISSING
+    return _safe(value, r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 def _run_id(value):
-    return value if _matches(value, r"[0-9]{8}-[0-9]{6}-[0-9a-f]{10}|weekly-[0-9a-f]{24}") else MISSING
+    return _safe(value, r"[0-9]{8}-[0-9]{6}-[0-9a-f]{10}|weekly-[0-9a-f]{24}")
 
 
 def _timestamp(value):
@@ -86,87 +124,106 @@ def _timestamp(value):
             return datetime.fromisoformat(value).isoformat(timespec="seconds")
         except ValueError:
             pass
-    return MISSING
+    return _missing(value)
 
 
 def _integer(value, minimum=0):
-    return str(value) if type(value) is int and minimum <= value <= 999999999 else MISSING
+    return str(value) if type(value) is int and minimum <= value <= 999999999 else _missing(value)
 
 
 def _check_id(value):
-    return value if _matches(value, r"check-[1-9][0-9]{0,3}") else MISSING
+    return _safe(value, r"check-[1-9][0-9]{0,3}")
 
 
 def _check_ids(values):
     if not isinstance(values, list):
-        return MISSING
+        return _missing(values)
     return ", ".join(map(_check_id, values)) or "none"
 
 
 def _check_line(label, row):
-    source = _fixed(row.get("count_source"), CHECK_COUNT_SOURCES)
-    counts = (row.get("test_counts") or {}) if source != MISSING else {}
-    count_text = ", ".join(f"{key} {_integer(counts.get(key))}" for key in TEST_COUNTS)
-    invoked = row.get("runner_invoked")
-    invocation = "runner called" if invoked is True else "runner not called" if invoked is False else MISSING
-    exit_code = _integer(row.get("code"), minimum=-999999999)
-    return (f"- {label} {_check_id(row.get('check_id'))} | {invocation} | exit {exit_code} | "
+    invoked = row.get("runner_invoked", ABSENT)
+    invocation = "runner called" if invoked is True else "runner not called" if invoked is False else _missing(invoked)
+    # Older check rows had no invocation or count metadata. A current runner may provide only some counts.
+    missing_count = ABSENT if invoked is ABSENT else None
+    source = _fixed(row.get("count_source", missing_count), CHECK_COUNT_SOURCES)
+    counts = row.get("test_counts") or {}
+    if source not in CHECK_COUNT_SOURCES or not isinstance(counts, dict):
+        counts = {}
+    count_text = ", ".join(f"{key} {_integer(counts.get(key, missing_count))}" for key in TEST_COUNTS)
+    exit_code = _integer(row.get("code", ABSENT), minimum=-999999999)
+    error = " | check error" if row.get("error") else ""
+    return (f"- {label} {_check_id(row.get('check_id', ABSENT))} | {invocation} | exit {exit_code}{error} | "
             f"{count_text} | counts source: {source}")
 
 
 def bundle(run):
     """Render only typed identifiers, fixed labels, timestamps and numerical evidence."""
     runtime = run.get("runtime_identity") or {}
-    release = runtime.get("rockflow")
-    python = runtime.get("python")
+    release = runtime.get("rockflow", ABSENT)
+    python = runtime.get("python", ABSENT)
     status = _fixed(run.get("status"), COMPLETED)
     if status == "ready" and (run.get("acceptance") or {}).get("status") == "accepted":
         status = "accepted"
     trigger = run.get("trigger") or {}
     prior = trigger.get("prior_change") or {}
+    previous = prior or run.get("previous_candidate")
+    retry = trigger.get("retry_of", run.get("retry_of"))
+    no_candidate = run.get("kind") == "analysis" or status == "no_change"
+    tree = run.get("candidate_tree") or run.get("checkpoint")
     lines = [
         "RockFlow troubleshooting bundle v1",
         f"Run: {_run_id(run.get('id'))} | started: {_timestamp(run.get('created'))} | outcome: {status}",
-        f"RockFlow: {release if _matches(release, r'[0-9]{1,4}(?:[.][0-9]{1,4}){1,3}') else MISSING} | "
-        f"Python: {python if _matches(python, r'[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}') else MISSING} | "
-        f"adapter: {_fixed(runtime.get('adapter'), ADAPTERS)}",
+        f"Run-start RockFlow package version: {_safe(release, r'[0-9]{1,4}(?:[.][0-9]{1,4}){1,3}')} | "
+        f"Python: {_safe(python, r'[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}')} | "
+        f"adapter: {_fixed(runtime.get('adapter', ABSENT), ADAPTERS)}",
+        f"Run-start RockFlow source SHA-256: {_safe(runtime.get('source_sha256', ABSENT), '[0-9a-f]{64}')}",
         f"Effective base: {_id(prior.get('configured_base', run.get('base')))} | "
-        f"prior candidate: {_id(prior.get('commit'))}",
-        f"Candidate commit: {_id(run.get('commit'))} | tree: {_id(run.get('candidate_tree') or run.get('checkpoint'))}",
-        f"Retry of: {_run_id(trigger.get('retry_of') or run.get('retry_of'))}",
+        f"prior candidate: {_id(previous.get('commit')) if previous is not None else NA}",
+        f"Candidate commit: {NA if no_candidate else _id(run.get('commit'))} | tree: {NA if no_candidate else _id(tree)}",
+        f"Retry of: {NA if retry is None else _run_id(retry)}",
         "",
         "Review input passed by RockFlow to the model adapter",
     ]
     review_calls = run.get("review_calls")
     if not review_calls:
-        lines.append("None." if review_calls == [] else "Review input and call-bound verdict: not retained")
+        lines.append("None. Verdict: not applicable" if review_calls == [] else "Review input and call-bound verdict: not retained")
     elif "runtime_identity" not in run:
         lines.append("Review input before this run was resumed: not retained")
     for call in review_calls or ():
         outcome = _fixed(call.get("result"), ("prepared", "temporary failure", "adapter error", "invalid reply",
                                               "inspection", "verdict"))
         verdict = _fixed(call.get("verdict"), ("pass", "block"))
+        if outcome in ("inspection", "invalid reply", "temporary failure", "adapter error"):
+            verdict = NA
+        previous_commit = call.get("prior_candidate", ABSENT)
         lines.append(f"- Call {_integer(call.get('call'), 1)} | {outcome} | verdict: {verdict} | "
-                     f"base: {_id(call.get('effective_base'))} | prior: {_id(call.get('prior_candidate'))} | "
+                     f"base: {_id(call.get('effective_base'))} | "
+                     f"prior: {NA if previous_commit is None else _id(previous_commit)} | "
                      f"reviewed tree: {_id(call.get('reviewed_tree'))}")
+        lines.append(f"  Review RockFlow source SHA-256: {_safe(call.get('source_sha256', ABSENT), '[0-9a-f]{64}')}")
         if call.get("adapter_verdict") in ("pass", "block"):
             lines.append(f"  Adapter reply verdict: {call['adapter_verdict']}")
         scopes = {diff.get("scope") for diff in call.get("diffs") or ()}
         shown = " and ".join(scope for scope in (EFFECTIVE_DIFF, PRIOR_DIFF) if scope in scopes)
-        lines.append("  Diff ranges: " + ((shown or "neither") if "diffs" in call else MISSING))
+        lines.append("  Diff ranges: " + ((shown or "neither") if "diffs" in call else NOT_RETAINED))
         for diff in call.get("diffs") or ():
             scope = _fixed(diff.get("scope"), (EFFECTIVE_DIFF, PRIOR_DIFF, "correction"))
             partial = " (partial)" if diff.get("partial") is True else ""
             lines.append(f"  {scope} from {_id(diff.get('start'))}{partial} | {_integer(diff.get('files'))} files, "
                          f"+{_integer(diff.get('added'))} / -{_integer(diff.get('removed'))} lines")
         for name in ("prompt", "payload"):
-            digest = call.get(f"{name}_sha256")
-            lines.append(f"  {name} SHA-256: {digest if _matches(digest, '[0-9a-f]{64}') else MISSING}")
+            digest = call.get(f"{name}_sha256", ABSENT)
+            lines.append(f"  {name} SHA-256: {_safe(digest, '[0-9a-f]{64}')}")
 
     requested = run.get("requested_check_ids") or {}
-    lines.extend(["", f"Checks requested in latest plan: {_check_ids(requested.get('plan'))}",
-                  f"Checks selected for candidate: {_check_ids(requested.get('selected'))}",
-                  f"Checks selected for baseline: {_check_ids(requested.get('baseline'))}", "Check results"])
+    missing_ids = None if "runtime_identity" in run else ABSENT
+    no_plan = "runtime_identity" in run and not run.get("plan") and not requested
+    lines.append("")
+    for key, label in (("plan", "Checks requested in latest plan"), ("selected", "Checks selected for candidate"),
+                       ("baseline", "Checks selected for baseline")):
+        lines.append(f"{label}: {NA if no_plan else _check_ids(requested.get(key, missing_ids))}")
+    lines.append("Check results")
     check_lines = [_check_line("Baseline", row) for row in (run.get("baseline_checks") or {}).values()]
     for attempt in run.get("attempts", []):
         number = _integer(attempt.get("number"), 1)
@@ -174,5 +231,5 @@ def bundle(run):
         for comparison in (attempt.get("proof") or {}).get("comparisons", []):
             check_lines.append(_check_line(f"Baseline comparison, attempt {number}", comparison["baseline_with_tests"]))
             check_lines.append(_check_line(f"Candidate comparison, attempt {number}", comparison["candidate"]))
-    lines.extend(check_lines or ["None recorded." if "requested_check_ids" in run else MISSING])
+    lines.extend(check_lines or ["None recorded." if "requested_check_ids" in run or "runtime_identity" in run else NOT_RETAINED])
     return "\n".join(lines) + "\n"

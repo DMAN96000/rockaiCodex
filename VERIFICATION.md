@@ -1,5 +1,30 @@
 # Verification record
 
+## Troubleshooting bundle follow-up
+
+Starting at `6b2e2ab1699b4493c1c414fd65f0e202306599fd`, the repeated-inspection
+regression observed two adjacent prepared calls after the first had answered.
+A timeout and a crashing runner both rendered missing exit and count evidence
+as “not retained” and omitted the check error.
+
+On Python 3.12.14, Git 2.56.1 and Streamlit 1.50.0, 18 focused tests passed
+with zero failures, errors or skips. They covered the three fixes, partial
+and legacy evidence, both review ranges, direct revision and retry, runner
+counts, and the dashboard and notebook copy views. The other 550 discovered
+tests and the Python 3.9 / Git 2.25.1 matrix were outside this run.
+
+In a disposable TST with the scripted two-option model, option 2 and its
+docstring revision both reached ready. Both captured revision review calls
+received the exact Git patches from the prior candidate (1 file, +1/-1) and
+the effective base (2 files, +31/-2) to the reviewed tree. The four passing
+candidate tests and one skipped optional JavaScript check matched the bundle.
+Its run-start and review fingerprints matched an independent hash of the
+checkout's RockFlow Python sources. Chromium's native copy button put all
+2,385 displayed bytes on the clipboard. A denied write showed no copy
+confirmation. The run record, all target repository refs and checkout status
+matched their pre-copy values. The smoke excluded the Accept preview,
+candidate acceptance, live models and private integration infrastructure.
+
 ## Details troubleshooting bundle
 
 The scripted selected-option revision dispatched both the effective-base diff

@@ -473,6 +473,16 @@ representation of the context passed to `complete()`, preserving key order.
 The reviewed tree identifies the Git snapshot used to assemble the input.
 The adapter can change what it sends to the provider.
 
+The bundle labels the installed RockFlow package version and records a separate
+RockFlow source SHA-256 at run start and on each review call. To verify the
+fingerprint, start in the imported `rockflow` package directory. For every
+`.py` file, in sorted order of its package-relative POSIX name, hash the file's
+bytes with SHA-256. Feed its UTF-8 name, a NUL byte, and its 32-byte binary
+digest into a single SHA-256 hash. Its hex digest identifies the source tree
+when the engine process imported the troubleshooting module. Only the digest
+is exported. Each review retains its dispatching process's fingerprint across
+resumes. Older calls without that field display “not retained”.
+
 For weekly routing, bind a check to relevant paths and reserve the exact marker
 and exit code for a known application behavior. Make the check's assertions and
 setup immutable to the repair by supplying an external harness or configuring
