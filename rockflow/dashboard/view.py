@@ -213,6 +213,7 @@ def _published_option(snapshot, entry, held):
         "number": number, "item_id": item["id"], "title": item["title"], "description": item["description"],
         "text": contract.option_text(item), "kind": kind, "proposed": item["proposed_intent"],
         "status": item["validation_status"], "reason": contract.reasons_text(item),
+        "blockers": [blocker["explanation"] for blocker in item["blockers"]],
         "tradeoffs": list(item["tradeoffs"]), "tradeoff": "; ".join(item["tradeoffs"]) or None,
         "qualifications": [f"Finding {findings[finding['id']]}: {finding['qualification']}"
                            for finding in snapshot["findings"] if finding["id"] in item["support"]],
@@ -257,7 +258,8 @@ def option_actions(view):
     for number, (text, kind) in enumerate(zip(choices, actions.of(run)["options"]), 1):
         tradeoff = tradeoffs[number - 1] if number <= len(tradeoffs) else None
         item = {"number": number, "item_id": None, "title": None, "description": text, "text": text, "kind": kind,
-                "proposed": None, "status": "recorded", "reason": "", "tradeoffs": [tradeoff] if tradeoff else [],
+                "proposed": None, "status": "recorded", "reason": "", "blockers": [],
+                "tradeoffs": [tradeoff] if tradeoff else [],
                 "tradeoff": tradeoff, "qualifications": [], "verification": [], "targets": [],
                 "button": None, "message": None, "selection": None,
                 "tag": OPTION_TAGS.get(kind, "code change" if held else "")}

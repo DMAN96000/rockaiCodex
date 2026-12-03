@@ -7,6 +7,7 @@ Entry points, all running main():
 Importing this module shows nothing. Everything shown is read from the engine's records through
 rockflow.workspace, and acceptance happens only in the confirmation dialog.
 """
+from contextlib import nullcontext
 from datetime import datetime
 from html import escape
 from pathlib import Path
@@ -272,30 +273,87 @@ def main():
 
     def you(text, key):
         with st.container(key=f"you-{key}"):
+            label("You")
             st.markdown(md(text))
 
-    def options_block(turn, latest, tradeoffs_in_tooltip=False, key_prefix="do"):
-        """The options, each with the one action RockFlow would take for it: the same in the conversation and
-        in Details, because both render V.option_actions from the same published item. Only an eligible change
-        offers "Implement", and its button carries the item's binding; an evaluation offers a read-only plan;
-        anything else has no button, and a change held back says why. In the conversation the tradeoffs,
-        verification and limits sit in the native help tooltip beside the heading; Details shows them in full.
-        Showing an answer starts nothing: only a click or a message does."""
+    def option_heading(item, held, tag, *, recommendation=":gray[recommended]"):
+        number = item["number"]
+        return (f"**Option {number}**" + (f" {recommendation}" if number == 1 and not held else "")
+                + (f" :gray[· {tag}]" if tag else ""))
+
+    def option_action(item, turn, latest, key_prefix):
+        if latest and item["button"]:
+            prefix = key_prefix if item["kind"] == V.actions.IMPLEMENT else key_prefix.replace("do", "plan")
+            st.button(item["button"], key=f"{prefix}-{turn['id']}-{item['number']}", disabled=bool(RUNNER.active()),
+                      on_click=start, args=(item["message"],), kwargs={"selection": item["selection"]})
+
+    def change_preview(turn, item):
+        with st.container(key=f"change-preview-{turn['id']}", gap="small"):
+            label(f"Change preview · Option {item['number']}")
+            if item["title"] != item["description"]:
+                st.markdown(f"**{md(item['title'])}**")
+            label("Expected behavior")
+            st.markdown(md(item["description"]))
+            label("Affected files")
+            st.html('<ul class="rf-preview-files">' + "".join(
+                f"<li><code>{escape(path)}</code></li>" for path in item["targets"]) + "</ul>")
+            label("Verification plan")
+            st.markdown("\n".join(f"- {md(check)}" for check in item["verification"]))
+
+    def proposal_cards(turn, items, latest, held):
+        # Changing the preview only updates browser session state. Implementation still uses option_action.
+        previews = {item["item_id"]: item for item in items
+                    if item["proposed"] == V.actions.IMPLEMENT and item["status"] == "eligible"}
+        selection_key = f"proposal-{S['conversation']}-{turn['run']['id']}"
+        chosen = previews.get(S.get(selection_key)) or next(iter(previews.values()), None)
+        if chosen and S.get("sheet") not in ("task", "notes"):
+            cards, preview = st.columns([3, 2], gap="medium")
+        else:
+            cards, preview = nullcontext(), nullcontext()
+        with cards:
+            if items:
+                label("Action options")
+            for item in items:
+                number, item_id = item["number"], item["item_id"]
+                selected = item is chosen
+                blocked = item["status"] == "suppressed"
+                tag = "Blocked" if blocked else item["tag"]
+                if item_id in previews:
+                    tag = "Proposed · read-only" if held else "Proposed"
+                variant = "selected" if selected else "blocked" if blocked else "default"
+                with st.container(key=f"option-card-{variant}-{turn['id']}-{number}", gap="small"):
+                    note = V.option_note(item)
+                    st.markdown(option_heading(item, held, tag, recommendation=":blue[**Recommended**]"),
+                                help=md(note) if note else None)
+                    st.markdown(md(item["text"]))
+                    if item["reason"]:
+                        st.caption(md(item["reason"].capitalize()) + ".")
+                        for explanation in item["blockers"]:
+                            st.caption(md(explanation))
+                    if item_id in previews or (latest and item["button"]):
+                        with st.container(horizontal=True, gap="small"):
+                            if item_id in previews:
+                                st.button(f"Preview change {number}", key=f"proposal-preview-{turn['id']}-{item_id}",
+                                          icon=":material/visibility:", type="primary" if selected else "secondary",
+                                          on_click=S.update, kwargs={selection_key: item_id})
+                            option_action(item, turn, latest, "do")
+        if chosen:
+            with preview:
+                change_preview(turn, chosen)
+
+    def options_block(turn, latest, cards=False, key_prefix="do"):
+        """Show the same published options and actions in the conversation and Details."""
         problem = V.answer_problem(turn)
         if problem:
             st.warning(md(problem))
             return
         items = V.option_actions(turn)
         held = V.read_only(turn)
-        for item in items:
-            number = item["number"]
-            heading = (f"**Option {number}**" + (" :gray[recommended]" if number == 1 and not held else "")
-                       + (f" :gray[· {item['tag']}]" if item["tag"] else ""))
-            if tradeoffs_in_tooltip:
-                note = V.option_note(item)
-                st.markdown(heading, help=md(note) if note else None)
-                st.markdown(md(item["text"]))
-            else:
+        if cards:
+            proposal_cards(turn, items, latest, held)
+        else:
+            for item in items:
+                heading = option_heading(item, held, item["tag"])
                 st.markdown(heading + f"  \n{md(item['text'])}")
                 for tradeoff in item["tradeoffs"]:
                     st.caption(md(tradeoff))
@@ -305,12 +363,9 @@ def main():
                     st.caption("Verification: " + md(" ".join(item["verification"])))
                 if item["targets"]:
                     st.caption("Files: " + ", ".join(f"`{path}`" for path in item["targets"]))
-            if item["reason"]:
-                st.caption("Held back: " + md(item["reason"]) + ".")
-            if latest and item["button"]:
-                prefix = key_prefix if item["kind"] == V.actions.IMPLEMENT else key_prefix.replace("do", "plan")
-                st.button(item["button"], key=f"{prefix}-{turn['id']}-{number}", disabled=bool(RUNNER.active()),
-                          on_click=start, args=(item["message"],), kwargs={"selection": item["selection"]})
+                if item["reason"]:
+                    st.caption("Held back: " + md(item["reason"]) + ".")
+                option_action(item, turn, latest, key_prefix)
         hint = V.options_hint(turn, items)
         if latest and hint:
             st.caption(md(hint))
@@ -318,10 +373,55 @@ def main():
             st.button("Refresh this answer", key=f"{key_prefix.replace('do', 'refresh')}-{turn['id']}", disabled=bool(RUNNER.active()),
                       on_click=start, args=("refresh",))
 
+    def candidate_review(turn, run, latest, status):
+        accepted = status["key"] == "accepted"
+        acceptance = run.get("acceptance") if accepted else None
+        blocked = status.get("blocked", False)
+        if accepted:
+            decision = "Accepted" if acceptance else "On target branch"
+            decision_stage = "Acceptance recorded" if acceptance else decision
+        elif blocked:
+            decision = decision_stage = "Acceptance blocked"
+        elif latest:
+            decision, decision_stage = "Awaiting review", "Acceptance pending"
+        else:
+            decision, decision_stage = "Candidate ready", "Earlier candidate"
+        previews = sum(p.lower().endswith((".html", ".htm")) for p in run.get("files_modified", []))
+        attempt = V.last_with(run, "checks") or {}
+        prior = (run.get("trigger") or {}).get("prior_analysis") or {}
+        with st.container(key=f"candidate-review-{turn['id']}", gap="small"):
+            label("Candidate review")
+            tone = "green" if accepted else "orange"
+            st.markdown(f":{tone}[●] **{decision}** · `{run['commit'][:12]}`")
+            st.markdown(md(attempt.get("summary", run.get("commit_message", "").split("\n")[0])) + ".")
+            stages = ["Proposed"] if prior.get("selected_recommendation") else []
+            stages.append("Tested" if attempt.get("checks") else "Checks not recorded")
+            stages.append(decision_stage)
+            st.html('<ul class="rf-review-stages" aria-label="Candidate lifecycle">' + "".join(
+                f"<li>{stage}</li>" for stage in stages) + "</ul>")
+            if acceptance:
+                branch = acceptance["branch"].removeprefix("refs/heads/")
+                st.caption(f"Accepted into {md(branch)}.")
+            if (blocked or (accepted and latest)) and status["detail"]:
+                st.caption(md(status["detail"]))
+            if previews:
+                st.markdown(f"{V.plural(previews, 'HTML preview')} to look at. Say which one to continue with.")
+            # Full evidence and the acceptance confirmation remain in Details.
+            lines = [f"**{name}** " + (f":{tone}[●] " if tone else "") + md(text)
+                     for name, text, tone in V.evidence_lines(run)]
+            hint = V.caveat_hint(run)
+            if hint:
+                lines.append(f":gray[{md(hint)}]")
+            st.markdown("  \n".join(lines))
+            if latest:
+                st.button("Open the previews" if previews else ("Details" if accepted else
+                          "Why it cannot be accepted" if blocked else "Review and accept…"),
+                          key=f"review-{turn['id']}", on_click=open_sheet,
+                          args=("task", turn["id"], "previews" if previews else "decision"))
+
     def reply(turn, latest, live, current=None):
-        """RockFlow's side of one task, from its records. Status itself is shown only in the header."""
+        """RockFlow's side of one task, from its records."""
         run, status = turn.get("run") or {}, turn["status"]
-        blocked = latest and bool((current or {}).get("blocked"))
         if live and latest:
             return
         key = status["key"]
@@ -329,49 +429,36 @@ def main():
             if V.answer_problem(turn):  # A damaged published answer: nothing of it is shown or offered.
                 options_block(turn, latest)
                 return
-            st.markdown(md(V.answer_text(turn)[0]))
-            st.caption(f"Read {V.plural(len(run.get('inspected_files', [])), 'file')}. No tests ran.")
+            with st.container(key=f"analysis-summary-{turn['id']}", gap="small"):
+                label("RockFlow analysis")
+                st.markdown(md(V.answer_text(turn)[0]))
+                st.caption(f"Read {V.plural(len(run.get('inspected_files', [])), 'file')}. No tests ran.")
             if V.source_changed(run):  # An answer built on an earlier one says when the source moved underneath it.
                 st.caption(md(V.follow_up_note(run)))
-            options_block(turn, latest, tradeoffs_in_tooltip=True)
+            options_block(turn, latest, cards=True)
         elif key == "needs_answer":
             st.html(f'<div class="rf-question">{escape(status.get("question", ""))}</div>')
             if latest:
                 st.caption("Answer in the box below.")
         elif key == "review_blocked":
-            st.markdown("I stopped. The independent review did not pass the candidate, and I have used my corrections. "
-                        "Nothing has touched the target branch.")
-            for finding in V.open_findings(run):
-                st.markdown(f"**{md(finding.get('id', ''))}** `{finding['path']}`  \n{md(finding['issue'])}")
-            if latest:
-                st.button("Continue", key=f"continue-{turn['id']}", type="primary", disabled=bool(RUNNER.active()),
-                          on_click=start, args=("continue",), help="Restores this candidate, corrects the open "
-                                                                 "findings and has it reviewed again.")
+            with st.container(key=f"candidate-review-{turn['id']}", gap="small"):
+                label("Candidate review")
+                st.markdown(":orange[●] **Review blocked**")
+                st.markdown("I stopped. The independent review did not pass the candidate, and I have used my corrections. "
+                            "Nothing has touched the target branch.")
+                for finding in V.open_findings(run):
+                    st.markdown(f"**{md(finding.get('id', ''))}** `{finding['path']}`  \n{md(finding['issue'])}")
+                if latest:
+                    st.button("Continue", key=f"continue-{turn['id']}", type="primary", disabled=bool(RUNNER.active()),
+                              on_click=start, args=("continue",), help="Restores this candidate, corrects the open "
+                                                                     "findings and has it reviewed again.")
         elif key == "stopped":
             st.markdown(md(status["detail"]))
             if latest and status.get("continuable"):
                 st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(RUNNER.active()),
                           on_click=start, args=("continue",))
         elif key in ("ready", "accepted"):
-            previews = [p for p in run.get("files_modified", []) if p.lower().endswith((".html", ".htm"))]
-            attempt = V.last_with(run, "checks") or {}
-            st.markdown(md(attempt.get("summary", run.get("commit_message", "").split("\n")[0])) + ".")
-            if key == "accepted":
-                st.markdown(f"Accepted into `{run['acceptance']['branch'].removeprefix('refs/heads/')}`."
-                            if run.get("acceptance") else "Already on the target branch.")
-            if previews:
-                st.markdown(f"{V.plural(len(previews), 'HTML preview')} to look at. Say which one to continue with.")
-            # One line each; the reviewer's full summary, findings and caveats are in Details.
-            lines = [f"**{name}** " + (f":{tone}[●] " if tone else "") + md(text) for name, text, tone in V.evidence_lines(run)]
-            hint = V.caveat_hint(run)
-            if hint:
-                lines.append(f":gray[{md(hint)}]")
-            st.markdown("  \n".join(lines))
-            if latest:
-                st.button("Open the previews" if previews else ("Details" if key == "accepted" else
-                          "Why it cannot be accepted" if blocked else "Review and accept…"),
-                          key=f"review-{turn['id']}", on_click=open_sheet,
-                          args=("task", turn["id"], "previews" if previews else "decision"))
+            candidate_review(turn, run, latest, current or status)
         elif key == "no_change":
             st.markdown(md(run.get("summary", "Nothing to change.")))
 

@@ -313,6 +313,10 @@ class DashboardAppTests(unittest.TestCase):
         turn = self.latest_turn()
         text = self.reply_text(turn["id"]).replace("\\", "")
         self.assertEqual(self.buttons("do-"), [])
+        self.assertEqual([b.label for b in self.buttons("proposal-preview-")], ["Preview change 2"])
+        self.click("Preview change 2")
+        self.assertIsNone(RUNNER.active())
+        self.assertEqual(self.buttons("do-"), [])
         self.assertNotIn("recommended", text)
         self.assertIn("Add scale_recipe() in a new pantry/scaling.py", text)  # The options are still there to discuss.
         self.assertIn("“Implement recommendation 2”", text)
@@ -346,7 +350,7 @@ class DashboardAppTests(unittest.TestCase):
                          ("automatic", [("methodology-review", 3, "primary")]))
         self.assertEqual(self.actions("do-", "plan-"), [("plan", "Plan this evaluation"), ("do", "Implement option 2")])
         text = self.reply_text(turn["id"]).replace("\\", "")
-        for line in ("**Option 1** :gray[recommended] :gray[· evaluation]", "**Option 2**\n",
+        for line in ("**Option 1** :blue[**Recommended**] :gray[· evaluation]", "**Option 2** :gray[· Proposed]",
                      "**Option 3** :gray[· for discussion]", "An option without a button is not offered as a code change"):
             self.assertIn(line, text + "\n")
         self.assertNotIn("Implement recommendation", text)  # Option 3 is a discussion: never advertised as a change.
@@ -487,7 +491,20 @@ class DashboardAppTests(unittest.TestCase):
         with patch.object(scripted.PantryModel, "complete", complete):
             self.say(LIVE_PATCHES)
         self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 1", "Implement option 2"])
-        text = self.reply_text(self.shown_turn()["id"]).replace("\\", "")
+        turn = self.shown_turn()
+        record = turn["run_directory"] / "run.json"
+        saved = record.read_bytes()
+        for number, item in reversed(list(enumerate(V.option_actions(turn), 1))):
+            self.click(f"Preview change {number}")
+            preview, = self.keyed(f"change-preview-{turn['id']}")
+            contents = self.blocks(preview)
+            markdown = [b.value for b in contents if b.type == "markdown"]
+            self.assertIn(V.md(item["description"]), markdown)
+            self.assertIn("\n".join(f"- {V.md(check)}" for check in item["verification"]), markdown)
+            self.assertIn("<code>pantry/recipes.py</code>", "\n".join(b.proto.body for b in contents if b.type == "html"))
+            self.assertIsNone(RUNNER.active())
+            self.assertEqual(record.read_bytes(), saved)
+        text = self.reply_text(turn["id"]).replace("\\", "")
         self.assertNotIn("**Option 3**", text)
         self.assertNotIn("Tradeoff for 2", text)
         self.click(key="toggle-details")
@@ -541,6 +558,9 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
         # The hint does not suggest the hand-off that would be refused.
         shown = self.reply_text(self.shown_turn()["id"]).replace("\\", "")
+        self.assertIn("**Option 2** :gray[· Blocked]", shown)
+        self.assertIn("The findings it rests on are assumptions", shown)
+        self.assertEqual(self.buttons("proposal-preview-"), [])
         self.assertIn("Every finding in this answer is an assumption, so RockFlow will not start a change from it.",
                       shown)
         self.assertNotIn("for example “Implement recommendation", shown)
@@ -571,6 +591,10 @@ class DashboardAppTests(unittest.TestCase):
         self.say(scripted.ASK)
         self.click("Implement option 2")
         self.wait()
+        turn = self.latest_turn()
+        self.assertIn("**Awaiting review**", self.reply_text(turn["id"]))
+        stages = next(e.proto.body for e in self.at.get("html") if 'class="rf-review-stages"' in e.proto.body)
+        self.assertIn("<li>Proposed</li><li>Tested</li><li>Acceptance pending</li>", stages)
         self.assertIn("**Candidate ready**", self.header())
         self.assertIn("Model: Birch \\(Automatic\\)", self.header())
         self.assertEqual([b.label for b in self.at.button if (b.key or "").startswith("accept-open")], [])
@@ -589,6 +613,7 @@ class DashboardAppTests(unittest.TestCase):
         self.run_app()
         self.assertEqual(repo.head("main"), run["commit"])
         self.assertIn("**Accepted**", self.header())
+        self.assertIn("**Accepted**", self.reply_text(turn["id"]))
         self.assertEqual(self.ws.view(conversation)["turns"][-1]["run"]["acceptance"]["commit"], run["commit"])
 
     def test_stacked_dialog_binds_the_displayed_range_and_preserves_history(self):
@@ -646,6 +671,9 @@ class DashboardAppTests(unittest.TestCase):
         repo.git("reset", "--hard", a)
         self.run_app()
         self.assertIn("no longer contains", self.header())
+        card = self.reply_text(self.latest_turn()["id"]).replace("\\", "")
+        self.assertIn("Accepted into main.", card)
+        self.assertIn(f"main no longer contains {c[:12]}", card)
         self.assertNotIn("is now at", self.page())
         self.assertIn("moved from", " ".join(item.value for item in self.at.success))
         self.assertFalse(self.buttons("accept-open"))
