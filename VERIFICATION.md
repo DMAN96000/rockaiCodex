@@ -1,6 +1,6 @@
 # Verification record
 
-## Step 2C: structured actionable items (Commits A, B and C)
+## Step 2C: structured actionable items (Commits A, B, C and review fixes)
 
 Base: `955fe9d`. Commit A `f47ddfe` (contract, validation, persistence, legacy reading), Commit B `3735f5a`
 (selection binding and the single hand-off gate), Commit C (dashboard from the published item, held turns,
@@ -28,8 +28,8 @@ engine then refused it), and its button sent no binding (the hand-off recorded `
 24 OK, `test_selection` 20 OK, `test_contract` 26 OK, `test_conversation` 44 OK, `test_model_selection` and
 `test_refinements` OK. Python 3.9.25: `test_options_journey` 8 OK (before the ninth test was added),
 `test_dashboard_view` 24, `test_selection` 20, `test_contract` 26, `test_conversation` 44, all OK. Python 3.9.25 +
-Streamlit 1.50.0: `test_dashboard_*` 113 OK (system Git). The final default-suite run, the targeted reviews, the
-three-environment matrix, demos, replay and smoke are recorded below once run.
+Streamlit 1.50.0: `test_dashboard_*` 113 OK (system Git). Commit C was `78b81e3`; its default suite on a clean
+export (Python 3.13, Git 2.43.0): 545 OK, 79 skipped.
 
 **What the journey proves** (`tests/test_options_journey.py`): typed option 2 and a button's binding for option 2
 in a separate run bind option 2's item ID and produce the same diff; the diff adds `why_summary` and the header
@@ -41,6 +41,40 @@ and "No implementation yet." answer without routing, offer no Implement, and a l
 option 2; option 1's code under option 2's identity is blocked (honest reviewer), overruled (reviewer passes
 anyway), refused (no comparison), and an unchanged target blocks a pass. None of these candidates is eligible
 for acceptance.
+
+**Targeted reviews of `78b81e3` and the fixes (`3238426`).** Each finding below was reproduced as a test that
+fails on a clean export of `78b81e3` and passes at `3238426`.
+
+| Finding | On `78b81e3` | At `3238426` |
+| --- | --- | --- |
+| A: snapshot source commit differs from the run's base | read as valid | damaged (`integrity`) |
+| A: structurally incomplete snapshot under a matching digest | crash (KeyError/TypeError) | damaged |
+| A: item recorded eligible while declaring a blocker | offered as a change | refused as damaged |
+| A: unknown field named with a lone surrogate | crash writing the record | refused with a field-named error |
+| A: created file under a directory differing only in case | accepted | `target_collision` |
+| A: damaged answer read through its summary (routing, direct change) | crash or read | stops `integrity`, nothing started |
+| B: option 1 after option 2's unaccepted candidate | built on option 2's commit | starts from the configured base, option 2 absent |
+| B: one-file revision of the selected candidate | blocked (other target "unchanged") | ready; reviewed as the whole change from the base |
+| B: six hold phrasings; two change requests | routed by the model (one started a change); two shown held | analysed read-only; the two reach routing |
+| B: refused selection (stale digest, discussion item) | turn left in `routing`; later messages refused | `handoff_stopped` (`selection`); "Implement option 2" then works |
+| B: conversation tooltip | no files | names the option's files, as Details |
+
+Known limitation: when two options edit the same file, distinguishing them in the diff relies on the independent
+reviewer's comparison; the engine enforces that the comparison is present and consistent.
+
+**Final matrix, once, on a clean export of `3238426`** (isolated `HOME`, `GIT_CONFIG_NOSYSTEM=1`):
+
+| Environment | Tests | Result | Skipped |
+| --- | --- | --- | --- |
+| Python 3.13.18, Git 2.43.0 | 555 | OK, exit 0 | 79: 78 need Streamlit, 1 needs setuptools in a fresh venv |
+| Python 3.9.25, Git 2.25.1 | 555 | OK, exit 0 | 80: 78 need Streamlit, 2 need `wheel` |
+| Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 | 555 | OK, exit 0 | 2: the same `wheel` tests |
+
+No failures or errors. Same export, Python 3.13: `python -m rockflow demo` exit 0 (attempt 2 passed checks and
+review); `--weekly` exit 0; `python -m example.conversations.demo` exit 0 ("Seven journeys completed. Source
+branches remained at their initial commits."); `./offline_smoke.sh --check` exit 0; `./offline_smoke.sh` exit 0
+("Offline smoke passed with scripted replies."). Not run: rendered-UI/browser checks, live models, live TST. The
+commit after `3238426` changes only `CLAUDE.md` and `VERIFICATION.md`.
 
 ## Step 2 stabilization follow-up 2: the live-shaped UI patches
 

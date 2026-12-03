@@ -153,7 +153,10 @@ authoritative. Executed evidence lives in [VERIFICATION.md](VERIFICATION.md).
 - Base before this session: `955fe9dd6a1f341944411bc96d6aa704bbd35848`
 - Commit A: `f47ddfe`
 - Commit B: `3735f5a029459aca0da995a45573b8f8776c5479`
-- Commit C: recorded in VERIFICATION.md once created (a commit cannot name its own hash)
+- Commit C: `78b81e3` (presentation and behavioral proof)
+- Review fixes: `3238426` (Reviewer A and B findings, each reproduced first)
+- Evidence record: the documentation commit that follows `3238426`; it changes only
+  CLAUDE.md and VERIFICATION.md (a commit cannot name its own hash).
 - Branch: `claude/sweet-fermat-qqz8qx`. Unpushed until explicitly approved.
 - No earlier Step 1, Step 2 or stabilization commit was rewritten. A + B is the
   supported checkpoint; Commit A alone is not.
@@ -222,7 +225,7 @@ the effective action. New structured records are authoritative. The prose classi
   nothing. Showing an answer starts nothing.
 - Held turns ("Do not implement yet.", "No implementation yet.", "Analysis only.") are
   routed as analyses without intake; options are described, none offered; a later
-  explicit selection works.
+  explicit selection works. Routing and presentation use one rule (`rockflow.items.held`).
 - Legacy answers offer "Refresh this answer" instead of Implement; damaged published
   answers show only why they cannot be used.
 - Review enforcement: the reviewer receives `selected_option` (item, targets, required
@@ -237,6 +240,30 @@ the effective action. New structured records are authoritative. The prose classi
   runner case is reported as skipped; destination unchanged before acceptance and after
   declining; a restart resumes the same binding; Option 1 code under Option 2's identity
   is blocked by review and never eligible for acceptance.
+
+## Review fixes (`3238426`)
+Each finding was reproduced on `78b81e3` (a test fails there) before it was fixed.
+- Reviewer A (contract and compatibility): a snapshot whose source commit differs from
+  the run's base, or whose findings or items are structurally incomplete under a valid
+  digest, is damaged; an item recorded as eligible with blockers, no targets or no
+  required verification is refused as damaged; unknown field names in validation errors
+  are sanitized (a lone surrogate crashed the record write); a created target colliding
+  with a directory that differs only in case is refused; routing reads a structured
+  answer only through its checked snapshot, and a direct change after a damaged answer
+  stops as `integrity`.
+- Reviewer B (selection, boundary, dashboard, wrong option): option 1 after option 2's
+  unaccepted candidate was layered on it, so acceptance would bring both; it now starts
+  from the configured base. A one-file revision of a selected candidate was always
+  blocked (its untouched target counted as unchanged); target changes and the reviewer's
+  `whole_diff` now cover the whole change from the configured base. Several hold
+  phrasings were routed by the model (one started a change) and two change requests were
+  shown as held; one rule now serves both. A refused selection left the turn pending in
+  routing so every later message was refused; it now ends the turn (`handoff_stopped`,
+  `selection`) and the answer stays selectable. The conversation tooltip now names the
+  option's files, as Details does.
+- Known limitation: when two options edit the same file, telling them apart in the diff
+  relies on the independent reviewer's comparison; the engine enforces that the
+  comparison exists and is consistent, not its judgment.
 
 ## Safety invariants
 Future changes must preserve:
@@ -272,15 +299,17 @@ Future changes must preserve:
 Confirmed defect · Fixed locally · Automated-verified · Live-TST-verified · Deferred ·
 Not yet tested. Nothing in this work is Live-TST-verified yet.
 
+## Final evidence (tested commit `3238426`, clean export)
+- Python 3.13.18 + Git 2.43.0: 555 tests OK, 79 skipped (78 need Streamlit; 1 needs
+  setuptools in a fresh venv).
+- Python 3.9.25 + Git 2.25.1 (isolated HOME): 555 OK, 80 skipped (78 Streamlit; 2 need
+  `wheel` in the interpreter).
+- Python 3.9.25 + Streamlit 1.50.0 + Git 2.25.1: 555 OK, 2 skipped (the same 2 `wheel`).
+- Standard demo, weekly demo, seven-journey replay, offline smoke check and smoke: all
+  exit 0 (Python 3.13). No failures or errors anywhere. All automated-verified.
+
 ## Remaining gates
-- Reviewer A: contract and compatibility.
-- Reviewer B: selection, execution boundary, dashboard consistency, wrong-option
-  enforcement.
-- Reviewer fixes.
-- One final three-environment matrix (Python 3.13; Python 3.9 + Git 2.25.1;
-  Python 3.9 + Streamlit 1.50.0 + Git 2.25.1).
-- Demos, replay and offline smoke.
-- Live TST validation.
+- Live TST validation (nothing here is Live-TST-verified).
 - Push approval.
 
 ## Deferred work
