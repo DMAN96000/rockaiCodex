@@ -184,6 +184,13 @@ behavior with that item and found the alternatives absent. The comparison is sti
 judgment; the engine enforces that it was made, that it agrees with the recorded targets, and that
 any gap it reports blocks.
 
+For a revision of a selected option, `review_ranges.latest_request` names `diff`, the edit
+from the prior candidate. The reviewer checks this edit against the latest request.
+`review_ranges.combined_change` names `selected_option.whole_diff`, the full change from
+the effective base. The reviewer checks that it preserves the selected behavior and
+satisfies the original target boundaries, continuing constraints and explicit revisions.
+A conflicting request or an unexplained edit in either range blocks the candidate.
+
 **Held turns.** A request that holds implementation for its turn ("Analysis only.", "Do not
 implement yet.", "No implementation yet.", `rockflow.items.HELD`) is routed as an analysis without
 the intake call. Its answer may describe changes and is published with

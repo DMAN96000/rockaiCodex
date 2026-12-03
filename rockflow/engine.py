@@ -19,7 +19,7 @@ from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import review_input, runtime_identity
 from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
-from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, ROLES, bind_model, finish_reason, model_object,
+from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, bind_model, finish_reason, model_object,
                     model_selection, response_shape, usage_counts)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
@@ -1576,16 +1576,19 @@ class Engine:
             chosen = (trigger.get("prior_analysis") or {}).get("selected_item") if self.selected_targets is not None else None
             subject = contract.review_subject(chosen, attempt.get("target_changes")) if chosen else None
             stacked_on = (trigger.get("prior_change") or {}).get("configured_base")
-            if subject and stacked_on:  # What acceptance would bring: earlier layers included.
+            selection_context = {"selected_option": subject} if subject else {}
+            if subject and stacked_on:
                 subject["whole_diff"] = repo.diff(stacked_on, tree)
+                selection_context["review_ranges"] = {"latest_request": "diff", "combined_change": "selected_option.whole_diff"}
             review = self._ask("review", {
                 **shared, **correction, "test_comparisons": obligations, "proof_of_fix": proof_summary(proof),
                 "check_contracts": check_catalog, "diff": diff,
                 "checks": self._check_context(results), "repository": explorer.overview(),
-                **({"selected_option": subject} if subject else {}),
+                **selection_context,
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
                 state.get("intentional_tests", {}).get(tree, []), subject),
+                suffix=REVISION_REVIEW if subject and stacked_on else "",
                 review_tree=tree, correction_base=blocked[-1] if blocked else None)
             attempt["review"] = review
             if review.get("test_conflicts") and len(review["findings"]) == len(review["test_conflicts"]):

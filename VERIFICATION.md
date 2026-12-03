@@ -1,5 +1,30 @@
 # Verification record
 
+## Selected-option revision review
+
+On `644facbc0b85bae6c809222e97bf46a87a478fb9`, a disposable panel project
+reproduced the one-label limit blocking a two-label revision. A scripted
+reviewer applied the selected option's required verification to the cumulative
+Git diff. The first candidate reached Ready and the second was blocked even
+though it retained “Save draft” and added the requested “Dismiss” label.
+
+With the two review ranges identified, the revised candidate reached Ready
+and rendered both labels. Separate cases blocked an unrelated third label
+inside the same target, loss of the first label, and a request conflicting
+with an explicitly persistent label requirement. Each case checked the
+destination ref and clean checkout. The reviewer was scripted. The Git diffs,
+checks, candidate state transitions and HTML rendering used the fixture code.
+
+| Command | Result on Python 3.9.25 and Git 2.25.1 |
+| --- | --- |
+| `PYTHONPATH=tests python -m unittest -v test_revision_review test_options_journey test_selection test_troubleshooting` | 43 passed, zero skips |
+| `python -m rockflow demo` | Exit 0 |
+| `python -m rockflow demo --weekly` | Exit 0 |
+| `python -m example.conversations.demo` | Exit 0, seven journeys |
+
+Full discovery includes acceptance writes and was excluded. No candidate was
+accepted. Live reviewer behavior and work-side TST were outside this run.
+
 ## Step 2 Accept write race
 
 On `af9a729b902f7d2b89d4c9ca23c9b51e77ff14bd`, switching to another

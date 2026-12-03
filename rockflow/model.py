@@ -15,6 +15,18 @@ from .core import Stop, TemporaryFailure, capture, number, object_keys, strings,
 JSON_FENCE = re.compile(r"\A[ \t\r\n]*```(?:json)?[ \t]*\r?\n(.*?)\r?\n```[ \t\r\n]*\Z", re.IGNORECASE | re.DOTALL)
 
 
+REVISION_REVIEW = """\n\nFor a revision, review_ranges identifies two comparisons. Check every edit in the latest_request range against
+the current request and its explicit clarifications. Check the combined_change range for preservation of the
+selected behavior, authorized revisions, original target boundaries, continuing requirements and absence of
+unselected behavior. Account for every change across both ranges. For each required verification, copy the
+original expectation and cite evidence at the scope it describes. For example, when the option authorized one
+label and the request explicitly adds another while retaining the first, verify the first edit is preserved,
+the latest layer changes exactly the requested second label, and the full change contains only those two edits.
+A limit on the original edit alone is not a permanent cap. A continuing restriction still binds the full
+candidate. Block unrelated edits, loss of required behavior, or a genuine or unresolved conflict and identify
+the constraint that needs clarification. Never infer permission to broaden target paths or waive a requirement."""
+
+
 class Model(Protocol):
     label: str
 
@@ -130,9 +142,7 @@ When selected_option is supplied, the change implements that one option of an ea
 "absent":true or false,"evidence":"specific diff evidence"}]} with one verification row per required_verification
 and one unselected row per unselected option, in order. Compare the actual diff, the targets it changes, the check
 results and the behavior the code produces with the selected option, not with its wording alone. Mark absent
-false when the candidate produces the distinct behavior of an unselected option, even partly. When selected_option
-has whole_diff, the candidate builds on an earlier unaccepted one: compare whole_diff, everything acceptance would
-bring, not only the latest layer.""",
+false when the candidate produces the distinct behavior of an unselected option, even partly.""",
     "weekly": """Inspect the supplied recent range and affected app behavior. Return
 {"summary":"observed changes and limitations","findings":[{"check":"configured reproduction name",
 "path":"changed application path","task":"precise repair request with expected and observed behavior",
