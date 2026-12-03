@@ -136,7 +136,21 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(cards["status"]["key"], "ready")
         self.assertEqual(cards["run"]["trigger"]["prior_change"]["id"], mockups["run"]["id"])
         self.assertEqual(cards["run"]["base"], mockups["run"]["commit"])
-        self.assertTrue(self.ws.acceptance("pantry-planner", cards["run"]["id"])["eligible"])
+        run = cards["run"]
+        repo = GitRepo(self.root / "demo" / "pantry-planner")
+        a, b, c = repo.head("main"), run["base"], run["commit"]
+        whole = self.ws.acceptance("pantry-planner", run["id"], include_diff=True)
+        self.assertEqual(whole["diff"], repo.diff(a, c))
+        repo.git("merge", "--ff-only", b)
+        layer = self.ws.acceptance("pantry-planner", run["id"], include_diff=True)
+        self.assertTrue(layer["eligible"])
+        self.assertEqual(layer["diff"], repo.diff(b, c))
+        with self.assertRaisesRegex(Stop, "preview changed"):
+            self.ws.accept("pantry-planner", run["id"], c, preview_id=whole["preview_id"])
+        self.assertEqual(repo.head("main"), b)
+        self.assertNotIn("acceptance", self.latest(conversation)["run"])
+        self.ws.accept("pantry-planner", run["id"], c, preview_id=layer["preview_id"])
+        self.assertEqual(self.latest(conversation)["run"]["acceptance"]["previous"], b)
 
     def test_moved_target_and_changed_settings_are_explained(self):
         first, second = self.new(), self.new()

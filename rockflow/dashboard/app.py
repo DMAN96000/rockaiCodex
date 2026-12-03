@@ -10,6 +10,7 @@ rockflow.workspace, and acceptance happens only in the confirmation dialog.
 from datetime import datetime
 from html import escape
 from pathlib import Path
+from uuid import uuid4
 
 import streamlit as st
 
@@ -19,7 +20,7 @@ from rockflow.dashboard import settings_page, theme
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
 from rockflow.troubleshooting import COMPLETED, bundle
-from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, task_status
+from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, acceptance_detail, task_status
 
 S = st.session_state  # A proxy: each browser session reads its own state.
 DETAILS = {"answer": "Answer", "question": "Question", "previews": "Previews", "plan": "Plan", "changes": "Changes",
@@ -114,11 +115,14 @@ def project_changed():
 
 
 def open_accept(run_key):
+    close_accept()
     S["accepting"] = run_key
 
 
 def close_accept():
     S.pop("accepting", None)
+    S.pop("accept_binding", None)
+    S.pop("accept_error", None)
 
 
 def go_to(conversation, task):
@@ -246,7 +250,7 @@ def main():
         turn = view["turns"][-1]
         status = turn["status"]
         run = turn.get("run") or {}
-        if status["key"] == "ready" and run.get("status") == "ready" and not view["live"]:
+        if status["key"] in ("ready", "accepted") and run.get("status") == "ready" and not view["live"]:
             status = task_status(turn, eligibility=ws.acceptance(project["id"], run["id"]))
         return status
 
@@ -353,8 +357,8 @@ def main():
             attempt = V.last_with(run, "checks") or {}
             st.markdown(md(attempt.get("summary", run.get("commit_message", "").split("\n")[0])) + ".")
             if key == "accepted":
-                st.markdown(f"Accepted. `{run['acceptance']['branch'].removeprefix('refs/heads/')}` is now at "
-                            f"`{run['commit'][:12]}`." if run.get("acceptance") else "Accepted.")
+                st.markdown(f"Accepted into `{run['acceptance']['branch'].removeprefix('refs/heads/')}`."
+                            if run.get("acceptance") else "Already on the target branch.")
             if previews:
                 st.markdown(f"{V.plural(len(previews), 'HTML preview')} to look at. Say which one to continue with.")
             # One line each; the reviewer's full summary, findings and caveats are in Details.
@@ -583,10 +587,23 @@ def main():
     @st.dialog("Accept candidate", width="large", on_dismiss=close_accept)
     def accept_dialog(project_id, run_key):
         run = ws.read_run(project["storage"], run_key)
-        eligibility = ws.acceptance(project_id, run_key)
-        target = eligibility.get("target", "")
+        preview = ws.acceptance(project_id, run_key, include_diff=True)
+        binding = preview.get("preview_id") if run and run.get("commit") == preview.get("commit") else None
+        previous = S.get("accept_binding")
+        if previous is None or previous[0] != binding:
+            # A click on an old Streamlit widget must never submit the newly rendered preview.
+            S["accept_binding"] = (binding, uuid4().hex)
+            if previous is not None:
+                st.warning("The acceptance preview changed. Review it again before confirming.")
+        if S.get("accept_error"):
+            st.error(S.pop("accept_error"))
+        if not binding:
+            st.error("Complete acceptance preview unavailable. " + md(preview.get("reason", "")))
+            st.button("Refresh preview", key="accept-refresh", on_click=open_accept, args=(run_key,))
+            return
+        target, commit = preview["checked_out"].removeprefix("refs/heads/"), preview["commit"]
         st.markdown(f"Fast-forward **{md(target)}** in **{md(project['name'])}**. Nothing is merged, rewritten or pushed.")
-        st.markdown(f"From `{eligibility.get('target_head') or 'unknown'}`  \nTo exactly `{run['commit']}`")
+        st.markdown(f"From `{preview['target_head']}`  \nTo exactly `{commit}`")
         copy = V.proof_copy(run)
         st.markdown("  \n".join([f"**Tests** {md(V.checks_summary(run))}", f"**Review** {md(V.review_summary(run))}"]
                                 + ([f"**Proof** :{copy[1]}[●] {md(copy[0])}"] if copy else [])))
@@ -594,23 +611,24 @@ def main():
         if note or caveats:
             label("Caveats")
             st.markdown("\n".join(([f"- Reviewer's note: {md(note)}"] if note else []) + [f"- {md(c)}" for c in caveats]))
-        if eligibility["eligible"]:
-            st.success("Eligible: the target branch is still at the reviewed base and the checkout is clean.")
-        else:
-            reasons = [b["message"] for b in eligibility.get("blockers", [])] or [eligibility.get("reason", "")]
-            st.error("Not eligible now: " + "; ".join(md(r) for r in reasons if r))
+        st.success("Eligible: the target is at a permitted reviewed base and the checkout is clean.")
         with st.expander("Full diff"):
-            st.code(ws.diff(project_id, run_key), language="diff")
-        if st.button(f"Accept {run['commit'][:12]} into {target}", type="primary", key="accept-confirm",
-                     disabled=not eligibility["eligible"]):
+            if preview["diff"]:
+                st.code(preview["diff"], language="diff")
+            else:
+                st.caption("The two commits have identical file contents.")
+        st.button("Refresh preview", key="accept-refresh", on_click=open_accept, args=(run_key,))
+        if st.button(f"Accept {commit[:12]} into {target}", type="primary",
+                     key=f"accept-confirm-{S['accept_binding'][1]}"):
             try:
-                ws.accept(project_id, run_key, run["commit"])
-            except Stop as exc:
-                st.error(str(exc))
+                ws.accept(project_id, run_key, commit, preview_id=binding)
+            except (Stop, OSError, ValueError) as exc:
+                S.pop("accept_binding", None)
+                S["accept_error"] = f"{exc} Review the refreshed preview before confirming."
             else:
                 close_accept()
-                flash(f"Accepted {run['commit'][:12]} into {target}.")
-                st.rerun()
+                flash(f"Accepted {commit[:12]} into {target}.")
+            st.rerun()
 
     def detail_decision(turn, run):
         eligibility = ws.acceptance(project["id"], run["id"])
@@ -621,6 +639,7 @@ def main():
             actor = f" by {md(acceptance['actor'])}" if acceptance.get("actor") else ""
             st.success(f"Accepted {when(acceptance['time'])}{actor}: {acceptance['branch'].removeprefix('refs/heads/')} "
                        f"moved from {acceptance['previous'][:12]} to {acceptance['commit'][:12]}.")
+            st.markdown(md(acceptance_detail(acceptance, eligibility)))
             return
         if eligibility["state"] == "accepted":
             st.success("The target branch already includes this commit.")

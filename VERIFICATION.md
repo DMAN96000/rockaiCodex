@@ -1,5 +1,42 @@
 # Verification record
 
+## Step 2 Accept preview
+
+Base `bc48a4681cf01d0874270ef5725b5ec24abe0272` failed the stacked-dialog
+regression. With the destination at A, the displayed patch contained only
+B→C. The fixed dialog and its confirmation use the complete diff from the
+displayed destination head. Ordinary Changes in Details still shows B→C.
+
+All commands below ran from the source checkout with Python 3.9.25,
+Streamlit 1.50.0 and Git 2.25.1 first on PATH, an isolated home and disposable
+synthetic projects. The browser check used Playwright 1.51.0 and Chromium
+156.0.8078.79.
+
+| Command | Observed result |
+| --- | --- |
+| `python -m unittest discover -s tests -v` | 573 passed during implementation |
+| `PYTHONPATH=tests python -m unittest -v test_acceptance test_workspace test_dashboard_view test_dashboard_app test_dashboard_launcher` | Final implementation, 139 passed (12 acceptance, 10 workspace, 24 view, 82 app, 11 launcher) |
+| `python -m unittest discover -s tests -p browser_accept.py -v` | Final implementation, 1 real-browser smoke passed |
+| `python -m rockflow demo` | Exit 0 |
+| `python -m rockflow demo --weekly` | Exit 0 |
+| `python -m example.conversations.demo` | Exit 0, seven journeys completed |
+
+Each passing suite above had zero failures, errors and skips. The focused
+suite overlaps full discovery. The browser smoke is a separate invocation.
+The smoke compared the rendered A→C and B→C patches to Git and checked the
+checkout files, index, refs, run files and dashboard records across opening
+and refreshing. An external fast-forward to B invalidated the first click.
+The next confirmation moved B to C and recorded one event. An advance beyond C
+showed present, and a rollback to A showed absent while preserving that event.
+The smoke waits for the refreshed confirmation widget before moving the fixture
+branch so the refresh and the external move have a defined order.
+
+Engine and dashboard regressions also exercised a divergent move, a different
+checked-out ref, a changed candidate, a dirty checkout, duplicate confirmation,
+an unavailable branch, a binary diff summary and a simulated diff-size failure.
+Live model calls, private work projects and the work-side TST checklist were
+outside this automated verification. Independent review is pending.
+
 ## Troubleshooting bundle follow-up
 
 Starting at `6b2e2ab1699b4493c1c414fd65f0e202306599fd`, the repeated-inspection

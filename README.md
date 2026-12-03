@@ -365,8 +365,11 @@ credential fields. Authentication stays with the adapter and its environment.
 
 A chat message never accepts a candidate. Accepting opens a confirmation that
 shows the target branch, the exact commit, tests, review, proof, caveats and
-current eligibility, with the full diff collapsed. Its one button asks the
-engine to revalidate and fast-forward, and the run records the acceptance. A
+current eligibility. Expand the diff to see the complete change from the
+displayed destination head to the candidate. A changed preview requires a
+fresh confirmation. The engine revalidates and fast-forwards, and the run
+records the acceptance. Details preserves that event and reports whether Git
+can still find the candidate in the destination branch’s history. A
 candidate's HTML files are shown in a sandboxed frame after scripts, embedded
 content, links and external URLs are removed, under a policy that blocks
 network access.

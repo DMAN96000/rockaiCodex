@@ -512,7 +512,7 @@ and run records stay authoritative. The home adds `projects.json`,
 | `create_conversation(project)`, `conversations(project)` | Index entries; each conversation has its own engine session |
 | `send(conversation, message, model)` | One `Conversation.send` with the chosen model; blocks until RockFlow stops |
 | `view(conversation)`, `turns(conversation)` | Each task with its turn, run record, earlier retries and one derived status |
-| `acceptance(project, run)`, `accept(project, run, commit)` | `Engine.acceptance_status`, and `Engine.accept` with the exact full commit |
+| `acceptance(project, run, include_diff=True)`, `accept(project, run, commit, preview_id=...)` | The complete destination-to-candidate diff and the confirmation bound to that preview |
 | `previews(project, run)` | HTML files read from a ready candidate's commit, unrendered |
 | `notes(project)`, `history(project)` | Read-only notes, including notes kept under earlier settings, and every task newest first |
 
@@ -577,8 +577,16 @@ published with new identities. The older record is not changed.
 every blocker as `{code, message}`, the target and its head, the candidate
 commit and the permitted bases. The codes are `not_ready`, `wrong_branch`,
 `candidate_changed`, `target_moved`, `dirty_checkout`, `operation_in_progress`
-and `unavailable`. A candidate already at the target head reports `accepted`.
-The report authorizes nothing, because accept repeats its own checks.
+and `unavailable`. The optional `include_diff=True` requests a complete Git diff.
+An eligible preview includes a `preview_id` bound to the project, run, checked-out
+ref, head, candidate and diff. Pass it with the exact commit to `accept` so the
+engine checks the same preview under the run lock. A `preview_unavailable`
+blocker prevents confirmation when the full diff cannot be displayed.
+
+`contains_candidate` is true or false when Git can establish ancestry, and
+null when it cannot. A destination that contains the candidate reports
+`accepted`. A recorded acceptance prevents a second fast-forward even after
+a rollback (`previously_accepted`). Reading current status preserves the event.
 
 `proof_of_fix` keeps `status`, `category` and `reason`, and adds `reason_code`,
 one of the keys of `rockflow.verification.PROOF_REASON_CODES`. Branch on the

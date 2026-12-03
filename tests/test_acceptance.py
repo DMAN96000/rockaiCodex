@@ -119,6 +119,67 @@ class AcceptanceTests(unittest.TestCase):
         self.assertIn("Already accepted", self.cli("accept", "--commit", sha))
         self.assertEqual(self.record.read_bytes(), recorded)
 
+    def test_confirm_rechecks_ref_candidate_eligibility_and_divergent_head(self):
+        sha = self.ready["commit"]
+        preview = self.engine.acceptance_status(self.key, include_diff=True)
+
+        def refused():
+            before = self.snapshot()
+            with self.assertRaises(Stop):
+                self.engine.accept(self.key, sha, preview_id=preview["preview_id"])
+            self.assertEqual(self.snapshot(), before)
+
+        self.repo.git("checkout", "-b", "other")
+        refused()  # Same head, different checked-out ref.
+        self.repo.git("checkout", "main")
+        save(self.record, dict(self.ready, commit=self.original, candidate_tree=self.repo.head("HEAD^{tree}")))
+        refused()
+        save(self.record, self.ready)
+        local = self.repo.root / "local.txt"
+        local.write_text("operator work")
+        refused()
+        self.repo.git("add", "local.txt")
+        self.repo.git("commit", "-m", "Independent commit")
+        refused()
+
+    def test_duplicate_confirmation_and_rollback_preserve_the_first_acceptance(self):
+        sha = self.ready["commit"]
+        preview_id = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
+        self.engine.accept(self.key, sha, preview_id=preview_id)
+        saved = self.record.read_bytes(), (self.record.parent / "events.jsonl").read_bytes()
+        for head, present in (("accepted", True), ("advanced", True), ("rolled back", False), ("missing ref", None)):
+            with self.subTest(head=head):
+                if head == "advanced":
+                    self.repo.git("commit", "--allow-empty", "-m", "Next commit")
+                elif head == "rolled back":
+                    self.repo.git("reset", "--hard", self.original)
+                elif head == "missing ref":
+                    self.repo.git("checkout", "-b", "elsewhere")
+                    self.repo.git("branch", "-D", "main")
+                before = self.snapshot()
+                report = self.engine.acceptance_status(self.key, include_diff=True)
+                self.assertIs(report["contains_candidate"], present)
+                self.assertFalse(report["eligible"])
+                self.assertNotIn("preview_id", report)
+                with self.assertRaises(Stop):
+                    self.engine.accept(self.key, sha, preview_id=preview_id)
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual((self.record.read_bytes(), (self.record.parent / "events.jsonl").read_bytes()), saved)
+        events = [json.loads(line) for line in saved[1].splitlines()]
+        self.assertEqual(sum(e["stage"] == "accepted" for e in events), 1)
+
+    def test_binary_summary_is_not_a_complete_confirmation_preview(self):
+        sha = self.ready["commit"]
+        preview = self.engine.acceptance_status(self.key, include_diff=True)
+        (self.repo.root / ".git" / "info" / "attributes").write_text("*.py -diff\n")
+        before = self.snapshot()
+        unavailable = self.engine.acceptance_status(self.key, include_diff=True)
+        self.assertEqual(unavailable["state"], "preview_unavailable")
+        self.assertNotIn("preview_id", unavailable)
+        with self.assertRaises(Stop):
+            self.engine.accept(self.key, sha, preview_id=preview["preview_id"])
+        self.assertEqual(self.snapshot(), before)
+
     def test_actor_is_recorded_only_when_supplied(self):
         with self.assertRaisesRegex(Stop, "Actor"):
             self.engine.accept(self.key, self.ready["commit"], actor="  ")

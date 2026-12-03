@@ -21,7 +21,7 @@ import urllib.request
 
 from example.dashboard import fixture, scripted
 from rockflow import configure
-from rockflow.core import load, save
+from rockflow.core import Stop, load, save
 from rockflow.dashboard import theme
 from rockflow.dashboard import view as V
 from rockflow.engine import Engine
@@ -421,7 +421,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(repo.head("main"), base)  # Acceptance is still a separate, explicit step.
         self.click(prefix="review-")
         self.click(prefix="accept-open")
-        self.assertEqual(self.button(key="accept-confirm").label, f"Accept {change['run']['commit'][:12]} into main")
+        self.assertEqual(self.button(prefix="accept-confirm").label, f"Accept {change['run']['commit'][:12]} into main")
 
     def older_record(self, strip):
         """An answered turn whose run record lacks the given fields, read back as the dashboard reads it."""
@@ -579,7 +579,7 @@ class DashboardAppTests(unittest.TestCase):
         conversation = self.ws.conversations("pantry-planner")[0]["id"]
         run = self.ws.view(conversation)["turns"][-1]["run"]
         self.click(prefix="accept-open")
-        confirm = self.button(key="accept-confirm")
+        confirm = self.button(prefix="accept-confirm")
         self.assertEqual(confirm.label, f"Accept {run['commit'][:12]} into main")
         self.assertIn(f"To exactly `{run['commit']}`", self.page())
         self.assertIn("Reviewer's note", self.page())
@@ -590,6 +590,70 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(repo.head("main"), run["commit"])
         self.assertIn("**Accepted**", self.header())
         self.assertEqual(self.ws.view(conversation)["turns"][-1]["run"]["acceptance"]["commit"], run["commit"])
+
+    def test_stacked_dialog_binds_the_displayed_range_and_preserves_history(self):
+        project = "pantry-planner"
+        conversation = self.ws.create_conversation(project)["id"]
+        self.ws.send(conversation, scripted.MOCKUPS)
+        self.ws.send(conversation, "Continue with design/recipe-card/b-compact.html")
+        first, revised = (turn["run"] for turn in self.ws.view(conversation)["turns"])
+        repo = GitRepo(self.root / project)
+        a, b, c = repo.head("main"), first["commit"], revised["commit"]
+        directory = Path(self.ws.project(project)["storage"]) / "runs" / revised["id"]
+
+        def snapshot():
+            index = repo.root / ".git" / "index"
+            return (repo.output("show-ref"), repo.output("symbolic-ref", "HEAD"), repo.output("status", "--porcelain"),
+                    index.read_bytes(), index.stat().st_mtime_ns, list(scripted.LOG),
+                    {p.name: p.read_bytes() for p in directory.iterdir() if p.is_file()})
+
+        self.at.session_state["conversation"] = conversation
+        self.run_app()
+        self.click(key="toggle-details")
+        self.click(key="tab-changes")
+        self.assertEqual(self.ws.diff(project, revised["id"]), repo.diff(b, c))
+        for *_, patch_text in V.diff_files(repo.diff(b, c)):
+            self.assertIn(patch_text.strip(), [code.value.strip() for code in self.at.code])
+        self.click(key="tab-decision")
+        before = snapshot()
+        self.click(prefix="accept-open")
+        self.assertIn(repo.diff(a, c).strip(), [code.value.strip() for code in self.at.code])
+        old_key = self.button(prefix="accept-confirm").key
+        self.click(key="accept-refresh")
+        self.assertNotEqual(self.button(prefix="accept-confirm").key, old_key)
+        self.assertEqual(snapshot(), before)
+
+        repo.git("merge", "--ff-only", b)  # B is also a permitted base for C.
+        at_b = snapshot()
+        self.click(prefix="accept-confirm")
+        self.assertEqual(snapshot(), at_b)
+        self.assertIn(repo.diff(b, c).strip(), [code.value.strip() for code in self.at.code])
+        self.assertIn(f"From `{b}`", self.page())
+        # A size-limited Git preview must never fall back to the saved edit or offer a confirm button.
+        with patch.object(GitRepo, "diff", side_effect=Stop("Candidate diff exceeds review budget")):
+            self.click(key="accept-refresh")
+            self.assertFalse(self.buttons("accept-confirm"))
+            self.assertIn("exceeds review budget", " ".join(item.value for item in self.at.error))
+            self.assertEqual(snapshot(), at_b)
+        self.click(key="accept-refresh")
+        self.click(prefix="accept-confirm")
+        self.assertEqual(repo.head("main"), c)
+        saved = [(directory / name).read_bytes() for name in ("run.json", "events.jsonl")]
+
+        repo.git("commit", "--allow-empty", "-m", "Advance past the accepted change")
+        self.run_app()
+        self.assertIn("currently contains", self.header())
+        repo.git("reset", "--hard", a)
+        self.run_app()
+        self.assertIn("no longer contains", self.header())
+        self.assertNotIn("is now at", self.page())
+        self.assertIn("moved from", " ".join(item.value for item in self.at.success))
+        self.assertFalse(self.buttons("accept-open"))
+        repo.git("checkout", "-b", "elsewhere")
+        repo.git("branch", "-D", "main")
+        self.run_app()
+        self.assertIn("could not be verified", self.header())
+        self.assertEqual([(directory / name).read_bytes() for name in ("run.json", "events.jsonl")], saved)
 
     def test_model_choice_is_used_locked_while_pending_and_kept(self):
         self.at.selectbox(key="model_pick").set_value("Birch Large").run()

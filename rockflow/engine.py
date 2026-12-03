@@ -1,5 +1,5 @@
 """One change engine for direct requests and reproducible weekly findings."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -993,49 +993,36 @@ class Engine:
     def _operation_in_progress(self, repo):
         return any((repo.root / repo.output("rev-parse", "--git-path", marker)).exists() for marker in self.GIT_OPERATIONS)
 
-    def accept(self, key, commit=None, *, actor=None):
-        """Preview or explicitly fast-forward the configured checked-out local branch.
-
-        A successful fast-forward is recorded in the run as its acceptance. actor is recorded
-        only when the host supplies an identity it has established.
-        """
-        record = self.status(key)
-        if record["status"] != "ready":
-            raise Stop("Acceptance requires a ready, reviewed candidate")
-        sha = record["commit"]
-        if commit is not None and commit != sha:
-            raise Stop("Supply the exact full commit from the candidate preview")
+    def accept(self, key, commit=None, *, actor=None, preview_id=None):
+        """Preview or explicitly fast-forward. A dialog confirmation must match its displayed preview."""
         if actor is not None:
             actor = text(actor, "Actor", 200)
-        repo = self.repository(self.cfg.repo)
-        ref = repo.output("symbolic-ref", "-q", "HEAD")
-        if self.cfg.base not in (ref, ref.removeprefix("refs/heads/")):
-            raise Stop("Check out the configured local destination branch before accepting")
-        current = repo.head("HEAD")
-        if repo.head(sha + "^{tree}") != record["candidate_tree"]:
-            raise Stop("The candidate no longer matches the reviewed tree")
-        if current == sha:
-            return f"Already accepted {sha}"
-        if current not in self._permitted_bases(record):
-            raise Stop("Destination branch diverged from the reviewed base")
-        preview = f"{ref} {current} -> {sha}\n" + repo.diff(current, sha)
-        if commit is None:
-            return preview
         directory = self._run_directory(key)
-        with lock(directory / "run.lock"):
+        repo = self.repository(self.cfg.repo)
+        with lock(directory / "run.lock") if commit is not None else nullcontext():
             state = self.status(key)
-            if state["status"] != "ready" or state["commit"] != sha:
-                raise Stop("The candidate record changed. Preview the candidate again before accepting")
-            if self._unclean(repo):
-                raise Stop("Destination checkout has unrelated changes; acceptance requires a clean checkout")
-            if self._operation_in_progress(repo):
-                raise Stop("Finish the in-progress Git operation before acceptance")
-            # Revalidate the destination immediately before the only command that moves it.
-            if repo.output("symbolic-ref", "-q", "HEAD") != ref or repo.head("HEAD") != current:
-                raise Stop("Destination branch diverged from the reviewed base")
+            sha = state.get("commit")
+            if commit is not None and state["status"] == "ready" and commit != sha:
+                raise Stop("Supply the exact full commit from the candidate preview")
+            report = self._acceptance_report(key, state, repo, include_diff=True)
+            if preview_id is not None and (not report["eligible"] or report.get("preview_id") != preview_id):
+                raise Stop("The acceptance preview changed. Review the current preview and confirm again.")
+            if report["state"] == "accepted":
+                return f"Already accepted {sha}"
+            if "diff" not in report or (commit is not None and not report["eligible"]):
+                raise Stop(report["reason"])
+            ref, current = report["checked_out"], report["target_head"]
+            preview = f"{ref} {current} -> {sha}\n" + report["diff"]
+            if commit is None:
+                return preview
             # Older Git cannot autostash during merge and rejects its negated flag.
             help_text = repo.git("merge", "-h", ok=(0, 129))
             autostash = ["--no-autostash"] if b"autostash" in help_text else []
+            # A preview or a capability probe can take time. Check the destination again at the write.
+            if self._unclean(repo) or self._operation_in_progress(repo):
+                raise Stop("Destination checkout changed. Preview the candidate again before accepting")
+            if repo.output("symbolic-ref", "-q", "HEAD") != ref or repo.head("HEAD") != current:
+                raise Stop("Destination changed. Preview the candidate again before accepting")
             repo.git("merge", "--ff-only", *autostash, "--no-overwrite-ignore", sha)
             acceptance = {"status": "accepted", "time": now(), "commit": sha, "branch": ref, "previous": current,
                           "method": "fast-forward"}
@@ -1046,17 +1033,19 @@ class Engine:
             Record(directory, state).note("accepted", **{k: v for k, v in acceptance.items() if k not in ("time", "status")})
         return preview + f"\nAccepted {sha}"
 
-    def acceptance_status(self, key):
+    def acceptance_status(self, key, *, include_diff=False):
         """Whether the candidate can be accepted now, and every reason it cannot.
 
         Read-only: no ref, index, record or application file changes. accept() repeats its own
         checks immediately before it moves the branch, so this report never authorizes anything.
         """
-        state = self.status(key)
+        return self._acceptance_report(key, self.status(key), self.repository(self.cfg.repo), include_diff)
+
+    def _acceptance_report(self, key, state, repo, include_diff):
         report = {"run": key, "eligible": False, "state": "", "reason": "", "blockers": [],
                   "target": self.cfg.base, "target_head": None, "checked_out": None,
                   "commit": state.get("commit"), "reviewed_base": state.get("base"), "permitted_bases": [],
-                  "acceptance": state.get("acceptance")}
+                  "acceptance": state.get("acceptance"), "contains_candidate": None}
 
         def block(code, message):
             report["blockers"].append({"code": code, "message": message})
@@ -1066,8 +1055,9 @@ class Engine:
 
         if state["status"] != "ready":
             block("not_ready", "Acceptance requires a ready, reviewed candidate")
+        elif not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", state.get("commit") or ""):
+            block("candidate_changed", "The run does not identify an exact candidate commit")
         else:
-            repo = self.repository(self.cfg.repo)
             sha = state["commit"]
             try:
                 checked_out = repo.output("symbolic-ref", "-q", "HEAD", ok=(0, 1)) or None
@@ -1082,13 +1072,28 @@ class Engine:
                     block("candidate_changed", "The candidate commit is no longer available in the repository")
                 elif tree != state.get("candidate_tree"):
                     block("candidate_changed", "The candidate no longer matches the reviewed tree")
-                if target_head == sha and tree == state.get("candidate_tree"):
-                    report.update(state="accepted", reason=f"Already accepted {sha}")
+                history = state.get("acceptance")
+                if target_head and tree and tree == state.get("candidate_tree"):
+                    # An event records a move on one specific ref. A different ref cannot attest to it.
+                    if not history or (history.get("branch") == local and history.get("commit") == sha):
+                        present = sha == target_head or repo.output("merge-base", sha, target_head, ok=(0, 1)) == sha
+                        if present or repo.output("rev-parse", "--is-shallow-repository") == "false":
+                            report["contains_candidate"] = present
+                if report["contains_candidate"] is True and not report["blockers"]:
+                    report.update(state="accepted", reason=f"{local} currently contains {sha}")
                     return report
+                if history:
+                    block("previously_accepted", "Acceptance was already recorded for this candidate")
                 permitted = self._permitted_bases(state)
                 report["permitted_bases"] = sorted(permitted)
                 if target_head not in permitted:
                     block("target_moved", "Destination branch diverged from the reviewed base")
+                if include_diff and not report["blockers"]:
+                    try:
+                        # Both ends are immutable. Use the engine's complete diff, with its existing size limit.
+                        report["diff"] = repo.diff(target_head, sha, complete=True)
+                    except (Stop, OSError) as exc:
+                        block("preview_unavailable", f"Complete acceptance diff unavailable: {exc}")
                 if self._unclean(repo):
                     block("dirty_checkout", "Destination checkout has unrelated changes; acceptance requires a clean checkout")
                 if self._operation_in_progress(repo):
@@ -1099,6 +1104,8 @@ class Engine:
             report.update(state=report["blockers"][0]["code"], reason=report["blockers"][0]["message"])
         else:
             report.update(eligible=True, state="ready", reason="Ready to fast-forward " + self.cfg.base)
+            if include_diff:
+                report["preview_id"] = _digest((self.identity, key, checked_out, target_head, sha, report["diff"]))
         return report
 
     def change(self, request, *, from_analysis=None, source_settings=None, key=None, recommendation=None,

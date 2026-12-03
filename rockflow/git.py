@@ -149,11 +149,18 @@ class GitRepo:
             raise Stop("Staged changes extend outside the plan")
         return self.output("write-tree", cwd=cwd), changed
 
-    def diff(self, *revisions, cwd=None, paths=(), limit=90000, truncate=False):
-        diff = self.git(
+    def diff(self, *revisions, cwd=None, paths=(), limit=90000, truncate=False, complete=False):
+        raw = self.git(
             "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+            *(("--ignore-submodules=none", "--submodule=short") if complete else ()),
             *revisions, "--", *paths, cwd=cwd,
-        ).decode("utf-8", errors="replace")
+        )
+        try:
+            diff = raw.decode("utf-8", errors="strict" if complete else "replace")
+        except UnicodeDecodeError as exc:
+            raise Stop("The diff contains non-UTF-8 data") from exc
+        if complete and (re.search(r"^Binary files .* differ$", diff, re.MULTILINE) or "\0" in diff):
+            raise Stop("Git cannot display the complete file contents as a text diff")
         if len(diff) > limit:
             if truncate:
                 return diff[:limit] + "\n[remaining diff omitted]"

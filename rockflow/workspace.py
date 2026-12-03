@@ -146,6 +146,15 @@ def _last_reviewed(run):
     return next((a for a in reversed(run.get("attempts", [])) if "review" in a), None)
 
 
+def acceptance_detail(event, eligibility):
+    branch = event["branch"].removeprefix("refs/heads/")
+    contains = (eligibility or {}).get("contains_candidate")
+    if contains is None:
+        return f"Acceptance recorded for {branch}. Current branch contents could not be verified."
+    presence = "currently contains" if contains else "no longer contains"
+    return f"{branch} {presence} {event['commit'][:12]}"
+
+
 def task_status(view, *, live=False, eligibility=None):
     """One plain-English status for a task, derived only from its records.
 
@@ -181,8 +190,7 @@ def task_status(view, *, live=False, eligibility=None):
     if status == "ready":
         acceptance = state.get("acceptance")
         if acceptance and acceptance.get("status") == "accepted":
-            return result("accepted", f"{state.get('acceptance', {}).get('branch', '').removeprefix('refs/heads/')} "
-                                      f"now includes {state['commit'][:12]}".strip())
+            return result("accepted", acceptance_detail(acceptance, eligibility))
         if eligibility and eligibility.get("state") == "accepted":
             return result("accepted", eligibility.get("reason", ""))
         if eligibility and not eligibility.get("eligible"):
@@ -563,16 +571,16 @@ class Workspace:
             self.refresh_index(conversation_id)
         return state
 
-    def acceptance(self, project_id, run_key):
+    def acceptance(self, project_id, run_key, *, include_diff=False):
         try:
-            return self.engine(project_id).acceptance_status(run_key)
-        except (Stop, OSError) as exc:
+            return self.engine(project_id).acceptance_status(run_key, include_diff=include_diff)
+        except (Stop, OSError, ValueError) as exc:
             return {"run": run_key, "eligible": False, "state": "unavailable", "reason": str(exc), "blockers": [
                 {"code": "unavailable", "message": str(exc)}]}
 
-    def accept(self, project_id, run_key, commit):
+    def accept(self, project_id, run_key, commit, *, preview_id=None):
         """Fast-forward the target branch to exactly commit. The engine revalidates everything first."""
-        message = self.engine(project_id).accept(run_key, text(commit, "Commit", 64))
+        message = self.engine(project_id).accept(run_key, text(commit, "Commit", 64), preview_id=preview_id)
         for entry in self.conversations(project_id):
             if run_key in entry.get("runs", []):
                 self.refresh_index(entry["id"])
