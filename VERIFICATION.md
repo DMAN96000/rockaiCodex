@@ -1,5 +1,32 @@
 # Verification record
 
+## Step 2C focused release review
+
+The review started at `80fe25f`. The diff from `3238426` contained only
+`CLAUDE.md` and `VERIFICATION.md`. Both new scripted tests use the fictional
+project in `example/conversations/options.py`.
+
+| Revision scenario | At `80fe25f` | With the fix |
+| --- | --- | --- |
+| Change a docstring after an option 2 patch whose header hunk begins past character 40,000 | The first candidate reached ready. The revision reviewer received a truncated diff, missed the header and blocked. | The reviewer received the complete diff and the revision reached ready. A separate over-budget case stopped with `diff_size` before review. |
+| Change a docstring after option 2 added `rulebook/résumé.py` | The revision recorded the earlier target as unchanged because Git quoted the name. | NUL-delimited Git paths preserved the name. The target counted as changed and the revision reached ready. |
+
+The two regressions were run with `python -m unittest discover -s tests -p test_options_journey.py -k test_revision_ -v`.
+Both failed before and passed after. Separate conversations exercised both option-switch directions after a revision.
+Each revision's reviewer received the exact Git diff from the configured base. Each alternative had that base as
+its parent and contained only its own behavior. A blocked option made zero calls to `Engine._start` or
+`GitRepo.worktree` and created no branch.
+
+On Python 3.12.14 and Git 2.56.1, full discovery ran 557 tests (478 passed, 79 skipped, zero failures or errors).
+With Streamlit 1.50.0 installed separately, all 78 dashboard tests passed. A headless AppTest using the two-option
+fixture produced identical diffs from the composer and the option 2 button. Each candidate rendered two header
+summaries and zero per-row reasons. The standard demo, weekly demo and seven-journey replay all exited 0.
+The option 2 fixture's regression check ran five tests, four passed and the optional JavaScript runner case
+skipped. The dashboard displays “5 tests passed, 1 skipped” because its pass count includes that skip.
+Full discovery on Python 3.9.25 with Git 2.25.1 first on `PATH`, an isolated `HOME` and Streamlit 1.50.0
+passed all 557 tests with zero skips, failures or errors.
+Live models, rendered-browser validation and private integration TST remain pending.
+
 ## Step 2C: structured actionable items (Commits A, B, C and review fixes)
 
 Base: `955fe9d`. Commit A `f47ddfe` (contract, validation, persistence, legacy reading), Commit B `3735f5a`

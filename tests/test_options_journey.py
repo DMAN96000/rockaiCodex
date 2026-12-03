@@ -10,6 +10,7 @@ import io
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rockflow import items
 from rockflow.__main__ import main
@@ -262,6 +263,37 @@ class OptionsJourneyTests(unittest.TestCase):
                          first["trigger"]["prior_analysis"]["selected_item"])
         # The whole change from the configured base is still option 2 alone; this layer touched one file.
         self.assert_option_2_only(run, files=("rulebook/panel.py",))
+
+    def test_revision_reviewer_sees_the_header_beyond_a_large_earlier_hunk(self):
+        edits = [dict(edit) for edit in options.EDITS[HEADER_TITLE]]
+        # A large but reviewable first layer. The header change sorts after this hunk.
+        edits.append({"path": "rulebook/panel.py", "old": "from html import escape\n",
+                      "new": "from html import escape\n" + "# Fictional catalogue entry.\n" * 1500})
+        with patch.dict(options.EDITS, {HEADER_TITLE: edits}):
+            self.answered()
+            self.talk("Implement option 2")
+        first = self.current()
+        self.assertEqual(first["status"], "ready", first.get("error"))
+        self.assertGreater(self.diff(first).index('class="why-summary"'), 40000)
+        self.talk("Revise the module docstring wording", code=None)
+        run = self.current()
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assert_option_2_only(run, files=("rulebook/panel.py",))
+
+    def test_revision_counts_a_non_ascii_target_from_the_first_layer(self):
+        path = "rulebook/résumé.py"
+        answer = options.answer()
+        header = answer["items"][1]
+        header["targets"].append({"path": path, "operation": "create", "change": "Document the header summary."})
+        edits = options.EDITS[HEADER_TITLE] + [{"path": path, "old": "", "new": '"""Group summaries."""\n'}]
+        with patch.object(options, "answer", return_value=answer), patch.dict(options.EDITS, {HEADER_TITLE: edits}):
+            self.answered()
+            self.talk("Implement option 2")
+        self.assertEqual(self.current()["status"], "ready")
+        self.talk("Revise the module docstring wording", code=None)
+        run = self.current()
+        self.assertTrue(run["attempts"][0]["target_changes"][path])
+        self.assertEqual(run["status"], "ready", run.get("error"))
 
     # ------------------------------------------------------------------ the wrong option is never acceptable
     def assert_never_acceptable(self, run):

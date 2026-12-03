@@ -1474,7 +1474,7 @@ class Engine:
                 # Measured from the configured base when this candidate builds on an earlier one, so the review sees
                 # everything acceptance would bring, not only this layer.
                 origin = (trigger.get("prior_change") or {}).get("configured_base")
-                whole = set(repo.output("diff", "--name-only", "--no-renames", origin, tree).splitlines()) if origin else paths
+                whole = set(repo.names("diff", "--name-only", "--no-renames", "-z", origin, tree)) if origin else paths
                 attempt["target_changes"] = {path: path in whole for path in sorted(self.selected_targets)}
             state.update(checkpoint=tree, verify_checkpoint=bool(paths))
             if not paths:
@@ -1535,7 +1535,7 @@ class Engine:
             subject = contract.review_subject(chosen, attempt.get("target_changes")) if chosen else None
             stacked_on = (trigger.get("prior_change") or {}).get("configured_base")
             if subject and stacked_on:  # What acceptance would bring: earlier layers included.
-                subject["whole_diff"] = repo.diff(stacked_on, tree, limit=40000, truncate=True)
+                subject["whole_diff"] = repo.diff(stacked_on, tree)
             review = self._ask("review", {
                 **shared, **correction, "test_comparisons": obligations, "proof_of_fix": proof_summary(proof),
                 "check_contracts": check_catalog, "diff": diff,
