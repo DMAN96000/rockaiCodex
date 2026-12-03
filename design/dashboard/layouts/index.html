@@ -1,0 +1,1533 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RockFlow dashboard layouts: prototype A / B / C</title>
+<style>
+/* Prototype only. Self-contained: no network, no fonts fetched, no storage. All content is fictional.
+   The harness bar at the top is NOT part of any layout; everything inside #stage is. */
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:#d7d9dc;font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#1c1f23}
+button,select,textarea,input{font:inherit;color:inherit}
+
+/* ============================== harness (prototype controls) ============================== */
+.harness{flex:none;background:#1f2328;color:#e8eaed;font:12.5px/1.35 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  padding:6px 12px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;position:relative;z-index:80}
+.harness .grp{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.harness .gl{color:#9aa3ad;margin-right:2px}
+.harness button,.harness summary{background:#2d333b;border:1px solid #444c56;color:#e8eaed;border-radius:5px;padding:3px 9px;cursor:pointer;font:inherit;list-style:none}
+.harness button:hover,.harness summary:hover{border-color:#9aa3ad}
+.harness button[aria-pressed="true"]{background:#e8eaed;color:#1f2328;border-color:#e8eaed;font-weight:700}
+.harness button:disabled{opacity:.45;cursor:not-allowed}
+.harness .title{font-weight:700;color:#fff}
+.harness .count{background:#0d1117;border:1px solid #444c56;border-radius:5px;padding:2px 8px;min-width:6.5em;text-align:center}
+.harness .last{color:#9aa3ad;max-width:22ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.harness details{position:relative}
+.harness summary::-webkit-details-marker{display:none}
+.harness .sheet{position:absolute;top:30px;left:0;width:min(600px,92vw);background:#1f2328;border:1px solid #6e7681;border-radius:8px;
+  padding:10px 14px 12px;z-index:90;box-shadow:0 12px 36px rgba(0,0,0,.35);font:13px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+.harness .sheet ol,.harness .sheet ul{margin:6px 0 0;padding-left:1.25em}
+.harness .sheet li{margin:0 0 5px}
+.harness .sheet b{color:#fff}
+.harness .sheet .note{color:#9aa3ad;margin-top:8px}
+
+.frame-wrap{flex:1;min-height:0;display:flex;justify-content:center;background:#d7d9dc}
+.frame{width:100%;height:100%;min-width:0;position:relative}
+.frame.narrow{width:680px;max-width:100%;box-shadow:0 0 0 1px #9aa3ad,0 10px 34px rgba(0,0,0,.2)}
+
+/* ============================== stage: tokens (overridden live by Appearance) ============================== */
+.stage{--paper:#f6f3ed;--paper2:#efebe3;--surface:#fffdf9;--ink:#23201b;--ink2:#5d574d;--ink3:#6f6a60;--rule:#e3ddd2;--rule2:#cfc7b8;
+  --ok:#2e6a43;--attn:#8a5a10;--stop:#8e3a2e;--warn:#8a5a10;--add:#e7f1e3;--del:#f6e4df;
+  --accent:#2b5c58;--accent-hover:#244e4a;--on-accent:#fff;--accent-wash:#e5ece8;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua",Georgia,serif;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+  container-type:inline-size;container-name:stage;position:relative;width:100%;height:100%;overflow:hidden;
+  background:var(--paper);color:var(--ink);font:15px/1.55 var(--sans);color-scheme:light}
+.stage.dark{color-scheme:dark}
+#app{position:absolute;inset:0}
+.stage h1,.stage h2,.stage h3,.stage h4{font-family:var(--serif);font-weight:600;letter-spacing:-.005em;margin:0}
+.stage p{margin:0 0 .7em}
+.stage ul,.stage ol{margin:0;padding:0}
+.stage code,.stage pre,.mono{font-family:var(--mono);font-size:.86em}
+.stage code{background:color-mix(in srgb,var(--ink) 7%,transparent);padding:.04em .3em;border-radius:3px;overflow-wrap:anywhere}
+.stage :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.stage button{cursor:pointer}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.muted{color:var(--ink3)} .small{font-size:13px}
+.label{font:600 11px/1.2 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin:0 0 6px}
+
+/* ---- buttons, chips, dots ---- */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--rule2);background:var(--surface);color:var(--ink);
+  padding:6px 12px;border-radius:8px;line-height:1.25;white-space:nowrap;min-height:34px}
+.btn:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.btn.primary:hover:not(:disabled){background:var(--accent-hover);border-color:var(--accent-hover);color:var(--on-accent)}
+.btn.ghost{border-color:transparent;background:transparent}
+.btn.ghost:hover:not(:disabled){background:color-mix(in srgb,var(--ink) 6%,transparent);color:var(--ink)}
+.btn.sm{padding:3px 10px;font-size:13px;min-height:28px}
+.btn.block{width:100%}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn svg,.ic svg{flex:none}
+.link{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.link:disabled{opacity:.5;text-decoration:none;cursor:not-allowed}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--tone,var(--ink3));display:inline-block;flex:none}
+.t-run{--tone:var(--accent)} .t-attn{--tone:var(--attn)} .t-ok{--tone:var(--ok)} .t-stop{--tone:var(--stop)} .t-idle{--tone:var(--ink3)}
+.dot.pulse{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.dot.pulse{animation:none}.stage *{transition:none!important}}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink2)}
+
+/* ---- popovers ---- */
+.pop-wrap{position:relative;display:inline-block}
+.pop{position:absolute;z-index:40;background:var(--surface);border:1px solid var(--rule2);border-radius:12px;box-shadow:0 14px 36px rgba(20,18,14,.2);
+  min-width:min(300px,86cqw);width:max-content;max-width:min(380px,92cqw);max-height:min(70cqh,460px);overflow:auto;padding:6px;color:var(--ink)}
+.pop.below{top:calc(100% + 6px);left:0}
+.pop.below.r{left:auto;right:0}
+.pop.right{top:0;left:calc(100% + 8px)}
+.pop-h{font:600 11px/1.2 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);padding:8px 10px 2px}
+.pop-job{font-size:12.5px;color:var(--ink2);padding:0 10px 6px}
+.pop-foot{border-top:1px solid var(--rule);margin-top:4px;padding-top:4px}
+.list{list-style:none;margin:0;padding:0}
+.row{display:flex;flex-direction:column;gap:1px;width:100%;text-align:left;border:1px solid transparent;background:transparent;border-radius:8px;padding:7px 10px;min-width:0}
+.row:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.row.on{background:var(--accent-wash);border-color:color-mix(in srgb,var(--accent) 35%,var(--rule));box-shadow:inset 3px 0 var(--accent)}
+.row .ttl{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.row .sub{font-size:12.5px;color:var(--ink2);display:flex;align-items:center;gap:6px;min-width:0}
+.row .sub span.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.row.on .ttl{color:var(--ink)}
+.empty{color:var(--ink3);padding:8px 10px;font-size:13.5px}
+.filter{width:calc(100% - 12px);margin:4px 6px 6px;border:1px solid var(--rule2);border-radius:7px;background:var(--paper);padding:5px 9px}
+
+/* ---- timeline ---- */
+.pane{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+.timeline{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.lane{max-width:var(--lane,760px);margin:0 auto;padding:12px 22px 26px}
+.ctx{font-size:12.5px;color:var(--ink3);padding:0 0 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.turn{padding:10px 0 4px;scroll-margin-top:8px}
+.turn.flash{animation:flash 1.4s ease-out}
+@keyframes flash{0%{background:var(--accent-wash)}100%{background:transparent}}
+.msg.you{display:flex;justify-content:flex-end;margin:0 0 12px}
+.you-bubble{max-width:min(88%,620px);background:var(--accent-wash);border:1px solid color-mix(in srgb,var(--accent) 18%,var(--rule));border-radius:14px 14px 4px 14px;
+  padding:8px 13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.prompt-chip{display:block;text-align:left;max-width:min(92%,620px);width:100%;background:var(--accent-wash);border:1px solid color-mix(in srgb,var(--accent) 22%,var(--rule));
+  border-radius:14px 14px 4px 14px;padding:9px 13px 8px;color:var(--ink)}
+.prompt-chip:hover{border-color:var(--accent)}
+.pc-meta{display:flex;justify-content:space-between;gap:10px;font:600 11px/1.2 var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink2);margin-bottom:5px}
+.pc-lines{display:block;font-size:14.5px;line-height:1.45}
+.pc-lines span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pc-more{display:block;margin-top:5px;font-size:12.5px;color:var(--accent);font-weight:600}
+.reply{margin:0 0 6px}
+.reply>p,.reply .prose{max-width:68ch}
+.reply p{line-height:1.62}
+.card{background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:11px 15px;margin:0 0 10px}
+.card.tint{background:var(--accent-wash)}
+.card h4{font:600 15px/1.35 var(--sans);margin:0 0 4px}
+.findings{list-style:none;counter-reset:f;margin:0 0 10px;max-width:68ch}
+.findings li{counter-increment:f;position:relative;padding:0 0 8px 28px}
+.findings li::before{content:counter(f);position:absolute;left:0;top:1px;width:20px;height:20px;border-radius:50%;background:var(--paper2);
+  border:1px solid var(--rule2);font:600 11.5px/18px var(--sans);text-align:center;color:var(--ink2)}
+.qual{color:var(--ink3);font-size:13px}
+.ev{display:block;margin-top:2px}
+.opt{border-left:3px solid var(--rule2);}
+.opt.sel{border-left-color:var(--accent)}
+.opt.blk{border-left-color:var(--attn)}
+.opt .hd{font-weight:600;margin-bottom:2px}
+.opt .tag{font-weight:400;color:var(--ink3)}
+.opt .rec{color:var(--accent);font-weight:700}
+.opt .act{display:flex;gap:8px;flex-wrap:wrap;margin-top:7px}
+.opt .why{color:var(--attn);font-size:13px;margin-top:3px}
+.cap{font-size:13px;color:var(--ink2);margin:0 0 .5em}
+.stages{display:flex;flex-wrap:wrap;gap:4px 6px;list-style:none;margin:6px 0;padding:0;max-width:100%}
+.stages li{font-size:12.5px;font-weight:600;color:var(--ink2);background:var(--paper2);border:1px solid var(--rule);border-radius:999px;padding:1px 10px}
+.ev-lines{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:14px;margin:6px 0}
+.ev-lines b{font-weight:600}
+.working{color:var(--ink2);font-size:14px;padding:2px 0 8px;display:flex;gap:8px;align-items:center}
+.q{font-family:var(--serif);font-size:17px;line-height:1.45;max-width:60ch}
+.more-link{font-size:13px;margin:0 0 6px}
+
+/* ---- jump pill ---- */
+.jump{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(100% + 10px);z-index:6;background:var(--ink);color:var(--paper);border:0;
+  border-radius:999px;padding:5px 14px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.28)}
+.jump[hidden]{display:none}
+.jump.fresh{background:var(--accent);color:var(--on-accent);font-weight:600}
+
+/* ---- dock: status strip + composer ---- */
+.dock{flex:none;position:relative;background:var(--paper);padding:0 18px 14px}
+.dock-in{max-width:var(--lane,760px);margin:0 auto}
+.strip{display:flex;align-items:center;gap:10px;min-height:38px;padding:5px 10px 5px 12px;border:1px solid var(--rule2);border-left:4px solid var(--tone,var(--ink3));
+  border-radius:10px 10px 0 0;background:color-mix(in srgb,var(--tone,var(--ink3)) 8%,var(--surface));border-bottom:0}
+.strip .lb{font-weight:700;white-space:nowrap}
+.strip .det{color:var(--ink2);font-size:13.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.strip .els{font-size:12.5px;color:var(--ink2);white-space:nowrap}
+.strip .btn{flex:none}
+.composer{border:1px solid var(--rule2);border-radius:0 0 12px 12px;background:var(--surface);padding:8px 10px 8px 12px}
+.strip+.composer{border-top:1px solid var(--rule)}
+.composer.solo{border-radius:12px}
+.composer textarea{display:block;width:100%;resize:none;border:0;background:transparent;outline:0;line-height:1.5;max-height:9.5em;min-height:1.5em;padding:2px 0;overflow-y:auto}
+.composer textarea:disabled{color:var(--ink3);cursor:not-allowed}
+.comp-row{display:flex;align-items:center;gap:8px;margin-top:6px;min-width:0}
+.comp-row select{border:1px solid var(--rule2);background:var(--paper);border-radius:7px;padding:3px 6px;font-size:13px;max-width:11.5em}
+.comp-row .hint{flex:1;color:var(--ink3);font-size:12.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.comp-row .grow{flex:1}
+
+/* ---- modal / drawer ---- */
+#overlay{position:absolute;inset:0;pointer-events:none;z-index:60}
+.scrim{position:absolute;inset:0;background:rgba(24,22,18,.42);pointer-events:auto;display:flex;align-items:center;justify-content:center;padding:18px}
+.scrim.drawer{justify-content:flex-end;padding:0;align-items:stretch}
+.modal{background:var(--surface);color:var(--ink);border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.35);width:min(760px,100%);max-height:100%;
+  display:flex;flex-direction:column;min-height:0;outline:0;border:1px solid var(--rule2)}
+.modal.wide{width:min(980px,100%);height:min(100%,780px)}
+.modal.drawer{width:min(500px,100%);height:100%;max-height:none;border-radius:0;border-width:0 0 0 1px}
+.modal.tall{height:min(100%,720px)}
+.m-head{display:flex;align-items:flex-start;gap:12px;padding:14px 18px 10px;border-bottom:1px solid var(--rule);flex:none}
+.m-head h3{font-size:18px;flex:1;min-width:0}
+.m-head .sub{font-size:13px;color:var(--ink2);margin-top:2px}
+.m-body{padding:14px 18px 18px;overflow:auto;min-height:0;flex:1}
+.m-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 18px;border-top:1px solid var(--rule);flex:none}
+.prompt-full{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14.5px/1.6 var(--sans);background:var(--paper);border:1px solid var(--rule);
+  border-radius:10px;padding:12px 14px;max-height:100%;overflow:auto}
+.prompt-full:focus-visible{outline-offset:-2px}
+.ribbon{display:inline-block;font:700 10.5px/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;border:1px solid var(--attn);color:var(--attn);border-radius:4px;padding:3px 6px}
+.toast{position:absolute;left:50%;bottom:92px;transform:translateX(-50%);z-index:70;background:var(--ink);color:var(--paper);border-radius:10px;padding:8px 14px;
+  font-size:13.5px;max-width:min(520px,90cqw);box-shadow:0 8px 24px rgba(0,0,0,.3);pointer-events:none}
+.toast[hidden]{display:none}
+
+/* ---- details (shared by drawer, modal and panel) ---- */
+.d-rows{margin:0 0 12px}
+.d-row{display:grid;grid-template-columns:76px 1fr auto;gap:10px;align-items:start;padding:8px 0;border-bottom:1px solid var(--rule)}
+.d-row .nm{font:600 11px/1.9 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3)}
+.d-row .tx{font-size:14px;overflow-wrap:anywhere}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
+.tabs .btn{min-height:30px;padding:3px 11px;font-size:13px}
+.box{border:1px solid var(--rule);border-radius:10px;padding:12px 14px;background:var(--surface)}
+.grid{width:100%;border-collapse:collapse;font-size:14px}
+.grid th{font:600 11px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink3);text-align:left;padding:4px 8px 4px 0;border-bottom:1px solid var(--rule)}
+.grid td{padding:6px 8px 6px 0;border-bottom:1px solid var(--rule)}
+.diff{margin:0;border:1px solid var(--rule);border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.5;max-height:300px}
+.diff .l{display:block;padding:0 10px;white-space:pre}
+.diff .a{background:var(--add)} .diff .d{background:var(--del)} .diff .h{color:var(--ink3);background:var(--paper2)}
+.disc{border:1px solid var(--rule);border-radius:8px;margin:0 0 8px;background:var(--surface)}
+.disc>button{display:flex;gap:8px;align-items:baseline;width:100%;text-align:left;background:none;border:0;padding:7px 10px}
+.disc>button .ch{width:8px;display:inline-block;transition:transform .12s}
+.disc.open>button .ch{transform:rotate(90deg)}
+.disc>div{padding:0 0 0}
+.disc .delta{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--ink2)}
+.bundle{white-space:pre-wrap;font-size:12px;line-height:1.5;background:var(--paper2);border:1px solid var(--rule);border-radius:8px;padding:10px 12px;margin:6px 0;overflow:auto;max-height:240px}
+.note{border-left:3px solid var(--rule2);padding:6px 12px;background:var(--paper2);border-radius:0 6px 6px 0;margin:0 0 10px;font-size:14px}
+.note.warn{border-left-color:var(--attn)} .note.ok{border-left-color:var(--ok)}
+.events{list-style:none;border-left:1px solid var(--rule2);margin:4px 0 0 4px}
+.events li{position:relative;padding:0 0 10px 14px;font-size:13.5px}
+.events li::before{content:"";position:absolute;left:-4.5px;top:6px;width:8px;height:8px;border-radius:50%;background:var(--paper);border:1.5px solid var(--ink3)}
+.events li.now::before{background:var(--tone);border-color:var(--tone)}
+.events time{display:block;font-size:12px;color:var(--ink3)}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:3px 14px;font-size:13.5px;margin:8px 0}
+.kv dt{color:var(--ink3)} .kv dd{margin:0;min-width:0;overflow-wrap:anywhere}
+
+/* ---- settings ---- */
+.set{max-width:760px;margin:0 auto;padding:18px 22px 40px}
+.set h2{font-size:22px;margin:0 0 4px}
+.set-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 4px}
+.set-job{color:var(--ink2);font-size:14px;margin:0 0 12px}
+.srow{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--rule)}
+.srow .l{min-width:0;flex:1}
+.srow .r{display:flex;gap:2px;flex-wrap:wrap;justify-content:flex-end}
+.srow .nm{font-weight:600}
+.form{border:1px solid var(--rule2);border-radius:10px;padding:12px 14px;margin:8px 0 12px;background:var(--surface);display:grid;gap:10px}
+.form label{display:grid;gap:3px;font-size:13px;color:var(--ink2)}
+.form input,.form select{border:1px solid var(--rule2);border-radius:7px;background:var(--paper);padding:6px 9px;color:var(--ink);font-size:14px}
+.swatches{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 14px}
+.sw::before{content:"";display:inline-block;width:14px;height:14px;border-radius:50%;background:var(--sw);box-shadow:inset 0 0 0 1px rgba(0,0,0,.25)}
+
+/* ====================================== LAYOUT A: chat-first sidebar ====================================== */
+.a-shell{display:grid;grid-template-columns:262px minmax(0,1fr);height:100%;--lane:740px}
+.a-rail{position:relative;z-index:5;background:var(--paper2);border-right:1px solid var(--rule);display:flex;flex-direction:column;gap:12px;padding:14px 12px 12px;min-height:0}
+.brand{font-family:var(--serif);font-size:20px;font-weight:600;letter-spacing:-.01em;padding:0 6px}
+.rail-h{font:600 11px/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);padding:0 6px 5px;display:flex;justify-content:space-between;gap:6px;align-items:center}
+.rail-h .hint{text-transform:none;letter-spacing:0;font-weight:400;font-size:12px}
+.prow{display:flex;align-items:center;gap:9px;width:100%;text-align:left;border:1px solid transparent;background:transparent;border-radius:9px;padding:6px 8px;position:relative;min-width:0}
+.prow:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.prow.on{background:var(--surface);border-color:var(--rule2);box-shadow:inset 3px 0 var(--accent);font-weight:600}
+.prow .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prow .sn{display:none}
+.badge{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font:700 11px/1 var(--sans);background:var(--paper);border:1px solid var(--rule2);color:var(--ink2);flex:none;position:relative}
+.prow.on .badge,.chip.on .badge{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+.badge .dot{position:absolute;right:-3px;top:-3px;box-shadow:0 0 0 2px var(--paper2)}
+.rail-chats{display:flex;flex-direction:column;min-height:0;flex:0 1 auto}
+.rail-chats .list{overflow:auto;min-height:0}
+.rail-hist{flex:none;display:flex;flex-direction:column;min-height:0;max-height:42%}
+.rail-hist .list{overflow:auto;min-height:0}
+.rail-hist>button{background:none;border:0;text-align:left;padding:0}
+.rail-foot{margin-top:auto;border-top:1px solid var(--rule);padding-top:8px;flex:none}
+.rail-narrow{display:none}
+.a-main{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative;background:var(--paper)}
+.a-head{flex:none;display:flex;align-items:center;gap:12px;padding:10px 22px;border-bottom:1px solid var(--rule)}
+.a-head .ttl{flex:1;min-width:0}
+.a-head h2{font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.a-head .crumb{font-size:12.5px;color:var(--ink3)}
+.a-scroll{flex:1;min-height:0;overflow:auto}
+
+/* ====================================== LAYOUT B: compact command bar ====================================== */
+.b-shell{display:flex;flex-direction:column;height:100%;--lane:790px}
+.b-bar{flex:none;display:flex;align-items:center;gap:6px;padding:6px 12px;background:var(--paper2);border-bottom:1px solid var(--rule);min-height:50px;flex-wrap:wrap;position:relative;z-index:10}
+.b-bar .brand{padding:0 8px 0 2px;font-size:18px}
+.chip{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--rule2);background:var(--surface);color:var(--ink);padding:4px 11px 4px 6px;border-radius:999px;white-space:nowrap;max-width:190px;min-height:34px}
+.chip:hover{border-color:var(--accent)}
+.chip .nm{overflow:hidden;text-overflow:ellipsis}
+.chip.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.chip.on .badge{background:var(--on-accent);color:var(--accent);border-color:transparent}
+.chip .badge{width:22px;height:22px;font-size:10px;border-radius:50%}
+.chip .badge .dot{right:-4px;top:-4px;box-shadow:0 0 0 2px var(--paper2)}
+.chip.on .badge .dot{box-shadow:0 0 0 2px var(--accent)}
+.bar-sep{width:1px;height:24px;background:var(--rule2);margin:0 6px;flex:none}
+.bar-sp{flex:1}
+.bar-break{flex-basis:100%;height:0;display:none}
+.b-main{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.b-dock{padding:0 14px 14px}
+.b-card{max-width:var(--lane);margin:0 auto;border:1px solid var(--rule2);border-radius:16px;background:var(--surface);box-shadow:0 6px 24px rgba(40,34,24,.12);overflow:hidden}
+.b-card .strip{border:0;border-left:4px solid var(--tone);border-radius:0;border-bottom:1px solid var(--rule);min-height:34px}
+.b-card .composer{border:0;border-radius:0;padding:10px 12px 8px 14px}
+.kbd{font:600 11px var(--mono);border:1px solid var(--rule2);border-radius:4px;padding:0 5px;color:var(--ink2);background:var(--paper)}
+.pal{width:min(620px,100%);align-self:flex-start;margin-top:8vh}
+.pal input{width:100%;border:0;border-bottom:1px solid var(--rule);background:transparent;padding:14px 16px;font-size:16px;outline:0}
+.pal .list{max-height:min(52cqh,380px);overflow:auto;padding:6px}
+.pal .row{flex-direction:row;align-items:center;gap:10px}
+.pal .row.sel{background:var(--accent-wash);border-color:color-mix(in srgb,var(--accent) 35%,var(--rule))}
+.pal .kind{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink3);width:62px;flex:none}
+
+/* ====================================== LAYOUT C: workspace + run panel ====================================== */
+.c-shell{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;--lane:700px}
+.c-head{background:var(--paper2);border-bottom:1px solid var(--rule);padding:6px 12px 0;position:relative;z-index:10}
+.c-r1{display:flex;align-items:flex-end;gap:3px;flex-wrap:wrap}
+.c-r1 .brand{align-self:center;padding:0 12px 4px 0;font-size:18px}
+.tab{display:inline-flex;align-items:center;gap:8px;border:1px solid transparent;border-bottom:0;border-radius:9px 9px 0 0;padding:6px 14px 7px;background:transparent;color:var(--ink2);white-space:nowrap;max-width:200px;position:relative;top:1px}
+.tab:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.tab.on{background:var(--paper);border-color:var(--rule2);color:var(--ink);font-weight:600;box-shadow:inset 0 3px var(--accent)}
+.tab .nm{overflow:hidden;text-overflow:ellipsis}
+.tab .dot{margin-left:-2px}
+.c-r2{display:flex;align-items:center;gap:6px;padding:7px 12px;margin:0 -12px;background:var(--paper);border-top:1px solid var(--rule2);flex-wrap:wrap}
+.c-r2 .ttl{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:34ch;margin-left:6px}
+.c-body{display:grid;grid-template-columns:minmax(0,1fr) 392px;min-height:0}
+.c-body.closed{grid-template-columns:minmax(0,1fr)}
+.c-body.wide-panel{grid-template-columns:minmax(0,1fr) 480px}
+.c-panel{border-left:1px solid var(--rule);background:var(--paper2);overflow:auto;min-height:0;position:relative}
+.c-panel .p-in{padding:14px 16px 24px}
+.p-tabs{display:flex;gap:6px;margin:0 0 12px}
+.runblock{border:1px solid var(--rule2);border-left:4px solid var(--tone);border-radius:10px;background:color-mix(in srgb,var(--tone) 7%,var(--surface));padding:10px 14px 12px;margin:0 0 14px}
+.runblock .hd{display:flex;align-items:center;gap:8px}
+.runblock h3{font:700 17px/1.3 var(--sans)}
+.runblock p{margin:6px 0 0;color:var(--ink2);font-size:14px}
+.runblock .acts{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.c-chip{display:inline-flex;align-items:center;gap:7px;font-size:13px}
+.c-chip b{font-weight:700}
+.c-shell .comp-row{flex-wrap:wrap;row-gap:6px}
+.comp-row .c-stat{display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;white-space:nowrap}
+.c-stat .btn{flex:none}
+.c-chip{white-space:nowrap}
+.c-chip .dot{background:var(--tone)}
+.c-stat .det{display:none;color:var(--ink2);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+
+/* ====================================== narrow (container queries on the stage) ====================================== */
+@container stage (max-width:760px){
+  .lane{padding:10px 14px 20px}
+  .dock{padding:0 10px 10px}
+  .strip{flex-wrap:wrap;row-gap:2px}
+  .strip .det{flex-basis:100%;order:5;white-space:normal;font-size:13px;-webkit-line-clamp:2;display:-webkit-box;-webkit-box-orient:vertical}
+  .strip .btn{margin-left:auto}
+  .comp-row .hint{display:none}
+  .you-bubble,.prompt-chip{max-width:96%}
+  .modal.wide,.modal.tall{width:100%;height:100%;border-radius:12px}
+  .scrim{padding:8px}
+  .d-row{grid-template-columns:62px 1fr auto}
+  .set{padding:14px 14px 30px}
+  /* A: the rail folds to an icon rail, still one click to a recent project or New Chat */
+  .a-shell{grid-template-columns:78px minmax(0,1fr)}
+  .a-rail{padding:10px 6px;gap:8px;align-items:stretch}
+  .a-rail .brand{font-size:13px;text-align:center;padding:0}
+  .a-rail .nm,.a-rail .rail-h .hint,.a-rail .wide-only{display:none}
+  .a-rail .rail-h{justify-content:center;padding:0 0 3px}
+  .a-rail .prow{flex-direction:column;gap:3px;padding:6px 2px;text-align:center;font-size:10.5px;line-height:1.15;justify-content:flex-start}
+  .a-rail .prow .sn{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .a-rail .prow.on{box-shadow:inset 3px 0 var(--accent)}
+  .a-rail .btn.block{flex-direction:column;gap:2px;padding:6px 2px;font-size:10.5px;line-height:1.15;min-height:48px;white-space:normal}
+  .rail-narrow{display:block}
+  .a-rail .rail-grow{flex:1}
+  .a-head{padding:8px 12px}
+  .pop.right{left:calc(100% + 6px)}
+  /* B: the bar wraps to two shallow rows */
+  .bar-break{display:block}
+  .b-bar{padding:5px 8px;row-gap:4px}
+  .b-bar .bar-sp{display:none}
+  .b-bar .btn .t{display:inline}
+  .chip{max-width:150px;padding-right:9px}
+  .b-dock{padding:0 8px 8px}
+  /* C: the run panel folds away (it opens as a drawer); status stays beside the composer */
+  .c-body{grid-template-columns:minmax(0,1fr)!important}
+  .c-panel.docked{display:none}
+  .comp-row .c-stat{flex:1 1 100%;order:-1;flex-wrap:wrap;white-space:normal;row-gap:2px}
+  .c-stat .det{display:block;flex-basis:100%;order:5;white-space:normal;font-size:13px}
+  .c-r1 .brand{display:none}
+  .c-r2 .ttl{max-width:20ch}
+  .tab{padding:6px 10px 7px;max-width:130px}
+}
+@media (max-width:900px){.harness{font-size:11.5px;padding:5px 8px;gap:4px 8px}.harness .gl{display:none}.harness button,.harness summary{padding:2px 7px}}
+@container stage (max-width:560px){
+  .chip .nm,.tab .nm{max-width:9ch}
+  .b-bar .brand{display:none}
+  .c-r1 .brand{display:none}
+  .btn .opt-t{display:none}
+}
+</style>
+</head>
+<body>
+<div class="harness" id="harness" role="region" aria-label="Prototype controls (not part of the product)">
+  <span class="title">PROTOTYPE</span>
+  <div class="grp"><span class="gl">Layout</span>
+    <button data-h="layout" data-v="a" aria-pressed="true" title="Chat-first sidebar">A · Sidebar</button>
+    <button data-h="layout" data-v="b" aria-pressed="false" title="Compact command bar">B · Command bar</button>
+    <button data-h="layout" data-v="c" aria-pressed="false" title="Workspace with a run panel">C · Run panel</button></div>
+  <div class="grp"><span class="gl">Width</span>
+    <button data-h="width" data-v="full" aria-pressed="true">Desktop</button>
+    <button data-h="width" data-v="narrow" aria-pressed="false" title="680 px wide, like an embedded preview">Narrow 680</button></div>
+  <div class="grp"><span class="gl">Simulate run in this chat</span>
+    <button data-h="sim" data-v="running">Running</button>
+    <button data-h="sim" data-v="stopped">Interrupted</button>
+    <button data-h="sim" data-v="ready">Ready</button></div>
+  <div class="grp"><button data-h="paste">Paste sample long prompt</button><button data-h="reset">Reset</button></div>
+  <div class="grp"><span class="gl">Layout clicks</span><span class="count" id="clicks" aria-live="off">0</span><button data-h="zero">Zero</button><span class="last" id="lastclick" title=""></span></div>
+  <div class="grp">
+    <details><summary>Try the same tasks</summary><div class="sheet">
+      <b>Do these in A, then B, then C (and again with Narrow 680).</b> The counter counts clicks inside the layout only; the buttons in this dark bar are free.
+      <ol>
+        <li>From landing, click <b>Reading Room</b>, then <b>New Chat</b>. Target: <b>2 clicks</b> to a blank composer in Reading Room. No model is called.</li>
+        <li>Press <b>Paste sample long prompt</b>, then <b>Send</b>.</li>
+        <li>Click the compact prompt in the timeline, scroll the full text, <b>Close</b> (or Esc). You should be exactly where you were.</li>
+        <li>Press <b>Interrupted</b>. Find the status by the composer and press <b>Continue</b>.</li>
+        <li>Open <b>Pantry Planner</b> › <i>Scaling recipes past six servings</i> (a long chat). Scroll up to an old message, then press <b>Interrupted</b> / <b>Ready</b>. You must not be moved; a “Jump to latest” pill appears instead.</li>
+        <li>Open <b>Settings</b>; find Models and Appearance.</li>
+        <li><b>Chats</b> resumes a conversation. <b>History</b> finds a task by how it ended and opens it in its chat. Try both.</li>
+      </ol></div></details>
+    <details><summary>What is simulated</summary><div class="sheet">
+      <b>Nothing here is real.</b> No model is called, no Git command runs, nothing is accepted or saved, and reloading resets everything.
+      <ul>
+        <li><b>Run state</b> comes from the Simulate buttons, from Send (starts a Running state that stays Running) and from Continue (back to Running). Nothing advances by itself and nothing shows progress it does not have.</li>
+        <li><b>Accept</b>: the dialog uses the existing wording and rules. Its button only shows a notice; the candidate never changes.</li>
+        <li><b>Settings</b>: Appearance really restyles this preview (palettes are read from <code>theme.py</code>). Every other settings control shows a “Simulated” note.</li>
+        <li><b>Troubleshooting bundle</b> text is made up for this prototype. <b>Model Test</b> never calls a model.</li>
+        <li><b>All data</b> (projects, chats, prompts, answers, commits, counts) is fictional.</li>
+      </ul></div></details>
+  </div>
+</div>
+<div class="frame-wrap"><div class="frame" id="frame">
+  <div class="stage" id="stage" data-layout="a"><div id="app"></div><div id="overlay"></div><div id="toast" class="toast" role="status" aria-live="polite" hidden></div></div>
+</div></div>
+<script type="application/json" id="rf-theme">{
+ "presets": {
+  "light": {
+   "label": "Light",
+   "dark": false,
+   "paper": "#f6f3ed",
+   "paper2": "#efebe3",
+   "surface": "#fffdf9",
+   "ink": "#23201b",
+   "ink2": "#5d574d",
+   "ink3": "#6f6a60",
+   "rule": "#e3ddd2",
+   "rule2": "#cfc7b8",
+   "ok": "#2e6a43",
+   "attn": "#8a5a10",
+   "stop": "#8e3a2e",
+   "warn": "#8a5a10",
+   "add": "#e7f1e3",
+   "del": "#f6e4df"
+  },
+  "dark": {
+   "label": "Dark",
+   "dark": true,
+   "paper": "#1b1a18",
+   "paper2": "#232220",
+   "surface": "#272623",
+   "ink": "#ece7dc",
+   "ink2": "#b6afa1",
+   "ink3": "#948c7f",
+   "rule": "#363430",
+   "rule2": "#5a564f",
+   "ok": "#74c48b",
+   "attn": "#e0a83c",
+   "stop": "#e8907f",
+   "warn": "#dcab4a",
+   "add": "#1f3324",
+   "del": "#3b2220"
+  },
+  "grey": {
+   "label": "Grey",
+   "dark": false,
+   "paper": "#e9ebee",
+   "paper2": "#dfe2e6",
+   "surface": "#f7f8f9",
+   "ink": "#1f2328",
+   "ink2": "#515861",
+   "ink3": "#5b626c",
+   "rule": "#d3d7dc",
+   "rule2": "#a9b0b8",
+   "ok": "#2b6a42",
+   "attn": "#85580f",
+   "stop": "#9a3a30",
+   "warn": "#85580f",
+   "add": "#dfeee3",
+   "del": "#f3dfde"
+  },
+  "red": {
+   "label": "Red background",
+   "dark": true,
+   "paper": "#62181c",
+   "paper2": "#561417",
+   "surface": "#721f24",
+   "ink": "#fcefea",
+   "ink2": "#efcdc5",
+   "ink3": "#cfa099",
+   "rule": "#823036",
+   "rule2": "#b05a5f",
+   "ok": "#a6e3ae",
+   "attn": "#ffd47c",
+   "stop": "#ffbcae",
+   "warn": "#ffd47c",
+   "add": "#3f5a3b",
+   "del": "#8a2b27"
+  }
+ },
+ "accents": {
+  "teal": {
+   "label": "Teal",
+   "light": "#2b5c58",
+   "dark": "#6fc0b6"
+  },
+  "blue": {
+   "label": "Blue",
+   "light": "#2f5aa8",
+   "dark": "#8db4ff"
+  },
+  "violet": {
+   "label": "Violet",
+   "light": "#6a4aa0",
+   "dark": "#bba5ee"
+  },
+  "amber": {
+   "label": "Amber",
+   "light": "#8a590d",
+   "dark": "#f0b94f"
+  },
+  "red": {
+   "label": "Red",
+   "light": "#b3362c",
+   "dark": "#ff9a8c"
+  },
+  "graphite": {
+   "label": "Graphite",
+   "light": "#3a3834",
+   "dark": "#d8d3c8"
+  }
+ }
+}</script>
+<script>
+'use strict';
+/* =====================================================================================================
+   Fictional scenario data. Nothing here comes from a real project, person, prompt or run record.
+   Status keys, labels and wording follow the existing dashboard (workspace.STATUS_LABELS, view.py) so
+   what changes between layouts is arrangement, not meaning.
+   ===================================================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
+
+const PROJECTS = [
+  {id: 'pantry', name: 'Pantry Planner', init: 'PP', word: 'Pantry', repo: '~/code/pantry-planner', pkg: 'pantry', conn: 'Local runner',
+   checks: [['unit', 'python -m unittest discover'], ['smoke', 'python smoke_test.py']]},
+  {id: 'reading', name: 'Reading Room', init: 'RR', word: 'Reading', repo: '~/code/reading-room', pkg: 'reading_room', conn: 'Local runner',
+   checks: [['unit', 'python -m unittest discover']]},
+  {id: 'tides', name: 'Tide Tables', init: 'TT', word: 'Tides', repo: '~/code/tide-tables', pkg: 'tides', conn: 'Scripted runner',
+   checks: [['unit', 'python -m unittest discover']]},
+  {id: 'seeds', name: 'Seed Catalog', init: 'SC', word: 'Seeds', repo: '~/code/seed-catalog', pkg: 'seed_catalog', conn: 'Local runner',
+   checks: [['unit', 'python -m unittest discover']]},
+  {id: 'kites', name: 'Kite Club Signup', init: 'KC', word: 'Kites', repo: '~/code/kite-club', pkg: 'kite_club', conn: 'Scripted runner',
+   checks: [['unit', 'python -m unittest discover']]},
+];
+const MODELS = [
+  {name: 'Quick model', api: 'chat-completions', id: 'quick-1', cap: 4000, timeout: 60},
+  {name: 'Careful model', api: 'chat-completions', id: 'careful-1', cap: 8000, timeout: 120},
+];
+
+// A realistically long prompt, already "sent" in the seeded chat. Contains <b>, &, quotes and backticks on purpose:
+// the full-text dialog must show it exactly, as text.
+const LONG_A = `I want to rework how Pantry Planner scales recipe quantities when the number of servings changes. Right now everything is multiplied by a flat ratio and rounded to two decimals, which produces odd results at larger sizes. Please read the current scaling code first, then make the change in small, reviewable steps.
+
+Background
+- Recipes store quantities as decimal numbers with a unit string ("2.5", "cup").
+- Scaling happens in one place, but the shopping list screen also rounds on its own.
+- The weekly plan sometimes asks for 7, 9 or 12 servings of a recipe written for 4.
+
+What goes wrong today
+1. 1/3 cup scaled to 7 servings shows 0.58 cup, which nobody can measure.
+2. Eggs scale to 3.5 and are shown as "3.5 eggs".
+3. "Pinch" and "to taste" amounts are multiplied as if they were numbers.
+4. Units never convert: 16 tbsp stays 16 tbsp instead of 1 cup.
+5. Rounding is applied twice (scaling, then the list), so totals drift.
+
+What I want
+- Round to measurable fractions for volume units (1/8, 1/4, 1/3, 1/2, 2/3, 3/4).
+- Whole items (eggs, cloves, cans) round up to the next whole number and say so in a note.
+- Leave "pinch", "to taste" and "splash" alone.
+- Convert tbsp to cup, tsp to tbsp, and oz to lb once a threshold is crossed.
+- Do the rounding once, inside the scaling function, and have the list reuse the result.
+- Keep the stored recipe data exactly as it is. No format change, no migration.
+
+Constraints
+- No new dependencies. Standard library only.
+- Keep \`scale(recipe, servings)\` as the public entry point, with the same signature.
+- Anything that cannot be scaled sensibly is returned unchanged with a flag, not guessed. For example <b>"1 can (400 g)"</b> must stay literal text & never be parsed as markup.
+- Tests should cover 1, 2, 4, 6, 7, 9 and 12 servings for at least three recipes.
+
+How I will judge it
+- The three sample recipes in the test fixtures produce the same output on every run.
+- Existing tests keep passing, and the new tests fail on the old code.
+- Nothing outside the pantry package and its tests changes.
+
+If something here conflicts with what the code actually does, tell me which part and propose the smallest fix rather than quietly picking one. Questions are welcome before you start.`;
+
+// What the "Paste sample long prompt" prototype button puts in the composer (no typing needed to test long prompts).
+const SAMPLE_PROMPT = `Please tidy up how dates and times are shown across the app. Right now every screen formats them its own way, and I keep finding places where the same moment reads differently.
+
+What I see today
+- The list screen shows "2026-11-03", the detail screen shows "3 Nov", and the exported file shows "11/03/26".
+- Times are sometimes 24-hour and sometimes 12-hour with no AM/PM.
+- A date that is "today" is a full date in some places and "Today" in others.
+- Relative dates such as "2 days ago" are computed on the screen, so they disagree when a page stays open overnight.
+
+What I want
+1. One small formatting module that every screen calls.
+2. Dates in the user's locale where that is cheap, and ISO 8601 in exports and logs.
+3. "Today", "Yesterday" and weekday names only within the last six days; full dates after that.
+4. 24-hour times everywhere unless the locale clearly prefers 12-hour.
+5. Relative dates computed from one injectable clock so tests control the date.
+
+Please keep these rules
+- No new dependencies; the standard library only.
+- Do not change stored data or the export file layout, only how values are rendered.
+- Keep existing public function names working, and say if you need to rename one.
+- Every date-sensitive test must set its own clock. Nothing may depend on the real date.
+
+Worked examples I care about
+- 2026-03-01 23:59 viewed at 2026-03-02 00:01 reads "Yesterday 23:59".
+- 2026-03-01 viewed at 2026-03-09 reads "1 Mar".
+- A missing date reads "No date" and never "None" or an empty string.
+- Text such as <b>"Due: soon"</b> & 'quoted' notes must stay literal and never be parsed.
+
+How I will judge it
+- The three screens and the export agree for the same moment.
+- Existing tests keep passing and the new tests fail on the old code.
+- The change is limited to the formatting code, its callers and the tests.
+
+If any of this conflicts with what the code really does, tell me which part and propose the smallest fix instead of quietly choosing. Questions before you start are welcome.`;
+
+function fakeHash(seed) {                      // deterministic 40-hex placeholder, not a real commit
+  let x = 2166136261, out = '';
+  for (let i = 0; out.length < 40; i++) {
+    x = Math.imul(x ^ (seed.charCodeAt(i % seed.length) + i), 16777619) >>> 0;
+    out += x.toString(16).padStart(8, '0');
+  }
+  return out.slice(0, 40);
+}
+
+/* ---- run records: the same structure the Details panel reads in the existing dashboard ---- */
+function candidate(p, kind) {
+  const hash = fakeHash(p.id + kind), moved = kind === 'moved', n = p.pkg;
+  const files = moved ? [
+    {path: `${n}/ranking.py`, lines: ['@@ -21,9 +21,9 @@ def rank(results, query):', '     scored = []', '     for item in results:',
+      '-        scored.append((score_title(item, query) + score_body(item, query), item))',
+      '+        scored.append((score(item, query), item))', '     scored.sort(key=lambda pair: (-pair[0], pair[1].title))',
+      '     return [item for _, item in scored]']},
+  ] : (p.id === 'pantry' ? [
+    {path: 'pantry/shopping.py', lines: ['@@ -30,12 +30,9 @@ def build_list(plan):', '     totals = {}', '     for meal in plan.meals:',
+      '-        qty = round(scale_quantity(meal.recipe, meal.servings), 2)', '+        qty = scale(meal.recipe, meal.servings)',
+      '         for line in qty:', '-            line.amount = round(line.amount, 2)', '-            line.unit = normalise(line.unit)',
+      '             totals.setdefault(line.key, []).append(line)', '     return merge(totals)']},
+    {path: 'tests/test_shopping.py', isNew: true, lines: ['@@ -0,0 +1,10 @@', '+class ShoppingListScalingTests(TestCase):',
+      '+    def test_list_reuses_scaled_quantity(self):', '+        self.assertEqual(build_list(PLAN_SEVEN).line("flour"), "1 2/3 cup")',
+      '+    def test_list_does_not_round_twice(self):', '+        self.assertEqual(build_list(PLAN_NINE).line("butter"), "1 1/2 cup")',
+      '+    def test_single_serving_is_unchanged(self):', '+        self.assertEqual(build_list(PLAN_ONE).line("salt"), "1 tsp")']},
+  ] : [
+    {path: `${n}/core.py`, lines: ['@@ -8,6 +8,10 @@ def handle(request):', '     data = parse(request)', '-    return respond(data)',
+      '+    result = respond(data)', '+    return annotate(result)']},
+    {path: 'tests/test_core.py', isNew: true, lines: ['@@ -0,0 +1,4 @@', '+class CoreTests(TestCase):', '+    def test_annotated(self):',
+      '+        self.assertTrue(handle(SAMPLE).annotated)']},
+  ]);
+  const checks = moved ? [{name: 'unit', tests: 6, skipped: 0}] : [{name: 'unit', tests: 15, skipped: 1}, {name: 'smoke', tests: 3, skipped: 0}];
+  const baseline = moved ? [{name: 'unit', tests: 6}] : [{name: 'unit', tests: 12}, {name: 'smoke', tests: 3}];
+  return {
+    id: 'run-' + hash.slice(0, 4), commit: hash, branch: 'rockflow/task-' + hash.slice(0, 6), base: hash.slice(8, 20), target: 'main',
+    targetHead: moved ? hash.slice(20, 32) : hash.slice(8, 20), moved,
+    summary: moved ? 'Ranking now uses one scoring function; results are unchanged'
+      : (p.id === 'pantry' ? 'The shopping list reuses the scaled quantities instead of rounding again' : 'Annotate each response, with a test'),
+    plan: {summary: moved ? 'Merge the two scoring helpers into one and keep the sort order identical.'
+        : (p.id === 'pantry' ? 'Have the shopping list use scale() output as it is, and delete its own rounding.' : 'Add an annotation step to the response path and test it.'),
+      steps: moved ? ['Read the two scoring helpers.', 'Replace them with score().', 'Run the existing ranking tests on both versions.']
+        : (p.id === 'pantry' ? ['Read how build_list() combines meal quantities.', 'Call scale() once per meal and keep its result.',
+          'Remove the second rounding and the unit normalisation it needed.', 'Add three tests for the list at 1, 7 and 9 servings.']
+          : ['Read the response path.', 'Add annotate() after respond().', 'Add one test.']),
+      paths: files.map(f => f.path)},
+    files: files.map(f => {
+      const add = f.lines.filter(l => l[0] === '+').length, del = f.lines.filter(l => l[0] === '-').length;
+      return Object.assign({add, del}, f);
+    }),
+    checks, baseline,
+    review: {verdict: 'pass', summary: moved ? 'Same results on the sample queries; only the structure of the scoring code changed.'
+      : 'The list now reuses the scaled result and the double rounding is gone. One skipped test needs a locale this machine lacks; it is unrelated to the change.'},
+    proof: moved ? {status: 'not_applicable', category: 'refactor', before: 6, after: 6}
+      : {status: 'demonstrated', category: 'new_feature', failToPass: ['test_list_reuses_scaled_quantity', 'test_list_does_not_round_twice'], passOnBoth: ['test_single_serving_is_unchanged']},
+    caveats: moved ? [] : ['1 test skipped in unit.'],
+    eligibility: moved ? {state: 'target_moved', eligible: false} : {state: 'eligible', eligible: true},
+  };
+}
+
+/* The same wording as view.checks_summary / view.proof_copy / view.caveat_hint, from recorded counts only. */
+function checksSummary(run) {
+  const rows = run.checks, passed = rows.reduce((n, r) => n + r.tests - r.skipped, 0), skipped = rows.reduce((n, r) => n + r.skipped, 0);
+  return skipped ? `${passed} passed, ${skipped} skipped` : plural(passed, 'test') + ' passed';
+}
+function proofCopy(run) {
+  const p = run.proof;
+  if (p.status === 'demonstrated') {
+    const f = p.failToPass.length, b = p.passOnBoth.length;
+    return {label: 'New behavior demonstrated', tone: 'ok',
+      text: `${plural(f, 'test')} failed on the original code and pass with the change.` + (b ? ` ${plural(b, 'other changed test')} passed on both.` : '')};
+  }
+  return {label: 'No before/after test expected', tone: 'idle',
+    text: `This change is meant to keep behavior the same, so nothing was expected to fail first. The existing tests ran on both versions: ${p.before} before, ${p.after} after, all passing.`};
+}
+const reviewSummary = run => run.review.verdict === 'pass' ? 'Passed' : 'Blocked';
+const caveatHint = run => run.caveats.length ? `${plural(run.caveats.length, 'thing')} worth knowing in Details` : '';
+
+/* ---- the seeded chats ---- */
+let _n = 0;
+const nid = p => p + (++_n);
+function seedChats() {
+  const T = (message, status, x = {}) => Object.assign({id: nid('t'), message, status, ago: 999, at: 'Earlier'}, x);
+  const answer = (summary, findings, options, read) => ({summary, findings, options, read: read || 4});
+  const pantry = PROJECTS[0], reading = PROJECTS[1];
+
+  const longAnswer = answer(
+    'Scaling past six servings breaks in four places, and all four trace back to one cause: quantities are multiplied by a flat ratio in `scale_quantity`, and nothing downstream knows whether a quantity is measurable, countable or free text. The shopping list then rounds the already-rounded result a second time, so totals drift. None of this needs a change to the stored recipe format.',
+    [
+      {claim: '`scale_quantity` multiplies every numeric quantity by servings / base servings and rounds to two decimals. There is no unit-aware step.', qual: 'verified in source', ev: ['pantry/scaling.py']},
+      {claim: 'Count-like items such as eggs, cloves and cans scale to fractions (3.5 eggs) and are displayed unchanged.', qual: 'verified in source', ev: ['pantry/scaling.py', 'pantry/render.py']},
+      {claim: 'Free-text amounts that start with a number, such as "1 pinch", go through the same multiplication and come out as "2.33 pinch".', qual: 'inferred from tests', ev: ['tests/test_scaling.py']},
+      {claim: 'The shopping list screen rounds again with its own helper, so totals can drift by up to 0.02 per ingredient across a week.', qual: 'verified in source', ev: ['pantry/shopping.py']},
+      {claim: 'Volume units never convert (16 tbsp stays 16 tbsp). Only weight units have a conversion table.', qual: 'assumption: not checked against every recipe', ev: ['pantry/units.py']},
+    ],
+    [
+      {n: 1, kind: 'implement', status: 'eligible', recommended: true, text: 'Round and convert once, inside scale(), and have the shopping list reuse that result.',
+       tradeoff: 'Touches two modules; the list\'s own rounding helper becomes unused and is removed.',
+       files: ['pantry/scaling.py', 'pantry/shopping.py', 'tests/test_scaling.py'],
+       verification: ['Required: unit tests at 1, 2, 4, 6, 7, 9 and 12 servings for three recipes.', 'Optional: smoke run on the sample weekly plan.']},
+      {n: 2, kind: 'implement', status: 'suppressed', text: 'Store quantities as exact fractions in the recipe files.',
+       reason: 'No finding in this answer supports a change to the stored recipe format'},
+      {n: 3, kind: 'evaluate', status: 'eval', text: 'Measure how far shopping list totals drift on the five sample weekly plans before changing anything.',
+       tradeoff: 'Read-only. Gives a number to compare against after option 1.'},
+    ], 6);
+
+  const pantryChat = {id: 'c-scale', project: 'pantry', title: 'Scaling recipes past six servings', when: 'Today 14:02', turns: [
+    T('Where are servings parsed, and what depends on them?', 'answered', {ago: 1190, at: 'Yesterday 16:40', answer: answer(
+      'Servings are parsed once, in `Recipe.from_dict`, and read by `scale_quantity`, the weekly plan and the shopping list. Nothing else depends on them.',
+      [{claim: 'Servings are read from the recipe file as an integer and defaulted to 4 when missing.', qual: 'verified in source', ev: ['pantry/recipe.py']}], [], 3)}),
+    T('Which recipes break when servings go past six?', 'answered', {ago: 1180, at: 'Yesterday 16:52', answer: longAnswer}),
+    T(LONG_A, 'accepted', {ago: 230, at: 'Today 10:14', title: 'Rework how Pantry Planner scales recipe quantities', run: Object.assign(candidate(pantry, 'new'),
+      {summary: 'Quantities are rounded and converted once, inside scale()', checks: [{name: 'unit', tests: 13, skipped: 1}], baseline: [{name: 'unit', tests: 8}],
+       caveats: ['1 test skipped in unit.'], accepted: 'Accepted into main.'})}),
+    T('The shopping list still shows 1 1/3 cup twice for the same recipe. Why?', 'answered', {ago: 120, at: 'Today 12:02', answer: answer(
+      'The list builds a separate line per meal and rounds each line before merging, so two meals that scale to 1 1/3 cup are shown as two lines and the merged total is rounded once more. Reusing the scaled result would remove both roundings.',
+      [{claim: 'build_list() rounds each meal line with round(…, 2) before merging identical ingredients.', qual: 'verified in source', ev: ['pantry/shopping.py']},
+       {claim: 'The merged total is then normalised and rounded a second time.', qual: 'verified in source', ev: ['pantry/shopping.py']}],
+      [{n: 1, kind: 'implement', status: 'eligible', recommended: true, text: 'Have the shopping list use the scaled quantities as they are and merge before formatting.',
+        tradeoff: 'One module changes; list output may differ by up to 0.02 where it used to drift.', files: ['pantry/shopping.py', 'tests/test_shopping.py'],
+        verification: ['Required: list tests at 1, 7 and 9 servings.']},
+       {n: 2, kind: 'evaluate', status: 'eval', text: 'Compare list totals on the five sample plans before and after, without changing code.', tradeoff: 'Read-only.'}], 3)}),
+    T('Implement recommendation 1', 'ready', {ago: 20, at: 'Today 14:02', run: candidate(pantry, 'new')}),
+  ]};
+
+  return [
+    pantryChat,
+    {id: 'c-list', project: 'pantry', title: 'Merging duplicate ingredients', when: 'Yesterday', turns: [T('Do we merge "tomato" and "tomatoes" on the list?', 'answered', {ago: 1300, at: 'Yesterday 14:10',
+      answer: answer('They are merged only when the names match exactly after lower-casing. Plurals are listed separately.', [{claim: 'The merge key is the lower-cased ingredient name.', qual: 'verified in source', ev: ['pantry/shopping.py']}], [], 2)})]},
+    {id: 'c-week', project: 'pantry', title: 'Weekly plan: which week?', when: 'Mon', turns: [T('Add a "next week" view to the weekly plan', 'needs_answer', {ago: 4300, at: 'Mon 09:12',
+      question: 'Should "next week" start on Monday or on the day you are looking at it?'})]},
+
+    {id: 'c-search', project: 'reading', title: 'Catalogue search ranking', when: 'Today 13:10', turns: [
+      T('Is the ranking code duplicated anywhere?', 'answered', {ago: 160, at: 'Today 11:40', answer: answer(
+        'Title and body scoring live in two helpers that are always called together. Merging them into one function would not change any result.',
+        [{claim: 'score_title and score_body are only ever called as a pair.', qual: 'verified in source', ev: ['reading_room/ranking.py']}],
+        [{n: 1, kind: 'implement', status: 'eligible', recommended: true, text: 'Merge the two helpers into score() and keep the sort order identical.', tradeoff: 'Pure refactor.',
+          files: ['reading_room/ranking.py'], verification: ['Required: existing ranking tests on both versions.']}], 2)}),
+      T('Implement recommendation 1', 'ready', {ago: 95, at: 'Today 13:10', run: candidate(reading, 'moved')})]},
+    {id: 'c-overdue', project: 'reading', title: 'Overdue notices and the provider limit', when: 'Today 09:40', turns: [T('Add a daily job that lists overdue loans', 'stopped', {ago: 330, at: 'Today 09:40',
+      stop: {kind: 'rate', detail: 'The model provider asked RockFlow to wait until 15:20.', continuable: true}})]},
+    {id: 'c-member', project: 'reading', title: 'Member search', when: 'Mon', turns: [T('How does member search match names?', 'answered', {ago: 4400, at: 'Mon 08:20',
+      answer: answer('It matches the start of the family name, case-insensitively.', [{claim: 'The query is compared with `startswith` on the lower-cased family name.', qual: 'verified in source', ev: ['reading_room/members.py']}], [], 2)})]},
+
+    {id: 'c-offset', project: 'tides', title: 'Tide offsets by harbour', when: 'Today 12:05', turns: [T('Add a per-harbour offset to the tide table', 'stopped', {ago: 170, at: 'Today 12:05',
+      stop: {kind: 'settings', detail: 'Started under earlier settings for this project. Since then the project checks changed, so RockFlow cannot continue this work safely. You can read it; start a new chat to continue.', continuable: false}})]},
+    {id: 'c-moon', project: 'tides', title: 'Moon phase column', when: 'Mon', turns: [T('Show the moon phase beside each day', 'accepted', {ago: 4500, at: 'Mon 10:30', run: Object.assign(candidate(PROJECTS[2], 'new'), {accepted: 'Accepted into main.'})})]},
+
+    {id: 'c-germ', project: 'seeds', title: 'Germination chart', when: 'Yesterday', turns: [T('Draw the germination time as a chart', 'review_blocked', {ago: 1250, at: 'Yesterday 15:05',
+      findings: [{id: 'F1', path: 'seed_catalog/chart.py', issue: 'Days to germination are rounded before the unit conversion, so values at the boundary are off by one day.'}]})]},
+    {id: 'c-csv', project: 'seeds', title: 'CSV import', when: 'Mon', turns: [T('Can the importer read semicolon-separated files?', 'no_change', {ago: 4600, at: 'Mon 09:00', summary: 'The importer already reads semicolon-separated files. Nothing to change.'})]},
+
+    {id: 'c-wait', project: 'kites', title: 'Waitlist reminder text', when: 'Tue', turns: [T('Where is the waitlist reminder text kept?', 'answered', {ago: 3000, at: 'Tue 17:45',
+      answer: answer('The text is a single string in `messages.py`, used by the weekly reminder only.', [{claim: 'The reminder text is `WAITLIST_REMINDER` in messages.py.', qual: 'verified in source', ev: ['kite_club/messages.py']}], [], 2)})]},
+  ];
+}
+/* =====================================================================================================
+   State, derived status, and the views. The three layouts share every component below; only the shell
+   (where navigation, status, Details and Settings live) differs.
+   ===================================================================================================== */
+const svg = d => `<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  plus: svg('<path d="M8 3v10M3 8h10"/>'), chev: svg('<path d="M4 6l4 4 4-4"/>'), chevR: svg('<path d="M6 4l4 4-4 4"/>'),
+  gear: svg('<circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M3.5 12.5l1.4-1.4M11.1 4.9l1.4-1.4"/>'),
+  chat: svg('<path d="M2.5 3.5h11v7.2h-6L4.4 13v-2.3H2.5z"/>'), clock: svg('<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/>'),
+  panel: svg('<rect x="2" y="3" width="12" height="10" rx="1.6"/><path d="M10 3v10"/>'), jump: svg('<circle cx="7" cy="7" r="4"/><path d="M10 10l3.5 3.5"/>'),
+  down: svg('<path d="M8 3v9M4 8.5l4 4 4-4"/>'), check: svg('<path d="M3.5 8.5l3 3 6-6.5"/>'),
+};
+const rich = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+
+/* ---- state ---- */
+let S;
+function initialState(prev) {
+  return {
+    layout: prev ? prev.layout : 'a', narrow: prev ? prev.narrow : false,
+    chats: seedChats(), project: 'pantry', chatId: 'c-scale', view: 'chat',
+    last: {pantry: 5, reading: 4, tides: 3, seeds: 2, kites: 1}, clock: 5, slots: ['pantry', 'reading', 'tides'],
+    menu: null, stack: [], drafts: {}, open: {}, detailTab: null, detailTurn: null,
+    settingsSection: 'projects', settingsEdit: null, tests: {}, simNote: '',
+    theme: prev ? prev.theme : {preset: 'light', accent: 'teal'},
+    railHistory: false, panelOpen: true, panelMode: 'run', live: null, model: 'Automatic', minute: 31, toast: '', unseen: {},
+  };
+}
+const proj = id => PROJECTS.find(p => p.id === id);
+const curProject = () => proj(S.project);
+const chatsOf = pid => S.chats.filter(c => c.project === pid);
+const curChat = () => S.chats.find(c => c.id === S.chatId) || null;
+const lastTurn = c => c.turns[c.turns.length - 1];
+const clockStr = () => '14:' + String(S.minute).padStart(2, '0');
+const isNarrow = () => $('#stage').clientWidth <= 760;
+const firstLine = (s, n = 64) => { const l = (s.split('\n').find(x => x.trim()) || '').trim(); return l.length > n ? l.slice(0, n - 1).trimEnd() + '…' : l; };
+
+/* ---- derived status: the same keys and labels as workspace.task_status ---- */
+function statusOf(chat, turn) {
+  turn = turn || lastTurn(chat);
+  const run = turn.run;
+  switch (turn.status) {
+    case 'running': return {key: 'running', label: 'Running', tone: 'run', pulse: true,
+      detail: `${S.live.stage}: ${S.live.detail}. Started ${S.live.started}.`};
+    case 'stopped': {
+      const s = turn.stop;
+      return {key: 'stopped', label: 'Stopped', tone: 'stop', detail: s.detail, continuable: s.continuable, settings: s.kind === 'settings',
+        action: s.continuable ? {act: 'continue', label: 'Continue', primary: true} : {act: 'new-chat', label: 'Start a new chat'}};
+    }
+    case 'review_blocked': return {key: 'review_blocked', label: 'Review blocked', tone: 'attn', continuable: true,
+      detail: 'The independent review did not pass the candidate. Nothing has touched main.', action: {act: 'continue', label: 'Continue', primary: true}};
+    case 'needs_answer': return {key: 'needs_answer', label: 'Needs your answer', tone: 'attn', detail: 'One question before RockFlow can continue. Answer in the box below.'};
+    case 'ready':
+      return run.eligibility.eligible
+        ? {key: 'ready', label: 'Candidate ready', tone: 'ok', detail: 'Checked and reviewed. Nothing has touched main.',
+           action: {act: 'detail', tab: 'decision', label: 'Review and accept…', primary: true}}
+        : {key: 'ready', label: 'Candidate ready', tone: 'attn', detail: `main has moved since this was reviewed.`,
+           action: {act: 'detail', tab: 'decision', label: 'Why it cannot be accepted'}};
+    case 'accepted': return {key: 'accepted', label: 'Accepted', tone: 'ok', detail: run.accepted || 'The target branch includes this candidate.',
+      action: {act: 'detail', label: 'Details'}};
+    case 'answered': return {key: 'answered', label: 'Answered', tone: 'idle',
+      detail: turn.answer.options.length ? 'Findings and options are ready.' : 'Ask a follow-up question if you need more.'};
+    default: return {key: 'no_change', label: 'Nothing to change', tone: 'idle', detail: turn.summary || ''};
+  }
+}
+const liveChat = () => S.live && S.chats.find(c => c.id === S.live.chat);
+function dockState(chat) {
+  const info = chat ? statusOf(chat) : {key: 'idle', label: 'Idle', tone: 'idle', detail: `New chat in ${curProject().name}. Nothing runs until you send a prompt.`};
+  const other = S.live && (!chat || S.live.chat !== chat.id) ? liveChat() : null;
+  let disabled = false, placeholder;
+  const offers = chat && lastTurn(chat).answer && lastTurn(chat).answer.options.some(o => o.status === 'eligible');
+  if (chat && info.key === 'running') { disabled = true; placeholder = 'RockFlow is working…'; }
+  else if (other) { disabled = true; placeholder = 'RockFlow is working in another chat…'; }
+  else if (info.settings) { disabled = true; placeholder = 'This chat started under earlier settings. Start a new chat to continue.'; }
+  else if (!chat) placeholder = `What would you like to do in ${curProject().name}?`;
+  else if (info.key === 'needs_answer') placeholder = "Answer RockFlow's question…";
+  else if (info.key === 'stopped' || info.key === 'review_blocked') placeholder = 'Say “continue” to retry, or start a new chat for a separate request…';
+  else if (info.key === 'answered') placeholder = offers ? 'Say which option to do, or ask something else…' : 'Ask a follow-up question…';
+  else placeholder = 'Ask about this work, or describe the next change…';
+  return {info, other, disabled, placeholder};
+}
+function projectMark(p) {            // one marker per project: the most pressing state among its chats
+  const sts = chatsOf(p.id).map(c => statusOf(c).key);
+  if (sts.includes('running')) return {tone: 'run', pulse: true, text: 'a chat is running'};
+  if (sts.some(k => ['stopped', 'review_blocked', 'needs_answer'].includes(k))) return {tone: 'attn', text: 'a chat needs you'};
+  if (chatsOf(p.id).some(c => statusOf(c).key === 'ready')) return {tone: 'ok', text: 'a candidate is ready'};
+  return null;
+}
+const markDot = p => { const m = p.id === S.project ? null : projectMark(p); return m ? `<span class="dot t-${m.tone} ${m.pulse ? 'pulse' : ''}" aria-hidden="true"></span>` : ''; };
+const markText = p => { const m = p.id === S.project ? null : projectMark(p); return m ? `, ${m.text}` : ''; };
+
+/* ---- lists: Chats = conversations to resume. History = tasks and how they ended. ---- */
+function chatsListHTML() {
+  const chats = chatsOf(S.project);
+  if (!chats.length) return '<p class="empty">No chats yet in this project.</p>';
+  return '<ul class="list">' + chats.map(c => {
+    const st = statusOf(c), on = c.id === S.chatId && S.view === 'chat';
+    return `<li><button class="row ${on ? 'on' : ''}" data-act="chat" data-id="${c.id}" data-fk="chat:${c.id}" ${on ? 'aria-current="true"' : ''}>
+      <span class="ttl">${esc(c.title)}</span><span class="sub"><span class="dot t-${st.tone} ${st.pulse ? 'pulse' : ''}" aria-hidden="true"></span><span class="cut">${esc(st.label)} · ${esc(c.when)}</span></span></button></li>`;
+  }).join('') + '</ul>';
+}
+function historyListHTML() {
+  const tasks = [];
+  chatsOf(S.project).forEach(c => c.turns.forEach(t => tasks.push({c, t})));
+  tasks.sort((a, b) => a.t.ago - b.t.ago);
+  if (!tasks.length) return '<p class="empty">No tasks yet.</p>';
+  return '<ul class="list">' + tasks.slice(0, 14).map(({c, t}) => {
+    const st = statusOf(c, t);
+    return `<li><button class="row" data-act="task" data-id="${c.id}" data-turn="${t.id}" data-fk="task:${t.id}">
+      <span class="ttl">${esc(t.title || firstLine(t.message))}</span><span class="sub"><span class="dot t-${st.tone}" aria-hidden="true"></span><span class="cut">${esc(st.label)} · ${esc(t.at)} · ${esc(c.title)}</span></span></button></li>`;
+  }).join('') + '</ul>';
+}
+const chatsPop = cls => `<div class="pop ${cls}" role="dialog" aria-label="Chats"><div class="pop-h">Chats in ${esc(curProject().name)}</div><div class="pop-job">Pick up a conversation.</div>${chatsListHTML()}</div>`;
+const historyPop = cls => `<div class="pop ${cls}" role="dialog" aria-label="History"><div class="pop-h">History</div><div class="pop-job">What was done in ${esc(curProject().name)}, and how each task ended. Opens it in its chat.</div>${historyListHTML()}</div>`;
+function projectsPop(cls) {
+  return `<div class="pop ${cls}" role="dialog" aria-label="All projects"><div class="pop-h">All projects</div><ul class="list">` + PROJECTS.map(p => {
+    const on = p.id === S.project, recent = S.slots.includes(p.id);
+    return `<li><button class="row ${on ? 'on' : ''}" data-act="project" data-id="${p.id}" data-fk="allproj:${p.id}" ${on ? 'aria-current="true"' : ''}>
+      <span class="ttl">${esc(p.name)}</span><span class="sub">${markDot(p)}<span class="cut">${on ? 'Active · ' : recent ? 'Recent · ' : ''}${plural(chatsOf(p.id).length, 'chat')} · ${esc(p.repo)}</span></span></button></li>`;
+  }).join('') + `</ul><div class="pop-foot"><button class="row" data-act="settings" data-section="projects"><span class="ttl">Manage projects…</span><span class="sub">Add, edit or unregister in Settings</span></button></div></div>`;
+}
+
+/* ---- timeline ---- */
+const isLong = t => t.split('\n').length > 4 || t.length > 320;
+function youHTML(turn) {
+  if (!isLong(turn.message)) return `<div class="msg you"><div class="you-bubble">${esc(turn.message)}</div></div>`;
+  const lines = turn.message.split('\n').map(s => s.trim()).filter(Boolean), n = turn.message.split('\n').length;
+  const show = lines.slice(0, 2).map(s => s.length > 160 ? s.slice(0, 159).trimEnd() + '…' : s);
+  return `<div class="msg you"><button class="prompt-chip" data-act="prompt" data-turn="${turn.id}" data-fk="prompt:${turn.id}" aria-haspopup="dialog"
+    aria-label="Open the full prompt: ${n} lines, ${turn.message.length.toLocaleString('en-US')} characters. Starts: ${esc(show[0])}">
+    <span class="pc-meta"><span>You · long prompt</span><span>${n} lines · ${turn.message.length.toLocaleString('en-US')} characters</span></span>
+    <span class="pc-lines">${show.map(s => `<span>${esc(s)}</span>`).join('')}</span>
+    <span class="pc-more">+ ${lines.length - show.length} more lines · Open the full prompt</span></button></div>`;
+}
+function optionHTML(turn, o, latest) {
+  const sel = o.status === 'eligible', blk = o.status === 'suppressed';
+  const tag = blk ? 'held back' : o.kind === 'evaluate' ? 'evaluation' : '';
+  const busy = !!S.live, pid = `pv-${turn.id}-${o.n}`;
+  let act = '';
+  if (latest && sel) act = `<button class="btn primary sm" data-act="send-text" data-text="Implement recommendation ${o.n}" ${busy ? 'disabled title="RockFlow is working on a task"' : ''}>Implement option ${o.n}</button>`;
+  if (latest && o.kind === 'evaluate') act = `<button class="btn sm" data-act="send-text" data-text="Analysis only. Prepare an evaluation plan for option ${o.n} of your last answer." ${busy ? 'disabled title="RockFlow is working on a task"' : ''}>Plan this evaluation</button>`;
+  if (sel && o.files) act = `<button class="btn sm" data-act="toggle" data-id="${pid}" aria-expanded="${!!S.open[pid]}">Preview change ${o.n}</button>` + act;
+  const preview = sel && o.files && S.open[pid] ? `<div class="note"><div class="label">Expected behavior</div>${rich(o.text)}
+    <div class="label" style="margin-top:8px">Affected files</div>${o.files.map(f => `<code>${esc(f)}</code>`).join(' ')}
+    <div class="label" style="margin-top:8px">Verification plan</div><ul style="padding-left:1.1em">${o.verification.map(v => `<li>${esc(v)}</li>`).join('')}</ul></div>` : '';
+  return `<div class="card opt ${sel && o.recommended ? 'sel' : ''} ${blk ? 'blk' : ''}"><div class="hd">Option ${o.n}${o.recommended ? ' <span class="rec">Recommended</span>' : ''}${tag ? ` <span class="tag">· ${tag}</span>` : ''}${sel ? ' <span class="tag">· Proposed</span>' : ''}</div>
+    <div>${rich(o.text)}</div>${o.tradeoff ? `<div class="cap" style="margin-top:3px">${esc(o.tradeoff)}</div>` : ''}
+    ${blk ? `<div class="why">Held back: ${esc(o.reason)}.</div>` : ''}${act ? `<div class="act">${act}</div>` : ''}${preview}</div>`;
+}
+function answerHTML(turn, latest) {
+  const a = turn.answer;
+  return `<div class="card tint"><div class="label">RockFlow analysis</div><p style="margin:0 0 6px">${rich(a.summary)}</p><div class="cap" style="margin:0">Read ${plural(a.read, 'file')}. No tests ran.</div></div>
+    <div class="label" style="margin-top:12px">What was found</div>
+    <ol class="findings">${a.findings.map(f => `<li>${rich(f.claim)} <span class="qual">(${esc(f.qual)})</span><span class="ev">${f.ev.map(p => `<code>${esc(p)}</code>`).join(' ')}</span></li>`).join('')}</ol>
+    ${a.options.length ? `<div class="label">Options</div>${a.options.map(o => optionHTML(turn, o, latest)).join('')}
+      ${a.options.some(o => o.status === 'suppressed') ? '<p class="cap">An option without a button is not offered as a code change: each says why it is held back or what it is.</p>' : ''}` : ''}`;
+}
+function candidateHTML(turn, latest, chat) {
+  const run = turn.run, st = statusOf(chat, turn), accepted = turn.status === 'accepted', blocked = !run.eligibility.eligible && !accepted;
+  const decision = accepted ? 'Accepted' : blocked ? 'Acceptance blocked' : latest ? 'Awaiting review' : 'Candidate ready';
+  const stage = accepted ? 'Acceptance recorded' : blocked ? 'Acceptance blocked' : latest ? 'Acceptance pending' : 'Earlier candidate';
+  const pc = proofCopy(run), hint = caveatHint(run);
+  return `<div class="card"><div class="label">Candidate review</div>
+    <div><span class="dot t-${accepted ? 'ok' : 'attn'}" style="margin-right:6px" aria-hidden="true"></span><b>${decision}</b> · <code>${run.commit.slice(0, 12)}</code></div>
+    <p style="margin:4px 0 0">${esc(run.summary)}.</p>
+    <ul class="stages" aria-label="Candidate lifecycle">${(run.proof.status === 'demonstrated' ? ['Proposed'] : []).concat(['Checks recorded', stage]).map(s => `<li>${s}</li>`).join('')}</ul>
+    ${accepted ? `<div class="cap">${esc(run.accepted)}</div>` : ''}${blocked ? `<div class="cap">${esc(st.detail)}</div>` : ''}
+    <div class="ev-lines"><b>Checks</b><span>${esc(checksSummary(run))}</span><b>Review</b><span>${reviewSummary(run)}</span><b>Proof</b><span><span class="dot t-${pc.tone}" style="margin-right:6px" aria-hidden="true"></span>${esc(pc.label)}</span></div>
+    ${hint ? `<div class="cap">${esc(hint)}</div>` : ''}
+    ${latest ? `<div style="margin-top:8px"><button class="btn sm" data-act="detail" data-tab="${accepted ? '' : 'decision'}" data-turn="${turn.id}" data-fk="review-${turn.id}">${accepted ? 'Details' : blocked ? 'Why it cannot be accepted' : 'Review and accept…'}</button></div>` : ''}</div>`;
+}
+function replyHTML(chat, turn, latest) {
+  switch (turn.status) {
+    case 'answered': return answerHTML(turn, latest);
+    case 'ready': case 'accepted': return candidateHTML(turn, latest, chat);
+    case 'needs_answer': return `<div class="q">${esc(turn.question)}</div>${latest ? '<p class="cap">Answer in the box below.</p>' : ''}`;
+    case 'review_blocked': return `<div class="card"><div class="label">Candidate review</div><p style="margin:0 0 4px"><span class="dot t-attn" style="margin-right:6px" aria-hidden="true"></span><b>Review blocked</b></p>
+      <p>I stopped. The independent review did not pass the candidate, and I have used my corrections. Nothing has touched the target branch.</p>
+      ${turn.findings.map(f => `<p style="margin:0 0 4px"><b>${esc(f.id)}</b> <code>${esc(f.path)}</code><br>${esc(f.issue)}</p>`).join('')}</div>`;
+    case 'stopped': return `<p>${esc(turn.stop.detail)}</p>`;
+    case 'running': return `<div class="working"><span class="dot t-run pulse" aria-hidden="true"></span>RockFlow is working on this request. Its status stays beside the box below.</div>`;
+    default: return `<p>${esc(turn.summary || 'Nothing to change.')}</p>`;
+  }
+}
+function turnHTML(chat, turn, i) {
+  const latest = i === chat.turns.length - 1;
+  return `<section class="turn" data-turn="${turn.id}" aria-label="Task ${i + 1}">${youHTML(turn)}<div class="reply">${replyHTML(chat, turn, latest)}</div>
+    ${!latest && turn.run ? `<p class="more-link"><button class="link" data-act="detail" data-turn="${turn.id}" data-tab="">Show details</button></p>` : ''}</section>`;
+}
+function timelineHTML(chat, withContext) {
+  if (!chat) return `<div class="lane"><div class="turn" style="padding-top:34px"><h2 style="font-size:22px;margin:0 0 6px">What would you like to do in ${esc(curProject().name)}?</h2>
+    <p class="muted" style="max-width:56ch">A new chat. Nothing is sent, and no model is called, until you press Send. Ask a question, request a change, or ask for options; the same box handles all of them.</p></div></div>`;
+  return `<div class="lane">${withContext ? `<div class="ctx"><span>${esc(curProject().name)}</span><span aria-hidden="true">›</span><b style="font-weight:600;color:var(--ink2)">${esc(chat.title)}</b></div>` : ''}${chat.turns.map((t, i) => turnHTML(chat, t, i)).join('')}</div>`;
+}
+
+/* ---- dock: run status beside the composer ---- */
+function actionBtn(info, other, cls) {
+  if (!info.action) return '';
+  const a = info.action, dis = other && (a.act === 'continue');
+  return `<button class="btn ${a.primary ? 'primary' : ''} sm ${cls || ''}" data-act="${a.act}" ${a.tab !== undefined ? `data-tab="${a.tab}"` : ''} data-fk="strip-action"
+    ${dis ? 'disabled title="RockFlow is working in another chat. One task runs at a time."' : ''}>${esc(a.label)}</button>`;
+}
+function elsewhereHTML(other) {
+  return other ? `<button class="link els" data-act="goto-live" data-fk="goto-live">Running in ${esc(proj(other.project).name)} › ${esc(other.title)}. Go there</button>` : '';
+}
+function stripHTML(cs) {
+  const {info, other} = cs;
+  return `<div class="strip t-${info.tone}" role="status" aria-live="polite" data-strip="${info.key}"><span class="dot ${info.pulse ? 'pulse' : ''}" aria-hidden="true"></span><span class="lb">${esc(info.label)}</span>
+    <span class="det" title="${esc(info.detail)}">${esc(info.detail)}</span>${elsewhereHTML(other)}${actionBtn(info, other)}</div>`;
+}
+function composerHTML(cs, opts = {}) {
+  const key = S.chatId || 'new:' + S.project, text = S.drafts[key] || '';
+  const models = ['Automatic'].concat(MODELS.map(m => m.name));
+  const select = `<label class="sr" for="model">Model</label><select id="model" ${cs.disabled && cs.info.key === 'running' ? 'disabled' : ''}>${models.map(m => `<option ${m === S.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}<option value="__manage">Manage models…</option></select>`;
+  return `<div class="composer ${opts.solo ? 'solo' : ''}"><textarea id="composer" rows="1" aria-label="Message RockFlow" placeholder="${esc(cs.placeholder)}" ${cs.disabled ? 'disabled' : ''}></textarea>
+    <div class="comp-row">${opts.left || ''}${select}${opts.left ? '' : '<span class="hint">Enter to send · Shift+Enter for a new line</span>'}${opts.left ? '<span class="grow"></span>' : ''}
+    <button class="btn primary sm" id="send" data-act="send" ${cs.disabled || !text.trim() ? 'disabled' : ''}>Send</button></div></div>`;
+}
+const jumpHTML = () => `<button class="jump" id="jump" data-act="jump" hidden>${ICON.down} <span id="jump-t">Jump to latest</span></button>`;
+
+/* ---- Details: the same evidence the existing panel shows, from recorded fields only ---- */
+const TABS = {answer: 'Answer', plan: 'Plan', changes: 'Changes', checks: 'Checks', review: 'Review', proof: 'Proof', decision: 'Decision', process: 'Process'};
+function bundleText(run, status) {
+  return ['RockFlow troubleshooting bundle v1 (simulated text for this prototype)', `Run: ${run.id} | started: 2026-12-03 14:02 UTC | outcome: ${status}`,
+    `Effective base: ${run.base} | prior candidate: not applicable`, `Candidate commit: ${run.commit}`,
+    'Checks: ' + run.checks.map(c => `${c.name} ${plural(c.tests, 'test')}${c.skipped ? `, ${c.skipped} skipped` : ''}`).join('; '), 'Review: ' + reviewSummary(run)].join('\n');
+}
+function processEvents(chat, turn) {
+  const ev = [[turn.at, `Request: ${esc(firstLine(turn.message, 80))}`]];
+  if (turn.run) { ev.push(['', `Plan recorded: ${turn.run.plan.steps.length} steps`]); ev.push(['', `Checks: ${esc(checksSummary(turn.run))}`]); ev.push(['', `Review: ${reviewSummary(turn.run)}`]); }
+  if (turn.status === 'stopped') ev.push(['', `Stopped: ${esc(turn.stop.detail)}`]);
+  if (turn.status === 'running') ev.push([S.live.started, `${esc(S.live.stage)}: ${esc(S.live.detail)}`]);
+  if (turn.status === 'ready') ev.push(['', `Candidate <code>${turn.run.commit.slice(0, 12)}</code> on <code>${esc(turn.run.branch)}</code>`]);
+  if (turn.status === 'accepted') ev.push(['', esc(turn.run.accepted)]);
+  return ev;
+}
+function detailBody(chat, turn, tab) {
+  const run = turn.run;
+  const ok = {tone: 'ok'};
+  if (tab === 'plan') return `<p>${esc(run.plan.summary)}</p><div class="label">Steps</div><ol style="padding-left:1.2em">${run.plan.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+    <div class="label" style="margin-top:8px">Files it may change</div>${run.plan.paths.map(p => `<div><code>${esc(p)}</code></div>`).join('')}`;
+  if (tab === 'changes') {
+    const add = run.files.reduce((n, f) => n + f.add, 0), del = run.files.reduce((n, f) => n + f.del, 0);
+    return `<p>${plural(run.files.length, 'file')}, +${add} −${del}</p>` + run.files.map((f, i) => {
+      const id = `df-${turn.id}-${i}`, open = S.open[id] !== undefined ? S.open[id] : run.files.length <= 2;
+      return `<div class="disc ${open ? 'open' : ''}"><button data-act="toggle" data-id="${id}" data-default="${open ? 1 : 0}" aria-expanded="${open}"><span class="ch">${ICON.chevR}</span><code>${esc(f.path)}</code>${f.isNew ? '<span class="muted">new</span>' : ''}<span class="delta">+${f.add} −${f.del}</span></button>
+        ${open ? `<pre class="diff">${f.lines.map(l => `<span class="l ${l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : l[0] === '@' ? 'h' : ''}">${esc(l)}</span>`).join('')}</pre>` : ''}</div>`;
+    }).join('') + `<p class="cap">Branch <code>${esc(run.branch)}</code><br>Commit <code>${run.commit}</code></p>`;
+  }
+  if (tab === 'checks') return `<table class="grid"><thead><tr><th>Check</th><th>Result</th><th>Tests</th></tr></thead><tbody>${run.checks.map(c =>
+      `<tr><td><code>${c.name}</code></td><td>Passed</td><td>${plural(c.tests, 'test')}${c.skipped ? `, ${c.skipped} skipped` : ''}</td></tr>`).join('')}</tbody></table>
+    <p class="cap" style="margin-top:8px">On the original code: ${run.baseline.map(b => `${b.name} passed, ${plural(b.tests, 'test')}`).join('; ')}</p>`;
+  if (tab === 'review') return `<p class="cap">Reviewed in a separate request from the one that wrote the change, with the actual diff and check results.</p><p><b>${run.review.verdict === 'pass' ? 'Passed' : 'Blocked'}</b></p>
+    <div class="label">Reviewer's note</div><p>${esc(run.review.summary)}</p>`;
+  if (tab === 'proof') {
+    const pc = proofCopy(run);
+    return `<p><span class="dot t-${pc.tone}" style="margin-right:6px" aria-hidden="true"></span><b>${esc(pc.label)}</b><br>${esc(pc.text)}</p>` + (run.proof.failToPass ?
+      `<div class="label">Failed before, pass now</div>${run.proof.failToPass.map(n => `<div><code>${n}</code></div>`).join('')}<div class="label" style="margin-top:8px">Passed on both</div>${run.proof.passOnBoth.map(n => `<div><code>${n}</code></div>`).join('')}` : '');
+  }
+  if (tab === 'decision') {
+    const e = run.eligibility;
+    let h = `<p>Candidate <code>${run.commit}</code> on <code>${esc(run.branch)}</code><br>Built on <code>${run.base}</code> · target branch <code>${run.target}</code></p>`;
+    if (run.accepted) return h + `<div class="note ok">${esc(run.accepted)}</div>`;
+    if (e.eligible) return h + `<p>Eligible for acceptance now.</p><button class="btn primary" data-act="accept-open" data-fk="accept-open" ${S.live ? 'disabled title="RockFlow is working on a task"' : ''}>Review and accept…</button>`;
+    return h + `<div class="note warn">${run.target} has moved to <code>${run.targetHead}</code> since this was reviewed. RockFlow only fast-forwards, so this candidate cannot be accepted as it is. Ask for the change again on the current branch.</div>`;
+  }
+  if (tab === 'answer') { const a = turn.answer; return `<p>${rich(a.summary)}</p><div class="label">What was found</div><ol class="findings">${a.findings.map(f => `<li>${rich(f.claim)} <span class="qual">(${esc(f.qual)})</span></li>`).join('')}</ol>`; }
+  if (tab === 'process') return `<ol class="events t-${statusOf(chat, turn).tone}">${processEvents(chat, turn).map((e, i, a) => `<li class="${i === a.length - 1 ? 'now' : ''}">${e[0] ? `<time>${esc(e[0])}</time>` : ''}${e[1]}</li>`).join('')}</ol>`;
+  return '';
+}
+function detailsHTML(chat) {
+  if (!chat) return '<p class="muted">Nothing to show yet. Details appear once a request has run.</p>';
+  const turn = chat.turns.find(t => t.id === S.detailTurn) || lastTurn(chat), run = turn.run, st = statusOf(chat, turn);
+  const rows = [], tabs = [];
+  rows.push(['Request', esc(firstLine(turn.message, 120)), null]);
+  if (turn.answer) { rows.push(['Findings', plural(turn.answer.findings.length, 'finding') + '. ' + esc(turn.answer.summary.replace(/`/g, '').slice(0, 100)) + '…', 'answer']); tabs.push('answer'); }
+  if (run) {
+    rows.push(['Plan', esc(run.plan.summary), 'plan'], ['Changes', `${plural(run.files.length, 'file')}, +${run.files.reduce((n, f) => n + f.add, 0)} −${run.files.reduce((n, f) => n + f.del, 0)}: ${run.files.map(f => esc(f.path.split('/').pop())).join(', ')}`, 'changes'],
+      ['Checks', esc(checksSummary(run)), 'checks'], ['Review', esc(reviewSummary(run)) + '. ' + esc(run.review.summary.split('.')[0]) + '.', 'review'], ['Proof', esc(proofCopy(run).label), 'proof'],
+      ['Decision', run.accepted ? esc(run.accepted) : run.eligibility.eligible ? `<code>${run.commit.slice(0, 12)}</code> can fast-forward main` + (run.caveats.length ? `. ${plural(run.caveats.length, 'thing')} worth knowing` : '') : `main has moved since this was reviewed`, 'decision']);
+    tabs.push('plan', 'changes', 'checks', 'review', 'proof', 'decision');
+  }
+  if (!turn.answer) { rows.splice(1, 0, ['Status', `${esc(st.label)}. ${esc(st.detail)}`, null]); }
+  tabs.push('process');
+  const tab = tabs.includes(S.detailTab) ? S.detailTab : null;
+  const done = run && (turn.status === 'ready' || turn.status === 'accepted');
+  return `<div class="muted small" style="margin:0 0 6px">${esc(turn.at)}</div>
+    ${done ? `<div style="margin:0 0 8px"><button class="link small" data-act="toggle" data-id="bundle" aria-expanded="${!!S.open.bundle}">Copy troubleshooting bundle</button>
+      ${S.open.bundle ? `<pre class="bundle">${esc(bundleText(run, turn.status))}</pre><button class="btn sm" data-act="sim" data-what="Copy to clipboard">Copy</button>` : ''}</div>` : ''}
+    <div class="d-rows">${rows.map(([nm, tx, key]) => `<div class="d-row"><span class="nm">${nm}</span><span class="tx">${tx}</span>${key ? `<button class="btn ghost sm" data-act="tab" data-tab="${key}" aria-label="Open ${nm}">Open</button>` : '<span></span>'}</div>`).join('')}</div>
+    <div class="label">Full detail</div><div class="tabs">${tabs.map(k => `<button class="btn sm ${k === tab ? 'primary' : ''}" data-act="tab" data-tab="${k}" data-toggle="1" aria-pressed="${k === tab}">${TABS[k]}</button>`).join('')}</div>
+    ${tab ? `<div class="box"><h4 style="font-size:16px;margin:0 0 8px">${TABS[tab]}</h4>${detailBody(chat, turn, tab)}</div>` : ''}`;
+}
+function runBlockHTML(chat) {
+  const cs = dockState(chat), info = cs.info, t = chat && lastTurn(chat);
+  return `<section class="runblock t-${info.tone}" aria-label="Run status"><div class="hd"><span class="dot ${info.pulse ? 'pulse' : ''}" aria-hidden="true"></span><h3>${esc(info.label)}</h3></div>
+    <p>${esc(info.detail)}</p>${cs.other ? `<p>${elsewhereHTML(cs.other)}</p>` : ''}
+    ${info.action ? `<div class="acts">${actionBtn(info, cs.other)}</div>` : ''}
+    ${chat ? `<dl class="kv"><dt>Chat</dt><dd>${esc(chat.title)}</dd><dt>Project</dt><dd>${esc(curProject().name)}</dd><dt>Model</dt><dd>${esc(S.model)}</dd></dl>` : ''}</section>`;
+}
+
+/* ---- Settings: only what already exists (Projects, Models, Appearance), regrouped ---- */
+const SECTIONS = {projects: ['Projects', 'The repositories RockFlow can work on: base branch, checks and model connection.'],
+  models: ['Models', 'The models offered in the composer. Model tests go through the model connection of the active project.'],
+  appearance: ['Appearance', 'Theme and accent. Applies right away.']};
+function settingsHTML() {
+  const sec = S.settingsSection, [name, job] = SECTIONS[sec];
+  let body = '';
+  if (sec === 'projects') {
+    body = PROJECTS.map(p => {
+      const editing = S.settingsEdit === p.id;
+      return `<div class="srow"><div class="l"><div class="nm">${esc(p.name)}</div><div class="small muted"><code>${esc(p.repo)}</code></div>
+        <div class="small muted">Base <b>main</b> · Checks ${p.checks.map(c => `<code>${c[0]}</code> ${esc(c[1])}`).join('; ')} · Model connection: ${esc(p.conn)}</div>
+        ${editing ? `<div class="form"><b>Edit ${esc(p.name)}</b><label>Project name<input value="${esc(p.name)}"></label><label>Base branch<input value="main"></label>
+          <label>Regression checks<select><option>Keep the current checks</option><option>Detect them from the repository</option><option>Enter a test command</option></select></label>
+          <div><button class="btn primary sm" data-act="sim" data-what="Preview changes">Preview changes</button> <button class="btn ghost sm" data-act="edit-project" data-id="">Cancel</button></div></div>` : ''}</div>
+        <div class="r"><button class="btn ghost sm" data-act="edit-project" data-id="${p.id}" aria-label="Edit ${esc(p.name)}">Edit</button><button class="btn ghost sm" data-act="sim" data-what="Unregister ${esc(p.name)}" aria-label="Unregister ${esc(p.name)}">Unregister</button></div></div>`;
+    }).join('') + `<p style="margin-top:12px"><button class="btn" data-act="sim" data-what="Add project">Add project</button></p>`;
+  } else if (sec === 'models') {
+    body = `<div class="srow"><div class="l"><div class="nm">Automatic <span class="muted" style="font-weight:400">default</span></div><div class="small muted">Questions use Quick model; changes use Careful model. RockFlow's routing decides which a message is.</div></div>
+      <div class="r"><button class="btn ghost sm" data-act="sim" data-what="Configure Automatic">Configure</button></div></div>` + MODELS.map(m => `<div class="srow"><div class="l"><div class="nm">${esc(m.name)}</div>
+      <div class="small muted">${m.api} · <code>${m.id}</code> · output capacity ${m.cap.toLocaleString('en-US')} · timeout ${m.timeout} s</div>
+      ${S.tests[m.name] ? `<div class="small"><span class="dot t-ok" style="margin-right:6px" aria-hidden="true"></span>Passed ${clockStr()} UTC · simulated: no model was called</div>` : ''}</div>
+      <div class="r"><button class="btn ghost sm" data-act="model-test" data-id="${esc(m.name)}" aria-label="Test ${esc(m.name)}">Test</button><button class="btn ghost sm" data-act="sim" data-what="Edit ${esc(m.name)}">Edit</button>
+      <button class="btn ghost sm" data-act="sim" data-what="Set ${esc(m.name)} as default">Set default</button><button class="btn ghost sm" data-act="sim" data-what="Remove ${esc(m.name)}">Remove</button></div></div>`).join('')
+      + `<p style="margin-top:12px"><button class="btn" data-act="sim" data-what="Add model">Add model</button></p>`;
+  } else {
+    const t = S.theme;
+    body = `<div class="label">Theme</div><div class="swatches">${Object.entries(THEME.presets).map(([k, p]) => `<button class="btn sm sw ${k === t.preset ? 'primary' : ''}" style="--sw:${p.paper}" data-act="theme" data-preset="${k}" aria-pressed="${k === t.preset}">${esc(p.label)}</button>`).join('')}</div>
+      <div class="label">Accent</div><div class="swatches">${Object.entries(THEME.accents).map(([k, a]) => `<button class="btn sm sw ${k === t.accent ? 'primary' : ''}" style="--sw:${a.light}" data-act="theme" data-accent="${k}" aria-pressed="${k === t.accent}">${esc(a.label)}</button>`).join('')}</div>
+      <p class="cap">Kept in <code>appearance.json</code> in the dashboard home by the existing dashboard. This prototype stores nothing.</p>`;
+  }
+  return `<div class="set"><h2>Settings</h2><p class="muted" style="margin:0">Everything that already exists, in three sections. No new place stores settings.</p>
+    <div class="set-tabs" role="tablist" aria-label="Settings sections">${Object.entries(SECTIONS).map(([k, v]) => `<button class="btn ${k === sec ? 'primary' : ''}" role="tab" aria-selected="${k === sec}" data-act="section" data-id="${k}" data-fk="sec:${k}">${v[0]}</button>`).join('')}</div>
+    <h3 style="font-size:17px;margin:10px 0 2px">${name}</h3><p class="set-job">${job}</p>${body}</div>`;
+}
+
+/* ---- project switcher pieces ---- */
+function chipsHTML(kind) {          // kind: 'chip' (B, pill) | 'tab' (C)
+  return S.slots.map(id => {
+    const p = proj(id), on = id === S.project;
+    return `<button class="${kind} ${on ? 'on' : ''}" data-act="project" data-id="${id}" data-fk="proj:${id}" ${on ? 'aria-current="true"' : ''} title="${esc(p.name)}${on ? ' (active)' : ''}">
+      ${kind === 'chip' ? `<span class="badge" aria-hidden="true">${p.init}${markDot(p)}</span>` : markDot(p)}<span class="nm">${esc(p.name)}</span><span class="sr">${on ? ', active project' : ''}${markText(p)}</span></button>`;
+  }).join('');
+}
+const allBtn = (cls, label) => `<span class="pop-wrap"><button class="${cls}" data-act="menu" data-id="projects" data-fk="menu:projects" aria-haspopup="true" aria-expanded="${S.menu === 'projects'}">${label} ${ICON.chev}</button>${S.menu === 'projects' ? projectsPop('below') : ''}</span>`;
+const popBtn = (id, label, icon, pop) => `<span class="pop-wrap"><button class="btn" data-act="menu" data-id="${id}" data-fk="menu:${id}" aria-haspopup="true" aria-expanded="${S.menu === id}">${icon}<span>${label}</span>${ICON.chev}</button>${S.menu === id ? pop : ''}</span>`;
+const settingsBtn = cls => `<button class="${cls}" data-act="settings" data-fk="settings">${ICON.gear}<span>Settings</span></button>`;
+
+/* ====================================== the three layouts ====================================== */
+function layoutA() {
+  const chat = curChat(), cs = dockState(chat), settings = S.view === 'settings';
+  const rows = S.slots.map(id => {
+    const p = proj(id), on = id === S.project;
+    return `<button class="prow ${on ? 'on' : ''}" data-act="project" data-id="${id}" data-fk="proj:${id}" ${on ? 'aria-current="true"' : ''} title="${esc(p.name)}${on ? ' (active)' : ''}">
+      <span class="badge" aria-hidden="true">${p.init}${markDot(p)}</span><span class="nm">${esc(p.name)}</span><span class="sn" aria-hidden="true">${esc(p.word)}</span><span class="sr">${on ? ', active project' : ''}${markText(p)}</span></button>`;
+  }).join('');
+  const rail = `<aside class="a-rail" aria-label="Projects, chats and settings"><div class="brand">RockFlow</div>
+    <nav aria-label="Projects"><div class="rail-h"><span>Projects</span></div>${rows}
+      <div class="pop-wrap" style="display:block"><button class="prow" data-act="menu" data-id="projects" data-fk="menu:projects" aria-haspopup="true" aria-expanded="${S.menu === 'projects'}" title="All projects">
+        <span class="badge" aria-hidden="true">${ICON.chev}</span><span class="nm">All projects</span><span class="sn" aria-hidden="true">All</span></button>${S.menu === 'projects' ? projectsPop('right') : ''}</div></nav>
+    <button class="btn primary block" data-act="new-chat" data-fk="new-chat">${ICON.plus}<span>New Chat</span></button>
+    <section class="rail-chats wide-only" aria-label="Chats"><div class="rail-h"><span>Chats</span><span class="hint">Pick up a conversation</span></div>${chatsListHTML()}</section>
+    <section class="rail-hist wide-only" aria-label="History"><button class="rail-h" data-act="rail-history" data-fk="rail-history" aria-expanded="${S.railHistory}"><span>History ${S.railHistory ? ICON.chev : ICON.chevR}</span><span class="hint">How tasks ended</span></button>${S.railHistory ? historyListHTML() : ''}</section>
+    <div class="rail-narrow">
+      <div class="pop-wrap" style="display:block"><button class="prow" data-act="menu" data-id="chats" data-fk="menu:chats" aria-haspopup="true" aria-expanded="${S.menu === 'chats'}"><span class="badge" aria-hidden="true">${ICON.chat}</span><span class="sn">Chats</span><span class="sr">Chats</span></button>${S.menu === 'chats' ? chatsPop('right') : ''}</div>
+      <div class="pop-wrap" style="display:block"><button class="prow" data-act="menu" data-id="history" data-fk="menu:history" aria-haspopup="true" aria-expanded="${S.menu === 'history'}"><span class="badge" aria-hidden="true">${ICON.clock}</span><span class="sn">History</span><span class="sr">History</span></button>${S.menu === 'history' ? historyPop('right') : ''}</div></div>
+    <div class="rail-grow"></div>
+    <div class="rail-foot"><button class="prow ${settings ? 'on' : ''}" data-act="settings" data-fk="settings" ${settings ? 'aria-current="true"' : ''}><span class="badge" aria-hidden="true">${ICON.gear}</span><span class="nm">Settings</span><span class="sn" aria-hidden="true">Settings</span></button></div></aside>`;
+  const main = settings
+    ? `<main class="a-main"><div class="a-head"><div class="ttl"><div class="crumb">${esc(curProject().name)}</div><h2>Settings</h2></div><button class="btn sm" data-act="settings-close" data-fk="settings-close">← Back to chat</button></div><div class="a-scroll">${settingsHTML()}</div></main>`
+    : `<main class="a-main"><div class="a-head"><div class="ttl"><div class="crumb">${esc(curProject().name)}</div><h2>${chat ? esc(chat.title) : 'New chat'}</h2></div>
+        <button class="btn sm" data-act="detail" data-tab="" data-fk="open-details" ${chat ? '' : 'disabled'}>Details</button></div>
+      <div class="timeline" data-key="${S.chatId || 'new:' + S.project}">${timelineHTML(chat, false)}</div>
+      <div class="dock"><div class="dock-in">${jumpHTML()}${stripHTML(cs)}${composerHTML(cs)}</div></div></main>`;
+  return `<div class="a-shell">${rail}${main}</div>`;
+}
+function layoutB() {
+  const chat = curChat(), cs = dockState(chat);
+  const bar = `<header class="b-bar" role="banner"><span class="brand">RockFlow</span>${chipsHTML('chip')}${allBtn('btn ghost sm', 'All projects')}<span class="bar-break"></span><span class="bar-sep" aria-hidden="true"></span>
+    <button class="btn primary" data-act="new-chat" data-fk="new-chat">${ICON.plus}<span>New Chat</span></button>
+    ${popBtn('chats', 'Chats', ICON.chat, chatsPop('below'))}${popBtn('history', 'History', ICON.clock, historyPop('below'))}<span class="bar-sp"></span>
+    <button class="btn ghost" data-act="palette" data-fk="palette" title="Jump to a project, chat or action">${ICON.jump}<span>Jump</span><span class="kbd" aria-hidden="true">Ctrl K</span></button>${settingsBtn('btn')}</header>`;
+  const main = `<div class="b-main"><div class="timeline" data-key="${S.chatId || 'new:' + S.project}">${timelineHTML(chat, true)}</div>
+    <div class="dock b-dock">${jumpHTML()}<div class="b-card">${stripHTML(cs)}${composerHTML(cs, {solo: true})}</div></div></div>`;
+  return `<div class="b-shell">${bar}${main}</div>`;
+}
+function panelHTML() {
+  const chat = curChat(), m = S.panelMode;
+  return `<div class="p-in"><div class="p-tabs" role="tablist"><button class="btn sm ${m === 'run' ? 'primary' : ''}" role="tab" aria-selected="${m === 'run'}" data-act="panel-mode" data-id="run">Run</button>
+      <button class="btn sm ${m === 'settings' ? 'primary' : ''}" role="tab" aria-selected="${m === 'settings'}" data-act="panel-mode" data-id="settings">Settings</button></div>
+    ${m === 'settings' ? settingsHTML() : runBlockHTML(chat) + `<h3 style="font-size:16px;margin:0 0 6px">Details</h3>` + detailsHTML(chat)}</div>`;
+}
+function layoutC() {
+  const chat = curChat(), cs = dockState(chat), narrow = isNarrow();
+  const open = S.panelOpen && !narrow, widePanel = open && S.panelMode === 'settings';
+  const head = `<header class="c-head"><div class="c-r1"><span class="brand">RockFlow</span>${chipsHTML('tab')}<span class="pop-wrap">${`<button class="tab" data-act="menu" data-id="projects" data-fk="menu:projects" aria-haspopup="true" aria-expanded="${S.menu === 'projects'}">All projects ${ICON.chev}</button>`}${S.menu === 'projects' ? projectsPop('below') : ''}</span>
+      <span style="flex:1"></span>${settingsBtn('btn sm')}</div>
+    <div class="c-r2"><button class="btn primary sm" data-act="new-chat" data-fk="new-chat">${ICON.plus}<span>New Chat</span></button>${popBtn('chats', 'Chats', ICON.chat, chatsPop('below')).replace('class="btn"', 'class="btn sm"')}${popBtn('history', 'History', ICON.clock, historyPop('below')).replace('class="btn"', 'class="btn sm"')}
+      <span class="ttl" title="${esc(chat ? chat.title : 'New chat')}">${chat ? esc(chat.title) : 'New chat'}</span><span style="flex:1"></span>
+      <button class="btn sm" data-act="panel-toggle" data-fk="panel-toggle" aria-expanded="${open || S.stack.some(m => m.kind === 'panel')}">${ICON.panel}<span>Run panel</span></button></div></header>`;
+  const stat = `<span class="c-stat t-${cs.info.tone}"><span class="c-chip"><span class="dot ${cs.info.pulse ? 'pulse' : ''}" style="background:var(--tone)" aria-hidden="true"></span><b>${esc(cs.info.label)}</b></span>${actionBtn(cs.info, cs.other)}<span class="det" title="${esc(cs.info.detail)}">${esc(cs.info.detail)}</span>${cs.other ? elsewhereHTML(cs.other) : ''}</span>`;
+  const body = `<div class="c-body ${open ? '' : 'closed'} ${widePanel ? 'wide-panel' : ''}"><div class="pane"><div class="timeline" data-key="${S.chatId || 'new:' + S.project}">${timelineHTML(chat, false)}</div>
+      <div class="dock"><div class="dock-in" role="status" aria-live="polite" data-strip="${cs.info.key}">${jumpHTML()}${composerHTML(cs, {solo: true, left: stat})}</div></div></div>
+    ${open ? `<aside class="c-panel docked" aria-label="Run panel">${panelHTML()}</aside>` : ''}</div>`;
+  return `<div class="c-shell">${head}${body}</div>`;
+}
+const LAYOUTS = {a: layoutA, b: layoutB, c: layoutC};
+
+/* ---- modals ---- */
+function modalHTML(m, i) {
+  const chat = curChat();
+  const wrap = (cls, scrim, title, sub, body, foot) => `<div class="scrim ${scrim || ''}" data-scrim="${i}"><div class="modal ${cls}" role="dialog" aria-modal="true" aria-labelledby="mt${i}" tabindex="-1" data-modal="${i}">
+    <div class="m-head"><div style="flex:1;min-width:0"><h3 id="mt${i}">${title}</h3>${sub ? `<div class="sub">${sub}</div>` : ''}</div><button class="btn sm" data-act="close-modal" data-fk="close-modal">Close</button></div>
+    <div class="m-body">${body}</div>${foot ? `<div class="m-foot">${foot}</div>` : ''}</div></div>`;
+  if (m.kind === 'prompt') {
+    const t = chat.turns.find(x => x.id === m.turn), n = t.message.split('\n').length;
+    return wrap('tall', '', 'Your prompt', `Sent ${esc(t.at)} · ${n} lines · ${t.message.length.toLocaleString('en-US')} characters · exactly as sent`,
+      `<pre class="prompt-full" tabindex="0" id="prompt-full">${esc(t.message)}</pre>`, `<button class="btn primary" data-act="close-modal">Close</button>`);
+  }
+  if (m.kind === 'accept') {
+    const t = chat.turns.find(x => x.id === m.turn), run = t.run, pc = proofCopy(run);
+    return wrap('', '', 'Accept candidate', `<span class="ribbon">Prototype: simulated</span>`,
+      `<p>Fast-forward <b>main</b> in <b>${esc(curProject().name)}</b>. Nothing is merged, rewritten or pushed.</p><p>From <code>${run.base}</code><br>To exactly <code>${run.commit}</code></p>
+       <p><b>Tests</b> ${esc(checksSummary(run))}<br><b>Review</b> ${reviewSummary(run)}<br><b>Proof</b> <span class="dot t-${pc.tone}" style="margin-right:4px" aria-hidden="true"></span>${esc(pc.label)}</p>
+       ${run.caveats.length ? `<div class="label">Caveats</div><ul style="padding-left:1.2em;margin:0 0 10px"><li>Reviewer's note: ${esc(run.review.summary)}</li>${run.caveats.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+       <div class="note ok">Eligible: the target is at a permitted reviewed base and the checkout is clean.</div>
+       ${m.simulated ? `<div class="note warn" role="alert"><b>Simulated.</b> This prototype never accepts anything. No branch moved and the candidate is unchanged.</div>` : ''}`,
+      `<button class="btn" data-act="sim" data-what="Refresh preview">Refresh preview</button><button class="btn primary" data-act="accept-confirm" data-fk="accept-confirm">Accept ${run.commit.slice(0, 12)} into main</button>`);
+  }
+  if (m.kind === 'details') {
+    const d = S.layout === 'a';
+    return wrap(d ? 'drawer' : 'wide', d ? 'drawer' : '', chat ? esc((chat.turns.find(t => t.id === S.detailTurn) || lastTurn(chat)).title || firstLine((chat.turns.find(t => t.id === S.detailTurn) || lastTurn(chat)).message, 60)) : 'Details',
+      chat ? esc(statusOf(chat, chat.turns.find(t => t.id === S.detailTurn) || lastTurn(chat)).label) : '', detailsHTML(chat));
+  }
+  if (m.kind === 'settings') return wrap('wide', '', 'Settings', '', settingsHTML());
+  if (m.kind === 'panel') return wrap('drawer', 'drawer', S.panelMode === 'settings' ? 'Settings' : 'Run panel', '', panelHTML());
+  if (m.kind === 'palette') return `<div class="scrim" data-scrim="${i}" style="align-items:flex-start"><div class="modal pal" role="dialog" aria-modal="true" aria-label="Jump to" tabindex="-1" data-modal="${i}">
+    <input id="pal-q" placeholder="Jump to a project, chat or action…" aria-label="Jump to" autocomplete="off"><div class="list" id="pal-list" role="listbox"></div></div></div>`;
+  return '';
+}
+/* =====================================================================================================
+   Behaviour: actions, rendering that keeps scroll/focus/draft, theme, click counter, harness, palette.
+   ===================================================================================================== */
+const THEME = JSON.parse($('#rf-theme').textContent);
+const INTERRUPTED = 'The task was interrupted. Continue picks it up from its records, or start a separate request in a new chat.';
+let ACT_EL = null, seq = 0;
+const memo = {};                                   // per timeline: where you were
+const atBottom = tl => tl.scrollHeight - tl.clientHeight - tl.scrollTop <= 24;
+
+/* ---- theme (palettes come from rockflow/dashboard/theme.py, embedded as JSON) ---- */
+const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16));
+const mix = (a, b, t) => '#' + rgb(a).map((v, i) => Math.round(v + (rgb(b)[i] - v) * t).toString(16).padStart(2, '0')).join('');
+function luminance(c) {
+  const [r, g, b] = rgb(c).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function applyTheme() {
+  const p = THEME.presets[S.theme.preset], a = THEME.accents[S.theme.accent], color = p.dark ? a.dark : a.light, st = $('#stage').style;
+  const v = {paper: p.paper, paper2: p.paper2, surface: p.surface, ink: p.ink, ink2: p.ink2, ink3: p.ink3, rule: p.rule, rule2: p.rule2, ok: p.ok, attn: p.attn,
+    stop: p.stop, warn: p.warn, add: p.add, del: p.del, accent: color, 'accent-hover': p.dark ? mix(color, '#ffffff', .14) : mix(color, '#000000', .16),
+    'on-accent': luminance(color) > 0.4 ? '#1b1713' : '#ffffff', 'accent-wash': mix(p.surface, color, .13)};
+  Object.keys(v).forEach(k => st.setProperty('--' + k, v[k]));
+  $('#stage').classList.toggle('dark', p.dark);
+}
+
+/* ---- toast, modals, menus ---- */
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 4200);
+}
+function pushModal(m) { m.ret = (ACT_EL && ACT_EL.dataset.fk) || ''; S.stack.push(m); S.openedModal = true; }
+function popModal() { const m = S.stack.pop(); if (m) S.refocus = m.ret; }
+function openDetail(tab, turn) {
+  S.detailTab = tab || null; S.detailTurn = turn || null; S.menu = null;
+  if (S.layout === 'c') {
+    S.panelMode = 'run';
+    if (isNarrow()) { if (!S.stack.some(m => m.kind === 'panel')) pushModal({kind: 'panel'}); } else S.panelOpen = true;
+  } else if (!S.stack.some(m => m.kind === 'details')) pushModal({kind: 'details'});
+}
+function openSettings(section) {
+  if (section) S.settingsSection = section;
+  S.menu = null; S.settingsEdit = null;
+  if (S.layout === 'a') S.view = 'settings';
+  else if (S.layout === 'b') { if (!S.stack.some(m => m.kind === 'settings')) pushModal({kind: 'settings'}); }
+  else { S.panelMode = 'settings'; if (isNarrow()) { if (!S.stack.some(m => m.kind === 'panel')) pushModal({kind: 'panel'}); } else S.panelOpen = true; }
+}
+
+/* ---- projects, chats, runs ---- */
+function touch(id) {
+  S.clock++; S.last[id] = S.clock;
+  if (!S.slots.includes(id)) {                        // a project from All projects takes the least recently used slot, in place
+    const victim = S.slots.reduce((a, b) => S.last[a] <= S.last[b] ? a : b);
+    S.slots[S.slots.indexOf(victim)] = id;
+  }
+}
+function selectProject(id) {
+  S.menu = null; S.view = 'chat'; S.project = id; touch(id);
+  const cs = chatsOf(id); S.chatId = cs.length ? cs[0].id : null;          // that project's most recent chat opens; nothing else changes
+}
+function newChat() { S.menu = null; S.view = 'chat'; S.chatId = null; S.focusComposer = true; S.scrollBottom = true; }
+function draftKey() { return S.chatId || 'new:' + S.project; }
+function startMessage(text) {
+  if (S.live || !text.trim()) return;
+  const chat = curChat();
+  if (chat && ['stopped', 'review_blocked'].includes(lastTurn(chat).status) && text.trim().toLowerCase() === 'continue' && statusOf(chat).continuable) return continueRun();
+  let c = chat;
+  const key = draftKey();
+  if (!c) { c = {id: nid('c'), project: S.project, title: firstLine(text, 70), when: 'Today ' + clockStr(), turns: []}; S.chats.unshift(c); S.chatId = c.id; }
+  else { S.chats.splice(S.chats.indexOf(c), 1); S.chats.unshift(c); c.when = 'Today ' + clockStr(); }
+  c.turns.push({id: nid('t'), message: text, status: 'running', ago: -(++seq), at: 'Today ' + clockStr()});
+  S.live = {chat: c.id, stage: 'Investigating', detail: 'Reading your request', started: clockStr()};
+  S.drafts[key] = ''; S.minute++; S.scrollBottom = true;
+}
+function continueRun() {
+  const c = curChat(); if (!c || S.live) return;
+  const t = lastTurn(c); t.status = 'running'; delete t.stop;
+  S.live = {chat: c.id, stage: 'Implementing', detail: 'Writing the change, attempt 2', started: clockStr()};
+  S.minute++; S.scrollBottom = true;
+}
+function simulate(key) {
+  const chat = curChat();
+  if (!chat) return toast('Send a prompt first: a simulated run attaches to the chat you are viewing.');
+  let t = lastTurn(chat);
+  if (!['running', 'stopped', 'ready', 'review_blocked'].includes(t.status)) {
+    t = {id: nid('t'), message: 'Implement recommendation 1', status: key, ago: -(++seq), at: 'Today ' + clockStr()}; chat.turns.push(t);
+  }
+  if (S.live && S.live.chat !== chat.id) { const ot = lastTurn(liveChat()); ot.status = 'stopped'; ot.stop = {kind: 'interrupted', detail: INTERRUPTED, continuable: true}; S.live = null; }
+  if (key === 'running') { t.status = 'running'; delete t.stop; S.live = {chat: chat.id, stage: 'Checking', detail: 'Running the checks', started: clockStr()}; }
+  else {
+    if (S.live && S.live.chat === chat.id) S.live = null;
+    if (key === 'stopped') { t.status = 'stopped'; t.stop = {kind: 'interrupted', detail: INTERRUPTED, continuable: true}; }
+    else { t.status = 'ready'; delete t.stop; t.run = t.run && t.run.checks ? t.run : candidate(curProject(), 'new'); }
+  }
+  S.minute++;
+  const m = memo[draftKey()]; if (m && !m.bottom) S.unseen[draftKey()] = true;   // never move the reader; just say there is news
+}
+
+/* ---- actions (event delegation on data-act) ---- */
+const ACT = {
+  project: d => selectProject(d.id),
+  'new-chat': () => newChat(),
+  chat: d => { const c = S.chats.find(x => x.id === d.id); S.menu = null; S.view = 'chat'; S.project = c.project; S.chatId = c.id; },
+  task: d => { const c = S.chats.find(x => x.id === d.id); S.menu = null; S.view = 'chat'; S.project = c.project; S.chatId = c.id; S.scrollTurn = d.turn; },
+  menu: d => { S.menu = S.menu === d.id ? null : d.id; },
+  'rail-history': () => { S.railHistory = !S.railHistory; },
+  settings: d => openSettings(d.section),
+  'settings-close': () => { S.view = 'chat'; },
+  section: d => { S.settingsSection = d.id; S.settingsEdit = null; },
+  'edit-project': d => { S.settingsEdit = d.id || null; },
+  theme: d => { if (d.preset) S.theme.preset = d.preset; if (d.accent) S.theme.accent = d.accent; applyTheme(); },
+  'model-test': d => { S.tests[d.id] = true; toast(`Simulated: ${d.id} passed. No model was called.`); },
+  sim: d => toast(`Simulated: ${d.what}. The existing control is unchanged; this prototype only moves it.`),
+  detail: d => openDetail(d.tab, d.turn),
+  tab: d => { S.detailTab = (S.detailTab === d.tab && d.toggle) ? null : d.tab; },
+  toggle: d => { const cur = S.open[d.id] !== undefined ? S.open[d.id] : d.default === '1'; S.open[d.id] = !cur; },
+  prompt: d => pushModal({kind: 'prompt', turn: d.turn}),
+  'close-modal': () => popModal(),
+  'accept-open': () => pushModal({kind: 'accept', turn: S.detailTurn || lastTurn(curChat()).id}),
+  'accept-confirm': () => { S.stack[S.stack.length - 1].simulated = true; },
+  continue: () => continueRun(),
+  send: () => { const ta = $('#composer'); if (ta) startMessage(ta.value); },
+  'send-text': d => startMessage(d.text),
+  'goto-live': () => { const c = liveChat(); S.menu = null; S.view = 'chat'; S.project = c.project; touch(c.project); S.chatId = c.id; S.scrollBottom = true; },
+  'panel-toggle': () => {
+    if (isNarrow()) { const i = S.stack.findIndex(m => m.kind === 'panel'); if (i >= 0) { S.stack.splice(i, 1); S.refocus = 'panel-toggle'; } else pushModal({kind: 'panel'}); }
+    else S.panelOpen = !S.panelOpen;
+  },
+  'panel-mode': d => { S.panelMode = d.id; },
+  palette: () => pushModal({kind: 'palette'}),
+  jump: () => { const tl = $('.timeline'); tl.scrollTop = tl.scrollHeight; delete S.unseen[tl.dataset.key]; updateJump(); },
+};
+
+/* ---- render: view = f(state), keeping where you were ---- */
+function focusSel(el) { return el.id === 'composer' ? '#composer' : el.dataset && el.dataset.fk ? `[data-fk="${el.dataset.fk}"]` : ''; }
+function autosize() { const ta = $('#composer'); if (ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 150) + 'px'; } }
+function updateJump() {
+  const tl = $('.timeline'), j = $('#jump'); if (!tl || !j) return;
+  const away = !atBottom(tl); j.hidden = !away;
+  const fresh = !!S.unseen[tl.dataset.key]; j.classList.toggle('fresh', fresh);
+  $('#jump-t').textContent = fresh ? 'New activity below · Jump to latest' : 'Jump to latest';
+}
+function render() {
+  const stage = $('#stage'), ae = document.activeElement;
+  const tl0 = $('.timeline');
+  if (tl0) memo[tl0.dataset.key] = {top: tl0.scrollTop, bottom: atBottom(tl0)};
+  const ta0 = $('#composer'), ui = {
+    ta: ta0 ? {focus: ae === ta0, s: ta0.selectionStart, e: ta0.selectionEnd} : null,
+    fk: ae && ae !== document.body && stage.contains(ae) && !(ae.closest && ae.closest('#overlay')) ? focusSel(ae) : '',
+    ms: $$('#overlay .m-body').map(x => x.scrollTop),
+  };
+  stage.dataset.layout = S.layout;
+  $('#app').innerHTML = LAYOUTS[S.layout]();
+  $('#overlay').innerHTML = S.stack.map(modalHTML).join('');
+  $('#app').inert = S.stack.length > 0;
+  $$('#overlay .scrim').forEach((el, i, all) => { el.inert = i < all.length - 1; });
+  // timeline: follow only when you were already at the bottom (or you just acted); otherwise stay put
+  const tl = $('.timeline');
+  if (tl) {
+    const key = tl.dataset.key, m = memo[key];
+    if (S.scrollTurn) {
+      const el = tl.querySelector(`[data-turn="${S.scrollTurn}"]`);
+      if (el) { tl.scrollTop = el.getBoundingClientRect().top - tl.getBoundingClientRect().top + tl.scrollTop - 6; el.classList.add('flash'); }
+    } else if (S.scrollBottom || !m || m.bottom) tl.scrollTop = tl.scrollHeight;
+    else tl.scrollTop = m.top;
+    memo[key] = {top: tl.scrollTop, bottom: atBottom(tl)};
+    if (memo[key].bottom) delete S.unseen[key];
+    updateJump();
+  }
+  S.scrollTurn = null; S.scrollBottom = false;
+  // composer text lives in state, not in the DOM we just replaced
+  const ta = $('#composer');
+  if (ta) { ta.value = S.drafts[draftKey()] || ''; autosize(); }
+  // focus
+  const top = S.stack.length ? S.stack[S.stack.length - 1] : null;
+  if (S.openedModal && top) {
+    const el = $(`#overlay [data-modal="${S.stack.length - 1}"]`); if (el) (top.kind === 'palette' ? $('#pal-q') : el).focus({preventScroll: true});
+    if (top.kind === 'palette') renderPalette();
+  } else if (S.refocus !== undefined && S.refocus !== null && !top) {
+    const el = S.refocus && $(`[data-fk="${S.refocus}"]`); if (el) el.focus({preventScroll: true});
+  } else if (S.focusComposer && ta && !ta.disabled) ta.focus({preventScroll: true});
+  else if (top && ui.ms) $$('#overlay .m-body').forEach((x, i) => { if (ui.ms[i] !== undefined) x.scrollTop = ui.ms[i]; });
+  else if (ui.ta && ui.ta.focus && ta && !ta.disabled) { ta.focus({preventScroll: true}); try { ta.setSelectionRange(ui.ta.s, ui.ta.e); } catch (e) { /* ignore */ } }
+  else if (ui.fk) { const el = $(ui.fk); if (el) el.focus({preventScroll: true}); }
+  if (top && ui.ms && !S.openedModal) $$('#overlay .m-body').forEach((x, i) => { if (ui.ms[i] !== undefined) x.scrollTop = ui.ms[i]; });
+  S.openedModal = false; S.refocus = null; S.focusComposer = false;
+  syncHarness();
+}
+
+/* ---- events ---- */
+const stageEl = $('#stage');
+stageEl.addEventListener('click', e => {
+  const scrim = e.target.classList && e.target.classList.contains('scrim');
+  if (scrim) { popModal(); return render(); }
+  const el = e.target.closest('[data-act]');
+  if (!el) { if (S.menu && !e.target.closest('.pop')) { S.menu = null; render(); } return; }
+  if (el.disabled) return;
+  ACT_EL = el;
+  if (el.dataset.act !== 'menu') S.menu = null;
+  ACT[el.dataset.act](el.dataset);
+  ACT_EL = null;
+  if (el.dataset.act === 'jump') return;
+  render();
+});
+stageEl.addEventListener('input', e => {
+  if (e.target.id !== 'composer') return;
+  S.drafts[draftKey()] = e.target.value; autosize();
+  const s = $('#send'); if (s) s.disabled = !e.target.value.trim();
+});
+stageEl.addEventListener('keydown', e => {
+  if (e.target.id === 'composer' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!$('#send').disabled) { startMessage(e.target.value); render(); } }
+});
+stageEl.addEventListener('change', e => {
+  if (e.target.id !== 'model') return;
+  if (e.target.value === '__manage') { e.target.value = S.model; ACT_EL = null; openSettings('models'); render(); } else S.model = e.target.value;
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (S.menu) { S.menu = null; render(); } else if (S.stack.length) { popModal(); render(); }
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && S.layout === 'b') { e.preventDefault(); if (!S.stack.some(m => m.kind === 'palette')) { ACT_EL = null; pushModal({kind: 'palette'}); render(); } }
+});
+document.addEventListener('scroll', e => {
+  const t = e.target; if (!t.classList || !t.classList.contains('timeline')) return;
+  memo[t.dataset.key] = {top: t.scrollTop, bottom: atBottom(t)};
+  if (atBottom(t)) delete S.unseen[t.dataset.key];
+  updateJump();
+}, true);
+
+/* ---- command palette (layout B): keyboard-first jump to a project, chat or action ---- */
+let palSel = 0, palItems = [];
+function paletteItems(q) {
+  const items = [];
+  PROJECTS.forEach(p => items.push({kind: 'Project', label: p.name, sub: plural(chatsOf(p.id).length, 'chat'), run: () => selectProject(p.id)}));
+  chatsOf(S.project).forEach(c => items.push({kind: 'Chat', label: c.title, sub: statusOf(c).label, run: () => { S.view = 'chat'; S.chatId = c.id; }}));
+  items.push({kind: 'Action', label: 'New Chat', sub: curProject().name, run: newChat}, {kind: 'Action', label: 'Open Settings', sub: '', run: () => openSettings()},
+    {kind: 'Action', label: 'Open Details', sub: '', run: () => openDetail('')});
+  const c = curChat();
+  if (c && statusOf(c).action && statusOf(c).action.act === 'continue' && !S.live) items.push({kind: 'Action', label: 'Continue the stopped run', sub: statusOf(c).label, run: continueRun});
+  q = q.trim().toLowerCase();
+  return q ? items.filter(i => (i.label + ' ' + i.kind).toLowerCase().includes(q)) : items;
+}
+function renderPalette() {
+  palItems = paletteItems($('#pal-q').value); palSel = Math.min(palSel, Math.max(0, palItems.length - 1));
+  $('#pal-list').innerHTML = palItems.length ? palItems.map((it, i) => `<button class="row ${i === palSel ? 'sel' : ''}" role="option" aria-selected="${i === palSel}" data-pi="${i}"><span class="kind">${it.kind}</span><span class="ttl">${esc(it.label)}</span><span class="sub">${esc(it.sub)}</span></button>`).join('')
+    : '<p class="empty">Nothing matches.</p>';
+}
+function runPalette(i) { const it = palItems[i]; if (!it) return; S.stack = S.stack.filter(m => m.kind !== 'palette'); S.refocus = null; it.run(); render(); }
+$('#overlay').addEventListener('input', e => { if (e.target.id === 'pal-q') { palSel = 0; renderPalette(); } });
+$('#overlay').addEventListener('keydown', e => {
+  if (e.target.id !== 'pal-q') return;
+  if (e.key === 'ArrowDown') { e.preventDefault(); palSel = Math.min(palSel + 1, palItems.length - 1); renderPalette(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); palSel = Math.max(palSel - 1, 0); renderPalette(); }
+  else if (e.key === 'Enter') { e.preventDefault(); runPalette(palSel); }
+});
+$('#overlay').addEventListener('click', e => { const b = e.target.closest('[data-pi]'); if (b) runPalette(+b.dataset.pi); });
+
+/* ---- click counter: counts clicks on controls inside the layout, never the prototype bar ---- */
+const clickLog = [];
+document.addEventListener('click', e => {
+  if (e.target.closest('.harness')) return;
+  const el = e.target.closest('button,a,summary,select,[role="button"]');
+  if (!el || !stageEl.contains(el) || el.disabled) return;
+  const name = (el.getAttribute('aria-label') || el.textContent || el.id || '').replace(/\s+/g, ' ').trim().slice(0, 48);
+  clickLog.push(name); $('#clicks').textContent = clickLog.length;
+  $('#lastclick').textContent = '“' + name + '”'; $('#lastclick').title = name;
+}, true);
+
+/* ---- harness ---- */
+function syncHarness() {
+  $$('[data-h="layout"]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === S.layout)));
+  $$('[data-h="width"]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.v === 'narrow') === S.narrow)));
+  $('#frame').classList.toggle('narrow', S.narrow);
+  try { history.replaceState(null, '', '#layout=' + S.layout + (S.narrow ? '&narrow=1' : '')); } catch (err) { /* a sandboxed viewer may refuse; the URL hash is only a convenience */ }
+}
+function setLayout(l) { S.layout = l; S.menu = null; S.stack = []; S.view = 'chat'; Object.keys(memo).forEach(k => delete memo[k]); S.scrollBottom = true; }
+$('#harness').addEventListener('click', e => {
+  const b = e.target.closest('[data-h]'); if (!b) return;
+  const h = b.dataset.h, v = b.dataset.v;
+  if (h === 'layout') setLayout(v);
+  else if (h === 'width') { S.narrow = v === 'narrow'; $('#frame').classList.toggle('narrow', S.narrow); Object.keys(memo).forEach(k => delete memo[k]); S.stack = []; S.scrollBottom = true; }
+  else if (h === 'sim') simulate(v);
+  else if (h === 'zero') { clickLog.length = 0; $('#clicks').textContent = '0'; $('#lastclick').textContent = ''; return; }
+  else if (h === 'reset') { const prev = S; S = initialState(prev); Object.keys(memo).forEach(k => delete memo[k]); S.scrollBottom = true; seq = 0; }
+  else if (h === 'paste') {
+    const cs = dockState(curChat());
+    if (cs.disabled) return toast('The composer is disabled right now (a run is active). Press Interrupted first, or open a chat that is not running.');
+    S.drafts[draftKey()] = SAMPLE_PROMPT; S.focusComposer = true;
+  }
+  render();
+});
+document.querySelectorAll('.harness details').forEach(d => d.addEventListener('toggle', () => { if (d.open) document.querySelectorAll('.harness details').forEach(o => { if (o !== d) o.open = false; }); }));
+new ResizeObserver(() => { const n = isNarrow(); if (S.narrowSeen !== undefined && S.narrowSeen !== n) { S.stack = S.stack.filter(m => m.kind !== 'panel'); render(); } S.narrowSeen = n; }).observe($('#stage'));
+
+/* ---- start ---- */
+(function start() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  S = initialState({layout: ['a', 'b', 'c'].includes(q.get('layout')) ? q.get('layout') : 'a', narrow: q.get('narrow') === '1', theme: {preset: 'light', accent: 'teal'}});
+  S.narrowSeen = undefined; applyTheme(); S.scrollBottom = true; render();
+  window.__rf = {get state() { return S; }, clicks: clickLog, memo};
+})();
+</script>
+</body>
+</html>
