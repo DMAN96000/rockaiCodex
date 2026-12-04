@@ -131,7 +131,7 @@ navigation. The harness's Simulate and Paste buttons are not counted.
 C2 keeps its slim right-hand Run panel and its wide Details drawer. Three things changed; nothing else did (compact sent
 prompts, the status by the composer, and the simple Projects and Models rows are as before).
 
-- **New Chat is in the conversation.** A thin bar at the top of the chat holds **New Chat**, **Chats** and **History**,
+- **Settings and New Chat are in the conversation.** A thin bar at the top of the chat holds **Settings · History · Chats · + New Chat** (Settings moved out of the project bar),
   starting on the left edge of the message column (not the app's edge), with the chat title after them and the
   **Run panel** toggle at the right. It stays put while the conversation scrolls. A recent project (always visible) then
   New Chat is still **2 clicks**; New Chat alone is 1.

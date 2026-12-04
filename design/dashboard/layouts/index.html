@@ -1765,7 +1765,10 @@ function cvDock(cs) {
 }
 /* New Chat, Chats, History and the title. C1, C3-C5 keep them in the header's second row; C2 puts them in its own conversation bar. */
 function chatCtl(chat) {
-  return `<button class="btn primary sm" data-act="new-chat" data-fk="new-chat">${ICON.plus}<span>New Chat</span></button>${popBtn('chats', 'Chats', ICON.chat, chatsPop('below')).replace('class="btn"', 'class="btn sm"')}${popBtn('history', 'History', ICON.clock, historyPop('below')).replace('class="btn"', 'class="btn sm"')}
+  const nc = `<button class="btn primary sm" data-act="new-chat" data-fk="new-chat">${ICON.plus}<span>New Chat</span></button>`,
+    ch = popBtn('chats', 'Chats', ICON.chat, chatsPop('below')).replace('class="btn"', 'class="btn sm"'), hi = popBtn('history', 'History', ICON.clock, historyPop('below')).replace('class="btn"', 'class="btn sm"');
+  const ctl = S.layout === 'c2' ? settingsBtn('btn sm') + hi + ch + nc : nc + ch + hi;      // C2: Settings · History · Chats · + New Chat
+  return `${ctl}
       <span class="ttl" title="${esc(chat ? chat.title : 'New chat')}">${chat ? esc(chat.title) : 'New chat'}</span>`;
 }
 const runToggle = (vis, page) => `<button class="btn sm" data-act="cv-toggle" data-fk="cv-toggle" aria-expanded="${vis}" ${page ? 'disabled' : ''}>${ICON.panel}<span>Run panel</span></button>`;
@@ -1780,7 +1783,7 @@ function cvHead() {
     <div class="c-r2">${chatCtl(chat)}<span style="flex:1"></span>
       ${runToggle(vis, page)}</div>`;
   return `<header class="c-head"><div class="c-r1"><span class="brand">RockFlow</span>${chipsHTML('tab')}<span class="pop-wrap"><button class="tab" data-act="menu" data-id="projects" data-fk="menu:projects" aria-haspopup="true" aria-expanded="${S.menu === 'projects'}">All projects ${ICON.chev}</button>${S.menu === 'projects' ? projectsPop('below') : ''}</span>
-      <span style="flex:1"></span>${settingsBtn('btn sm')}</div>${r2}</header>`;
+      <span style="flex:1"></span>${S.layout === 'c2' ? '' : settingsBtn('btn sm')}</div>${r2}</header>`;
 }
 const cvShell = (cls, body) => `<div class="cv ${cls} ${cvCompact() ? 'compact' : ''}">${cvHead()}${body}</div>`;
 
