@@ -12,6 +12,7 @@ snapshot is damaged is never read as an older record: it is refused.
 """
 from collections import namedtuple
 from hashlib import sha256
+import ast
 import json
 import re
 from pathlib import PurePosixPath
@@ -37,7 +38,10 @@ PROMPT = """Investigate the user's question using repository evidence. Distingui
 uncertainties. Do not claim tests, commands, or analyses were executed. Cite only repository paths you actually
 inspected. If a consequential product decision requires the user, return only
 {"contract_version":"%(v)s","question":"specific question"}.
-Otherwise return exactly:
+Before offering implement_change, inspect a specific unread source if it could overturn that change, such as
+the implementation of a directly called helper. If it already provides the behavior, omit the change. If the
+source is unavailable or there is no budget to read it, use collect_evidence and name what remains unknown.
+When ready to report, return exactly:
 {"contract_version":"%(v)s","summary":"assessment",
 "findings":[{"claim":"specific finding","basis":"observed","evidence":["inspected repository path"],
 "qualification":"limitation or uncertainty"}],
@@ -50,8 +54,7 @@ Otherwise return exactly:
 Rules. basis is observed when you read it in a cited file, inferred when it follows from what you read, and
 assumed when it is taken as true without evidence; a label in the claim must agree with it. Use an empty findings
 array when no supported finding is available. items: one entry per distinct option, the recommended one first, at
-most nine. intent is one of discuss_or_clarify, collect_evidence (evidence from outside the repository is
-needed), prepare_evaluation (an experiment or a comparison) or implement_change (a concrete repository patch).
+most nine. intent is one of discuss_or_clarify, collect_evidence (specific evidence still needed), prepare_evaluation (an experiment or a comparison) or implement_change (a concrete repository patch).
 support lists the 1-based numbers of the findings the item rests on. tradeoffs and blockers belong to their item;
 use [] when there are none, and never list a tradeoff as another item. A blocker is {"type","explanation"} with
 type missing_evidence, product_decision, external_action, production_action or other; a limitation that does not
@@ -333,6 +336,112 @@ def evaluate(item, findings, scope):
     if reasons:
         return (EVIDENCE if "blocker_missing_evidence" in reasons else DISCUSS), "suppressed", reasons
     return IMPLEMENT, "eligible", []
+
+
+def delegated_read(report, observations, scope):
+    """Find a cited call whose imported implementation could overturn an eligible proposal.
+
+    Follow a call implicated by the proposal or a linked finding, including a named Python wrapper
+    that only forwards the call. Inspect a resolvable sibling import or the wrapper's incomplete file.
+    """
+    reads = [read for page in observations for read in page["reads"] if "text" in read]
+    for item in report.get("items", []):
+        if evaluate(item, report["findings"], scope)[0] != IMPLEMENT:
+            continue
+        proposal = item["description"] + " " + " ".join(target["change"] for target in item["targets"])
+        for number in item["support"]:
+            finding = report["findings"][number - 1]
+            words = set(re.findall(r"\w+", " ".join((proposal, finding["claim"], finding["qualification"]))))
+            for read in reads:
+                if read["path"] not in finding["evidence"]:
+                    continue
+                dependency = _called_helper(read, words, scope)
+                if dependency and not any(_covers_helper(page, dependency) for page in reads):
+                    return dependency
+    return None
+
+
+def _called_helper(read, words, scope):
+    source = read["text"]
+    caller = PurePosixPath(read["path"])
+    calls = words.intersection(re.findall(r"\b(\w+)\s*\(", source))
+    forwarded = set()
+    if caller.suffix == ".py":
+        # A finding can name only the entry point. In a one-statement wrapper its callee owns the behavior.
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError, RecursionError):
+            pass  # A delivered page can begin or end inside a function.
+        else:
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and len(node.body) == 1 and node.name in words:
+                    body = node.body[0]
+                    if isinstance(body, (ast.Return, ast.Expr)) and isinstance(body.value, ast.Call):
+                        if isinstance(body.value.func, ast.Name):
+                            forwarded.add(body.value.func.id)
+    calls.update(forwarded)
+    if not calls:
+        return None
+    for line in source.splitlines():
+        # Bare sibling imports and explicit relative module specifiers. A dotted module with a similar
+        # basename or an unrelated imported file must not stand in for the named source.
+        imported = re.match(r"\s*from ([.]?\w+) import (.+)", line)
+        relative = re.match(r"""\s*import\s+(.+?)\s+from\s*["']\./([\w.-]+)["']""", line)
+        if imported:
+            module, bindings = imported.groups()
+            filename = module.lstrip(".") + caller.suffix
+        elif relative:
+            bindings, filename = relative.groups()
+            if not PurePosixPath(filename).suffix:
+                filename += caller.suffix
+        else:
+            continue
+        bindings = re.findall(r"\b(\w+)(?:\s+as\s+(\w+))?", bindings)
+        symbols = {name for name, alias in bindings if (alias or name) in calls}
+        path = str(caller.with_name(filename))
+        if len(symbols) != 1 or path == read["path"]:
+            continue
+        if path in scope.entries or relative or forwarded.intersection(alias or name for name, alias in bindings):
+            return {"path": path, "symbol": symbols.pop(), "caller": read["path"]}
+    if len(forwarded) == 1 and (read["start"] > 1 or read["excerpt_truncated"]):
+        return {"path": read["path"], "symbol": forwarded.pop(), "caller": read["path"]}
+    return None
+
+
+def _covers_helper(read, dependency):
+    if read["path"] != dependency["path"]:
+        return False
+    symbol = re.escape(dependency["symbol"])
+    definition = rf"(?m)^\s*(?:(?:async |export |default )*(?:def|function)\s+{symbol}\s*\(|(?:export )?(?:let|const) {symbol}\s*=)"
+    match = re.search(definition, read["text"])
+    if not match:
+        return False
+    # A signature on the last line of a partial window does not show the body.
+    return not read["excerpt_truncated"] or "\n" in read["text"][match.end():].rstrip()
+
+
+def helper_inspection(dependency, observations):
+    path, symbol = dependency["path"], dependency["symbol"]
+    query = symbol + "("
+    declaration = re.compile(r"\b(?:def|function)\s+" + re.escape(query))
+    start = next((hit["line"] for page in observations for hit in page["matches"].get(query, [])
+                  if hit["path"] == path and declaration.search(hit["text"])), None)
+    lookup = {"queries": [query], "search_paths": [path]}
+    if path != dependency["caller"] or start is not None:
+        lookup["reads"] = [{"path": path, "start": start or 1}]
+    return lookup
+
+
+def missing_dependency(dependency, reason):
+    symbol, path, caller = dependency["symbol"], dependency["path"], dependency["caller"]
+    needed = f"Provide the implementation of {symbol} called by {caller} ({path}) to determine whether the behavior already exists."
+    return evidence_request(needed, reason)
+
+
+def evidence_request(needed, reason):
+    item = {"title": "Provide the missing source evidence", "intent": EVIDENCE, "support": [],
+            "description": needed[:3000], "tradeoffs": [], "blockers": []}
+    return {"contract_version": CONTRACT, "summary": reason, "findings": [], "items": [item], "open_questions": []}
 
 
 # ------------------------------------------------------------------ publication and integrity

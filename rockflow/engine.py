@@ -135,7 +135,7 @@ class Engine:
             raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
 
     def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None,
-             review_tree=None, correction_base=None):
+             review_tree=None, correction_base=None, evidence_read=None):
         """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it.
         prompt replaces the role's own instructions: a contract analysis is asked for the contract's reply.
 
@@ -145,6 +145,7 @@ class Engine:
         self.check_retry_time(record.state)
         budgets = self.cfg.budgets
         observations = []
+        dependency = None
         requests = set()
         advertised = set()
         continuation = {}
@@ -174,6 +175,11 @@ class Engine:
                 "inspections_remaining": budgets.inspections_per_role - len(requests),
                 "omitted_observations": omitted,
             }
+            if dependency:
+                progress["check_proposed_change"] = dependency
+                progress["decision"] = ("Does the requested implementation already provide the proposed behavior? "
+                                        "If so, return a discuss_or_clarify item explaining why to keep the current behavior. "
+                                        "Cite the exact path from each read. A report still needs at least one item.")
             memory = list(self.decisions)
             while memory and len(json.dumps(memory, ensure_ascii=True)) > budgets.context_bytes // 4:
                 memory.pop(0)
@@ -189,6 +195,8 @@ class Engine:
                 observations.pop(0)
                 omitted += 1
             if observations and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                if dependency:
+                    return validate(contract.missing_dependency(dependency, "The requested source exceeded the context budget."))
                 observations.clear()
                 omitted += 1
                 payload["response_error"] = (
@@ -268,11 +276,37 @@ class Engine:
             try:
                 value = model_object(reply, allow_fence=not getattr(self.model, "normalizes_json_fence", False),
                                      max_chars=getattr(self.model, "response_limit", 200000))
+                automatic_read = None
+                if "inspect" not in value:
+                    if inspect and not delivered_source:
+                        raise Stop("Inspect relevant source before completing this role")
+                    if role == "review":
+                        adapter_verdict = value.get("verdict")
+                    try:
+                        validated = validate(value)
+                    except Stop:
+                        if role == "review" and context.get("blocking_findings"):
+                            record.state["verify_checkpoint"] = False
+                        raise
+                    if evidence_read:
+                        missing = evidence_read(validated, observations)
+                        if missing:
+                            automatic_read = dependency = missing
+                            if missing["path"] in refused:
+                                return validate(contract.missing_dependency(missing, "The decisive source was unavailable."))
+                            value = {"inspect": contract.helper_inspection(missing, observations)}
+                            record.note("analysis_evidence_read", **missing)
                 if "inspect" in value:
                     if explorer is None:
                         raise Stop("This role has no inspection tools")
                     object_keys(value, ("inspect",))
                     inspection = explorer.validate_request(value["inspect"])
+                    if evidence_read and not (progress["inspections_remaining"] and progress["calls_remaining"]):
+                        reason = "The inspection or model-call budget ended before the requested evidence was available."
+                        if dependency:
+                            return validate(contract.missing_dependency(dependency, reason))
+                        names = [r["path"] for r in inspection["reads"]] + inspection["queries"] + inspection["path_filters"]
+                        return validate(contract.evidence_request("Provide source evidence for " + ", ".join(names) + ".", reason))
                     if len(requests) >= budgets.inspections_per_role:
                         raise Stop("Inspection budget spent. Return your final response.", category="budget")
                     if not progress["calls_remaining"]:
@@ -288,6 +322,8 @@ class Engine:
                         sort_keys=True,
                     )
                     if key in requests:
+                        if automatic_read:
+                            return validate(contract.missing_dependency(dependency, "The inspection did not locate the helper body."))
                         if review_call is not None:
                             review_call["result"] = "invalid reply"
                         record.note("inspection_repeated", role=role)
@@ -302,16 +338,6 @@ class Engine:
                             error = "This page already ran. Submit inspection_continuation to inspect the newly deferred items."
                             continue
                         raise Stop("This inspection already ran. Use its continuation, request different evidence, or finish.")
-                else:
-                    if inspect and not delivered_source:
-                        raise Stop("Inspect relevant source before completing this role")
-                    try:
-                        adapter_verdict = value.get("verdict") if review_call is not None else None
-                        validated = validate(value)
-                    except Stop:
-                        if role == "review" and context.get("blocking_findings"):
-                            record.state["verify_checkpoint"] = False
-                        raise
             except Stop as exc:
                 if review_call is not None:
                     review_call["result"] = "invalid reply"
@@ -366,6 +392,10 @@ class Engine:
                         record.note("inspection_failed", role=role, error=str(exc))
                         category = "temporary_failure" if isinstance(exc, TemporaryFailure) else "inspection_tool"
                         raise Stop(f"{role} inspection failed: {exc}", category=category) from exc
+                if dependency:
+                    for read in observation["reads"]:
+                        if read["path"] == dependency["path"] and "error" in read:
+                            return validate(contract.missing_dependency(dependency, read["error"]))
                 requests.add(key)
                 observations.append(observation)
                 error = ""
@@ -899,6 +929,11 @@ class Engine:
                            "and the source has changed since")
             return result
 
+        def evidence_read(report, observations):
+            if any(item["intent"] == actions.IMPLEMENT for item in report.get("items", [])):
+                return contract.delegated_read(report, observations, self._target_scope(repo, state["base"], explorer, evidence))
+            return None
+
         if (state.get("guidance_selection") or {}).get("source") == "pending":
             self._choose_guidance(record)
         if state.get("evidence_structure") == "pending":
@@ -914,6 +949,7 @@ class Engine:
                 explorer, record, validate, inspect=True,
                 suffix=instruction + self._guidance_suffix(record) + structure,
                 prompt=contract.PROMPT if version is not None else None,
+                evidence_read=evidence_read if version is not None else None,
             )
         except Stop as exc:
             if version is not None and exc.category not in ("rate_limit", "temporary_failure", "budget"):

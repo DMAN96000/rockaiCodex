@@ -1,5 +1,45 @@
 # Verification record
 
+## Evidence for a proposed save guard
+
+On `37808203bb56ece1cebc0312bd633e685d389b8c`, a synthetic register delegated
+`records.save_entry` to `rows.update_row`. The helper returned before writing
+when `username.strip()` was empty. After a caller-only read, a live local
+Qwen2.5-Coder-7B-Instruct assessment proposed adding the guard in the caller.
+RockFlow published it as eligible. A scripted follow-up that read the helper
+withdrew the recommendation. A separate base run with Qwen3 also proposed the
+duplicate after reading only the caller. Its repeated target caused the existing
+eligibility check to suppress that particular option.
+
+The stop decision was in `Engine._ask`. Once any relevant source had been
+delivered, a valid report could finish the loop. The citation and change
+target both correctly identified a file that had been read. Neither check
+established what the delegated call did. The new check applies to an otherwise
+eligible proposal when cited source identifies a directly called helper. It
+recognizes simple local imports and Python functions that forward a call.
+Other dependencies rely on the analysis model to request the decisive read.
+
+With the fix, a local Qwen3-4B-Instruct-2507 retest used the same fixture and
+question. The harness seeded the first caller read. The subsequent replies
+were generated live with JSON-schema decoding, with all four item intents
+available. The model proposed validation before calling `update_row`. The run
+recorded `analysis_evidence_read` for that symbol, then a scoped inspection of
+`rows.py`. The final report identified the existing whitespace guard and
+published only “Maintain current behavior” in run `20261204-061508-cd72ee58bd`.
+The configured Codex CLI connection returned
+HTTP 401, so these observations cover local inference.
+
+The eight scripted regressions in `tests/test_analysis_evidence.py` all failed
+on the base. They check the published action and the dashboard's option data
+for a guarded writer, a genuinely unguarded writer, a helper outside read scope,
+an absent helper, exhausted inspection and model-call limits, and definitions
+beyond the first page in the caller's file or in a sibling file.
+
+Full discovery passed all 605 tests with zero failures, errors or skips on
+Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0. The direct demo, weekly demo and
+seven-journey conversation replay each exited 0. The eight focused tests also
+passed on Python 3.12.14 and Git 2.56.1.
+
 ## Subprocess runner failure diagnostics
 
 Six synthetic failure cases reproduced missing transport details on
