@@ -17,7 +17,7 @@ from rockflow.git import GitRepo
 from rockflow.workspace import AUTOMATIC, RUNNER
 
 S = st.session_state
-SECTIONS = {"appearance": "Appearance", "projects": "Projects", "models": "Models"}
+SECTIONS = {"projects": "Projects", "models": "Models", "appearance": "Appearance"}
 CHECK_CHOICES = {"detect": "Detect them from the repository", "reuse": "Reuse another project's checks",
                  "manual": "Enter a test command"}
 EDIT_CHECK_CHOICES = {"keep": "Keep the current checks", **CHECK_CHOICES}
@@ -282,6 +282,8 @@ def edit_form(ws, project, projects, busy):
 
 @st.dialog("Unregister project", on_dismiss=lambda: S.pop("unregistering", None))
 def unregister_dialog(ws, project_id):
+    if not S.get("unregistering"):
+        st.rerun()  # A dialog-only rerun after a choice must refresh the whole project switcher.
     try:
         info = C.unregister_summary(ws, project_id)
     except Stop as exc:
@@ -297,31 +299,27 @@ def unregister_dialog(ws, project_id):
         "The conversations are hidden until the project is registered again.",
     ]))
     st.caption("Register it again at any time from Unregistered projects, with its history.")
+    def confirm():
+        S.pop("unregistering", None)
+        if attempt(C.unregister_project, ws, project_id) and S.get("project") == project_id:
+            S.pop("project", None)
+            S.pop("conversation", None)
+
     with st.container(horizontal=True):
-        if st.button("Cancel", key="unregister-cancel"):
-            S.pop("unregistering", None)
-            st.rerun()
-        if st.button(f"Unregister {info['name']}", key="unregister-confirm", type="primary",
-                     disabled=bool(RUNNER.active())):
-            S.pop("unregistering", None)
-            if attempt(C.unregister_project, ws, project_id):
-                if S.get("project") == project_id:
-                    S.pop("project", None)
-                    S.pop("conversation", None)
-            st.rerun()
+        st.button("Cancel", key="unregister-cancel", on_click=lambda: S.pop("unregistering", None))
+        st.button(f"Unregister {info['name']}", key="unregister-confirm", type="primary",
+                  disabled=bool(RUNNER.active()), on_click=confirm)
 
 
 def projects_section(ws, projects, busy):
     form = S.get("project_form") or ""
     for project in projects:
         with st.container(key=f"srow-p-{project['id']}"):
-            cells = st.columns([5, 1.7], vertical_alignment="top")
+            cells = st.columns([3, 2], vertical_alignment="center")
             with cells[0]:
-                st.markdown(f"**{md(project['name'])}**  \n{code(project['repo'] or project['config'])}")
+                st.markdown(f"**{md(project['name'])}**")
                 if project["error"]:
                     st.caption(":orange[Cannot be read:] " + md(project["error"]))
-                else:
-                    st.caption(f"Base **{md(project['base'])}** · Checks " + checks_line(project))
             with cells[1], st.container(horizontal=True, horizontal_alignment="right"):
                 st.button("Edit", key=f"project-edit-{project['id']}", type="tertiary",
                           on_click=start_edit, args=(ws, project["id"]))
@@ -441,15 +439,10 @@ def automatic_row(ws, models, busy):
     automatic = models["automatic"]
     names = [m["name"] for m in models["models"]]
     with st.container(key="srow-m-automatic"):
-        cells = st.columns([5, 2.2], vertical_alignment="top")
+        cells = st.columns([2, 5], vertical_alignment="center")
         with cells[0]:
             tag = " :gray[default]" if models["default"] == AUTOMATIC else ""
             st.markdown(f"**{AUTOMATIC}**{tag}")
-            if automatic:
-                st.caption(f"Questions use {md(automatic['questions'])}; changes use {md(automatic['changes'])}. "
-                           "RockFlow's routing decides which a message is.")
-            else:
-                st.caption("Uses each project's own models.")
         with cells[1], st.container(horizontal=True, horizontal_alignment="right"):
             st.button("Configure", key="automatic-edit", type="tertiary",
                       on_click=lambda: S.update(model_form="automatic", settings_problems=[],
@@ -494,23 +487,15 @@ def models_section(ws, project, busy):
                    "or removed. " + md(models["error"]))
         return
     found = C.connections_capabilities(ws)
-    st.caption("The models offered in the composer. Model tests go through the model connection of "
-               f"{md(project['name'])}, the project selected above.")
+    st.caption(f"Model tests use the connection for {md(project['name'])}.")
     automatic_row(ws, models, busy)
     form = S.get("model_form") or ""
     for index, entry in enumerate(models["models"]):
         with st.container(key=f"srow-m-{index}"):
-            cells = st.columns([5, 2.2], vertical_alignment="top")
+            cells = st.columns([2, 5], vertical_alignment="center")
             with cells[0]:
                 tag = " :gray[default]" if models["default"] == entry["name"] else ""
                 st.markdown(f"**{md(entry['name'])}**{tag}")
-                extra = []
-                if "max_output_tokens" in entry:
-                    extra.append(f"output capacity {entry['max_output_tokens']:,}")
-                if "timeout" in entry:
-                    extra.append(f"timeout {entry['timeout']} s")
-                st.caption(f"{md(entry['api_type'])} · {code(entry['deployment'])}"
-                           + (" · " + ", ".join(extra) if extra else ""))
                 test_line(ws, entry, project["id"])
             with cells[1], st.container(horizontal=True, horizontal_alignment="right"):
                 st.button("Test", key=f"model-test-{index}", type="tertiary", disabled=busy or bool(project["error"]),
@@ -543,11 +528,11 @@ def models_section(ws, project, busy):
 def render(ws, projects, project, back):
     """The whole Settings page. project is the one selected in the top bar, or None when there are none."""
     with st.container(key="settings-page"):
-        st.button("← Back to conversation" if projects else "← Back", key="settings-back", type="tertiary",
-                  on_click=back)
-        st.subheader("Settings", anchor=False)
-        section = S.get("settings_section") or ("appearance" if projects else "projects")
-        section_row(section)
+        section = S.get("settings_section") or "projects"
+        with st.container(horizontal=True, key="settings-head", vertical_alignment="center"):
+            section_row(section)
+            st.button("Close", key="settings-back", on_click=back)
+        st.subheader(SECTIONS[section], anchor=False)
         busy = bool(RUNNER.active())
         if busy and section != "appearance":
             st.info(RUNNER.BUSY)

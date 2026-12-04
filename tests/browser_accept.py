@@ -20,7 +20,7 @@ from rockflow.git import GitRepo
 from rockflow.workspace import Workspace
 
 
-class BrowserAcceptTest(unittest.TestCase):
+class DashboardBrowserTestCase(unittest.TestCase):
     def start_dashboard(self, home):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -40,6 +40,8 @@ class BrowserAcceptTest(unittest.TestCase):
                 time.sleep(0.1)
         self.fail("Streamlit did not become ready")
 
+
+class BrowserAcceptTest(DashboardBrowserTestCase):
     def test_stacked_confirmation(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

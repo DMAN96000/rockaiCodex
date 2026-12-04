@@ -125,29 +125,31 @@ class DashboardAppTests(unittest.TestCase):
     def test_top_navigation_replaces_the_sidebar(self):
         self.assertEqual(self.at.sidebar.children, {})
         self.assertEqual(len(self.keyed("topnav")), 1)
-        self.assertEqual([p.proto.popover.label for p in self.at.get("popover")], ["Chats", "History"])
-        self.assertEqual([b.key for b in self.in_popover("Chats", "new-conversation")], ["new-conversation"])
-        self.assertTrue(self.button("Notes", key="open-notes"))
-        gear = self.button(key="open-settings")  # Stage 2: a small gear, the last item of the top bar.
-        self.assertEqual((gear.label, gear.proto.icon, gear.help), ("", ":material/settings:", "Settings"))
-        self.assertEqual([b.key for b in self.blocks(self.keyed("topnav")[0]) if getattr(b, "type", "") == "button"
-                          ][-1:], ["open-settings"])
+        self.assertEqual([p.proto.popover.label for p in self.at.get("popover")], ["All projects", "History", "Chats"])
+        toolbar = self.keyed("conversation-bar")[0]
+        controls = [b.key if b.type == "button" else b.proto.popover.label
+                    for b in toolbar.children.values() if b.type in ("popover", "button")]
+        self.assertEqual(controls, ["open-settings", "History", "Chats", "new-conversation", "toggle-run", "compact-run"])
+        self.assertTrue(self.in_popover("History", "open-notes"))
+
+    def project_names(self):
+        return [b.label.replace("\\", "") for b in self.in_popover("All projects", "all-project-")]
 
     def test_project_selection_and_conversations_resume(self):
-        project = self.at.selectbox(key="project")
-        self.assertEqual((project.value, project.options), ("pantry-planner", ["pantry-planner", "reading-room"]))
+        self.assertEqual(self.project_names(), ["pantry-planner", "reading-room"])
+        self.assertEqual(self.at.session_state["project"], "pantry-planner")
         self.assertIn("What would you like to do", self.page())
         self.say(scripted.ASK)
         title = "How could I scale a recipe to a different number of servings?"
         self.assertIn("**Answered**", self.header())
         self.assertEqual([b.label for b in self.chats()], [title])
-        self.at.selectbox(key="project").set_value("reading-room").run()
+        self.click(key="project-tab-reading-room")
         self.assertEqual(self.chats(), [])
         self.assertIn("What would you like to do", self.page())
         self.assertIn("reading-room", self.at.chat_input(key="composer").placeholder)
-        self.at.selectbox(key="project").set_value("pantry-planner").run()
+        self.click(key="all-project-pantry-planner")
         self.assertIn("**Answered**", self.header())  # The project's most recent conversation opens again.
-        self.click("New conversation", key="new-conversation")
+        self.click("New Chat", key="new-conversation")
         self.assertEqual(self.header(), "")
         self.assertIn("What would you like to do", self.titles()[0])
         self.click(title)
@@ -193,38 +195,39 @@ class DashboardAppTests(unittest.TestCase):
         oldest = history[-1]
         oldest.click().run()  # The first task of the other conversation opens, with its panel.
         self.assertEqual(self.at.session_state["sheet"], "task")
-        self.assertIn("How could I scale a recipe to a different number of servings?", self.titles())
+        self.assertIn("How could I scale a recipe to a different number of servings?",
+                      [c.value.replace("\\", "") for c in self.at.caption])
         self.assertIn("**Candidate ready**", self.header())  # The header follows that conversation's latest task.
-        self.assertTrue(self.titles()[0].startswith("Option 2: Add scale_recipe()"), self.titles())
+        self.assertEqual(self.at.session_state["detail"], "answer")
 
-    def test_notes_open_in_the_panel_and_closing_restores_the_wide_conversation(self):
+    def test_notes_open_and_close_over_the_same_conversation(self):
         self.say(scripted.REPEATS)
         self.say("Only the same recipe counts.")
-        self.assertEqual(len(self.keyed("chat-wide")), 1)
         self.click("Notes", key="open-notes")
         self.assertIn("Project notes · pantry-planner", self.titles())
         self.assertIn("**Decisions**", self.page())
         self.assertIn("Only the same recipe counts", self.page())
-        self.assertEqual(self.keyed("chat-wide"), [])  # Conversation and panel share the width.
+        self.assertTrue(self.keyed("drawer") and self.keyed("timeline"))
         self.click(key="close-notes")
-        self.assertEqual((self.at.session_state["sheet"], len(self.keyed("chat-wide"))), (None, 1))
+        self.assertEqual((self.at.session_state["sheet"], self.keyed("drawer")), (None, []))
 
-    def test_details_panel_opens_for_the_current_task_and_closes(self):
+    def test_details_drawer_opens_for_the_current_task_and_closes(self):
         self.say(scripted.ASK)
         self.click(key="toggle-details")
-        self.assertEqual(self.button(key="toggle-details").label, "Hide details")
-        self.assertEqual(self.keyed("chat-wide"), [])
-        self.assertTrue([b for b in self.blocks() if "-row-" in getattr(getattr(b, "proto", None), "id", "")])
+        self.assertTrue(self.keyed("drawer"))
+        self.assertEqual(self.at.session_state["detail"], "answer")
         self.click(key="close-sheet")
-        self.assertEqual(len(self.keyed("chat-wide")), 1)
-        self.assertEqual(self.buttons("close-sheet"), [])
+        self.assertFalse(self.keyed("drawer"))
+        self.assertTrue(self.keyed("run-rail"))
 
-    def test_the_conversation_grows_with_the_page_without_a_fixed_frame(self):
+    def test_run_panel_can_be_hidden_without_losing_the_conversation(self):
         self.say(scripted.ASK)
-        heights = [b.proto.height_config for b in self.blocks() if hasattr(getattr(b, "proto", None), "height_config")]
-        self.assertFalse([h for h in heights if h.HasField("pixel_height")], heights)
-        self.assertEqual(self.keyed("thread"), [])
-        self.assertEqual(len(self.keyed("task-head")), 1)
+        self.click(key="toggle-run")
+        self.assertFalse(self.keyed("run-rail"))
+        self.assertTrue(self.keyed("timeline") and self.keyed("dock"))
+        self.click(key="toggle-run")
+        self.assertTrue(self.keyed("run-rail"))
+        self.assertIn("**Answered**", self.header())
 
     def test_composer_follows_the_task_and_locks_while_working(self):
         composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
@@ -599,10 +602,10 @@ class DashboardAppTests(unittest.TestCase):
         self.say(scripted.REVIEW)
         self.click(key="toggle-details")
         self.click(key="tab-answer")
-        self.assertEqual({box.key for box in self.at.selectbox}, {"project", "model_pick"})
+        self.assertEqual({box.key for box in self.at.selectbox}, {"model_pick"})
         self.assertEqual((len(self.at.radio), len(self.at.toggle), len(self.at.multiselect), len(self.at.checkbox)), (0, 0, 0, 0))
         self.assertEqual([p.proto.popover.label for p in self.at.get("popover")],
-                         ["Chats", "History", "Copy troubleshooting bundle"])
+                         ["All projects", "History", "Chats", "Copy troubleshooting bundle"])
         self.assertEqual(self.at.sidebar.children, {})
         self.assertEqual([b.key for b in self.buttons("tab-")], ["tab-answer"])  # The same detail tabs as before.
         shown = " ".join(b.label for b in self.at.button).lower()
@@ -762,8 +765,8 @@ class DashboardAppTests(unittest.TestCase):
         self.click("Implement option 2")
         self.wait()
         self.click(key="toggle-details")
-        rows = [r.proto.id.rsplit("-", 1)[-1] for r in self.blocks() if "-row-" in getattr(getattr(r, "proto", None), "id", "")]
-        self.assertEqual(rows, ["plan", "changes", "checks", "review", "proof", "decision"])
+        self.assertEqual([b.key for b in self.buttons("rail-entry-")],
+                         ["rail-entry-" + key for key in ("plan", "changes", "checks", "review", "decision")])
         expected = {"plan": "Selected approach", "changes": "scale_recipe", "checks": "| `regression` | Passed |",
                     "review": "Two things to know", "proof": "No before/after test expected",
                     "decision": "Eligible for acceptance now", "process": "**Attempt 1**"}
@@ -773,10 +776,11 @@ class DashboardAppTests(unittest.TestCase):
                 shown = self.page() + "\n".join(c.value for c in self.at.code) + "\n".join(
                     l for e in self.at.get("html") for l in [str(e.proto)])
                 self.assertIn(text, shown)
-        self.click(key="tab-process")  # Clicking the open tab closes it.
-        self.assertNotIn("**Attempt 1**", self.page())
-        self.click(key="detail-btn-proof")  # A summary row opens its detail.
-        self.assertEqual(self.button(key="tab-proof").proto.type, "primary")
+        self.click(key="close-sheet")
+        self.click(key="rail-entry-checks")
+        self.assertTrue(self.keyed("drawer"))
+        self.assertEqual(self.button(key="tab-checks").proto.type, "primary")
+        self.assertIn("| `regression` | Passed |", self.page())
 
     def test_troubleshooting_bundle_is_read_only_and_handles_older_runs(self):
         self.say(scripted.ASK)
@@ -889,14 +893,14 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="toggle-details")
         conversation = self.at.session_state["conversation"]
         self.open_settings()
-        self.assertIn("Settings", self.titles())
-        self.assertEqual([c.key for c in self.at.chat_input], [])  # Settings replace the conversation area.
+        self.assertIn("Projects", self.titles())
+        self.assertEqual([c.key for c in self.at.chat_input], ["composer"])
         self.assertEqual([b.key for b in self.buttons("settings-tab-")],
-                         ["settings-tab-appearance", "settings-tab-projects", "settings-tab-models"])
+                         ["settings-tab-projects", "settings-tab-models", "settings-tab-appearance"])
         self.click(key="settings-back")
-        self.assertEqual((self.at.session_state["conversation"], self.at.session_state["sheet"]), (conversation, "task"))
+        self.assertEqual((self.at.session_state["conversation"], self.at.session_state["sheet"]), (conversation, None))
         self.assertIn("**Answered**", self.header())
-        self.assertEqual(self.button(key="toggle-details").label, "Hide details")  # The panel is still open.
+        self.assertFalse(self.keyed("drawer"))
         self.open_settings()
         self.click(key="open-settings")  # The gear also closes Settings.
         self.assertIn("**Answered**", self.header())
@@ -941,7 +945,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertFalse((self.home / "projects" / "seed-tracker.json").exists())
         self.click(key="project-register")
         self.assertIn("Registered Seed tracker", self.notices())
-        self.assertIn("Seed tracker", self.at.selectbox(key="project").options)  # Options show display names.
+        self.assertIn("Seed tracker", self.project_names())  # Options show display names.
         self.click(key="project-edit-seed-tracker")
         self.at.text_input(key="pf_name").input("Seeds").run()
         self.click(key="project-check")
@@ -951,11 +955,11 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="project-unregister-seed-tracker")
         self.assertIn("Nothing is deleted", self.page())
         self.click(key="unregister-confirm")
-        self.assertNotIn("Seeds", self.at.selectbox(key="project").options)
+        self.assertNotIn("Seeds", self.project_names())
         self.assertTrue((self.home / "projects" / "seed-tracker.json").exists())
         self.click(key="project-restore-seed-tracker")
         self.assertIn("Registered Seeds again", self.notices())
-        self.assertIn("Seeds", self.at.selectbox(key="project").options)
+        self.assertIn("Seeds", self.project_names())
 
     def test_models_are_added_tested_defaulted_routed_and_removed(self):
         self.open_settings("models")
@@ -1085,7 +1089,7 @@ class EntryPointTests(unittest.TestCase):
             with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(home)}):
                 at = AppTest.from_string(notebook_source(), default_timeout=60)
                 at.run()
-        self.assertEqual(at.selectbox(key="project").options, ["Reading room"])
+        self.assertEqual([b.label for b in at.button if (b.key or "").startswith("all-project-")], ["Reading room"])
 
     def test_the_checkout_theme_is_what_streamlit_loads_from_its_working_directory(self):
         from rockflow.dashboard.theme import options

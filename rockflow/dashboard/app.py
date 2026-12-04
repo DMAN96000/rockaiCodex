@@ -1,4 +1,4 @@
-"""RockFlow dashboard, Concept A: one conversation, with an artifact panel when you want detail.
+"""RockFlow dashboard: a conversation with a compact run rail and an evidence drawer.
 
 Entry points, all running main():
 - `python -m rockflow.dashboard` (the launcher, with the theme as flags),
@@ -70,12 +70,15 @@ def tab_row(options, selected, on_click, key_prefix, names=None):
 
 # ------------------------------------------------------------------------- navigation callbacks
 def open_settings():
-    """Settings replace the conversation area. The conversation, its panel and the model choice stay as they were."""
-    S["view"] = None if S.get("view") == "settings" else "settings"
+    """Open Settings over the current conversation."""
+    if S.get("view") == "settings":
+        close_settings()
+    else:
+        S.update(view="settings", sheet=None, detail=None)
 
 
 def close_settings():
-    S["view"] = None
+    S.update(view=None, project_form=None, model_form=None)
 
 
 def choose_conversation(key):
@@ -92,7 +95,7 @@ def open_sheet(kind, task=None, detail=None):
 
 def toggle_details(task):
     if S.get("sheet") == "task":
-        S["sheet"] = None
+        open_sheet(None)
     else:
         open_sheet("task", task)
 
@@ -101,18 +104,20 @@ def set_detail(key):
     S["detail"] = key
 
 
-def toggle_detail(key):
-    S["detail"] = None if S.get("detail") == key else key
-
-
 def choose_preview(turn_id, path):
     S[f"preview-{turn_id}"] = path
 
 
-def project_changed():
+def select_project(project_id):
+    S["project"] = project_id
     S.pop("conversation", None)  # The new project's most recent conversation opens.
     S.pop("accepting", None)
-    S.update(sheet=None, detail=None)
+    S.update(sheet=None, detail=None, view=None, project_form=None, model_form=None)
+
+
+def toggle_rail():
+    S["rail_open"] = not S.get("rail_open", True)
+    open_sheet(None)
 
 
 def open_accept(run_key):
@@ -129,6 +134,42 @@ def close_accept():
 def go_to(conversation, task):
     S["conversation"] = conversation
     open_sheet("task", task)
+
+
+def drawer_dismissal():
+    """Bridge Escape and outside clicks to the native drawer close button. Each mount owns its listeners."""
+    st.components.v1.html("""
+    <script>
+    const doc = window.parent.document;
+    let startedInside = false;
+    function pointerDown(event) {
+      startedInside = !!event.target.closest('.st-key-drawer');
+    }
+    function dismiss(event) {
+      const drawer = doc.querySelector('.st-key-drawer');
+      if (!drawer || doc.querySelector('[role="dialog"]')) return;
+      const target = event.target;
+      if (target.closest('[data-baseweb="popover"], [role="listbox"], [data-testid="stPopoverBody"]')) return;
+      if (event.type === 'keydown') {
+        if (event.key !== 'Escape' || doc.querySelector('[aria-expanded="true"][role="combobox"]')) return;
+      } else {
+        if (startedInside || drawer.contains(target)) return;
+        // These controls already change the drawer or navigate in their own Streamlit callbacks.
+        if (target.closest('.st-key-run-rail, .st-key-toggle-run, .st-key-compact-run, .st-key-open-settings, ' +
+                           '.st-key-new-conversation, [class*="st-key-project-tab-"]')) return;
+      }
+      const close = drawer.querySelector('.st-key-close-sheet button, .st-key-close-notes button, .st-key-settings-back button');
+      if (close) close.click();
+    }
+    doc.addEventListener('pointerdown', pointerDown, true);
+    doc.addEventListener('click', dismiss);
+    doc.addEventListener('keydown', dismiss);
+    window.addEventListener('pagehide', () => {
+      doc.removeEventListener('pointerdown', pointerDown, true);
+      doc.removeEventListener('click', dismiss);
+      doc.removeEventListener('keydown', dismiss);
+    });
+    </script>""", height=0)
 
 
 # ------------------------------------------------------------------------- the page
@@ -175,8 +216,8 @@ def main():
 
     # --------------------------------------------------------------------- top navigation
     def gear():
-        st.button("", icon=":material/settings:", key="open-settings", help="Settings",
-                  type="secondary" if S.get("view") == "settings" else "tertiary", on_click=open_settings)
+        st.button("Settings", icon=":material/settings:", key="open-settings", help="Settings",
+                  type="secondary", on_click=open_settings)
 
     try:
         projects, problem = ws.projects(), None
@@ -206,7 +247,6 @@ def main():
         S["conversation"] = known[0] if known else None
 
     def chats_menu():
-        st.button("New conversation", key="new-conversation", type="tertiary", on_click=new_conversation)
         if not conversations:
             st.caption("No conversations yet.")
         for entry in conversations:
@@ -227,24 +267,40 @@ def main():
 
     with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
         st.html('<span class="rf-brand">RockFlow</span>')
-        st.selectbox("Project", ids, key="project", label_visibility="collapsed", width=220,
-                     format_func=lambda key: next(p["name"] for p in projects if p["id"] == key),
-                     on_change=project_changed)
-        with st.popover("Chats"):
-            chats_menu()
-        with st.popover("History"):
-            history_menu()
-        st.button("Notes", key="open-notes", type="tertiary", on_click=open_sheet, args=("notes",))
-        gear()
+        tabs = projects[:3]
+        if project not in tabs:
+            tabs[-1] = project
+        with st.container(horizontal=True, key="project-tabs", gap="small"):
+            for item in tabs:
+                st.button(md(nav_title(item["name"], 32)), key=f"project-tab-{item['id']}",
+                          type="secondary" if item == project else "tertiary", on_click=select_project, args=(item["id"],))
+        with st.popover("All projects"):
+            for item in projects:
+                st.button(md(item["name"]), key=f"all-project-{item['id']}", width="stretch",
+                          type="secondary" if item == project else "tertiary", on_click=select_project, args=(item["id"],))
+
+    def conversation_bar():
+        with st.container(horizontal=True, key="conversation-bar", vertical_alignment="center", gap="small"):
+            gear()
+            with st.popover("History", icon=":material/history:"):
+                history_menu()
+                st.button("Notes", key="open-notes", type="tertiary", on_click=open_sheet, args=("notes",))
+            with st.popover("Chats", icon=":material/chat_bubble_outline:"):
+                chats_menu()
+            st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary",
+                      on_click=new_conversation)
+            title = next((c["title"] for c in conversations if c["id"] == S.get("conversation")), "New chat")
+            st.html(f'<div class="rf-chat-title" title="{escape(title)}">{escape(title)}</div>')
+            st.button("Run panel", key="toggle-run", icon=":material/right_panel_open:", on_click=toggle_rail)
+            # At compact widths the same control opens Details directly, without an intervening rail.
+            st.button("Run panel", key="compact-run", icon=":material/right_panel_open:", on_click=toggle_details,
+                      args=(None,))
 
     if S.get("flash"):
         st.toast(S.pop("flash"))
-    if S.get("view") == "settings":
-        settings_page.render(ws, projects, project, close_settings)
-        return
 
     # --------------------------------------------------------------------- conversation
-    def latest_status(view):
+    def latest_status(view, eligibility=None):
         """The header's single status. A ready candidate is checked against the target branch first."""
         if not view["turns"]:
             return None
@@ -252,29 +308,21 @@ def main():
         status = turn["status"]
         run = turn.get("run") or {}
         if status["key"] in ("ready", "accepted") and run.get("status") == "ready" and not view["live"]:
-            status = task_status(turn, eligibility=ws.acceptance(project["id"], run["id"]))
+            status = task_status(turn, eligibility=eligibility or ws.acceptance(project["id"], run["id"]))
         return status
 
     def header(view):
         turn = view["turns"][-1] if view and view["turns"] else None
-        if view is not None:
-            view["header_status"] = latest_status(view)
         with st.container(key="task-head"):
             if not turn:
                 st.subheader("What would you like to do?", anchor=False)
                 return
-            columns = st.columns([6, 1], vertical_alignment="top")
-            with columns[0]:
-                st.subheader(md(turn["title"]), anchor=False)
-                st.markdown(status_line(view["header_status"]) + f"  \n:gray[Model: {md(V.model_used(turn))}]")
-            if not view["live"]:
-                columns[1].button("Hide details" if S.get("sheet") == "task" else "Details", key="toggle-details",
-                                  on_click=toggle_details, args=(turn["id"],))
+            st.markdown(status_line(view["header_status"]) + f" · :gray[Model: {md(V.model_used(turn))}]")
 
     def you(text, key):
         with st.container(key=f"you-{key}"):
-            label("You")
-            st.markdown(md(text))
+            with st.expander("**You** · " + md(nav_title(text, 105))):
+                st.markdown(md(text))
 
     def option_heading(item, held, tag, *, recommendation=":gray[recommended]"):
         number = item["number"]
@@ -373,7 +421,7 @@ def main():
             st.button("Refresh this answer", key=f"{key_prefix.replace('do', 'refresh')}-{turn['id']}", disabled=bool(RUNNER.active()),
                       on_click=start, args=("refresh",))
 
-    def candidate_review(turn, run, latest, status):
+    def candidate_state(run, latest, status):
         accepted = status["key"] == "accepted"
         acceptance = run.get("acceptance") if accepted else None
         blocked = status.get("blocked", False)
@@ -386,19 +434,30 @@ def main():
             decision, decision_stage = "Awaiting review", "Acceptance pending"
         else:
             decision, decision_stage = "Candidate ready", "Earlier candidate"
-        previews = sum(p.lower().endswith((".html", ".htm")) for p in run.get("files_modified", []))
         attempt = V.last_with(run, "checks") or {}
         prior = (run.get("trigger") or {}).get("prior_analysis") or {}
+        stages = ["Proposed"] if prior.get("selected_recommendation") else []
+        stages.append("Checks recorded" if attempt.get("checks") else "Checks not recorded")
+        stages.append(decision_stage)
+        return decision, stages
+
+    def show_stages(stages):
+        st.html('<ul class="rf-review-stages" aria-label="Candidate lifecycle">' + "".join(
+            f"<li>{stage}</li>" for stage in stages) + "</ul>")
+
+    def candidate_review(turn, run, latest, status):
+        decision, stages = candidate_state(run, latest, status)
+        accepted = status["key"] == "accepted"
+        acceptance = run.get("acceptance") if accepted else None
+        blocked = status.get("blocked", False)
+        previews = sum(p.lower().endswith((".html", ".htm")) for p in run.get("files_modified", []))
+        attempt = V.last_with(run, "checks") or {}
         with st.container(key=f"candidate-review-{turn['id']}", gap="small"):
             label("Candidate review")
             tone = "green" if accepted else "orange"
             st.markdown(f":{tone}[●] **{decision}** · `{run['commit'][:12]}`")
             st.markdown(md(attempt.get("summary", run.get("commit_message", "").split("\n")[0])) + ".")
-            stages = ["Proposed"] if prior.get("selected_recommendation") else []
-            stages.append("Checks recorded" if attempt.get("checks") else "Checks not recorded")
-            stages.append(decision_stage)
-            st.html('<ul class="rf-review-stages" aria-label="Candidate lifecycle">' + "".join(
-                f"<li>{stage}</li>" for stage in stages) + "</ul>")
+            show_stages(stages)
             if acceptance:
                 branch = acceptance["branch"].removeprefix("refs/heads/")
                 st.caption(f"Accepted into {md(branch)}.")
@@ -475,7 +534,7 @@ def main():
             reply(turn, latest, live, current)
 
     def thread(view):
-        """The whole conversation in page flow: it grows with the messages and the page scrolls."""
+        """Render each turn in the scrolling timeline."""
         turns = view["turns"]
         for index, turn in enumerate(turns):
             latest = index == len(turns) - 1
@@ -491,10 +550,12 @@ def main():
                 st.markdown("I stopped: " + md(view["error"]))
 
     @st.fragment(run_every=1.5)
-    def live_conversation(conversation_id):
+    def live_conversation(conversation_id, dock_status):
         """While a task runs, re-read its records so the header's status follows the engine."""
         view = ws.view(conversation_id)
-        header(view)
+        view["header_status"] = latest_status(view)
+        with dock_status.container():
+            header(view)
         thread(view)
         if not view["live"]:
             st.rerun()
@@ -820,41 +881,35 @@ def main():
             top[1].button("Close", key=close_key, type="tertiary", on_click=open_sheet, args=(None,))
 
     def artifact_panel(view):
-        turns = view["turns"] if view else []
-        if not turns:
+        if not selected:
             panel_head("Details", "close-sheet")
-            st.markdown("Nothing to show yet.")
+            st.caption("Nothing to show yet.")
             return
-        turn = next((t for t in turns if t["id"] == S.get("sheet_task")), turns[-1])
-        latest = turn is turns[-1]
+        turn = selected
+        latest = turn is view["turns"][-1]
         run = turn.get("run") or {}
-        panel_head(md(turn["title"]), "close-sheet")
-        if run.get("status") in COMPLETED and not turn["status"].get("live"):
-            with st.popover("Copy troubleshooting bundle"):
-                st.code(bundle(run), language=None)
-        diff = ws.diff(project["id"], run["id"]) if run.get("id") else ""
-        eligibility = ws.acceptance(project["id"], run["id"]) if run.get("status") == "ready" else None
-        rows = V.summary_rows(turn, diff, eligibility)
-        for key, name, text in rows:
-            with st.container(key=f"row-{key}-{name.lower()}"):
-                cells = st.columns([1.25, 5, 0.9], vertical_alignment="top")
-                with cells[0]:
-                    label(name)
-                cells[1].markdown(md(text))
-                cells[2].button("Open", key=f"detail-btn-{name.lower()}", type="tertiary", on_click=set_detail,
-                                args=(key,), help=f"Full detail: {DETAILS[key]}")
         available = [key for key in DETAILS if key in {row[0] for row in rows}
                      or (key == "process" and run and (turn["earlier"] or run.get("kind") != "analysis"))
                      or (key == "previews" and any(p.lower().endswith((".html", ".htm"))
                                                    for p in run.get("files_modified", [])))]
         if S.get("detail") not in available:
-            S["detail"] = None
-        label("Full detail")
-        tab_row(available, S.get("detail"), toggle_detail, "tab", DETAILS)
+            S["detail"] = "changes" if "changes" in available else next(iter(available), None)
+        with st.container(horizontal=True, key="drawer-head", vertical_alignment="center"):
+            if available:
+                tab_row(available, S.get("detail"), set_detail, "tab", DETAILS)
+            else:
+                st.subheader("Details", anchor=False)
+            st.button("Close", key="close-sheet", on_click=open_sheet, args=(None,))
+        st.caption(md(turn["title"]))
+        if turn["status"]["key"] == "stopped":
+            st.markdown(status_line(turn["status"]))
+        if run.get("status") in COMPLETED and not turn["status"].get("live"):
+            with st.popover("Copy troubleshooting bundle"):
+                st.code(bundle(run), language=None)
         chosen = S.get("detail")
         if not chosen:
             return
-        with st.container(border=True):
+        with st.container(key="drawer-body"):
             st.markdown(f"#### {DETAILS[chosen]}")
             if chosen == "answer":
                 detail_answer(turn, run, latest and turn["status"]["key"] == "answered")
@@ -901,42 +956,87 @@ def main():
                                     + "\n".join(f"- {md(i)}" for i in items))
         st.caption("Read-only. Notes are a small JSON file in the project's run storage.")
 
+    def run_rail():
+        with st.container(key="run-rail"):
+            with st.container(horizontal=True, key="rail-head", vertical_alignment="center"):
+                st.subheader("Run", anchor=False)
+                if selected:
+                    st.button("Details", key="toggle-details", on_click=toggle_details,
+                              args=(selected["id"],))
+                st.button("✕", key="close-rail", help="Close Run panel", on_click=toggle_rail)
+            if selected:
+                latest = selected is turns[-1]
+                if not latest:
+                    st.button("Show the latest task", key="rail-latest", type="tertiary",
+                              on_click=open_sheet, args=("task", turns[-1]["id"]))
+                if run.get("status") == "ready":
+                    status = task_status(selected, eligibility=eligibility)
+                    _, stages = candidate_state(run, latest, status)
+                    show_stages(stages)
+                    if latest and status["key"] != "accepted" and S.get("detail") != "decision":
+                        st.button("Review decision", key="rail-decision", type="primary",
+                                  on_click=open_sheet, args=("task", selected["id"], "decision"))
+                else:
+                    st.caption(md(selected["title"]))
+                for key, name, text in rows:
+                    if key in ("answer", "plan", "changes", "checks", "review", "decision"):
+                        st.button(f"**{name}**\n\n{md(text)}", key=f"rail-entry-{name.lower()}",
+                                  type="tertiary", width="stretch", on_click=open_sheet,
+                                  args=("task", selected["id"], key))
+            else:
+                st.caption("Nothing to show yet. Details appear once a request has run.")
+
     # --------------------------------------------------------------------- layout
     conversation_id = S.get("conversation")
     current = ws.view(conversation_id) if conversation_id else None
     S["_latest_turn"] = current["turns"][-1]["id"] if current and current["turns"] else None
     sheet = S.get("sheet") if S.get("sheet") in ("task", "notes") else None
-    if sheet:
-        chat, panel = st.columns([5, 4], gap="large")
-    else:
-        chat, panel = st.container(key="chat-wide"), None
+    turns = current["turns"] if current else []
+    selected = next((t for t in turns if sheet == "task" and t["id"] == S.get("sheet_task")),
+                    turns[-1] if turns else None)
+    run = (selected or {}).get("run") or {}
+    diff = ws.diff(project["id"], run["id"]) if run.get("id") and not selected["status"]["live"] else ""
+    eligibility = ws.acceptance(project["id"], run["id"]) if run.get("status") == "ready" else None
+    rows = V.summary_rows(selected, diff, eligibility) if selected else []
+    with st.container(horizontal=True, key="workspace", gap=None):
+        with st.container(key="chat-lane"):
+            conversation_bar()
+            timeline_shell = st.container(key="timeline-shell")
+            dock = st.container(key="dock")
+            with timeline_shell:
+                with st.container(key="timeline"):
+                    if project["error"]:
+                        st.error(md(project["error"]))
+                    models = ws.models()
+                    if models["error"]:
+                        st.warning("The model list could not be read, so only Automatic is offered. " + md(models["error"]))
+                    if current and current["live"]:
+                        live_conversation(conversation_id, dock.empty())
+                    elif turns:
+                        current["header_status"] = latest_status(current, eligibility if selected is turns[-1] else None)
+                        thread(current)
+                    elif current and current.get("error"):
+                        st.error(md(current["error"]))
+                    else:
+                        header(None)
+                    if RUNNER.active() and not (current and current["live"]):
+                        st.caption("RockFlow is working in another conversation. One task runs at a time.")
+                if sheet or S.get("view") == "settings":
+                    with st.container(key="drawer"):
+                        if S.get("view") == "settings":
+                            settings_page.render(ws, projects, project, close_settings)
+                        elif sheet == "notes":
+                            notes_panel()
+                        else:
+                            artifact_panel(current)
+            with dock:
+                if turns and not current["live"]:
+                    header(current)
+                composer(current)
+        if S.get("rail_open", True):
+            run_rail()
 
-    with chat:
-        if project["error"]:
-            st.error(md(project["error"]))
-        models = ws.models()
-        if models["error"]:
-            st.warning("The model list could not be read, so only Automatic is offered. " + md(models["error"]))
-        if current and current["live"]:
-            live_conversation(conversation_id)
-        else:
-            header(current)
-            if current and current["turns"]:
-                thread(current)
-            elif current and current.get("error"):
-                st.error(md(current["error"]))
-            else:
-                st.caption("Ask a question, request a change, or ask for options. The same box handles all of them.")
-            if RUNNER.active() and not (current and current["live"]):
-                st.caption("RockFlow is working in another conversation. One task runs at a time.")
-        composer(current)
-
-    if panel is not None:
-        with panel:
-            if sheet == "notes":
-                notes_panel()
-            else:
-                artifact_panel(current)
+    drawer_dismissal()
 
     # The confirmation dialog stays open across reruns until it is accepted or dismissed.
     if S.get("accepting"):
