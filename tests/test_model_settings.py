@@ -62,6 +62,43 @@ class RunnerTests(unittest.TestCase):
         self.assertNotEqual(engine("private.adapter:Model", {}).policy,
                             engine("private.adapter:Model", {"api_types": ["messages"]}).policy)
 
+    def test_png_attachments_is_an_explicit_boolean_option_declared_only_when_on(self):
+        self.assertNotIn("png_attachments", adapter_capabilities(self.model()))
+        self.assertNotIn("png_attachments", adapter_capabilities(self.model(png_attachments=False)))
+        self.assertIs(adapter_capabilities(self.model(png_attachments=True))["png_attachments"], True)
+        for bad in (1, 0, "true", "yes", None, [True]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Stop, "png_attachments must be true or false"):
+                self.model(png_attachments=bad)
+
+    def test_an_adapter_declares_png_attachments_only_as_a_boolean(self):
+        class Declares:
+            def __init__(self, value):
+                self.value = value
+
+            def capabilities(self):
+                return {"png_attachments": self.value}
+
+        self.assertEqual(adapter_capabilities(Declares(True)), {"png_attachments": True})
+        self.assertEqual(adapter_capabilities(Declares(False)), {})
+        for bad in (1, "true", None, ["image/png"]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Stop, "png_attachments must be true or false"):
+                adapter_capabilities(Declares(bad))
+
+    def test_enabling_png_attachments_changes_no_execution_policy(self):
+        def engine(adapter, options):
+            raw = dict(repo="app", storage="app.runs", base="main", write=["*"], checks=[], adapter=adapter,
+                       model_options=options)
+            return Engine(Settings.parse(raw, self.root), None)
+
+        plain = engine(ADAPTER, self.options)
+        for value in (True, False):
+            enabled = engine(ADAPTER, {**self.options, "png_attachments": value})
+            self.assertEqual((plain.policy, plain.recovery_policy, plain.context),
+                             (enabled.policy, enabled.recovery_policy, enabled.context))
+        # Another adapter may give the same key a meaning of its own, so there it still counts.
+        self.assertNotEqual(engine("private.adapter:Model", {}).policy,
+                            engine("private.adapter:Model", {"png_attachments": True}).policy)
+
     def test_a_declared_api_type_list_is_enforced_before_anything_runs(self):
         declared = self.model(api_types=["responses"])
         with self.assertRaisesRegex(Stop, "API type messages is not one this model connection supports"):

@@ -1,5 +1,7 @@
 """Fictional subprocess runner for adapter tests and the offline smoke test."""
 import argparse
+import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,6 +34,24 @@ def smoke_reply(request, context):
     }
 
 
+def scripted_reply(replies, request, context):
+    """replies[role]: one reply, or a list answered in turn as observations arrive. A request that carries an
+    attachment is answered from replies[role + "+attachment"] when that is given."""
+    role = context["role"]
+    found = replies[role + "+attachment" if request.get("attachments") and role + "+attachment" in replies else role]
+    if isinstance(found, list):
+        found = found[min(len(context["context"].get("observations") or ()), len(found) - 1)]
+    return found
+
+
+def attachment_file(request, item):
+    path = Path(item["path"])
+    assert path.is_absolute() and path.parent == request.parent and not path.is_symlink()
+    data = path.read_bytes()
+    return {"name": path.name, "mode": path.stat().st_mode & 0o777, "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(), "base64": base64.b64encode(data).decode("ascii")}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--request", "--input-file", type=Path, required=True)
@@ -49,11 +69,18 @@ def main():
         if os.name == "posix":
             assert args.request.parent.stat().st_mode & 0o777 == 0o700
             assert all(path.stat().st_mode & 0o777 == 0o600 for path in (args.request, args.response, context_file))
-        Path(options["record"]).write_text(json.dumps({
+        seen = {
             "request": str(args.request), "response": str(args.response), "context_file": str(context_file),
             "label": request["model_label"], "context": context,
-            **{k: request[k] for k in ("max_output_tokens", "api_type") if k in request},
-        }), encoding="utf-8")
+            **{k: request[k] for k in ("max_output_tokens", "api_type", "attachments") if k in request},
+        }
+        if request.get("attachments"):  # What the runner could actually read, taken before the adapter cleans up.
+            seen["attachment_files"] = [attachment_file(args.request, item) for item in request["attachments"]]
+        Path(options["record"]).write_text(json.dumps(seen), encoding="utf-8")
+        if "log" in options:  # One line per call, for a task that calls the runner several times.
+            with open(options["log"], "a", encoding="utf-8") as stream:
+                stream.write(json.dumps(dict({key: value for key, value in seen.items() if key != "context"},
+                                             role=context["role"])) + "\n")
     mode = options["mode"]
     if "stderr" in options:
         print(options["stderr"], file=sys.stderr, flush=True)
@@ -79,6 +106,8 @@ def main():
     output = {"success": True, "complete": True, "text": '{"ok":true}'}
     if mode == "smoke":
         output["text"] = json.dumps(smoke_reply(request, context))
+    elif mode == "scripted":
+        output["text"] = json.dumps(scripted_reply(options["replies"], request, context))
     elif mode == "incomplete":
         output.update(complete=False, text=secret)
     elif mode == "runner_failure":

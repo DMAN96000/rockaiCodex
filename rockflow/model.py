@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 
+from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import Stop, TemporaryFailure, capture, number, object_keys, strings, text
 
 
@@ -333,12 +334,18 @@ def choice_selection(choice, purpose):
 OVERRIDE_LABELS = {"max_output_tokens": "output capacity", "timeout": "timeout"}
 
 
+def accepts_png(model):
+    """True only when the adapter itself declares that it accepts a PNG screenshot. Never inferred."""
+    return adapter_capabilities(model).get(PNG_ATTACHMENTS) is True
+
+
 def adapter_capabilities(model):
     """What an adapter declares for named models, validated. {} when it declares nothing.
 
     An adapter may provide capabilities() returning any of: "api_types", the API types its runner accepts
     for a named model; "max_output_tokens" and "timeout", each [lowest, highest] accepted as a per-model
-    override. Nothing here is inferred from model names.
+    override; "png_attachments", true when it accepts one PNG screenshot through complete(..., attachments=...).
+    Nothing here is inferred from model names.
     """
     declare = getattr(model, "capabilities", None)
     if not callable(declare):
@@ -349,8 +356,13 @@ def adapter_capabilities(model):
         raise
     except Exception as exc:
         raise Stop(f"Model adapter capabilities() failed ({type(exc).__name__})") from None
-    object_keys(raw, (), ("api_types", *MODEL_OPTION_FIELDS))
+    object_keys(raw, (), ("api_types", PNG_ATTACHMENTS, *MODEL_OPTION_FIELDS))
     result = {}
+    if PNG_ATTACHMENTS in raw:
+        if type(raw[PNG_ATTACHMENTS]) is not bool:
+            raise Stop("Declared png_attachments must be true or false")
+        if raw[PNG_ATTACHMENTS]:
+            result[PNG_ATTACHMENTS] = True
     if "api_types" in raw:
         types = strings(raw["api_types"], "Declared API type", 50)
         if len(set(types)) != len(types) or any(item != item.strip() or not item.isprintable() or len(item) > 80

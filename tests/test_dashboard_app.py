@@ -20,13 +20,16 @@ from unittest.mock import patch
 import urllib.request
 
 from example.dashboard import fixture, scripted
-from rockflow import configure
+from rockflow import attachments, configure
 from rockflow.core import Stop, load, save
 from rockflow.dashboard import theme
 from rockflow.dashboard import view as V
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, Workspace
+
+import screenshot_project
+from synthetic_png import png
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "rockflow" / "dashboard" / "app.py"
@@ -1049,6 +1052,73 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="toggle-details")
         self.click(key="tab-proof")
         self.assertIn("reason code `unrecorded`", self.page())
+
+    # ------------------------------------------------------------------ a PNG screenshot
+    # AppTest cannot choose a file, so a real upload is exercised in tests/browser_screenshot.py. Here: when the
+    # control is offered, and that an open control without a PNG never lets the text go alone.
+    def captions(self):
+        return "\n".join(c.value for c in self.at.caption).replace("\\", "")
+
+    def test_the_attach_control_is_offered_only_by_a_connection_set_up_for_screenshots(self):
+        composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
+        self.assertEqual(self.buttons("attach-"), [])  # The fixture's connection does not declare it.
+        _, log = screenshot_project.use_runner(self.ws, self.root.parent)
+        self.click(key="project-tab-reading-room")
+        self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-png"])
+        self.assertFalse(composer().disabled)
+        self.click(key="attach-png")
+        self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-remove"])
+        self.assertTrue(composer().disabled)
+        self.assertIn(V.CHOOSE_PNG, self.captions())
+        # Even a send that reaches the server while the control is open without a PNG starts nothing.
+        composer().set_value("What is visible in this screenshot?").run()
+        self.assertIsNone(RUNNER.active())
+        self.assertEqual((self.ws.conversations("reading-room"), screenshot_project.calls(log)), ([], []))
+        self.assertEqual([t.value for t in self.at.toast], [V.CHOOSE_PNG + " Nothing was sent."])
+        self.click(key="attach-remove")
+        self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-png"])
+        self.assertFalse(composer().disabled)
+        self.say("How is the catalogue kept?")  # Removed: the text goes alone, as it always has.
+        self.assertIn("**Answered**", self.header())
+        self.assertEqual({str(call["attachments"]) for call in screenshot_project.calls(log)}, {"[]"})
+        # While the control is open nothing else starts either: an option's button would go without the screenshot.
+        self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 1"])
+        self.click(key="attach-png")
+        turns = len(self.ws.view(self.at.session_state["conversation"])["turns"])
+        self.click(prefix="do-")
+        self.assertIsNone(RUNNER.active())
+        self.assertEqual(len(self.ws.view(self.at.session_state["conversation"])["turns"]), turns)
+        self.assertEqual([t.value for t in self.at.toast], [V.ATTACH_OPEN])
+        self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-remove"])  # Still open, nothing dropped.
+        self.click(key="attach-remove")
+        self.click(key="project-tab-pantry-planner")
+        self.assertEqual(self.buttons("attach-"), [])
+
+    def test_a_screenshot_answer_offers_no_implement_and_a_stopped_one_no_continue(self):
+        image = png(text="PRIVATE_FIXTURE_MARKER")
+        both = dict(screenshot_project.REPLIES, **{"analysis+attachment": screenshot_project.REPLIES["analysis"]})
+        runner, log = screenshot_project.use_runner(self.ws, self.root.parent, replies=both)
+        answered = self.ws.create_conversation("reading-room")["id"]
+        self.ws.send(answered, "What is visible in this screenshot?", attachment=image)
+        self.click(key="project-tab-reading-room")
+        self.at.session_state["conversation"] = answered
+        self.run_app()
+        self.assertIn("**Answered**", self.header())
+        self.assertIn("Add a sorted view", self.page())  # The option is described, and would be eligible otherwise.
+        self.assertEqual(self.buttons("do-"), [])
+        self.assertIn(V.SCREENSHOT_HINT, self.captions())
+        self.assertIn("Screenshot attached (not kept)", " ".join(e.label for e in self.at.expander).replace("\\", ""))
+        self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
+        # A screenshot request that stopped cannot be continued: no Continue, and what to do instead.
+        screenshot_project.script(runner, log, "process_failure", exit=1)
+        stopped = self.ws.create_conversation("reading-room")["id"]
+        self.ws.send(stopped, "What is visible in this screenshot?", attachment=image)
+        self.at.session_state["conversation"] = stopped
+        self.run_app()
+        self.assertEqual(self.buttons("continue-"), [])
+        self.assertIn("Send the request again with the screenshot attached.", self.page().replace("\\", ""))
+        self.assertEqual(self.at.chat_input(key="composer").placeholder,
+                         "Attach the screenshot and send the request again, or start with --new…")
 
 
 @unittest.skipUnless(HAS_STREAMLIT, "the optional dashboard needs Streamlit (developed against 1.50.0)")

@@ -6,6 +6,7 @@ own explanatory reason is shown verbatim beside it, never parsed.
 import re
 
 from rockflow import actions
+from rockflow import attachments as screenshots
 from rockflow import guidance as specialist
 from rockflow import items as contract
 from rockflow.continuity import EXPERIMENT, describe as describe_follow_up
@@ -207,6 +208,57 @@ REFRESH_HINT = ("This answer was recorded before RockFlow published structured o
                 "implemented directly. Refresh asks the question again, read-only, and gives options to choose from.")
 
 
+SCREENSHOT_HINT = ("This is feedback on a screenshot, so nothing here changes the code, and RockFlow did not keep the "
+                   "image. To change something, describe the change as a new request: RockFlow will check it against "
+                   "the source.")
+
+
+CHOOSE_PNG = "Choose a PNG screenshot (up to 5 MiB) to attach, or remove the screenshot to send text only."
+NOT_SENT = "Nothing was sent."
+ATTACH_OPEN = ("A screenshot is attached, and it goes only with a request you type. Nothing was started. Send it with "
+               "your request, or remove the screenshot first.")
+ATTACH_HELP = ("Attach one PNG screenshot (up to 5 MiB) to a new request, for read-only feedback. RockFlow sends it "
+               "with that request only and does not keep it.")
+
+
+def held_screenshot(upload):
+    """(bytes, "") when the chosen file is a PNG RockFlow accepts, else (None, why it is not).
+
+    upload is what Streamlit hands the dashboard for a chosen file, or None when none is held: nothing was chosen,
+    or the upload did not arrive. Only its size and bytes are read, never its name.
+    """
+    if upload is None:
+        return None, CHOOSE_PNG
+    try:
+        if upload.size > screenshots.MAX_BYTES:  # Refused by its size, before its bytes are copied.
+            raise Stop(screenshots.TOO_LARGE)
+        return screenshots.png(bytes(upload.getvalue())), ""
+    except Stop as exc:
+        return None, str(exc)
+
+
+def composer_submission(message, attaching, upload):
+    """(message, attachment, problem) for one press of send.
+
+    attaching is True while the operator has the attach control open. Then the message goes only together with
+    a PNG RockFlow accepts: with none, nothing is sent and problem says why. The text is never sent alone until
+    the operator removes the screenshot, which closes the control. With the control closed no file is read.
+    """
+    if not message or not message.strip():
+        return None, None, ""
+    if not attaching:
+        return message, None, ""
+    data, problem = held_screenshot(upload)
+    if data is None:
+        return None, None, problem + " " + NOT_SENT
+    return message, data, ""
+
+
+def sent_note(turn):
+    """What the operator's own line says about a screenshot sent with it. "" for a message without one."""
+    return "Screenshot attached (not kept)" if screenshots.attached(turn) else ""
+
+
 def _evaluation(item, number):
     item.update(button="Plan this evaluation",
                 message=f"Analysis only. Prepare an evaluation plan for option {number} of your last answer.")
@@ -362,6 +414,8 @@ def options_hint(view, items):
     if needs_refresh(view):
         return REFRESH_HINT
     snapshot, _ = published(view["run"])
+    if snapshot["presentation"].get("screenshot"):  # Read-only for good: no option of it is ever offered or taken.
+        return SCREENSHOT_HINT
     if not any(finding["counts_as_evidence"] for finding in snapshot["findings"]):
         why = ("Every finding in this answer is an assumption" if snapshot["findings"]
                else "This answer recorded no findings")

@@ -1,5 +1,88 @@
 # Verification record
 
+## Manual PNG screenshot feedback
+
+Base `37808203bb56ece1cebc0312bd633e685d389b8c` (`ui/c2-integrated`). All
+projects, runner replies and images were synthetic. The runner was the
+fictional script in `tests/fixtures/fake_runner.py`. It proves transport: the
+exact bytes and the descriptor that reach a runner. It is not a model, so no
+result here shows that a model can see an image. Nothing in this section is
+live-verified.
+
+**Native picker, observed first.** Streamlit 1.50.0's own
+`st.chat_input(accept_file=True)` was driven in Chromium with a synthetic PNG.
+With the upload request aborted, with the upload answered by HTTP 500, and
+with a file over the server's upload limit, the file was dropped and the
+callback received the typed text with an empty file list. The server could
+not tell these cases from a message sent without a file. The composer
+therefore uses an explicit attach control instead of the native picker.
+
+**Real composer** (`tests/browser_screenshot.py`, Streamlit 1.50.0 and
+Chromium, subprocess adapter and the fictional runner). A project whose
+connection lacks `png_attachments` showed no attach control. With the control
+open, the message box was disabled and showed the reason for: nothing chosen,
+words saved under a `.png` name, a PNG of 5 MiB plus one byte, a PNG declaring
+8,001 by 100 pixels, and an upload request that was aborted. A forced press of
+send sent nothing in each case, and the runner had not been called and no turn
+existed after all five. After choosing a valid PNG its file name was shown;
+Remove screenshot took it away, and the next message reached the runner with
+`"attachments": []` and was answered from an inspected file as before. With
+the PNG attached, "What is visible in this screenshot?" reached the runner
+with `[{"path": "<request directory>/attachment-1.png", "mime_type":
+"image/png"}]`, the file the runner read was byte-identical to the chosen one
+with mode 0600, the answer was shown, the run recorded no inspected file and
+`screenshot_inspection`, and no Implement button was offered. With the runner
+exiting 1, the request stopped with what to do and no Continue. Afterwards no
+file under the dashboard home, the sessions or the run storage, and no
+troubleshooting bundle, contained the image bytes, their base64, the upload's
+file name, the staged name or the request directory's name, and every request
+directory was gone. With the composer lock removed in a copy of the tree, this
+test failed at the first disabled check.
+
+**Scripted tests.** 55 added test executions (597 before, 652 now):
+`tests/test_attachments.py` (11), `tests/test_screenshot.py` (27, through the
+engine, the conversation and the workspace), six in
+`tests/test_subprocess_adapter.py`, three in `tests/test_model_settings.py`,
+four in `tests/test_dashboard_view.py` and two in
+`tests/test_dashboard_app.py`, each run from both entry points. Each was
+written first and seen failing for the missing behaviour, except the checks
+that ordinary text-only analysis keeps its evidence requirements and that a
+text-only "Analysis only." answer still accepts a later selection, which
+guard unchanged behaviour and passed from the start.
+
+**Security review.** One independent review of attachment validation,
+temporary files and persistence read the finished diff and ran its own
+probes. It found no image bytes, base64, name, path, size or hash in any
+record, index, note, log or troubleshooting bundle after an answered run and
+four failure modes, and no route from a screenshot answer to a change
+(same project and cross-project, with and without a selection, with the run
+marker deleted, by refresh, retry and resume). It confirmed four defects,
+each then reproduced by a failing test and fixed: the validator compared each
+chunk with all earlier ones, so a valid file of 80,000 chunks under 1 MiB
+took 6.8 s here and a 5 MiB one minutes (now one pass, 0.1 s for the same
+file); an animated PNG, a reserved chunk name and a palette longer than the
+bit depth allows were accepted (now refused); a message refused for carrying
+a screenshot with "Implement option N" still renamed a new conversation (now
+refused first); and with the attach control open an option button started
+its action without the screenshot and dropped it unseen (now nothing starts
+and the reason is shown). Left as documented limits: a hang-up or unhandled
+termination signal during a call leaves the request directory behind;
+compressed text chunks and image data are not inflated or bounded by
+RockFlow; and RockFlow cannot tell whether a runner used the attachment.
+
+Full discovery passed all 652 tests, none skipped, on Python 3.9.25 with
+Streamlit 1.50.0 and Git 2.25.1 first on `PATH` with an isolated `HOME`. In
+the same environment the standard and weekly demos, the conversation replay,
+the offline smoke check and the smoke run each exited 0, and
+`browser_screenshot.py`, `browser_dashboard.py` and `browser_accept.py` each
+passed their one test.
+
+**Not verified here.** Live vision through a real runner and model. RockFlow
+does not decode pixels. Text typed into the composer is not restored when a
+send is refused. A screenshot request that needs a clarifying reference
+question first ends with that question and must be sent again with its
+screenshot.
+
 ## Subprocess runner failure diagnostics
 
 Six synthetic failure cases reproduced missing transport details on

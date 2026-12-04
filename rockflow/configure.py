@@ -34,7 +34,8 @@ from .dashboard import theme
 from .engine import CONTEXT_GROUPS, Engine
 from .git import GitRepo
 from .memory import carry_notes
-from .model import MODEL_OPTION_FIELDS, OVERRIDE_LABELS, adapter_capabilities, load_model, probe_model, selection_problems
+from .model import (MODEL_OPTION_FIELDS, OVERRIDE_LABELS, accepts_png, adapter_capabilities, load_model, probe_model,
+                    selection_problems)
 from .onboarding import _problems, build, check_problems, detect, regression_check, scan, write_new
 from .workspace import AUTOMATIC, RUNNER, parse_models, task_status
 
@@ -627,6 +628,20 @@ def _adapter(settings):
     if key not in _ADAPTERS:
         _ADAPTERS[key] = load_model(settings.adapter, settings.model_options)
     return _ADAPTERS[key]
+
+
+def accepts_screenshot(ws, project_id):
+    """True when the project's model connection is set up to take a PNG screenshot. Loading makes no model call.
+
+    This decides only whether the composer offers the control. The engine checks the model that actually answers.
+    """
+    try:
+        entry = ws.project(project_id)
+        if entry["error"]:
+            return False
+        return accepts_png(_adapter(Settings.parse(load(entry["config"]), entry["config"].parent)))
+    except (Stop, OSError, ValueError):
+        return False
 
 
 def connections_capabilities(ws):

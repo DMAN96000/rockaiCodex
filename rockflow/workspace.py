@@ -27,11 +27,13 @@ import re
 import threading
 import time
 
-from .conversation import TIMED_OUT, Conversation, project as open_project, separate, smaller_step
+from . import attachments as screenshots
+from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
+                           separate, smaller_step)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
 from .git import GitRepo
 from .memory import FIELDS, notes_path, read_notes
-from .model import model_entry
+from .model import load_model, model_entry
 from .troubleshooting import recorded_runner_failure
 
 AUTOMATIC = "Automatic"
@@ -223,6 +225,13 @@ def task_status(view, *, live=False, eligibility=None):
     if live and status in ("routing", "dispatched", "running", "finalizing", None):
         key, detail = live_stage(state, view.get("run_directory") if state else None, view.get("directory"))
         return result(key, detail, live=True)
+    if screenshots.attached(turn) and status not in ("analyzed", "handoff_stopped"):
+        # Its image was never kept, so there is nothing to answer or continue: say what stopped it and what to do.
+        asked = (state or turn).get("question") if status in ("route_question", "needs_input") else ""
+        said = ("RockFlow asked: " + asked if asked else (recorded_runner_failure(state) if state else "")
+                or (state or turn).get("error") or view.get("worker_error") or "The request stopped")
+        return result("stopped", said + ("" if said.endswith((".", "?", "!")) else ".") + " " + screenshots.NOT_KEPT,
+                      screenshot_gone=True)
     if status == "route_question" or status == "needs_input":
         return result("needs_answer", "One question before RockFlow can continue",
                       question=(state or turn).get("question", ""))
@@ -310,7 +319,8 @@ class TaskRunner:
             with self._guard:
                 self._testing -= 1
 
-    def start(self, workspace, conversation_id, message, model=AUTOMATIC, selection=None):
+    def start(self, workspace, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None):
+        """attachment is one PNG screenshot, as bytes. It is handed to the task and is never part of the job."""
         with self._guard:
             if self._testing:
                 raise Stop("A model test is running. Try again in a moment.")
@@ -318,10 +328,13 @@ class TaskRunner:
                 raise Stop("RockFlow is already working on a task. One task runs at a time.")
             self.errors.pop(conversation_id, None)
             job = {"conversation": conversation_id, "message": message, "model": model, "started": now()}
+            extra = {}
+            if attachment is not None:
+                job["screenshot"], extra["attachment"] = True, attachment
 
             def work():
                 try:
-                    workspace.send(conversation_id, message, model, selection=selection)
+                    workspace.send(conversation_id, message, model, selection=selection, **extra)
                 except Exception as exc:  # Report it to the dashboard; never take the server down.
                     self.errors[conversation_id] = str(exc) or type(exc).__name__
 
@@ -596,10 +609,11 @@ class Workspace:
                 "busy_elsewhere": bool(job) and not live}
 
     # ---------------------------------------------------------------- acting
-    def send(self, conversation_id, message, model=AUTOMATIC, selection=None):
+    def send(self, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None):
         """Send one message. Blocks until RockFlow stops; the dashboard calls it through RUNNER.
 
         selection is the binding of the option a button showed; see rockflow.conversation.Conversation.send.
+        attachment is one PNG screenshot, as bytes, for a new read-only request; see there too.
         """
         conversation = self.conversation(conversation_id)
         entry = self.project(conversation["project"])
@@ -608,6 +622,12 @@ class Workspace:
         choice = self.model_choice(model)
         # "--new …" starts a separate request, as talk --new does. The previous turn and its run stay as they are.
         fresh, message = separate(message)
+        if attachment is not None:
+            # Refused before the conversation is named after the message or anything about it is recorded.
+            check_screenshot(attachment, message, selection)
+            settings = Settings.parse(load(entry["config"]), entry["config"].parent)
+            if not accepts_screenshot(load_model(settings.adapter, settings.model_options), choice):
+                raise Stop(screenshots.UNSUPPORTED, category="attachment")
         self.note_turn(conversation_id)  # The previous turn keeps its place before a new one starts.
         if conversation["title"] == NEW_TITLE and not conversation.get("turns"):
             def name(data):
@@ -617,7 +637,7 @@ class Workspace:
             self._update_index(name)  # The first message names the conversation while it runs.
         try:
             _, state = Conversation(self.session(conversation)).send(message, entry["config"], fresh=fresh, model=choice,
-                                                                     selection=selection)
+                                                                     selection=selection, attachment=attachment)
         finally:
             self.refresh_index(conversation_id)
         return state

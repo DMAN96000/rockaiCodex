@@ -10,6 +10,7 @@ Nothing here reads or writes a record. The conversation resolves the reference; 
 import json
 import re
 
+from . import attachments as screenshots
 from .core import Stop
 
 MAX_BYTES = 12000  # The whole follow_up context, measured as the engine measures a payload (ASCII-escaped JSON).
@@ -632,6 +633,9 @@ def context(states, reference, changed, current=None, limit=MAX_BYTES, also=()):
                 block["source_changed"] = state["base"] != current
             if _guidance(state):
                 block["guidance"] = _guidance(state)
+            if screenshots.attached(state):  # Its image is never carried forward, and the later answer is told so.
+                block["basis"] = "A screenshot from the operator, and any source it inspected. No tests or commands ran."
+                block["screenshot"] = screenshots.EARLIER
             blocks.append(block)
             plan.append(_pieces(state, differs))
         follow_up = {"analyses": blocks}

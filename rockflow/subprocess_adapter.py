@@ -13,6 +13,8 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 
+from . import attachments as screenshots
+from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import Stop, TemporaryFailure, capture, number, object_keys, text
 from .model import (JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
                     response_shape, usage_counts)
@@ -40,7 +42,7 @@ class SubprocessModel:
         object_keys(options, ("interpreter", "runner", "config_path", "models"), (
             "request_argument", "response_argument", "timeout", "max_output_tokens", "max_context_bytes",
             "max_request_bytes", "max_response_bytes", "request_fields", "response_fields", "environment_provider",
-            "api_types",
+            "api_types", PNG_ATTACHMENTS,
         ))
         self.interpreter = self._path(options, "interpreter")
         if not os.access(self.interpreter, os.X_OK):
@@ -75,6 +77,10 @@ class SubprocessModel:
                            for item in types)):
                 raise Stop("api_types must list 1 to 20 distinct API type names")
             self.api_types = list(types)
+        # Optional and off unless set: this connection's runner accepts one PNG screenshot with an analysis request.
+        self.png_attachments = options.get(PNG_ATTACHMENTS, False)
+        if type(self.png_attachments) is not bool:
+            raise Stop("png_attachments must be true or false")
         self.context_limit = number(options.get("max_context_bytes", 340000), 1, 10000000, "Context byte limit")
         self.request_limit = number(options.get("max_request_bytes", 384000), 1, 10000000, "Combined request byte limit")
         self.response_limit = number(options.get("max_response_bytes", 1000000), 1, 10000000, "Response byte limit")
@@ -92,6 +98,8 @@ class SubprocessModel:
         declared = {"max_output_tokens": list(OUTPUT_TOKEN_RANGE), "timeout": list(TIMEOUT_RANGE)}
         if self.api_types is not None:
             declared["api_types"] = list(self.api_types)
+        if self.png_attachments:
+            declared[PNG_ATTACHMENTS] = True
         return declared
 
     def for_model(self, entry):
@@ -183,13 +191,20 @@ class SubprocessModel:
         except Exception:
             raise Stop("Runner environment provider failed") from None
 
-    def complete(self, role, system, context):
+    def complete(self, role, system, context, attachments=()):
+        """attachments: at most one PNG screenshot, as bytes, for a connection that sets png_attachments.
+
+        It is checked again here, written under this adapter's own file name beside the request in the private
+        directory of this one call, and named to the runner as {"path", "mime_type"}. Nothing of it is kept on
+        the adapter or in last_call, which records only how many came with the call.
+        """
         self.call_count += 1
         started = time.monotonic()
         model = self.models.get(role)
         category = "process"
         exit_code = None
         metadata = {}
+        images = tuple(attachments) if isinstance(attachments, (list, tuple)) else (attachments,)
 
         def fail(kind, message):
             nonlocal category, metadata
@@ -216,6 +231,15 @@ class SubprocessModel:
         try:
             if model is None:
                 fail("routing", "No runner model is mapped for this role")
+            if images:  # Refused before any file or process exists, and never sent without it.
+                if not self.png_attachments:
+                    fail("attachment", screenshots.UNSUPPORTED)
+                if len(images) > 1:
+                    fail("attachment", screenshots.ONLY_ONE)
+                try:
+                    screenshots.png(images[0])
+                except Stop as exc:
+                    fail("attachment", str(exc))
             category = "request"
             body = json.dumps({"role": role, "context": context}, ensure_ascii=True, allow_nan=False).encode("utf-8")
             if len(body) > self.context_limit:
@@ -223,9 +247,12 @@ class SubprocessModel:
             with tempfile.TemporaryDirectory(prefix="rockflow-runner-") as temp:
                 directory = Path(temp).resolve()
                 main_file, request, response = (directory / name for name in ("context.json", "request.json", "response.json"))
+                # The file name is this adapter's own: nothing the operator's file was called reaches the runner.
+                staged = [(directory / f"attachment-{number}.png", data) for number, data in enumerate(images, 1)]
                 fields = dict(
                     model_label=model, prompt=system + f"\n\nRole: {role}\nRead the JSON context in the main file.",
-                    main_file=str(main_file), config_path=str(self.config), attachments=[],
+                    main_file=str(main_file), config_path=str(self.config),
+                    attachments=[{"path": str(path), "mime_type": screenshots.MIME} for path, _ in staged],
                 )
                 if role in self.tokens:
                     fields["max_output_tokens"] = self.tokens[role]
@@ -235,7 +262,7 @@ class SubprocessModel:
                                      ensure_ascii=True).encode("utf-8")
                 if len(body) + len(payload) > self.request_limit:
                     fail("request_size", "Runner request and context exceed the combined byte limit")
-                for path, data in ((main_file, body), (request, payload), (response, b"")):
+                for path, data in ((main_file, body), (request, payload), (response, b""), *staged):
                     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                     with os.fdopen(fd, "wb") as stream:
                         stream.write(data)
@@ -336,6 +363,8 @@ class SubprocessModel:
             }
             if self.api_type:
                 self.last_call["api_type"] = self.api_type
+            if images:
+                self.last_call["attachments"] = len(images)  # A count only: never a name, a path or the bytes.
 
     def _response(self, path, fail):
         try:

@@ -6,11 +6,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from rockflow import items
+from rockflow import attachments, items
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import CSP, preview_frame, safe_preview
 from rockflow.verification import PROOF_REASON_CODES
 from rockflow.workspace import STATUS_LABELS, task_status
+
+from synthetic_png import png
 
 
 def check(code=0, run=4, skipped=0, error=""):
@@ -538,6 +540,56 @@ class PreviewSafetyTests(unittest.TestCase):
         self.assertNotIn("allow-", frame)
         self.assertNotIn("\n", frame)  # One line, so markdown keeps the iframe tag whole.
         self.assertIn("&lt;p&gt;one&lt;/p&gt;&#10;&lt;p&gt;two&lt;/p&gt;", frame)
+
+
+class Upload:
+    """What Streamlit hands the dashboard for a chosen file. RockFlow reads its size and bytes, never its name."""
+
+    def __init__(self, data):
+        self.data, self.size, self.reads = data, len(data), 0
+
+    @property
+    def name(self):
+        raise AssertionError("The name of an uploaded file must never be read.")
+
+    def getvalue(self):
+        self.reads += 1
+        return self.data
+
+
+class ScreenshotComposerTests(unittest.TestCase):
+    """What one press of send does when the attach control is closed, open without a PNG, and open with one."""
+
+    PNG = png(text="PRIVATE_FIXTURE_MARKER")
+
+    def test_with_the_control_closed_the_message_goes_as_text(self):
+        self.assertEqual(V.composer_submission("Fix the crash", False, None), ("Fix the crash", None, ""))
+        # A file left in a control that was closed is not sent: closing it is the operator's remove.
+        left = Upload(self.PNG)
+        self.assertEqual(V.composer_submission("Fix the crash", False, left), ("Fix the crash", None, ""))
+        self.assertEqual(left.reads, 0)
+        for empty in ("", "   ", None):
+            self.assertEqual(V.composer_submission(empty, True, Upload(self.PNG)), (None, None, ""))
+
+    def test_with_the_control_open_a_valid_png_goes_with_the_message(self):
+        message, attachment, problem = V.composer_submission("What is visible?", True, Upload(self.PNG))
+        self.assertEqual((message, attachment, problem), ("What is visible?", self.PNG, ""))
+        self.assertIs(type(attachment), bytes)
+
+    def test_with_the_control_open_the_text_is_never_sent_alone(self):
+        oversized = Upload(png(size=attachments.MAX_BYTES + 1))
+        for upload, why in ((None, V.CHOOSE_PNG), (Upload(b"not a picture"), attachments.NOT_PNG),
+                            (Upload(self.PNG[:-4]), attachments.DAMAGED), (oversized, attachments.TOO_LARGE),
+                            (Upload(png(declared=(9000, 9))), attachments.TOO_MANY_PIXELS)):
+            with self.subTest(why):
+                self.assertEqual(V.held_screenshot(upload), (None, why))
+                self.assertEqual(V.composer_submission("What is visible?", True, upload),
+                                 (None, None, why + " Nothing was sent."))
+        self.assertEqual(oversized.reads, 0)  # Refused by its size, before its bytes are copied.
+
+    def test_a_turn_says_when_a_screenshot_came_with_it(self):
+        self.assertEqual(V.sent_note({"message": "x", "attachment": attachments.marker()}), "Screenshot attached (not kept)")
+        self.assertEqual(V.sent_note({"message": "x"}), "")
 
 
 if __name__ == "__main__":

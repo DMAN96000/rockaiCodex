@@ -67,6 +67,9 @@ host see:
   when the model asks which omitted one is needed is carried ahead of the rest when the run
   resumes. A first analysis is unchanged. If the budget cannot hold even the outline of an
   earlier analysis, the conversation answers the request on its own, as before this step.
+  An earlier analysis that came with a PNG screenshot is carried the same way, without the
+  image: its entry adds a fixed `screenshot` sentence saying one was attached, was not kept and
+  can be attached again to a new request, and its `basis` says it rested on a screenshot.
 - The analysis `system` of a follow-up ends with one fixed engine paragraph of about 1.2 KB,
   placed before any guidance text. Earlier model output never enters `system`.
 - The conversation resolves the reference after routing and only for an analysis. A numbered
@@ -387,6 +390,23 @@ list `api_types`, those types. The dashboard's Model Test calls the bound
 adapter's `complete("intake", ...)` once with a short prompt and checks the
 reply and the adapter's `last_call` (`model_label` and `api_type`); see
 [Named models](SUBPROCESS_RUNNER.md#named-models).
+
+An adapter that can pass one PNG screenshot to its model declares
+`{"png_attachments": True}` in `capabilities()` (the exact boolean) and accepts
+an `attachments` keyword: `complete(role, system, context, attachments=())`.
+The engine passes it only for the analysis calls of a request that came with a
+screenshot, as a tuple holding the image's bytes, already checked as one
+complete PNG of at most 5 MiB and 16,000,000 pixels. Every other call is made
+with three arguments, as before, so an adapter that does not declare the
+capability needs no change. A request with a screenshot is refused before
+anything is recorded when the adapter that would answer does not declare it,
+and is never sent without the image. The adapter must not keep the bytes, a
+file name or a path in `last_call`, on itself or in an error message: RockFlow
+records `last_call` and error text as given. Conversation and dashboard hosts
+pass the image as `attachment=` to `Conversation.send`, `Workspace.send` or
+`TaskRunner.start`. The answer is read-only: no change is started from it by
+any route, the image is not kept, and a later request never carries it; see
+[PNG screenshot](SUBPROCESS_RUNNER.md#png-screenshot).
 
 ## Repository and checkout
 

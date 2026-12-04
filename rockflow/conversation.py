@@ -4,17 +4,36 @@ from pathlib import Path
 import uuid
 
 from . import actions, continuity
+from . import attachments as screenshots
 from . import guidance as specialist
 from . import items as contract
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
 from .engine import Engine
 from .memory import remember
-from .model import bind_model, choice_selection, load_model, model_choice
+from .model import accepts_png, bind_model, choice_selection, load_model, model_choice
 
 
 def project(config, *, model=False):
     cfg = Settings.parse(load(config), config.parent)
     return Engine(cfg, load_model(cfg.adapter, cfg.model_options) if model else None)
+
+
+def accepts_screenshot(model, choice=None):
+    """True when the model that would answer a question takes a PNG screenshot: the project's own adapter, or the
+    chosen model bound to it."""
+    return accepts_png(bind_model(model, choice_selection(choice, "questions")) if choice else model)
+
+
+def check_screenshot(attachment, message, selection=None):
+    """Refuse a screenshot that is not one PNG RockFlow accepts, or that comes with something it cannot go with.
+
+    Called before anything is recorded or named after the message. Raises Stop (category "attachment").
+    """
+    screenshots.png(attachment)
+    if message is None:
+        raise Stop(screenshots.NEW_REQUEST_ONLY, category="attachment")
+    if selection is not None or (isinstance(message, str) and selected(message)[2]):
+        raise Stop(screenshots.NO_SELECTION, category="attachment")
 
 
 def options(analysis):
@@ -152,8 +171,8 @@ def smaller_step(state):
 
 def route(engine, record, assessment):
     state = record.state
-    if analysis_only(state["message"]):
-        return {"action": "analysis"}
+    if analysis_only(state["message"]) or screenshots.attached(state):
+        return {"action": "analysis"}  # A request with a screenshot is read-only feedback, like an explicit hold.
     if assessment and contract.is_contract(assessment):
         engine.completed_analysis(assessment)  # Its summary is read below only once its snapshot is checked.
     choices = options(assessment["analysis"]) if assessment else []
@@ -286,18 +305,25 @@ class Conversation:
             return engine.status(key)
         return state
 
-    def send(self, message, config=None, *, fresh=False, model=None, selection=None):
+    def send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None):
         """Send one operator message. model applies only to a message that starts a new task.
 
         selection is the binding a button carries (rockflow.items.binding): the option exactly as it was shown.
         It is checked against the latest answer before anything is recorded, and a stale one is refused.
+
+        attachment is one PNG screenshot, as bytes, for a new read-only request. It is checked, and the project's
+        model connection must accept it, before anything is recorded; a message it cannot go with is refused whole
+        and never sent without it. Only that one was attached is recorded (rockflow.attachments.marker).
         """
-        engine, state = self._send(message, config, fresh=fresh, model=model, selection=selection)
+        engine, state = self._send(message, config, fresh=fresh, model=model, selection=selection,
+                                   attachment=attachment)
         if message is not None and state.get("request"):
             remember(engine, state)
         return engine, state
 
-    def _send(self, message, config=None, *, fresh=False, model=None, selection=None):
+    def _send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None):
+        if attachment is not None:
+            check_screenshot(attachment, message, selection)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if selection is not None and (fresh or message is None or not isinstance(selection, dict)
                                       or selection.get("origin") != "button"):
@@ -338,7 +364,24 @@ class Conversation:
                                + ". Use talk --new for a separate request.")
                 result = self._result(previous, old_engine)
                 status = result["status"]
-                if status == "handoff_stopped" and message.strip().lower() == "refresh" and old["source"]:
+                pending = status in ("select_project", "routing", "route_question", "dispatched", "running",
+                                     "interrupted", "blocked", "finalizing", "needs_input")
+                refresh = message.strip().lower() == "refresh"
+                # A pending request that had a screenshot can never go on, so a message that brings one is that
+                # request sent again. Any other pending turn would take the message as its answer.
+                again = attachment is not None and pending and screenshots.attached(old)
+                if attachment is not None and (refresh or (pending and not again)):
+                    # It would be an answer to the pending turn, or a repeat of an earlier request: neither is new.
+                    raise Stop(screenshots.NEW_REQUEST_ONLY, category="attachment")
+                if screenshots.attached(old) and pending and not again and (
+                        status != "running" or message.strip().lower() in ("retry", "continue", "resume")):
+                    # The image is gone, so the request cannot go on, be answered or be sent again as it was.
+                    raise Stop(screenshots.NOT_KEPT, category="attachment")
+                if refresh and (screenshots.attached(result) or (
+                        status == "handoff_stopped" and old["source"]
+                        and screenshots.attached(project(Path(old["source"]["config"])).status(old["source"]["id"])))):
+                    raise Stop(screenshots.NOT_KEPT, category="attachment")  # Asking again needs the screenshot again.
+                if status == "handoff_stopped" and refresh and old["source"]:
                     config = Path(old["source"]["config"])
                     engine = project(config, model=True)
                     original = engine.status(old["source"]["id"])
@@ -354,8 +397,7 @@ class Conversation:
                 if selection is not None and (status != "analyzed" or selection.get("run") != result["id"]):
                     # An option of an earlier answer, or of an answer since refreshed, selects nothing now.
                     raise contract.selection_stop("That option belongs to an earlier answer (stale selection).")
-                if status in ("select_project", "routing", "route_question", "dispatched", "running",
-                              "interrupted", "blocked", "finalizing", "needs_input"):
+                if pending and not again:
                     engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
                     return engine, self._continue(previous, engine, config, message, status, explicit_config)
                 if status == "ready" and engine.policy == old_engine.policy:
@@ -377,13 +419,17 @@ class Conversation:
                 raise contract.selection_stop("There is no answer in this conversation for that option to select from.")
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
             return self._start_turn(config, engine, message, source, candidate=candidate, model=model,
-                                    selection=selection)
+                                    selection=selection, attachment=attachment)
 
-    def _start_turn(self, config, engine, message, source, analysis=None, candidate=None, model=None, selection=None):
+    def _start_turn(self, config, engine, message, source, analysis=None, candidate=None, model=None, selection=None,
+                    attachment=None):
         choice = model_choice(model)
         for purpose in ("questions", "changes") if choice else ():
             # Refuse an adapter that cannot run the chosen model before anything is recorded.
             bind_model(engine.model, choice_selection(choice, purpose))
+        if attachment is not None and not accepts_screenshot(engine.model, choice):
+            # Likewise a connection that takes no screenshot: the message is refused whole, never sent without it.
+            raise Stop(screenshots.UNSUPPORTED, category="attachment")
         key = run_id()
         directory = self.directory / key
         directory.mkdir(mode=0o700)
@@ -396,6 +442,8 @@ class Conversation:
             record.state["model_choice"] = choice
         if selection is not None:  # Saved with the turn, before any routing call.
             record.state["selection"] = dict(selection)
+        if attachment is not None:  # That a screenshot came with it. The image itself is passed on, never saved.
+            record.state["attachment"] = screenshots.marker()
         if analysis:
             record.state["decision"] = {"action": "analysis"}
             # A refreshed assessment is a new analysis of new source. It keeps what its original was given and
@@ -413,7 +461,7 @@ class Conversation:
         else:
             record.finish("routing")
         save(self.pointer, {"turn": key})
-        return engine, self._dispatch(engine, record)
+        return engine, self._dispatch(engine, record, attachment)
 
     def _continue(self, record, engine, config, message, status, explicit_config):
         state = record.state
@@ -585,7 +633,7 @@ class Conversation:
             decision["follow_up"] = link
         return question
 
-    def _dispatch(self, engine, record):
+    def _dispatch(self, engine, record, attachment=None):
         state = record.state
         if state.get("retry_of"):
             old_key = state["retry_of"]
@@ -603,6 +651,11 @@ class Conversation:
         decision = state.get("decision")
         if decision is None:
             assessment = source_engine.status(source["id"]) if source else None
+            if screenshots.attached(assessment) and (state.get("selection") or selected(state["message"])[2]):
+                # Screenshot feedback stays read-only: an option of it is refused here, before any model call, and
+                # again by the engine. The answer stays to read and discuss.
+                record.finish("handoff_stopped", error=screenshots.READ_ONLY, failure_category="unsupported")
+                raise Stop(screenshots.READ_ONLY, category="unsupported")
             # Routing is decided once. A question the engine asks about a reference keeps that decision.
             decision = state.get("pending_decision")
             try:
@@ -654,7 +707,8 @@ class Conversation:
             return engine.analyze(message, key=state["run"], answers=state["answers"], from_change=candidate_id,
                                   model_selection=choice_selection(choice, "questions"),
                                   guidance=chosen, follow_up=decision.get("follow_up"),
-                                  origin={"conversation": self.identity(), "turn": record.directory.name})
+                                  origin={"conversation": self.identity(), "turn": record.directory.name},
+                                  attachment=attachment)
         selection = choice_selection(choice, "changes")
         if action in ("revise", "followup"):
             try:
@@ -681,7 +735,9 @@ class Conversation:
         if same_source:
             try:  # The operator describes this change directly. An assessment of assumptions only is no evidence for it.
                 assessed = source_engine.status(source["id"])
-                if contract.is_contract(assessed):  # Read from its checked snapshot; a damaged one stops here.
+                if screenshots.attached(assessed):
+                    same_source = False  # Screenshot feedback is no assessment of source: this change stands alone.
+                elif contract.is_contract(assessed):  # Read from its checked snapshot; a damaged one stops here.
                     same_source = any(finding["counts_as_evidence"]
                                       for finding in source_engine.completed_analysis(assessed)["findings"])
                 else:

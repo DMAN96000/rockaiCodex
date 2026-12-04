@@ -9,8 +9,10 @@ import re
 import time
 
 from . import actions, continuity
+from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
+from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import (
     Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
     scoped, strings, text,
@@ -19,8 +21,8 @@ from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import review_input, runtime_identity
 from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
-from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, bind_model, finish_reason, model_object,
-                    model_selection, response_shape, usage_counts)
+from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
+                    finish_reason, model_object, model_selection, response_shape, usage_counts)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
 # The settings a run or conversation turn was recorded under, by group, with the words used to explain a
@@ -69,8 +71,11 @@ class Engine:
                     del check[field]
         # The built-in runner's api_types only declares which API types its runner accepts for a named model
         # (each run records the one it used), so declaring them changes no execution policy.
+        # png_attachments likewise only declares what its runner accepts: a request without a screenshot is sent
+        # exactly as before, and each run records whether one came with it.
         if settings.adapter == SUBPROCESS_ADAPTER:
             policy["model_options"].pop("api_types", None)
+            policy["model_options"].pop(PNG_ATTACHMENTS, None)
         identity = json.dumps(policy, default=str, sort_keys=True)
         self.policy = sha256(identity.encode()).hexdigest()
         # Only the built-in runner defines this option as an output budget.
@@ -135,14 +140,19 @@ class Engine:
             raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
 
     def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None,
-             review_tree=None, correction_base=None):
+             review_tree=None, correction_base=None, attachments=None):
         """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it.
         prompt replaces the role's own instructions: a contract analysis is asked for the contract's reply.
+
+        attachments is the one screenshot of a screenshot request, given to the adapter beside each call of this
+        request and never placed in the context. Only an adapter that declares png_attachments is handed one.
 
         attempts caps the calls of this one request below the role's budget. With 1 the request is a single
         call: a reply that cannot be used, or a temporary failure, ends it and is not tried again.
         """
         self.check_retry_time(record.state)
+        if attachments and not accepts_png(self.model):
+            raise Stop(screenshots.UNSUPPORTED, category="attachment")
         budgets = self.cfg.budgets
         observations = []
         requests = set()
@@ -229,10 +239,13 @@ class Engine:
                 record.state.setdefault("review_calls", []).append(review_call)
             # The suffix is outside the context budget, so its size is recorded whenever one is sent.
             record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
-                        **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix else {}))
+                        **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix else {}),
+                        **({"attachments": len(attachments)} if attachments else {}))  # A count, never the image.
             record.state.pop("model_diagnostic", None)
             try:
-                reply = self.model.complete(role, system, payload)
+                # Every other call keeps the three-argument form every adapter has always been given.
+                reply = (self.model.complete(role, system, payload, attachments=attachments) if attachments
+                         else self.model.complete(role, system, payload))
             except TemporaryFailure as exc:
                 if review_call is not None:
                     review_call["result"] = "temporary failure"
@@ -753,8 +766,12 @@ class Engine:
         self._keep_guidance(record, entry, suffix)
 
     def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None, guidance=None,
-                follow_up=None, origin=None):
+                follow_up=None, origin=None, attachment=None):
         """Answer a question from source, read-only.
+
+        attachment is one PNG screenshot, as bytes, for a project whose model connection accepts one. It is visual
+        evidence for this answer only: the run records that one was attached and keeps nothing of it, its answer
+        may rest on it without reading the repository, and no change is ever started from that answer.
 
         guidance: None lets the engine choose: the operator's own wording, then one small routing-role call, then
         a narrow keyword. A name or list of names is a trusted host's choice, and "none" its choice of ordinary
@@ -766,6 +783,8 @@ class Engine:
         origin is {"conversation", "turn"}: where the request was asked, recorded in the published answer.
         """
         request = text(request, "Analysis request", 8000)
+        if attachment is not None:
+            screenshots.png(attachment)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
         prior = None
         if from_change:
@@ -781,10 +800,10 @@ class Engine:
         choice = specialist.decided(guidance) if isinstance(guidance, dict) else specialist.decide(request, host=guidance)
         return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection,
                                     guidance=specialist.freeze(choice) if choice else None, follow_up=link,
-                                    origin=origin)
+                                    origin=origin, attachment=attachment)
 
     def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=None,
-                        follow_up=None, structure=None, version=contract.CONTRACT, origin=None):
+                        follow_up=None, structure=None, version=contract.CONTRACT, origin=None, attachment=None):
         """guidance is (entry, suffix) as recorded, or None when the run still has to choose. structure is what a
         retried run recorded about its evidence structure, so a retry asks for exactly what its original asked for.
         version is the analysis contract, pinned before the first model call; None only for the retry of a run
@@ -792,10 +811,13 @@ class Engine:
         selection = model_selection(selection)
         with self.using_model(selection):
             return self._open_analysis(request, base, key, answers, retry_of, prior, selection, guidance, follow_up,
-                                       structure, version, origin)
+                                       structure, version, origin, attachment)
 
     def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=None, follow_up=None,
-                       structure=None, version=contract.CONTRACT, origin=None):
+                       structure=None, version=contract.CONTRACT, origin=None, attachment=None):
+        if attachment is not None and (version is None or not accepts_png(self.model)):
+            # Refused before the run exists: the request is never recorded, or answered, without its screenshot.
+            raise Stop(screenshots.UNSUPPORTED, category="attachment")
         directory = self._run_directory(key)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with lock(directory / "run.lock"):
@@ -817,6 +839,8 @@ class Engine:
                 state["model_selection"] = selection
             if follow_up:
                 state["follow_up"] = follow_up
+            if attachment is not None:  # That one came with the request, and that nothing of it is kept.
+                state["attachment"] = screenshots.marker()
             # The selection, or that one is still to be made, is in the record from its first save, and the words
             # are saved before the record that names them. A run that dies here is never mistaken for an older
             # record that kept names only.
@@ -834,14 +858,18 @@ class Engine:
             try:
                 if guidance:
                     self._keep_guidance(record, *guidance)
-                return self._analyze(record, self.repository(self.cfg.repo, record))
+                return self._analyze(record, self.repository(self.cfg.repo, record), attachment)
             except KeyboardInterrupt:
                 return self._interrupt(record)
             except (Stop, OSError, UnicodeError) as exc:
                 return self._failure(record, exc)
 
-    def _analyze(self, record, repo):
+    def _analyze(self, record, repo, attachment=None):
         state = record.state
+        # A screenshot request is answered with its screenshot or not at all, and no other request is given one.
+        visual = screenshots.attached(state)
+        if visual != (attachment is not None):
+            raise Stop(screenshots.NOT_KEPT if visual else screenshots.NEW_REQUEST_ONLY, category="attachment")
         explorer = self._explorer(repo, record, state["request"], tree=state["base"])
         evidence = {}
         prior = state.get("previous_candidate")
@@ -882,7 +910,7 @@ class Engine:
 
         def validate(value):
             if version is not None:  # The contract reply is taken exactly as given: nothing is moved or reworded.
-                result = contract.parse(value, explorer.delivered_paths)
+                result = contract.parse(value, explorer.delivered_paths, visual=visual)
             else:
                 if "question" not in value:  # A tradeoff listed as one more option is moved beside its option first.
                     value, attached = actions.attach_tradeoffs(value)
@@ -907,16 +935,20 @@ class Engine:
         structure = ("\n\n" + actions.EVIDENCE_INSTRUCTION
                      if state.get("evidence_structure") == "requested" and version is None else "")
         try:
+            # A screenshot is visual evidence for its own answer: that answer may rest on it without a file being
+            # read. Every other analysis must inspect source before it completes, exactly as before.
             result = self._ask(
                 "analysis",
                 {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
                  "source_commit": state["base"], "previous_candidate": prior, **evidence},
-                explorer, record, validate, inspect=True,
-                suffix=instruction + self._guidance_suffix(record) + structure,
+                explorer, record, validate, inspect=not visual,
+                suffix=instruction + self._guidance_suffix(record) + structure
+                + ("\n\n" + screenshots.INSTRUCTION if visual else ""),
                 prompt=contract.PROMPT if version is not None else None,
+                attachments=(attachment,) if visual else None,
             )
         except Stop as exc:
-            if version is not None and exc.category not in ("rate_limit", "temporary_failure", "budget"):
+            if version is not None and exc.category not in ("rate_limit", "temporary_failure", "budget", "attachment"):
                 # Corrections are exhausted: the reply never met the contract. Nothing is published, and the older
                 # reading is never tried in its place.
                 state["contract_validation"] = {"contract_version": version, "status": "failed",
@@ -940,10 +972,12 @@ class Engine:
             # Identities, effective actions and the digest are assigned here, once. Everything later reads this.
             published = contract.publish(result, self._target_scope(repo, state["base"], explorer, evidence),
                                          run=state["id"], project=self.identity, source_commit=state["base"],
-                                         origin=state.get("origin"), request=state["request"])
+                                         origin=state.get("origin"), request=state["request"], screenshot=visual)
             state["contract_validation"] = {"contract_version": version, "status": "valid"}
+            rested_on = ("source_inspection" if not visual else "screenshot_and_source_inspection"
+                         if explorer.delivered_paths else "screenshot_inspection")
             return record.finish("analyzed", published=published, analysis=contract.project(published),
-                                 verification="source_inspection", assessment="model_generated",
+                                 verification=rested_on, assessment="model_generated",
                                  behavioral_checks="not_run", next_actions=contract.next_actions(published))
         # What each option would lead to is settled here, once, so a later reading of the record shows the same.
         return record.finish("analyzed", analysis=result, verification="source_inspection",
@@ -1134,6 +1168,10 @@ class Engine:
                 raise Stop("The supplied run is not a completed analysis")
             findings = analysis.get("analysis")
             published = source.completed_analysis(analysis)  # A damaged contract record stops here.
+            if screenshots.attached(analysis) or ((published or {}).get("presentation") or {}).get("screenshot"):
+                # Screenshot feedback is read-only for good: its image was not kept, so nothing can be checked
+                # against it again. A change is asked for on its own and verified against source.
+                raise Stop(screenshots.READ_ONLY, category="unsupported")
             context = {
                 "run_id": analysis["id"], "source_repo": str(source.cfg.repo),
                 "source_commit": analysis["base"], "request": analysis["request"],
@@ -1298,6 +1336,9 @@ class Engine:
         record = Record(directory, state)
         repo = self.repository(self.cfg.repo, record)
         try:
+            if state.get("kind") == "analysis" and screenshots.attached(state):
+                # Before the answer is taken: the request would be answered again without its screenshot.
+                raise Stop(screenshots.NOT_KEPT, category="attachment")
             if state["status"] == "finalizing" and answer is None:
                 return self._finalize(record, repo)
             if state["status"] != "needs_input" or answer is None:
@@ -1330,6 +1371,8 @@ class Engine:
             raise Stop(f"Unknown run {key}")
         with lock(directory / "run.lock"):
             state = self.status(key)
+            if screenshots.attached(state):  # A retry is a new run of the same request, and its screenshot is gone.
+                raise Stop(screenshots.NOT_KEPT, category="attachment")
             self.check_retry_time(state)
             if state["status"] not in ("running", "interrupted", "blocked"):
                 raise Stop("Retry is available for blocked or interrupted runs")

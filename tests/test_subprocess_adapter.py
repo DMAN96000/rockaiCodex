@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -7,9 +8,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from rockflow import attachments
 from rockflow.core import Stop
 from rockflow.model import json_object, load_model, model_object
 from rockflow.subprocess_adapter import SubprocessModel
+
+from synthetic_png import png
+
+PNG = png(text="PRIVATE_FIXTURE_MARKER")
 
 
 class SubprocessAdapterTests(unittest.TestCase):
@@ -238,6 +244,118 @@ class SubprocessAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "could not be handled"):
             model.complete("plan", "instructions", {})
         self.assertEqual(model.last_call["category"], "process")
+
+    # ------------------------------------------------------------------ one PNG screenshot
+    def spy(self, sent):
+        """Read what the runner is given, before the adapter removes its files."""
+        from rockflow import subprocess_adapter
+        real = subprocess_adapter.capture
+
+        def capture(argv, cwd, *args, **kwargs):
+            request = Path(argv[argv.index("--request") + 1])
+            sent.append((json.loads(request.read_text(encoding="utf-8")), request.parent,
+                         sorted(path.name for path in request.parent.iterdir())))
+            return real(argv, cwd, *args, **kwargs)
+
+        return patch.object(subprocess_adapter, "capture", capture)
+
+    def test_a_png_is_staged_under_rockflows_own_name_and_described_to_the_runner(self):
+        model = self.model("ok", png_attachments=True)
+        self.assertEqual(model.complete("analysis", "instructions", {"request": "What is shown?"}, attachments=[PNG]),
+                         '{"ok":true}')
+        trace = self.assert_clean()
+        directory = Path(trace["request"]).parent
+        staged = directory / "attachment-1.png"
+        self.assertEqual(trace["attachments"], [{"path": str(staged), "mime_type": "image/png"}])
+        [seen] = trace["attachment_files"]
+        self.assertEqual(base64.b64decode(seen["base64"]), PNG)  # The exact bytes, read by the runner itself.
+        self.assertEqual((seen["name"], seen["mode"], seen["size"]), ("attachment-1.png", 0o600, len(PNG)))
+        self.assertFalse(staged.exists())
+        self.assertEqual(model.last_call["category"], "ok")
+        self.assertEqual(model.last_call["attachments"], 1)
+
+    def test_the_staged_png_is_removed_after_every_kind_of_failure(self):
+        for mode, options, category in (("process_failure", {}, "process"), ("runner_failure", {}, "runner_failure"),
+                                        ("malformed", {}, "response"), ("timeout", {"timeout": 1}, "timeout")):
+            with self.subTest(mode=mode):
+                if self.trace.exists():
+                    self.trace.unlink()
+                model = self.model(mode, png_attachments=True, **options)
+                with self.assertRaises(Stop):
+                    model.complete("analysis", "instructions", {}, attachments=[PNG])
+                trace = self.assert_clean()
+                self.assertEqual(trace["attachment_files"][0]["size"], len(PNG))  # It was there for the runner.
+                self.assertEqual(model.last_call["category"], category)
+                self.assertFalse(list(Path(tempfile.gettempdir()).glob("rockflow-runner-*/attachment-1.png")))
+
+    def test_an_attachment_that_cannot_be_sent_is_refused_before_any_file_or_process_exists(self):
+        from rockflow import subprocess_adapter
+        cases = (
+            ({}, [PNG], attachments.UNSUPPORTED),
+            ({"png_attachments": False}, [PNG], attachments.UNSUPPORTED),
+            ({"png_attachments": True}, [PNG, PNG], attachments.ONLY_ONE),
+            ({"png_attachments": True}, [b"PRIVATE_FIXTURE_MARKER not an image"], attachments.NOT_PNG),
+            ({"png_attachments": True}, [PNG[:-4]], attachments.DAMAGED),
+            ({"png_attachments": True}, [png(size=attachments.MAX_BYTES + 1)], attachments.TOO_LARGE),
+            ({"png_attachments": True}, [png(declared=(8000, 8000))], attachments.TOO_MANY_PIXELS),
+            ({"png_attachments": True}, ["attachment-1.png"], attachments.NOT_PNG),
+        )
+        for options, images, message in cases:
+            with self.subTest(message=message, options=options):
+                model = self.model("ok", **options)
+                with patch.object(subprocess_adapter, "capture", side_effect=AssertionError("a process was started")), \
+                        patch.object(subprocess_adapter.tempfile, "TemporaryDirectory",
+                                     side_effect=AssertionError("a directory was created")), \
+                        self.assertRaises(Stop) as caught:
+                    model.complete("analysis", "instructions", {}, attachments=images)
+                self.assertEqual((str(caught.exception), caught.exception.category), (message, "attachment"))
+                self.assertEqual(model.last_call["category"], "attachment")
+                self.assertFalse(self.trace.exists())
+
+    def test_a_request_without_a_screenshot_is_sent_exactly_as_before(self):
+        sent = []
+        with self.spy(sent):
+            self.model("ok").complete("analysis", "instructions", {"request": "Assess saves"})
+            self.model("ok", png_attachments=True).complete("analysis", "instructions", {"request": "Assess saves"})
+            self.model("ok", png_attachments=True).complete("analysis", "instructions", {"request": "Assess saves"},
+                                                              attachments=())
+        requests = [json.loads(json.dumps(request).replace(str(directory), "<request directory>"))
+                    for request, directory, _ in sent]
+        self.assertEqual(requests[0], requests[1])
+        self.assertEqual(requests[0], requests[2])
+        self.assertEqual(requests[0]["attachments"], [])
+        for _, _, names in sent:
+            self.assertEqual(names, ["context.json", "request.json", "response.json"])
+        self.assertNotIn("attachments", self.model("ok").last_call or {})
+
+    def test_the_attachments_field_can_be_renamed_like_any_request_field(self):
+        sent = []
+        model = self.model("ok", png_attachments=True, request_fields={"attachments": "images"})
+        with self.spy(sent):
+            model.complete("analysis", "instructions", {}, attachments=[PNG])
+        [(request, directory, names)] = sent
+        self.assertNotIn("attachments", request)
+        self.assertEqual(request["images"], [{"path": str(directory / "attachment-1.png"), "mime_type": "image/png"}])
+        self.assertEqual(names, ["attachment-1.png", "context.json", "request.json", "response.json"])
+
+    def test_nothing_of_the_image_stays_on_the_adapter_or_in_its_call_record(self):
+        model = self.model("ok", png_attachments=True)
+        bound = model.for_model({"name": "Birch", "api_type": "messages", "deployment": "birch-std-r4"})
+        for adapter in (model, bound):
+            adapter.complete("analysis", "instructions", {}, attachments=[PNG])
+            directory = str(Path(self.assert_clean()["request"]).parent)
+            held = json.dumps(adapter.last_call) + repr({key: value for key, value in vars(adapter).items()
+                                                         if key != "last_call"})
+            for secret in ("PRIVATE_FIXTURE_MARKER", directory, "attachment-1", "rockflow-runner-"):
+                self.assertNotIn(secret, held)
+            self.assertFalse([key for key, value in vars(adapter).items()
+                              if isinstance(value, (bytes, bytearray, memoryview))])
+        # A later call on the same adapter carries nothing over.
+        sent = []
+        with self.spy(sent):
+            model.complete("analysis", "instructions", {})
+        self.assertEqual(sent[0][0]["attachments"], [])
+        self.assertNotIn("attachments", model.last_call)
 
     def test_configured_and_inner_limits(self):
         for opt, message in (("max_context_bytes", "context"), ("max_request_bytes", "combined")):
