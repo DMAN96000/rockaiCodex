@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RockFlow dashboard layouts: prototype A / B / C</title>
+<title>RockFlow dashboard layouts: prototype A / B / C and C1–C5</title>
 <style>
 /* Prototype only. Self-contained: no network, no fonts fetched, no storage. All content is fictional.
    The harness bar at the top is NOT part of any layout; everything inside #stage is. */
@@ -379,6 +379,272 @@ button,select,textarea,input{font:inherit;color:inherit}
   .c-r1 .brand{display:none}
   .btn .opt-t{display:none}
 }
+
+/* ====================================== C1–C5: the run panel, five ways ====================================== */
+.cv{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;--lane:720px;min-width:0}
+.cv-body{display:grid;min-height:0;min-width:0;position:relative;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.cv-pane{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
+.cv-tlwrap{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+.cv-tlwrap>.timeline{flex:1}
+.cv1 .cv-body.has-panel{grid-template-columns:minmax(0,1fr) 8px var(--pw,440px)}
+.cv2 .cv-body.has-panel{grid-template-columns:minmax(0,1fr) 304px}
+.cv3 .cv-body.has-panel{grid-template-columns:minmax(360px,1fr) minmax(420px,46%)}
+.cv3.exp .cv-body.has-panel{grid-template-columns:minmax(340px,26%) minmax(0,1fr)}
+.cv4 .cv-body.has-panel{grid-template-columns:minmax(0,1fr) 400px}
+.cv5 .cv-body.has-panel{grid-template-columns:minmax(0,1fr) 384px}
+
+/* ---- the dock: live status and Continue beside the composer; another chat's run is a separate bar ---- */
+.other-run{display:flex;align-items:center;gap:9px;padding:6px 12px;margin:0 0 8px;border:1px dashed var(--rule2);border-radius:10px;background:var(--paper2);font-size:13.5px}
+.other-run .els{white-space:normal;text-align:left;font-size:13.5px;color:var(--ink)}
+.other-run .dot{background:var(--accent)}
+
+/* ---- the status in the dock: chip and Continue, the recorded detail on the line below ---- */
+.cv .comp-row{flex-wrap:wrap;row-gap:6px}
+.cv .comp-row .c-stat{flex:1 1 100%;order:-1;flex-wrap:wrap;white-space:normal;row-gap:2px}
+.cv .c-stat .det{display:block;flex-basis:100%;order:5;white-space:normal;font-size:13px;overflow:visible;text-overflow:clip}
+.cv .comp-row .hint{display:none}
+.cv .comp-row .grow{display:none}
+.cv .comp-row #send{margin-left:auto}
+
+/* ---- panel frame ---- */
+.cv-panel{background:var(--paper2);border-left:1px solid var(--rule);display:flex;flex-direction:column;min-height:0;min-width:0;position:relative}
+.cv-ph{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rule);background:var(--paper2)}
+.cv-ph .sp{flex:1}
+.cv-pb{flex:1;min-height:0;overflow:auto;padding:12px 16px 28px;overscroll-behavior:contain}
+.icon-btn{display:inline-grid;place-items:center;width:32px;height:32px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--ink2);padding:0}
+.icon-btn:hover{background:color-mix(in srgb,var(--ink) 7%,transparent);color:var(--ink)}
+.seg{display:inline-flex;gap:2px;padding:2px;border:1px solid var(--rule2);border-radius:10px;background:var(--surface);max-width:100%}
+.seg button{border:0;background:transparent;border-radius:8px;padding:5px 13px;min-height:30px;color:var(--ink2);white-space:nowrap}
+.seg button:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.seg button[aria-selected="true"],.seg button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent);font-weight:600}
+.seg.scroll{overflow-x:auto}
+
+/* ---- stage and next action ---- */
+.rtop{margin:0 0 4px}
+.rtop .r1{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+.rtop .label{margin:0}
+.rtop .stages{margin:0}
+.stages li.cur{background:var(--accent-wash);border-color:color-mix(in srgb,var(--accent) 45%,var(--rule));color:var(--ink)}
+.stages.live li{display:inline-flex;align-items:center;gap:7px;background:var(--accent-wash);border-color:color-mix(in srgb,var(--accent) 45%,var(--rule));color:var(--ink)}
+.rtop .next{margin-top:10px}
+.rtop .next .btn{width:100%}
+
+/* ---- evidence rows ---- */
+.cv-gh{font:600 11.5px/1.3 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3);margin:16px 0 0;padding:0 6px 5px;border-bottom:1px solid var(--rule2)}
+.cv-gh:first-child{margin-top:4px}
+.rr{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--rule);padding:10px 6px 11px;border-radius:0;color:var(--ink)}
+.rr:hover{background:color-mix(in srgb,var(--ink) 4%,transparent)}
+.rr.open{background:var(--accent-wash);box-shadow:inset 3px 0 var(--accent)}
+.rr-h{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.rr .nm{font:600 11.5px/1.4 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3)}
+.rr .go{font-size:13.5px;color:var(--accent);font-weight:600}
+.rr-tx{display:block;font-size:14.5px;line-height:1.45;margin-top:1px;overflow-wrap:anywhere}
+.rr-body{padding:12px 10px 14px 12px;border-bottom:1px solid var(--rule);background:var(--surface)}
+.rr-body .diff{max-height:340px}
+.rr-body table.grid{font-size:14px}
+.rr-quiet .nm{color:var(--ink3)}
+.cv-empty{color:var(--ink3);font-size:14px;padding:6px 6px}
+.sx-earlier{font-size:13.5px;color:var(--ink2);padding:0 6px 8px}
+
+/* ---- C1: draggable splitter ---- */
+.cv-split{position:relative;cursor:col-resize;background:transparent;touch-action:none;outline:0}
+.cv-split::before{content:"";position:absolute;left:3px;top:0;bottom:0;width:1px;background:var(--rule2)}
+.cv-split::after{content:"";position:absolute;left:1px;top:50%;width:6px;height:44px;transform:translateY(-50%);border-radius:4px;background:var(--rule2);box-shadow:inset 0 0 0 1px var(--surface)}
+.cv-split:hover::after,.cv-split.drag::after,.cv-split:focus-visible::after{background:var(--accent)}
+.cv-split:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+body.resizing{cursor:col-resize;user-select:none}
+.cv1 .cv-panel{border-left:0}
+
+/* ---- in-layout drawers (C2 always; the others when the stage is compact): they cover the timeline, never the dock ---- */
+.cv-drawer{position:absolute;top:0;right:0;bottom:0;width:min(660px,100%);z-index:30;background:var(--surface);border-left:1px solid var(--rule2);
+  box-shadow:-14px 0 32px rgba(20,18,14,.18);display:flex;flex-direction:column;min-width:0;outline:0}
+.cv-drawer.full{width:100%;border-left:0;box-shadow:none}
+.cv-drawer .cv-panel{flex:1;border-left:0;background:var(--paper2)}
+.cv-dh{flex:none;display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--rule);background:var(--paper2)}
+.cv-dh .seg{flex:1;min-width:0;overflow-x:auto}
+.cv-db{flex:1;min-height:0;overflow:auto;padding:14px 18px 28px;overscroll-behavior:contain}
+.cv-db h3{font-size:18px;margin:0 0 8px}
+
+/* ---- C2: compact rail ---- */
+.cv-rail{background:var(--paper2);border-left:1px solid var(--rule);display:flex;flex-direction:column;min-height:0;min-width:0}
+.cv-rail .cv-pb{padding:12px 12px 8px}
+.rail-row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--rule);background:none;padding:8px 6px 9px;color:var(--ink);border-radius:0}
+.rail-row:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.rail-row .nm{display:block;font:600 11.5px/1.4 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3)}
+.rail-row .tx{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+.cv-rail-foot{flex:none;padding:10px 12px;border-top:1px solid var(--rule)}
+.cv-rail-foot .btn{width:100%}
+
+/* ---- C3: balanced split that expands into master–detail ---- */
+.cv3-md{display:grid;grid-template-columns:minmax(260px,320px) minmax(0,1fr);min-height:0;flex:1}
+.cv3-list{border-right:1px solid var(--rule);overflow:auto;padding:12px 12px 24px;min-height:0}
+.cv3-detail{overflow:auto;padding:16px 22px 32px;min-height:0;background:var(--surface)}
+.cv3-detail h3{font-size:19px;margin:0 0 10px}
+.cv3-detail .diff{max-height:none}
+.cv3-detail table.grid{max-width:640px}
+.rr.sel{background:var(--accent-wash);box-shadow:inset 3px 0 var(--accent)}
+.cv3-list .cv4-nav{border:0;background:none;padding:0}
+.cv3-list .cv4-nav button{width:100%}
+
+/* ---- C4: drill-in ---- */
+.back{display:inline-flex;align-items:center;gap:6px;background:none;border:0;padding:4px 6px 4px 0;color:var(--accent);font-weight:600;margin:0 0 6px}
+.rr .chev{color:var(--ink3);font-size:18px;line-height:1}
+.cv4-page{display:grid;grid-template-columns:200px minmax(0,1fr);min-height:0;height:100%;background:var(--paper)}
+.cv4-nav{border-right:1px solid var(--rule);background:var(--paper2);padding:16px 12px;display:flex;flex-direction:column;gap:4px}
+.cv4-nav button{text-align:left;border:0;background:none;border-radius:8px;padding:9px 12px;font-size:15px;color:var(--ink2)}
+.cv4-nav button:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.cv4-nav button[aria-current="true"]{background:var(--surface);color:var(--ink);font-weight:600;box-shadow:inset 3px 0 var(--accent);border:1px solid var(--rule2)}
+.cv4-main{overflow:auto;padding:22px 32px 48px;min-width:0}
+.cv4-main .in{max-width:860px;margin:0 auto}
+.cv4-top{display:flex;align-items:center;gap:12px;margin:0 0 14px;flex-wrap:wrap}
+.cv4-top h2{font-size:24px;flex:1}
+.pill-st{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;color:var(--ink2);border:1px solid var(--rule2);border-radius:999px;padding:3px 11px;background:var(--surface)}
+
+/* ---- C5: evidence tiles, sticky next action, one-surface settings ---- */
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 8px}
+.tile{display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;text-align:left;background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:10px 12px 11px;color:var(--ink);min-width:0}
+.tile:hover{border-color:var(--accent)}
+.tile.wide{grid-column:1/-1}
+.tile.open{border-color:color-mix(in srgb,var(--accent) 60%,var(--rule));box-shadow:inset 0 3px var(--accent);grid-column:1/-1}
+.tile .nm{display:flex;justify-content:space-between;gap:8px;font:600 11.5px/1.4 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3)}
+.tile .nm .go{font-size:12.5px;letter-spacing:0;text-transform:none;color:var(--accent);font-weight:600}
+.tile .tx{display:block;font-size:14.5px;line-height:1.4;margin-top:2px;overflow-wrap:anywhere}
+.tile:not(.open):not(.plain) .tx{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
+.tile.plain{cursor:default}.tile.plain:hover{border-color:var(--rule)}
+.tile-body{grid-column:1/-1;background:var(--surface);border:1px solid var(--rule);border-radius:12px;padding:12px 14px 14px;margin-top:-2px}
+.tile-body .diff{max-height:300px}
+.cv5-next{flex:none;padding:10px 14px 12px;border-top:1px solid var(--rule2);background:var(--paper2);box-shadow:0 -8px 16px -12px rgba(20,18,14,.25)}
+.cv5-next .btn{width:100%}
+.cv5-next .label{margin:0 0 6px}
+.sx3{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr);gap:0;min-height:0}
+.sx3>section{padding:4px 22px 24px;min-width:0;border-right:1px solid var(--rule)}
+.sx3>section:last-child{border-right:0}
+.sx3 h3{font-size:17px;margin:6px 0 8px}
+
+/* ---- Settings rows: name · Edit · Unregister, fields only on Edit ---- */
+.sx{min-width:0}
+.sx-list{margin:0;padding:0;list-style:none;border-top:1px solid var(--rule)}
+.sx-row{border-bottom:1px solid var(--rule)}
+.sx-row.editing{background:color-mix(in srgb,var(--accent) 5%,transparent)}
+.sx-line{display:flex;align-items:center;gap:2px 12px;padding:8px 2px 8px 6px;flex-wrap:wrap;min-height:50px}
+.sx-nm{flex:1 1 112px;min-width:0;font-weight:600;font-size:15.5px;overflow-wrap:anywhere}
+.sx-nm .tag{font-weight:400;color:var(--ink3);font-size:13px;margin-left:8px}
+.sx-acts{display:flex;align-items:center;flex-wrap:wrap;margin-left:auto}
+.sx-act{background:none;border:0;padding:6px 10px;border-radius:7px;color:var(--accent);font-size:14.5px;min-height:34px;position:relative}
+.sx-act:hover:not(:disabled){background:color-mix(in srgb,var(--accent) 11%,transparent)}
+.sx-act.quiet{color:var(--ink2)}
+.sx-act:disabled{color:var(--ink3);opacity:.6;cursor:not-allowed}
+.sx-act+.sx-act::before{content:"·";position:absolute;left:-4px;top:50%;transform:translateY(-52%);color:var(--ink3)}
+.sx-note{font-size:13.5px;color:var(--ink2);padding:0 6px 9px;display:flex;gap:7px;align-items:center}
+.sx-add{margin:14px 0 0}
+.form2{margin:2px 6px 14px;padding:14px 16px 14px;border:1px solid var(--rule2);border-radius:12px;background:var(--surface);display:grid;gap:12px;max-width:620px}
+.form2 .fld{display:grid;gap:4px}
+.form2 label{font-size:13.5px;color:var(--ink2)}
+.form2 .fld .help{margin:0}
+.form2 input,.form2 select{border:1px solid var(--rule2);border-radius:8px;background:var(--paper);padding:7px 10px;color:var(--ink);font-size:15px;min-height:38px;width:100%}
+.form2 .ro{display:grid;gap:3px;font-size:13.5px;color:var(--ink2)}
+.form2 .ro code{font-size:13px}
+.form2 .f-act{display:flex;gap:8px;flex-wrap:wrap}
+.form2 .adv{justify-self:start}
+.form2 .help{font-size:13px;color:var(--ink3);margin:-4px 0 0}
+
+/* ---- Appearance: five treatments ---- */
+.mini{position:relative;display:block;width:100%;aspect-ratio:16/10;border-radius:9px;overflow:hidden;background:var(--paper);border:1px solid var(--rule2);color:var(--ink);font-size:0;line-height:0;text-align:left}
+.mini .m-bar{position:absolute;left:0;right:0;top:0;height:15%;background:var(--paper2);border-bottom:1px solid var(--rule);display:flex;align-items:flex-end;gap:3%;padding:0 4%}
+.mini .m-tab{display:block;width:17%;height:68%;border-radius:3px 3px 0 0;background:var(--surface);border:1px solid var(--rule2);border-bottom:0}
+.mini .m-tab.on{box-shadow:inset 0 2px var(--accent)}
+.mini .m-main{position:absolute;left:0;right:35%;top:15%;bottom:0;padding:5% 6% 0}
+.mini .m-side{position:absolute;right:0;top:15%;bottom:0;width:35%;background:var(--paper2);border-left:1px solid var(--rule);padding:6% 6% 0}
+.mini .m-bub{display:block;width:64%;height:13%;border-radius:6px;background:var(--accent-wash);border:1px solid var(--rule);margin-left:auto}
+.mini .m-ln{display:block;height:6%;border-radius:2px;background:var(--ink3);opacity:.55;margin-top:7%;width:92%}
+.mini .m-ln.s{width:60%}
+.mini .m-card{display:block;position:relative;margin-top:8%;height:26%;border-radius:6px;background:var(--surface);border:1px solid var(--rule)}
+.mini .m-card::after{content:"";position:absolute;left:8%;top:22%;width:9%;aspect-ratio:1;border-radius:50%;background:var(--ok)}
+.mini .m-btn{display:block;width:62%;height:14%;border-radius:5px;background:var(--accent);margin-top:12%}
+.ap-now{font-size:14.5px;margin:0 0 12px}
+.ap-now b{font-weight:700}
+.ap-badge{display:inline-flex;align-items:center;gap:5px;font:700 12px/1 var(--sans);color:var(--on-accent);background:var(--accent);padding:4px 8px;border-radius:999px}
+/* C1 — theme cards */
+.ap-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 16px}
+.ap-card{display:block;text-align:left;border:2px solid transparent;border-radius:14px;background:var(--surface);padding:8px 8px 10px;box-shadow:0 0 0 1px var(--rule2);transition:transform .12s}
+.ap-card:hover{transform:translateY(-2px)}
+.ap-card.sel{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 28%,transparent)}
+.ap-cap{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:15px;line-height:1.2;padding:0 2px}
+.ap-dots{display:flex;flex-wrap:wrap;gap:8px 12px;margin:6px 0 14px}
+.ap-dot{display:inline-flex;flex-direction:column;align-items:center;gap:5px;background:none;border:0;padding:2px;color:var(--ink2);font-size:13px;min-width:48px}
+.ap-dot i{display:block;width:32px;height:32px;border-radius:50%;background:var(--c);box-shadow:inset 0 0 0 1px rgba(0,0,0,.25);position:relative}
+.ap-dot.sel i{box-shadow:0 0 0 3px var(--surface),0 0 0 5px var(--c)}
+.ap-dot.sel i::after{content:"✓";position:absolute;inset:0;display:grid;place-items:center;color:#fff;font:700 15px/1 var(--sans);text-shadow:0 0 3px rgba(0,0,0,.6)}
+.ap-dot.sel{color:var(--ink);font-weight:700}
+/* C2 — hover to try, click to keep */
+.ap-hint{font-size:13.5px;color:var(--ink2);min-height:2.6em;margin:0 0 8px;padding:7px 11px;border:1px dashed var(--rule2);border-radius:9px;background:var(--paper)}
+.ap-hint.on{border-style:solid;border-color:var(--accent);color:var(--ink);background:var(--accent-wash)}
+.ap-bands{display:grid;gap:8px;margin:0 0 16px}
+.ap-band{display:flex;align-items:center;gap:14px;text-align:left;border:2px solid transparent;border-radius:12px;background:var(--surface);padding:10px 14px;box-shadow:0 0 0 1px var(--rule2);min-height:58px}
+.ap-band:hover{box-shadow:0 0 0 1px var(--accent)}
+.ap-band.sel{border-color:var(--accent);background:var(--accent-wash)}
+.ap-band .pal5{display:flex;border-radius:7px;overflow:hidden;box-shadow:0 0 0 1px var(--rule2);flex:none}
+.ap-band .pal5 i{display:block;width:22px;height:34px}
+.ap-band .nm{flex:1;font-size:16px;font-weight:600}
+.ap-band .st{font-size:13px;color:var(--ink3)}
+.ap-band.sel .st{color:var(--on-accent);background:var(--accent);padding:4px 9px;border-radius:999px;font-weight:700}
+/* C3 — studio: big live preview */
+.ap-studio{display:grid;grid-template-columns:minmax(220px,300px) minmax(0,1fr);gap:22px;align-items:start}
+.ap-list{display:grid;gap:6px}
+.ap-row{display:flex;align-items:center;gap:12px;text-align:left;border:1px solid var(--rule2);border-radius:10px;background:var(--surface);padding:9px 12px;min-height:48px}
+.ap-row:hover{border-color:var(--accent)}
+.ap-row[aria-checked="true"]{border-color:var(--accent);box-shadow:inset 4px 0 var(--accent);background:var(--accent-wash);font-weight:700}
+.ap-row .sw{width:26px;height:26px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(0,0,0,.25);flex:none}
+.ap-big{border:1px solid var(--rule2);border-radius:14px;padding:12px;background:var(--surface)}
+.ap-big .mini{box-shadow:0 10px 30px rgba(20,18,14,.18)}
+.ap-big figcaption{margin-top:10px;font-size:15px;display:flex;justify-content:space-between;gap:10px;align-items:center}
+.ap-studio-stack{display:grid;gap:16px}
+/* C4 — gallery wall */
+.ap-wall{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin:6px 0 22px}
+.ap-poster{display:block;text-align:left;position:relative;border:3px solid transparent;border-radius:18px;background:var(--surface);padding:12px 12px 14px;box-shadow:0 0 0 1px var(--rule2),0 8px 22px rgba(20,18,14,.08);transition:transform .15s,box-shadow .15s}
+.ap-poster:hover{transform:translateY(-3px);box-shadow:0 0 0 1px var(--accent),0 14px 28px rgba(20,18,14,.16)}
+.ap-poster.sel{border-color:var(--accent);box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 26%,transparent),0 14px 28px rgba(20,18,14,.16)}
+.ap-poster .cap2{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font:600 18px/1.2 var(--serif)}
+.ap-ribbon{position:absolute;top:-1px;right:18px;background:var(--accent);color:var(--on-accent);font:700 12px/1 var(--sans);letter-spacing:.06em;text-transform:uppercase;padding:7px 11px 9px;border-radius:0 0 9px 9px}
+.ap-chips{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin:6px 0 10px}
+.ap-chip{display:block;border:0;background:none;padding:0;text-align:center;font-size:13.5px;color:var(--ink2)}
+.ap-chip i{display:block;height:54px;border-radius:12px;background:var(--c);box-shadow:inset 0 0 0 1px rgba(0,0,0,.22);margin-bottom:6px;position:relative}
+.ap-chip.sel i{box-shadow:0 0 0 3px var(--surface),0 0 0 6px var(--c)}
+.ap-chip.sel i::after{content:"✓";position:absolute;inset:0;display:grid;place-items:center;color:#fff;font:700 22px/1 var(--sans);text-shadow:0 0 4px rgba(0,0,0,.6)}
+.ap-chip.sel{color:var(--ink);font-weight:700}
+/* C5 — one click sets both: theme × accent matrix */
+.ap-matrix{border-collapse:separate;border-spacing:4px;margin:0 -4px 8px;table-layout:fixed;width:calc(100% + 8px)}
+.ap-matrix th{font:600 11.5px/1.2 var(--sans);color:var(--ink3);text-align:center;padding:0 0 2px;letter-spacing:.02em}
+.ap-matrix thead td{padding:0;width:6.6em}
+.ap-matrix th[scope="row"]{text-align:left;width:6.6em;overflow-wrap:anywhere;color:var(--ink2);font-size:13px;padding-right:4px}
+.ap-cell{display:block;width:100%;aspect-ratio:1;max-width:46px;margin:0 auto;border-radius:10px;background:var(--cp);border:1px solid rgba(0,0,0,.28);position:relative;padding:0}
+.ap-cell i{position:absolute;left:22%;top:22%;width:56%;height:56%;border-radius:50%;background:var(--ca);box-shadow:inset 0 0 0 1px rgba(0,0,0,.2)}
+.ap-cell:hover{outline:2px solid var(--accent);outline-offset:1px}
+.ap-cell.sel{outline:3px solid var(--ink);outline-offset:2px}
+.ap-cell.sel::after{content:"✓";position:absolute;right:-5px;top:-7px;width:18px;height:18px;border-radius:50%;background:var(--ink);color:var(--paper);font:700 11px/18px var(--sans);text-align:center}
+.ap-pick{display:flex;gap:12px;align-items:center;margin:8px 0 0}
+.ap-pick .mini{width:150px;flex:none}
+
+/* ---- narrow: what the variants need beyond the shared rules ---- */
+@container stage (max-width:760px){
+  .cv .c-r2 .ttl{max-width:16ch}
+  .cv-drawer{width:100%;border-left:0;box-shadow:none}
+  .cv-db{padding:12px 14px 24px}
+  .cv-pb{padding:12px 12px 24px}
+  .ap-cards{gap:10px}
+  .ap-wall{grid-template-columns:1fr 1fr;gap:12px}
+  .ap-chips{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ap-studio{grid-template-columns:1fr}
+  .sx3{grid-template-columns:1fr}
+  .sx3>section{border-right:0;border-bottom:1px solid var(--rule);padding:4px 14px 22px}
+  .cv4-page{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+  .cv4-nav{flex-direction:row;border-right:0;border-bottom:1px solid var(--rule);padding:8px 10px;overflow-x:auto}
+  .cv4-nav button{white-space:nowrap}
+  .cv4-main{padding:16px 14px 40px}
+  .form2{margin:2px 0 14px}
+  .modal.xl{width:100%;height:100%}
+}
+.modal.xl{width:min(1180px,100%);height:min(100%,740px)}
 </style>
 </head>
 <body>
@@ -387,7 +653,13 @@ button,select,textarea,input{font:inherit;color:inherit}
   <div class="grp"><span class="gl">Layout</span>
     <button data-h="layout" data-v="a" aria-pressed="true" title="Chat-first sidebar">A · Sidebar</button>
     <button data-h="layout" data-v="b" aria-pressed="false" title="Compact command bar">B · Command bar</button>
-    <button data-h="layout" data-v="c" aria-pressed="false" title="Workspace with a run panel">C · Run panel</button></div>
+    <button data-h="layout" data-v="c" aria-pressed="false" title="The original C, kept as the reference">C · Run panel (ref)</button></div>
+  <div class="grp"><span class="gl">C variants</span>
+    <button data-h="layout" data-v="c1" aria-pressed="false" title="A wider, resizable split pane">C1 · Split pane</button>
+    <button data-h="layout" data-v="c2" aria-pressed="false" title="Compact rail, big drawer">C2 · Rail + drawer</button>
+    <button data-h="layout" data-v="c3" aria-pressed="false" title="Balanced split that expands">C3 · Expand</button>
+    <button data-h="layout" data-v="c4" aria-pressed="false" title="Run sidebar, Settings on its own page">C4 · Drill-in + page</button>
+    <button data-h="layout" data-v="c5" aria-pressed="false" title="Evidence tiles, sticky next action">C5 · Tiles</button></div>
   <div class="grp"><span class="gl">Width</span>
     <button data-h="width" data-v="full" aria-pressed="true">Desktop</button>
     <button data-h="width" data-v="narrow" aria-pressed="false" title="680 px wide, like an embedded preview">Narrow 680</button></div>
@@ -408,6 +680,7 @@ button,select,textarea,input{font:inherit;color:inherit}
         <li>Open <b>Pantry Planner</b> › <i>Scaling recipes past six servings</i> (a long chat). Scroll up to an old message, then press <b>Interrupted</b> / <b>Ready</b>. You must not be moved; a “Jump to latest” pill appears instead.</li>
         <li>Open <b>Settings</b>; find Models and Appearance.</li>
         <li><b>Chats</b> resumes a conversation. <b>History</b> finds a task by how it ended and opens it in its chat. Try both.</li>
+        <li><b>C1–C5 only.</b> Open the Run panel (Plan, Changes, Checks, Review). Open <b>Settings</b> › Projects: press <b>Edit</b> on a project, change a field, <b>Save</b> or <b>Cancel</b>; press <b>Unregister</b> and read the confirmation. In Models, <b>Edit</b> a model. In Appearance pick a theme and an accent and watch the whole app change. Then press <b>Interrupted</b> and find <b>Continue</b> beside the composer; press <b>Running</b> in another chat to see the separate “Running in another chat” bar.</li>
       </ol></div></details>
     <details><summary>What is simulated</summary><div class="sheet">
       <b>Nothing here is real.</b> No model is called, no Git command runs, nothing is accepted or saved, and reloading resets everything.
@@ -416,6 +689,7 @@ button,select,textarea,input{font:inherit;color:inherit}
         <li><b>Accept</b>: the dialog uses the existing wording and rules. Its button only shows a notice; the candidate never changes.</li>
         <li><b>Settings</b>: Appearance really restyles this preview (palettes are read from <code>theme.py</code>). Every other settings control shows a “Simulated” note.</li>
         <li><b>Troubleshooting bundle</b> text is made up for this prototype. <b>Model Test</b> never calls a model.</li>
+        <li><b>C1–C5 Settings</b>: Edit, Save, Cancel, Unregister, Remove, Test and Set default only show a “Simulated” notice. Nothing is written, unregistered or removed, and no model is called. Your Appearance choice restyles this preview only.</li>
         <li><b>All data</b> (projects, chats, prompts, answers, commits, counts) is fictional.</li>
       </ul></div></details>
   </div>
@@ -813,6 +1087,7 @@ function initialState(prev) {
     settingsSection: 'projects', settingsEdit: null, tests: {}, simNote: '',
     theme: prev ? prev.theme : {preset: 'light', accent: 'teal'},
     railHistory: false, panelOpen: true, panelMode: 'run', live: null, model: 'Automatic', minute: 31, toast: '', unseen: {},
+    cv: cvDefault(), form: null, keep: {}, previewing: false,
   };
 }
 const proj = id => PROJECTS.find(p => p.id === id);
@@ -1194,7 +1469,7 @@ function layoutC() {
     ${open ? `<aside class="c-panel docked" aria-label="Run panel">${panelHTML()}</aside>` : ''}</div>`;
   return `<div class="c-shell">${head}${body}</div>`;
 }
-const LAYOUTS = {a: layoutA, b: layoutB, c: layoutC};
+const LAYOUTS = {a: layoutA, b: layoutB, c: layoutC, c1: layoutC1, c2: layoutC2, c3: layoutC3, c4: layoutC4, c5: layoutC5};
 
 /* ---- modals ---- */
 function modalHTML(m, i) {
@@ -1224,6 +1499,9 @@ function modalHTML(m, i) {
   }
   if (m.kind === 'settings') return wrap('wide', '', 'Settings', '', settingsHTML());
   if (m.kind === 'panel') return wrap('drawer', 'drawer', S.panelMode === 'settings' ? 'Settings' : 'Run panel', '', panelHTML());
+  if (m.kind === 'sx1') return wrap('wide', '', 'Settings', '', segTabs(SEC_KEYS.map(k => [k, SECTIONS[k][0]]), S.settingsSection, 'sx-sec', 'Settings sections') + `<h3 style="margin:12px 0 2px">${SECTIONS[S.settingsSection][0]}</h3>` + settingsPane(S.settingsSection));
+  if (m.kind === 'sheet5') return wrap('xl', '', 'Settings', '', sheet5Body());
+  if (m.kind === 'unreg' || m.kind === 'rmmodel') return cvModal(m, wrap);
   if (m.kind === 'palette') return `<div class="scrim" data-scrim="${i}" style="align-items:flex-start"><div class="modal pal" role="dialog" aria-modal="true" aria-label="Jump to" tabindex="-1" data-modal="${i}">
     <input id="pal-q" placeholder="Jump to a project, chat or action…" aria-label="Jump to" autocomplete="off"><div class="list" id="pal-list" role="listbox"></div></div></div>`;
   return '';
@@ -1244,13 +1522,18 @@ function luminance(c) {
   const [r, g, b] = rgb(c).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
-function applyTheme() {
-  const p = THEME.presets[S.theme.preset], a = THEME.accents[S.theme.accent], color = p.dark ? a.dark : a.light, st = $('#stage').style;
-  const v = {paper: p.paper, paper2: p.paper2, surface: p.surface, ink: p.ink, ink2: p.ink2, ink3: p.ink3, rule: p.rule, rule2: p.rule2, ok: p.ok, attn: p.attn,
+function themeVars(pk, ak) {
+  const p = THEME.presets[pk], a = THEME.accents[ak], color = p.dark ? a.dark : a.light;
+  return {paper: p.paper, paper2: p.paper2, surface: p.surface, ink: p.ink, ink2: p.ink2, ink3: p.ink3, rule: p.rule, rule2: p.rule2, ok: p.ok, attn: p.attn,
     stop: p.stop, warn: p.warn, add: p.add, del: p.del, accent: color, 'accent-hover': p.dark ? mix(color, '#ffffff', .14) : mix(color, '#000000', .16),
     'on-accent': luminance(color) > 0.4 ? '#1b1713' : '#ffffff', 'accent-wash': mix(p.surface, color, .13)};
+}
+const varStyle = v => Object.keys(v).map(k => `--${k}:${v[k]}`).join(';');
+function applyTheme(t) {
+  t = t || S.theme;
+  const v = themeVars(t.preset, t.accent), st = $('#stage').style;
   Object.keys(v).forEach(k => st.setProperty('--' + k, v[k]));
-  $('#stage').classList.toggle('dark', p.dark);
+  $('#stage').classList.toggle('dark', THEME.presets[t.preset].dark);
 }
 
 /* ---- toast, modals, menus ---- */
@@ -1263,6 +1546,7 @@ function pushModal(m) { m.ret = (ACT_EL && ACT_EL.dataset.fk) || ''; S.stack.pus
 function popModal() { const m = S.stack.pop(); if (m) S.refocus = m.ret; }
 function openDetail(tab, turn) {
   S.detailTab = tab || null; S.detailTurn = turn || null; S.menu = null;
+  if (isCV()) return cvShowRun();
   if (S.layout === 'c') {
     S.panelMode = 'run';
     if (isNarrow()) { if (!S.stack.some(m => m.kind === 'panel')) pushModal({kind: 'panel'}); } else S.panelOpen = true;
@@ -1270,7 +1554,8 @@ function openDetail(tab, turn) {
 }
 function openSettings(section) {
   if (section) S.settingsSection = section;
-  S.menu = null; S.settingsEdit = null;
+  S.menu = null; S.settingsEdit = null; S.form = null;
+  if (isCV()) return cvOpenSettings();
   if (S.layout === 'a') S.view = 'settings';
   else if (S.layout === 'b') { if (!S.stack.some(m => m.kind === 'settings')) pushModal({kind: 'settings'}); }
   else { S.panelMode = 'settings'; if (isNarrow()) { if (!S.stack.some(m => m.kind === 'panel')) pushModal({kind: 'panel'}); } else S.panelOpen = true; }
@@ -1361,6 +1646,477 @@ const ACT = {
   jump: () => { const tl = $('.timeline'); tl.scrollTop = tl.scrollHeight; delete S.unseen[tl.dataset.key]; updateJump(); },
 };
 
+/* =====================================================================================================
+   C1–C5: five ways to organise the right-hand run panel (new code; A, B and the original C are untouched).
+   Shared on purpose: one run model (so every fact is listed once), one set of Settings rows and forms,
+   one dock. What differs is where the panel, Details and Settings live and how you move between them.
+   Nothing here saves, calls a model, runs Git or accepts anything.
+   ===================================================================================================== */
+ICON.x = svg('<path d="M4 4l8 8M12 4l-8 8"/>');
+ICON.expand = svg('<path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"/>');
+ICON.shrink = svg('<path d="M13 6.5H9.5V3M9.5 6.5L14 2M3 9.5h3.5V13M6.5 9.5L2 14"/>');
+const CVS = ['c1', 'c2', 'c3', 'c4', 'c5'];
+const isCV = () => CVS.includes(S.layout);
+const cvCompact = () => $('#stage').clientWidth < 860;                 // below this the panel becomes a drawer over the timeline, never beside it
+const cvDefault = () => ({w: 440, open: true, sheet: false, drawer: false, expanded: false, settings: false, ret: ''});
+const panelVisible = () => cvCompact() ? S.cv.sheet : S.cv.open;
+const kk = (name, extra) => `${name}:${S.chatId || 'new'}:${S.detailTurn || ''}${extra ? ':' + extra : ''}`;   // scroll-memory key per chat, task and tab
+const taskTurn = chat => chat.turns.find(t => t.id === S.detailTurn) || lastTurn(chat);
+const SEC_KEYS = ['projects', 'models', 'appearance'];
+const EMPTY_RUN = '<p class="cv-empty">Nothing to show yet. Details appear once a request has run.</p>';
+const cvClamp = (w, sw) => Math.max(340, Math.min(w, 720, sw - 380));
+
+/* ---- the run model: every fact once; the panel never repeats what the dock already says ---- */
+function runModel(chat) {
+  if (!chat) return null;
+  const turn = taskTurn(chat), run = turn.run, st = statusOf(chat, turn), last = turn === lastTurn(chat);
+  const rows = [], mk = (key, nm, tx, tab) => rows.push({key, nm, tx, tab: tab || null});
+  mk('request', 'Request', esc(firstLine(turn.message, 120)));
+  if (turn.answer) mk('answer', 'Findings', plural(turn.answer.findings.length, 'finding') + '. ' + esc(turn.answer.summary.replace(/`/g, '').slice(0, 100)) + '…', 'answer');
+  if (run) {
+    const add = run.files.reduce((n, f) => n + f.add, 0), del = run.files.reduce((n, f) => n + f.del, 0);
+    mk('plan', 'Plan', esc(run.plan.summary), 'plan');
+    mk('changes', 'Changes', `${plural(run.files.length, 'file')}, +${add} −${del}: ${run.files.map(f => esc(f.path.split('/').pop())).join(', ')}`, 'changes');
+    mk('checks', 'Checks', esc(checksSummary(run)), 'checks');
+    mk('review', 'Review', esc(reviewSummary(run)) + '. ' + esc(run.review.summary.split('.')[0]) + '.', 'review');
+    mk('proof', 'Proof', esc(proofCopy(run).label), 'proof');
+    mk('decision', 'Decision', run.accepted ? esc(run.accepted) : run.eligibility.eligible
+      ? `<code>${run.commit.slice(0, 12)}</code> can fast-forward main` + (run.caveats.length ? `. ${plural(run.caveats.length, 'thing')} worth knowing` : '') : 'main has moved since this was reviewed', 'decision');
+  }
+  mk('process', 'Process', plural(processEvents(chat, turn).length, 'event'), 'process');
+  let stage = null;
+  if (turn.status === 'running' && S.live) stage = {live: true, label: S.live.stage};
+  else if (run && (turn.status === 'ready' || turn.status === 'accepted')) {
+    const accepted = turn.status === 'accepted', blocked = !run.eligibility.eligible && !accepted;
+    const now = accepted ? 'Acceptance recorded' : blocked ? 'Acceptance blocked' : last ? 'Acceptance pending' : 'Earlier candidate';
+    const chips = (run.proof.status === 'demonstrated' ? ['Proposed'] : []).concat(['Checks recorded', now]);
+    stage = {chips, cur: chips.length - 1};
+  }
+  const a = st.action;
+  const next = last && a && a.act === 'detail' && a.tab === 'decision' ? a : null;       // continue / new chat stay by the composer
+  return {chat, turn, rows, stage, next, earlier: !last, tabs: rows.filter(r => r.tab).map(r => r.tab), done: !!run && (turn.status === 'ready' || turn.status === 'accepted')};
+}
+const curTab = m => m.tabs.includes(S.detailTab) ? S.detailTab : null;
+const defTab = m => m.tabs.includes('changes') ? 'changes' : m.tabs[0];
+function showNext(m) {
+  if (!m.next) return false;
+  if (S.detailTab !== 'decision') return true;                       // an open Decision already carries the action
+  return S.layout === 'c2' ? !(S.cv.drawer === 'details' || cvCompact()) : false;
+}
+function panelCarriesNext() {                                         // is the next action already in view in the panel?
+  if (!panelVisible()) return false;
+  if (S.layout === 'c3' && S.cv.settings) return false;
+  if (S.layout === 'c4' && S.detailTab) return false;
+  return true;
+}
+
+/* ---- pieces of the panel ---- */
+function rtopHTML(m, o) {
+  let h = '';
+  if (m.earlier) h += `<p class="cap" style="margin:0 0 8px">An earlier task. <button class="link" data-act="detail" data-tab="" data-turn="" data-fk="latest">Show the latest</button></p>`;
+  if (m.stage) h += m.stage.live
+    ? `<ul class="stages live" aria-label="Current stage"><li><span class="dot t-run pulse" aria-hidden="true"></span>${esc(m.stage.label)}</li></ul>`
+    : `<ul class="stages" aria-label="Candidate lifecycle">${m.stage.chips.map((s, i) => `<li class="${i === m.stage.cur ? 'cur' : ''}" ${i === m.stage.cur ? 'aria-current="step"' : ''}>${esc(s)}</li>`).join('')}</ul>`;
+  if (!(o && o.noNext) && showNext(m)) h += `<div class="next"><div class="label">Next</div><button class="btn primary" data-act="detail" data-tab="decision" data-fk="cv-next">${esc(m.next.label)}</button></div>`;
+  return h ? `<div class="rtop">${h}</div>` : '';
+}
+function rrHTML(m, r, mode, cur) {
+  if (!r.tab) return `<div class="rr single"><div class="rr-h"><span class="nm">${r.nm}</span></div><span class="rr-tx">${r.tx}</span></div>`;
+  cur = cur === undefined ? curTab(m) : cur;
+  const on = cur === r.tab, tog = mode === 'toggle', go = tog ? (on ? 'Close' : 'Open') : mode === 'drill' ? '›' : '';
+  return `<button class="rr ${on ? (tog ? 'open' : 'sel') : ''}" data-act="rowtab" data-tab="${r.tab}" data-mode="${tog ? 'toggle' : 'select'}" data-fk="rr:${r.tab}" ${tog ? `aria-expanded="${on}"` : on ? 'aria-current="true"' : ''}>
+    <span class="rr-h"><span class="nm">${r.nm}</span>${go ? `<span class="go ${mode === 'drill' ? 'chev' : ''}" aria-hidden="true">${go}</span>` : ''}</span><span class="rr-tx">${r.tx}</span></button>`
+    + (tog && on ? `<div class="rr-body">${detailBody(m.chat, m.turn, r.tab)}</div>` : '');
+}
+function infoHTML(m) {                                                // the timestamp and the troubleshooting bundle live here, collapsed
+  const on = !!S.open.runinfo, t = m.turn;
+  return `<div class="rr-quiet"><button class="rr" data-act="toggle" data-id="runinfo" data-fk="rr:info" aria-expanded="${on}"><span class="rr-h"><span class="nm">Run info</span><span class="go" aria-hidden="true">${on ? 'Close' : 'Open'}</span></span></button>
+    ${on ? `<div class="rr-body"><div class="muted small" style="margin:0 0 6px">${esc(t.at)}</div>${m.done ? `<div><button class="link small" data-act="toggle" data-id="bundle" aria-expanded="${!!S.open.bundle}">Copy troubleshooting bundle</button>
+      ${S.open.bundle ? `<pre class="bundle">${esc(bundleText(t.run, t.status))}</pre><button class="btn sm" data-act="sim" data-what="Copy to clipboard">Copy</button>` : ''}</div>` : ''}</div>` : ''}</div>`;
+}
+const cvPH = (title, extra) => `<div class="cv-ph"><span class="label" style="margin:0">${title}</span><span class="sp"></span>${extra || ''}<button class="icon-btn" data-act="cv-close" data-fk="sheet-first" aria-label="Close ${title === 'Settings' ? 'Settings' : 'the run panel'}">${ICON.x}</button></div>`;
+const cvWrap = (inner, label) => `<aside class="cv-panel" aria-label="${label}">${inner}</aside>`;
+const cvSheet = (inner, label) => `<div class="cv-drawer full" role="dialog" aria-label="${label}" data-drawer tabindex="-1"><div class="cv-panel" role="region" aria-label="${label}">${inner}</div></div>`;
+const segTabs = (items, cur, act, label) => `<div class="seg scroll" role="tablist" aria-label="${label}">${items.map(([k, t]) =>
+  `<button role="tab" aria-selected="${k === cur}" data-act="${act}" data-tab="${k}" data-id="${k}" data-mode="select" data-fk="${act}:${k}">${esc(t)}</button>`).join('')}</div>`;
+
+/* ---- the dock: live status and Continue by the composer; another chat's run is its own bar ---- */
+function cvDock(cs) {
+  const hide = cs.info.action && cs.info.action.act === 'detail' && panelCarriesNext();   // the panel already shows that action
+  const info = hide ? Object.assign({}, cs.info, {action: null}) : cs.info;
+  const stat = `<span class="c-stat t-${info.tone}"><span class="c-chip"><span class="dot ${info.pulse ? 'pulse' : ''}" style="background:var(--tone)" aria-hidden="true"></span><b>${esc(info.label)}</b></span>${actionBtn(info, cs.other)}<span class="det" title="${esc(info.detail)}">${esc(info.detail)}</span></span>`;
+  const other = cs.other ? `<div class="other-run"><span class="dot t-run pulse" aria-hidden="true"></span>${elsewhereHTML(cs.other)}</div>` : '';
+  return `<div class="dock"><div class="dock-in" role="status" aria-live="polite" data-strip="${info.key}">${jumpHTML()}${other}${composerHTML(cs, {solo: true, left: stat})}</div></div>`;
+}
+function cvPane(chat, cs, over) {
+  return `<div class="cv-pane"><div class="cv-tlwrap"><div class="timeline" data-key="${S.chatId || 'new:' + S.project}">${timelineHTML(chat, false)}</div>${over || ''}</div>${cvDock(cs)}</div>`;
+}
+function cvHead() {
+  const chat = curChat(), vis = panelVisible(), page = isCV() && S.layout === 'c4' && S.view === 'settings';
+  return `<header class="c-head"><div class="c-r1"><span class="brand">RockFlow</span>${chipsHTML('tab')}<span class="pop-wrap"><button class="tab" data-act="menu" data-id="projects" data-fk="menu:projects" aria-haspopup="true" aria-expanded="${S.menu === 'projects'}">All projects ${ICON.chev}</button>${S.menu === 'projects' ? projectsPop('below') : ''}</span>
+      <span style="flex:1"></span>${settingsBtn('btn sm')}</div>
+    <div class="c-r2"><button class="btn primary sm" data-act="new-chat" data-fk="new-chat">${ICON.plus}<span>New Chat</span></button>${popBtn('chats', 'Chats', ICON.chat, chatsPop('below')).replace('class="btn"', 'class="btn sm"')}${popBtn('history', 'History', ICON.clock, historyPop('below')).replace('class="btn"', 'class="btn sm"')}
+      <span class="ttl" title="${esc(chat ? chat.title : 'New chat')}">${chat ? esc(chat.title) : 'New chat'}</span><span style="flex:1"></span>
+      <button class="btn sm" data-act="cv-toggle" data-fk="cv-toggle" aria-expanded="${vis}" ${page ? 'disabled' : ''}>${ICON.panel}<span>Run panel</span></button></div></header>`;
+}
+const cvShell = (cls, body) => `<div class="cv ${cls} ${cvCompact() ? 'compact' : ''}">${cvHead()}${body}</div>`;
+
+/* ================= C1: a wider, resizable split pane; Details grouped; Settings in its own dialog ================= */
+function c1Inner(m) {
+  const head = cvPH('Run');
+  if (!m) return head + `<div class="cv-pb">${EMPTY_RUN}</div>`;
+  const grp = (t, keys) => { const rs = m.rows.filter(r => keys.includes(r.key)); return rs.length ? `<div class="cv-gh">${t}</div>` + rs.map(r => rrHTML(m, r, 'toggle')).join('') : ''; };
+  return head + `<div class="cv-pb" data-keep="${kk('pb')}">${rtopHTML(m)}${grp('Task', ['request', 'answer'])}${grp('Change', ['plan', 'changes'])}${grp('Evidence', ['checks', 'review', 'proof'])}${grp('Outcome', ['decision', 'process'])}${infoHTML(m)}</div>`;
+}
+function layoutC1() {
+  const chat = curChat(), cs = dockState(chat), compact = cvCompact(), m = runModel(chat), open = !compact && S.cv.open;
+  const sw = $('#stage').clientWidth, w = cvClamp(S.cv.w, sw);
+  const sheet = compact && S.cv.sheet ? cvSheet(c1Inner(m), 'Run panel') : '';
+  const split = `<div class="cv-split" role="separator" aria-orientation="vertical" tabindex="0" data-fk="split" aria-label="Resize the run panel" aria-valuemin="340" aria-valuemax="${Math.round(cvClamp(9999, sw))}" aria-valuenow="${Math.round(w)}"></div>`;
+  return cvShell('cv1', `<div class="cv-body ${open ? 'has-panel' : ''}" style="--pw:${w}px">${cvPane(chat, cs, sheet)}${open ? split + cvWrap(c1Inner(m), 'Run panel') : ''}</div>`);
+}
+
+/* ================= C2: a slim rail; Details and Settings open in one wide drawer over the timeline ================= */
+function c2Rail(m) {
+  const head = cvPH('Run');
+  if (!m) return `<aside class="cv-rail" aria-label="Run panel">${head}<div class="cv-pb">${EMPTY_RUN}</div></aside>`;
+  const keys = ['answer', 'plan', 'changes', 'checks', 'review', 'decision'];
+  const rows = m.rows.filter(r => keys.includes(r.key)).map(r => `<button class="rail-row" data-act="rowtab" data-tab="${r.tab}" data-mode="select" data-fk="rr:${r.tab}"><span class="nm">${r.nm}</span><span class="tx">${r.tx}</span></button>`).join('');
+  return `<aside class="cv-rail" aria-label="Run panel">${head}<div class="cv-pb" data-keep="${kk('rail')}">${rtopHTML(m)}${rows}</div>
+    <div class="cv-rail-foot"><button class="btn" data-act="cv-drawer" data-fk="rail-details" aria-haspopup="dialog" aria-expanded="${S.cv.drawer === 'details'}">Details</button></div></aside>`;
+}
+function c2Drawer(m, chat, mode, compact) {
+  let tabs = '', cur = '', body;
+  if (mode === 'settings') {
+    cur = S.settingsSection;
+    tabs = segTabs(SEC_KEYS.map(k => [k, SECTIONS[k][0]]), cur, 'sx-sec', 'Settings sections');
+    body = `<h3>${SECTIONS[cur][0]}</h3>${settingsPane(cur)}`;
+  } else if (!m) body = EMPTY_RUN;
+  else {
+    cur = curTab(m) || m.tabs[0];
+    tabs = segTabs(m.tabs.map(k => [k, TABS[k]]), cur, 'rowtab', 'Details');
+    body = (compact ? rtopHTML(m) : '') + `<h3>${TABS[cur]}</h3>${detailBody(chat, m.turn, cur)}`;
+  }
+  return `<div class="cv-drawer ${compact ? 'full' : ''}" role="dialog" aria-label="${mode === 'settings' ? 'Settings' : 'Details'}" data-drawer tabindex="-1">
+    <div class="cv-dh">${tabs}<button class="icon-btn" data-act="cv-drawer-close" data-fk="sheet-first" aria-label="Close">${ICON.x}</button></div><div class="cv-db" data-keep="${kk('dr', cur)}">${body}</div></div>`;
+}
+function layoutC2() {
+  const chat = curChat(), cs = dockState(chat), compact = cvCompact(), m = runModel(chat), open = !compact && S.cv.open;
+  const dr = S.cv.drawer || (compact && S.cv.sheet ? 'details' : false);
+  return cvShell('cv2', `<div class="cv-body ${open ? 'has-panel' : ''}">${cvPane(chat, cs, dr ? c2Drawer(m, chat, dr, compact) : '')}${open ? c2Rail(m) : ''}</div>`);
+}
+
+/* ================= C3: a balanced split that expands into a list + reading pane, and back ================= */
+function c3Inner(m, chat, exp, compact) {
+  if (S.cv.settings) {
+    const sec = S.settingsSection, head = cvPH('Settings', `<button class="btn sm" data-act="cv3-back" data-fk="cv3-back">← Back to run</button>`);
+    if (exp) return head + `<div class="cv3-md"><div class="cv3-list"><nav class="cv4-nav" aria-label="Settings sections">${SEC_KEYS.map(k => `<button data-act="sx-sec" data-id="${k}" data-fk="sxs:${k}" ${k === sec ? 'aria-current="true"' : ''}>${SECTIONS[k][0]}</button>`).join('')}</nav></div>
+      <div class="cv3-detail" data-keep="${kk('s3', sec)}"><h3>${SECTIONS[sec][0]}</h3>${settingsPane(sec)}</div></div>`;
+    return head + `<div class="cv-pb" data-keep="${kk('s3c', sec)}">${segTabs(SEC_KEYS.map(k => [k, SECTIONS[k][0]]), sec, 'sx-sec', 'Settings sections')}<h3 style="margin:12px 0 4px">${SECTIONS[sec][0]}</h3>${settingsPane(sec)}</div>`;
+  }
+  const head = cvPH('Run', compact ? '' : `<button class="btn sm" data-act="cv3-expand" data-fk="cv3-expand" aria-pressed="${!!S.cv.expanded}">${S.cv.expanded ? ICON.shrink + '<span>Restore</span>' : ICON.expand + '<span>Expand</span>'}</button>`);
+  if (!m) return head + `<div class="cv-pb">${EMPTY_RUN}</div>`;
+  if (exp) {
+    const tab = curTab(m) || defTab(m);
+    return head + `<div class="cv3-md"><div class="cv3-list" data-keep="${kk('l3')}">${rtopHTML(m)}${m.rows.map(r => rrHTML(m, r, 'select', tab)).join('')}${infoHTML(m)}</div>
+      <div class="cv3-detail" data-keep="${kk('d3', tab)}"><h3>${TABS[tab]}</h3>${detailBody(chat, m.turn, tab)}</div></div>`;
+  }
+  return head + `<div class="cv-pb" data-keep="${kk('pb')}">${rtopHTML(m)}${m.rows.map(r => rrHTML(m, r, 'toggle')).join('')}${infoHTML(m)}</div>`;
+}
+function layoutC3() {
+  const chat = curChat(), cs = dockState(chat), compact = cvCompact(), m = runModel(chat), open = !compact && S.cv.open, exp = open && (S.cv.expanded || S.cv.settings);
+  const sheet = compact && S.cv.sheet ? cvSheet(c3Inner(m, chat, false, true), S.cv.settings ? 'Settings' : 'Run panel') : '';
+  return cvShell('cv3' + (exp ? ' exp' : ''), `<div class="cv-body ${open ? 'has-panel' : ''}">${cvPane(chat, cs, sheet)}${open ? cvWrap(c3Inner(m, chat, exp, false), S.cv.settings ? 'Settings' : 'Run panel') : ''}</div>`);
+}
+
+/* ================= C4: a run sidebar that drills into one section; Settings is its own page ================= */
+function c4Inner(m, chat) {
+  const head = cvPH('Run');
+  if (!m) return head + `<div class="cv-pb">${EMPTY_RUN}</div>`;
+  const tab = curTab(m);
+  if (tab) return head + `<div class="cv-pb" data-keep="${kk('d4', tab)}"><button class="back" data-act="rowtab-back" data-fk="rowtab-back">‹ Back</button><h3 style="margin:2px 0 8px;font-size:18px">${TABS[tab]}</h3>${detailBody(chat, m.turn, tab)}</div>`;
+  return head + `<div class="cv-pb" data-keep="${kk('r4')}">${rtopHTML(m)}${m.rows.map(r => rrHTML(m, r, 'drill')).join('')}${infoHTML(m)}</div>`;
+}
+function c4Page() {
+  const sec = S.settingsSection;
+  return `<div class="cv4-page"><nav class="cv4-nav" aria-label="Settings sections"><button data-act="settings-close" data-fk="settings-close">← Back to chat</button>${SEC_KEYS.map(k =>
+    `<button data-act="sx-sec" data-id="${k}" data-fk="sxs:${k}" ${k === sec ? 'aria-current="true"' : ''}>${SECTIONS[k][0]}</button>`).join('')}</nav>
+    <div class="cv4-main" data-keep="${kk('s4', sec)}"><div class="in"><div class="cv4-top"><h2>Settings</h2></div><h3 style="font-size:19px;margin:0 0 2px">${SECTIONS[sec][0]}</h3>${settingsPane(sec)}</div></div></div>`;
+}
+function layoutC4() {
+  const chat = curChat(), cs = dockState(chat), compact = cvCompact(), m = runModel(chat);
+  if (S.view === 'settings') return cvShell('cv4', `<div class="cv-body">${c4Page()}</div>`);
+  const open = !compact && S.cv.open, sheet = compact && S.cv.sheet ? cvSheet(c4Inner(m, chat), 'Run panel') : '';
+  return cvShell('cv4', `<div class="cv-body ${open ? 'has-panel' : ''}">${cvPane(chat, cs, sheet)}${open ? cvWrap(c4Inner(m, chat), 'Run panel') : ''}</div>`);
+}
+
+/* ================= C5: evidence tiles with a sticky next action; all of Settings on one sheet ================= */
+function tileHTML(m, r) {
+  const on = curTab(m) === r.tab, wide = r.key === 'answer' || r.key === 'decision';
+  return `<button class="tile ${wide ? 'wide' : ''} ${on ? 'open' : ''}" data-act="rowtab" data-tab="${r.tab}" data-mode="toggle" data-fk="rr:${r.tab}" aria-expanded="${on}"><span class="nm"><span>${r.nm}</span><span class="go" aria-hidden="true">${on ? 'Close' : 'Open'}</span></span><span class="tx">${r.tx}</span></button>`
+    + (on ? `<div class="tile-body">${detailBody(m.chat, m.turn, r.tab)}</div>` : '');
+}
+function c5Inner(m) {
+  const head = cvPH('Run');
+  if (!m) return head + `<div class="cv-pb">${EMPTY_RUN}</div>`;
+  const get = k => m.rows.find(r => r.key === k), req = get('request');
+  const tiles = ['answer', 'plan', 'changes', 'checks', 'review', 'decision', 'proof', 'process'].map(get).filter(Boolean).map(r => tileHTML(m, r)).join('');
+  const next = showNext(m) ? `<div class="cv5-next"><div class="label">Next</div><button class="btn primary" data-act="detail" data-tab="decision" data-fk="cv-next">${esc(m.next.label)}</button></div>` : '';
+  return head + `<div class="cv-pb" data-keep="${kk('t5')}">${rtopHTML(m, {noNext: true})}<div class="tiles"><div class="tile wide plain"><div class="nm"><span>Request</span></div><span class="tx">${req.tx}</span></div>${tiles}</div>${infoHTML(m)}</div>${next}`;
+}
+function layoutC5() {
+  const chat = curChat(), cs = dockState(chat), compact = cvCompact(), m = runModel(chat), open = !compact && S.cv.open;
+  const sheet = compact && S.cv.sheet ? cvSheet(c5Inner(m), 'Run panel') : '';
+  return cvShell('cv5', `<div class="cv-body ${open ? 'has-panel' : ''}">${cvPane(chat, cs, sheet)}${open ? cvWrap(c5Inner(m), 'Run panel') : ''}</div>`);
+}
+function sheet5Body() {
+  if (cvCompact()) { const sec = S.settingsSection; return segTabs(SEC_KEYS.map(k => [k, SECTIONS[k][0]]), sec, 'sx-sec', 'Settings sections') + `<h3 style="margin:12px 0 4px">${SECTIONS[sec][0]}</h3>${settingsPane(sec)}`; }
+  return `<div class="sx3">${SEC_KEYS.map(k => `<section aria-label="${SECTIONS[k][0]}"><h3>${SECTIONS[k][0]}</h3>${settingsPane(k)}</section>`).join('')}</div>`;
+}
+
+/* ================= Settings: calm rows (name · Edit · Unregister); every other field appears only on Edit ================= */
+const fv = (name, def) => (S.form && S.form.v[name] !== undefined) ? S.form.v[name] : def;
+const fld = (label, name, def, o) => { o = o || {}; return `<div class="fld"><label for="f-${name}">${label}</label><input id="f-${name}" data-f="${name}" data-fk="ff:${name}" value="${esc(fv(name, def))}" ${o.ph ? `placeholder="${esc(o.ph)}"` : ''} ${o.max ? `maxlength="${o.max}"` : ''} autocomplete="off" spellcheck="false">${o.help ? `<p class="help">${esc(o.help)}</p>` : ''}</div>`; };
+const sel = (label, name, opts, def, rerender) => `<div class="fld"><label for="f-${name}">${label}</label><select id="f-${name}" data-f="${name}" data-fk="ff:${name}" ${rerender ? 'data-rerender="1"' : ''}>${opts.map(([v, t]) => `<option value="${esc(v)}" ${fv(name, def) === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></div>`;
+const formActs = (save) => `<div class="f-act"><button class="btn primary sm" data-act="form-save" data-fk="form-save">${save}</button><button class="btn sm" data-act="form-cancel" data-fk="form-cancel">Cancel</button></div>`;
+function projForm(p) {
+  const checks = fv('checks', 'keep'), others = PROJECTS.filter(x => x.id !== p.id);
+  return `<div class="form2" role="group" aria-label="Edit ${esc(p.name)}"><div class="ro"><span>Repository</span><code>${esc(p.repo)}</code></div>
+    ${fld('Project name', 'name', p.name, {max: 80})}${fld('Base branch', 'base', 'main')}
+    ${sel('Regression checks', 'checks', [['keep', 'Keep the current checks'], ['detect', 'Detect them from the repository'], ['reuse', "Reuse another project's checks"], ['manual', 'Enter a test command']], 'keep', true)}
+    <p class="help" style="margin-top:-6px">Now: ${p.checks.map(c => `<code>${c[0]}</code> ${esc(c[1])}`).join('; ')}</p>
+    ${checks === 'reuse' ? sel('Reuse the checks of', 'reuse', others.map(o => [o.id, o.name]), others[0].id) : ''}
+    ${checks === 'manual' ? fld('Test command', 'command', '', {ph: '{python} -m pytest -q', help: 'Runs from the top of the repository. {python} stands for the interpreter below.'}) : ''}
+    ${checks === 'detect' || checks === 'manual' ? fld('Python for the checks (optional)', 'python', '', {ph: 'The interpreter the current checks use'}) : ''}
+    ${formActs('Save changes')}</div>`;
+}
+function modelForm(m) {
+  const adv = S.form.adv;
+  return `<div class="form2" role="group" aria-label="Edit ${esc(m.name)}">
+    ${fld('Display name', 'name', m.name, {max: 80, help: 'The name shown in the composer.'})}
+    ${fld('Model identifier', 'identifier', m.id, {max: 200, help: 'The model or endpoint name the model connection sends to the provider. The connection decides how it is resolved; it is not necessarily a deployment ID.'})}
+    ${sel('API type', 'api', [[m.api, m.api]], m.api)}
+    <div><button class="link adv" data-act="form-adv" data-fk="form-adv" aria-expanded="${adv}">Advanced ${adv ? '▾' : '▸'}</button></div>
+    ${adv ? `<p class="help" style="margin:-4px 0 0">Optional, one-time properties of this model. When set, a value replaces the model connection's configured value for tasks that use this model; empty keeps it.</p>
+      ${fld('Output capacity override (tokens)', 'cap', String(m.cap), {ph: 'Not set'})}${fld('Timeout override (seconds)', 'timeout', String(m.timeout), {ph: 'Not set'})}` : ''}
+    ${formActs('Save')}</div>`;
+}
+function autoForm() {
+  const opts = [["Each project's own models", "Each project's own models"]].concat(MODELS.map(x => [x.name, x.name]));
+  return `<div class="form2" role="group" aria-label="Configure Automatic"><p class="help" style="margin:0">Questions use Quick model; changes use Careful model. RockFlow's routing decides which a message is.</p>
+    ${sel('Questions', 'questions', opts, 'Quick model')}${sel('Changes', 'changes', opts, 'Careful model')}${formActs('Save')}</div>`;
+}
+function sxProjects() {
+  return `<ul class="sx-list" aria-label="Projects">${PROJECTS.map(p => {
+    const ed = !!S.form && S.form.kind === 'project' && S.form.id === p.id;
+    return `<li class="sx-row ${ed ? 'editing' : ''}"><div class="sx-line"><span class="sx-nm">${esc(p.name)}</span><span class="sx-acts">
+      <button class="sx-act" data-act="${ed ? 'form-cancel' : 'form-open'}" data-kind="project" data-id="${p.id}" data-fk="fe:project:${p.id}" aria-expanded="${ed}" aria-label="Edit ${esc(p.name)}">Edit</button>
+      <button class="sx-act quiet" data-act="unreg" data-id="${p.id}" data-fk="ur:${p.id}" aria-haspopup="dialog" aria-label="Unregister ${esc(p.name)}">Unregister</button></span></div>${ed ? projForm(p) : ''}</li>`;
+  }).join('')}</ul><p class="sx-add"><button class="btn sm" data-act="sim" data-what="Add project">Add project</button></p>`;
+}
+function sxModels() {
+  const ea = !!S.form && S.form.kind === 'auto';
+  const auto = `<li class="sx-row ${ea ? 'editing' : ''}"><div class="sx-line"><span class="sx-nm">Automatic <span class="tag">default</span></span><span class="sx-acts">
+    <button class="sx-act" data-act="${ea ? 'form-cancel' : 'form-open'}" data-kind="auto" data-id="auto" data-fk="fe:auto:auto" aria-expanded="${ea}" aria-label="Configure Automatic">Configure</button>
+    <button class="sx-act quiet" disabled title="Automatic is already the default">Set default</button></span></div>${ea ? autoForm() : ''}</li>`;
+  return `<ul class="sx-list" aria-label="Models">${auto}${MODELS.map(m => {
+    const ed = !!S.form && S.form.kind === 'model' && S.form.id === m.id;
+    return `<li class="sx-row ${ed ? 'editing' : ''}"><div class="sx-line"><span class="sx-nm">${esc(m.name)}</span><span class="sx-acts">
+      <button class="sx-act" data-act="model-test" data-id="${esc(m.name)}" data-fk="mt:${m.id}" aria-label="Test ${esc(m.name)}">Test</button>
+      <button class="sx-act" data-act="${ed ? 'form-cancel' : 'form-open'}" data-kind="model" data-id="${m.id}" data-fk="fe:model:${m.id}" aria-expanded="${ed}" aria-label="Edit ${esc(m.name)}">Edit</button>
+      <button class="sx-act quiet" data-act="sim" data-what="Set ${esc(m.name)} as default" aria-label="Set ${esc(m.name)} as default">Set default</button>
+      <button class="sx-act quiet" data-act="rm-model" data-id="${m.id}" data-fk="rm:${m.id}" aria-haspopup="dialog" aria-label="Remove ${esc(m.name)}">Remove</button></span></div>
+      ${S.tests[m.name] ? `<div class="sx-note"><span class="dot t-ok" aria-hidden="true"></span>Passed ${clockStr()} UTC · simulated: no model was called</div>` : ''}${ed ? modelForm(m) : ''}</li>`;
+  }).join('')}</ul><p class="sx-add"><button class="btn sm" data-act="sim" data-what="Add model">Add model</button></p>`;
+}
+function settingsPane(sec) {
+  return `<p class="set-job">${SECTIONS[sec][1]}</p>` + (sec === 'projects' ? sxProjects() : sec === 'models' ? sxModels() : sxAppearance());
+}
+
+/* ================= Appearance: five treatments of the same two choices (theme, accent) ================= */
+const HINT = 'Point at a theme or accent to preview it here, right now. Click to keep it.';
+const presetsOf = () => Object.entries(THEME.presets), accentsOf = () => Object.entries(THEME.accents);
+const mini = (pk, ak, id) => `<span class="mini" ${id ? `id="${id}"` : ''} style="${varStyle(themeVars(pk, ak))}" aria-hidden="true"><span class="m-bar"><span class="m-tab on"></span><span class="m-tab"></span><span class="m-tab"></span></span>
+  <span class="m-main"><span class="m-bub"></span><span class="m-ln"></span><span class="m-ln s"></span><span class="m-card"></span></span><span class="m-side"><span class="m-ln"></span><span class="m-ln s"></span><span class="m-btn"></span></span></span>`;
+const apNote = () => `<p class="cap" style="margin-top:12px">Kept in <code>appearance.json</code> in the dashboard home by the existing dashboard. This prototype stores nothing.</p>`;
+function apDots(mode) {                                               // mode: '' | 'stage' (hover previews the whole app) | 'big' (hover previews the big sample)
+  const t = S.theme, dark = THEME.presets[t.preset].dark;
+  return `<div class="ap-dots" role="group" aria-label="Accent">${accentsOf().map(([k, a]) => `<button class="ap-dot ${k === t.accent ? 'sel' : ''}" style="--c:${dark ? a.dark : a.light}" data-act="theme" data-accent="${k}" data-fk="ac:${k}"
+    ${mode ? `data-prev="${t.preset}|${k}"` : ''} ${mode === 'big' ? 'data-big="1"' : ''} aria-pressed="${k === t.accent}"><i></i>${esc(a.label)}</button>`).join('')}</div>`;
+}
+function apCards() {                                                  // C1: cards with a miniature of each theme
+  const t = S.theme;
+  return `<div class="label">Theme</div><div class="ap-cards" role="group" aria-label="Theme">${presetsOf().map(([k, p]) => `<button class="ap-card ${k === t.preset ? 'sel' : ''}" data-act="theme" data-preset="${k}" data-fk="th:${k}" aria-pressed="${k === t.preset}">${mini(k, t.accent)}
+    <span class="ap-cap"><b>${esc(p.label)}</b>${k === t.preset ? '<span class="ap-badge">✓ Selected</span>' : ''}</span></button>`).join('')}</div><div class="label">Accent</div>${apDots('')}${apNote()}`;
+}
+function apBands() {                                                  // C2: point at a band and the whole app changes; click to keep
+  const t = S.theme;
+  return `<p class="ap-hint" id="ap-hint" aria-live="polite">${HINT}</p><div class="label">Theme</div><div class="ap-bands" role="group" aria-label="Theme">${presetsOf().map(([k, p]) => {
+    const v = themeVars(k, t.accent), on = k === t.preset;
+    return `<button class="ap-band ${on ? 'sel' : ''}" data-act="theme" data-preset="${k}" data-prev="${k}|${t.accent}" data-fk="th:${k}" aria-pressed="${on}"><span class="pal5" aria-hidden="true">${[v.paper, v.paper2, v.surface, v.ink, v.accent].map(c => `<i style="background:${c}"></i>`).join('')}</span><span class="nm">${esc(p.label)}</span>${on ? '<span class="st">✓ Selected</span>' : ''}</button>`;
+  }).join('')}</div><div class="label">Accent</div>${apDots('stage')}${apNote()}`;
+}
+function setBig(pk, ak) {
+  const b = $('#ap-bigmini'); if (!b) return;
+  b.setAttribute('style', varStyle(themeVars(pk, ak)));
+  $('#ap-bigcap').textContent = `${THEME.presets[pk].label} · ${THEME.accents[ak].label}`;
+  $('#ap-bigbadge').textContent = pk === S.theme.preset && ak === S.theme.accent ? '✓ Selected' : 'Preview';
+}
+function apStudio() {                                                 // C3: a list on the left, one big live sample on the right
+  const t = S.theme;
+  return `<div class="ap-studio"><div class="ap-studio-stack"><div><div class="label">Theme</div><div class="ap-list" role="radiogroup" aria-label="Theme">${presetsOf().map(([k, p]) =>
+    `<button class="ap-row" role="radio" aria-checked="${k === t.preset}" data-act="theme" data-preset="${k}" data-fk="th:${k}" data-prev="${k}|${t.accent}" data-big="1"><span class="sw" style="background:${p.paper};box-shadow:inset 0 0 0 4px ${p.surface},inset 0 0 0 1px rgba(0,0,0,.25)"></span><span style="flex:1">${esc(p.label)}</span>${k === t.preset ? '<span class="ap-badge">✓ Selected</span>' : ''}</button>`).join('')}</div></div>
+    <div><div class="label">Accent</div>${apDots('big')}</div></div>
+    <figure class="ap-big" style="margin:0">${mini(t.preset, t.accent, 'ap-bigmini')}<figcaption><span id="ap-bigcap">${esc(THEME.presets[t.preset].label)} · ${esc(THEME.accents[t.accent].label)}</span><span class="ap-badge" id="ap-bigbadge">✓ Selected</span></figcaption></figure></div>${apNote()}`;
+}
+function apWall() {                                                   // C4: a gallery of large posters
+  const t = S.theme, dark = THEME.presets[t.preset].dark;
+  return `<div class="label">Theme</div><div class="ap-wall" role="group" aria-label="Theme">${presetsOf().map(([k, p]) => `<button class="ap-poster ${k === t.preset ? 'sel' : ''}" data-act="theme" data-preset="${k}" data-fk="th:${k}" aria-pressed="${k === t.preset}">${k === t.preset ? '<span class="ap-ribbon">Selected</span>' : ''}${mini(k, t.accent)}<span class="cap2"><span>${esc(p.label)}</span></span></button>`).join('')}</div>
+    <div class="label">Accent</div><div class="ap-chips" role="group" aria-label="Accent">${accentsOf().map(([k, a]) => `<button class="ap-chip ${k === t.accent ? 'sel' : ''}" style="--c:${dark ? a.dark : a.light}" data-act="theme" data-accent="${k}" data-fk="ac:${k}" aria-pressed="${k === t.accent}"><i></i>${esc(a.label)}</button>`).join('')}</div>${apNote()}`;
+}
+function apMatrix() {                                                 // C5: every theme × accent pair; one click sets both
+  const t = S.theme, P = THEME.presets[t.preset], A = THEME.accents[t.accent];
+  return `<table class="ap-matrix" aria-label="Theme and accent"><thead><tr><td></td>${accentsOf().map(([, a]) => `<th scope="col">${esc(a.label)}</th>`).join('')}</tr></thead><tbody>${presetsOf().map(([pk, p]) =>
+    `<tr><th scope="row">${esc(p.label)}</th>${accentsOf().map(([ak, a]) => { const on = pk === t.preset && ak === t.accent;
+      return `<td><button class="ap-cell ${on ? 'sel' : ''}" style="--cp:${p.paper};--ca:${p.dark ? a.dark : a.light}" data-act="theme" data-preset="${pk}" data-accent="${ak}" data-fk="th:${pk}:${ak}" aria-pressed="${on}" aria-label="${esc(p.label)}, ${esc(a.label)}${on ? ', selected' : ''}" title="${esc(p.label)} · ${esc(a.label)}"><i></i></button></td>`; }).join('')}</tr>`).join('')}</tbody></table>
+    <div class="ap-pick">${mini(t.preset, t.accent)}<div><span class="ap-badge">✓ Selected</span><div style="margin-top:6px"><b>${esc(P.label)}</b> · <b>${esc(A.label)}</b></div><div class="cap" style="margin:2px 0 0">One click sets both.</div></div></div>${apNote()}`;
+}
+const sxAppearance = () => ({c1: apCards, c2: apBands, c3: apStudio, c4: apWall, c5: apMatrix}[S.layout] || apCards)();
+function previewTheme(el) {
+  const [pk, ak] = el.dataset.prev.split('|');
+  if (el.dataset.big) { setBig(pk, ak); return; }
+  S.previewing = true; applyTheme({preset: pk, accent: ak});
+  const h = $('#ap-hint'); if (h) { h.classList.add('on'); h.textContent = `Previewing ${THEME.presets[pk].label} · ${THEME.accents[ak].label}. Click to keep it.`; }
+}
+function clearPreview() {
+  if (S.previewing) { S.previewing = false; applyTheme(); }
+  const h = $('#ap-hint'); if (h) { h.classList.remove('on'); h.textContent = HINT; }
+  setBig(S.theme.preset, S.theme.accent);
+}
+
+/* ---- confirmations (modals): the existing wording, and nothing is touched ---- */
+function cvModal(m, wrap) {
+  if (m.kind === 'unreg') {
+    const p = proj(m.id), cs = chatsOf(p.id), runs = cs.reduce((n, c) => n + c.turns.filter(t => t.run).length, 0);
+    return wrap('', '', 'Unregister project', '', `<p>This removes <b>${esc(p.name)}</b> from the dashboard's project list. Nothing is deleted:</p>
+      <ul style="padding-left:1.2em;margin:0 0 10px"><li>The repository at <code>${esc(p.repo)}</code> is not touched, including its ${plural(runs, 'RockFlow task branch', 'RockFlow task branches')}.</li>
+      <li>Its configuration <code>~/.rockflow/projects/${p.id}.json</code> stays where it is.</li>
+      <li>Its ${plural(runs, 'run record')}, project notes and ${plural(cs.length, 'conversation')} stay in <code>~/.rockflow/storage/${p.id}</code> and the dashboard home. The conversations are hidden until the project is registered again.</li></ul>
+      <p class="cap">Register it again at any time from Unregistered projects, with its history.</p>`,
+      `<button class="btn" data-act="close-modal" data-fk="close-modal">Cancel</button><button class="btn primary" data-act="unreg-confirm" data-fk="unreg-confirm">Unregister ${esc(p.name)}</button>`);
+  }
+  const md = MODELS.find(x => x.id === m.id);
+  return wrap('', '', 'Remove model', '', `<p><b>${esc(md.name)}</b> will no longer be offered in the composer. Tasks that already ran keep showing the model they ran with.</p>`,
+    `<button class="btn" data-act="close-modal" data-fk="close-modal">Cancel</button><button class="btn primary" data-act="rm-confirm" data-fk="rm-confirm">Remove ${esc(md.name)}</button>`);
+}
+
+/* ---- actions ---- */
+function cvShowRun() {
+  S.cv.settings = false;
+  if (S.layout === 'c4') S.view = 'chat';
+  if (cvCompact()) { S.cv.sheet = true; if (S.layout !== 'c2') S.cv.drawer = false; } else S.cv.open = true;
+  if (S.layout === 'c2' && !cvCompact()) { S.cv.drawer = 'details'; S.cv.ret = (ACT_EL && ACT_EL.dataset.fk) || 'cv-toggle'; S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; }
+}
+function cvOpenSettings() {
+  const l = S.layout, ret = (ACT_EL && ACT_EL.dataset.fk) || 'settings';
+  if (l === 'c1') { if (!S.stack.some(m => m.kind === 'sx1')) pushModal({kind: 'sx1'}); }
+  else if (l === 'c5') { if (!S.stack.some(m => m.kind === 'sheet5')) pushModal({kind: 'sheet5'}); }
+  else if (l === 'c4') S.view = 'settings';
+  else if (l === 'c3') { S.cv.settings = true; S.cv.ret = ret; if (cvCompact()) S.cv.sheet = true; else S.cv.open = true; S.refocus = 'sheet-first'; }
+  else { S.cv.drawer = 'settings'; S.cv.sheet = false; S.cv.ret = ret; S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; }
+}
+Object.assign(ACT, {
+  'cv-toggle': () => {
+    const compact = cvCompact(), open = compact ? !S.cv.sheet : !S.cv.open;
+    if (compact) { S.cv.sheet = open; if (open && S.layout === 'c2') S.cv.drawer = false; } else S.cv.open = open;
+    if (open) { S.cv.settings = false; S.cv.ret = 'cv-toggle'; if (compact) S.refocus = 'sheet-first'; } else if (compact) S.refocus = 'cv-toggle';
+  },
+  'cv-close': () => { S.cv.settings = false; if (cvCompact()) S.cv.sheet = false; else S.cv.open = false; S.refocus = 'cv-toggle'; },
+  'cv-drawer': () => {
+    const open = S.cv.drawer === 'details'; S.cv.drawer = open ? false : 'details'; S.cv.sheet = false;
+    if (!open) { S.cv.ret = ACT_EL.dataset.fk; S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; } else S.refocus = S.cv.ret || 'rail-details';
+  },
+  'cv-drawer-close': () => { S.cv.drawer = false; S.cv.sheet = false; S.refocus = S.cv.ret || 'cv-toggle'; S.cv.ret = ''; },
+  rowtab: d => {
+    S.detailTab = (d.mode === 'toggle' && S.detailTab === d.tab) ? null : d.tab;
+    if (S.layout === 'c2' && S.cv.drawer !== 'details' && !(cvCompact() && S.cv.sheet)) { S.cv.drawer = 'details'; S.cv.ret = (ACT_EL && ACT_EL.dataset.fk) || 'cv-toggle'; S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; }
+  },
+  'rowtab-back': () => { S.refocus = 'rr:' + S.detailTab; S.detailTab = null; },
+  'cv3-expand': () => {
+    if (!S.cv.expanded) { const m = runModel(curChat()); if (m && !curTab(m)) S.detailTab = defTab(m); }
+    S.cv.expanded = !S.cv.expanded;
+  },
+  'cv3-back': () => { S.cv.settings = false; S.form = null; S.refocus = 'settings'; },
+  'sx-sec': d => { S.settingsSection = d.id; S.form = null; },
+  'form-open': d => { S.form = {kind: d.kind, id: d.id, v: {}, adv: true}; S.refocus = d.kind === 'auto' ? 'ff:questions' : 'ff:name'; },
+  'form-cancel': () => { const f = S.form; S.form = null; if (f) S.refocus = `fe:${f.kind}:${f.id}`; },
+  'form-adv': () => { S.form.adv = !S.form.adv; },
+  'form-save': () => {
+    const f = S.form; if (!f) return;
+    const what = f.kind === 'project' ? `Save changes to ${proj(f.id).name}` : f.kind === 'model' ? `Save ${MODELS.find(x => x.id === f.id).name}` : 'Save Automatic';
+    S.form = null; S.refocus = `fe:${f.kind}:${f.id}`;
+    toast(`Simulated: ${what}. The existing control is unchanged; this prototype only moves it.`);
+  },
+  unreg: d => pushModal({kind: 'unreg', id: d.id}),
+  'unreg-confirm': () => { const m = S.stack[S.stack.length - 1]; toast(`Simulated: Unregister ${proj(m.id).name}. Nothing was removed or deleted.`); popModal(); },
+  'rm-model': d => pushModal({kind: 'rmmodel', id: d.id}),
+  'rm-confirm': () => { const m = S.stack[S.stack.length - 1]; toast(`Simulated: Remove ${MODELS.find(x => x.id === m.id).name}. Nothing was removed.`); popModal(); },
+});
+['project', 'new-chat', 'chat', 'task', 'goto-live'].forEach(k => {     // moving to another project or chat closes any drawer, so the conversation is what you see
+  const f = ACT[k];
+  ACT[k] = d => { f(d); if (isCV()) { S.cv.sheet = false; if (S.layout === 'c2') S.cv.drawer = false; } };
+});
+function cvEsc() {
+  const c = cvCompact();
+  if (S.layout === 'c2' && (S.cv.drawer || (c && S.cv.sheet))) { ACT['cv-drawer-close'](); return true; }
+  if (c && S.cv.sheet) { ACT['cv-close'](); return true; }
+  if (S.layout === 'c3' && S.cv.settings) { ACT['cv3-back'](); return true; }
+  if (S.layout === 'c3' && S.cv.expanded && !c) { S.cv.expanded = false; return true; }
+  if (S.layout === 'c4' && S.view === 'settings') { S.view = 'chat'; S.refocus = 'settings'; return true; }
+  return false;
+}
+
+/* ---- scroll: stay on the same message when the panel opens, closes, resizes or expands ---- */
+function anchorOf(tl) {
+  const top = tl.getBoundingClientRect().top;
+  for (const el of tl.querySelectorAll('[data-turn]')) { const r = el.getBoundingClientRect(); if (r.bottom > top + 1) return {id: el.dataset.turn, off: r.top - top, key: tl.dataset.key}; }
+  return null;
+}
+function restoreAnchor(tl, a) {
+  if (!a || a.key !== tl.dataset.key) return false;
+  const el = tl.querySelector(`[data-turn="${a.id}"]`); if (!el) return false;
+  tl.scrollTop += (el.getBoundingClientRect().top - tl.getBoundingClientRect().top) - a.off; return true;
+}
+function findRef(ref, scope) { return ref.indexOf('sel:') === 0 ? $(ref.slice(4)) : $((scope || '') + `[data-fk="${ref}"]`); }
+
+/* ---- pointer and keyboard wiring for the new pieces ---- */
+(function cvEvents() {
+  const st = $('#stage');
+  st.addEventListener('mouseover', e => { const el = e.target.closest && e.target.closest('[data-prev]'); if (el && !(e.relatedTarget && el.contains(e.relatedTarget))) previewTheme(el); });
+  st.addEventListener('mouseout', e => { const el = e.target.closest && e.target.closest('[data-prev]'); if (el && !(e.relatedTarget && el.contains(e.relatedTarget))) clearPreview(); });
+  st.addEventListener('focusin', e => { const el = e.target.closest && e.target.closest('[data-prev]'); if (el) previewTheme(el); });
+  st.addEventListener('focusout', e => { const el = e.target.closest && e.target.closest('[data-prev]'); if (el) clearPreview(); });
+  st.addEventListener('pointerdown', e => {
+    const sp = e.target.closest && e.target.closest('.cv-split'); if (!sp || e.button) return;
+    e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add('drag'); document.body.classList.add('resizing');
+    const body = sp.parentElement;
+    const move = ev => { const r = body.getBoundingClientRect(); S.cv.w = cvClamp(r.right - ev.clientX, r.width); body.style.setProperty('--pw', S.cv.w + 'px'); sp.setAttribute('aria-valuenow', Math.round(S.cv.w)); };
+    const up = () => { sp.removeEventListener('pointermove', move); sp.removeEventListener('pointerup', up); sp.removeEventListener('pointercancel', up);
+      sp.classList.remove('drag'); document.body.classList.remove('resizing'); render(); };
+    sp.addEventListener('pointermove', move); sp.addEventListener('pointerup', up); sp.addEventListener('pointercancel', up);
+  });
+  st.addEventListener('keydown', e => {
+    const sp = e.target.classList && e.target.classList.contains('cv-split') ? e.target : null; if (!sp) return;
+    const sw = $('#stage').clientWidth, k = e.key;
+    if (k === 'ArrowLeft') S.cv.w = cvClamp(S.cv.w + 24, sw);
+    else if (k === 'ArrowRight') S.cv.w = cvClamp(S.cv.w - 24, sw);
+    else if (k === 'Home') S.cv.w = cvClamp(0, sw);
+    else if (k === 'End') S.cv.w = cvClamp(9999, sw);
+    else return;
+    e.preventDefault(); render();
+  });
+})();
+
 /* ---- render: view = f(state), keeping where you were ---- */
 function focusSel(el) { return el.id === 'composer' ? '#composer' : el.dataset && el.dataset.fk ? `[data-fk="${el.dataset.fk}"]` : ''; }
 function autosize() { const ta = $('#composer'); if (ta) { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 150) + 'px'; } }
@@ -1374,12 +2130,15 @@ function render() {
   const stage = $('#stage'), ae = document.activeElement;
   const tl0 = $('.timeline');
   if (tl0) memo[tl0.dataset.key] = {top: tl0.scrollTop, bottom: atBottom(tl0)};
+  $$('[data-keep]').forEach(el => { S.keep[el.dataset.keep] = el.scrollTop; });
+  const anchor = isCV() && tl0 ? anchorOf(tl0) : null;
   const ta0 = $('#composer'), ui = {
     ta: ta0 ? {focus: ae === ta0, s: ta0.selectionStart, e: ta0.selectionEnd} : null,
     fk: ae && ae !== document.body && stage.contains(ae) && !(ae.closest && ae.closest('#overlay')) ? focusSel(ae) : '',
     ms: $$('#overlay .m-body').map(x => x.scrollTop),
   };
   stage.dataset.layout = S.layout;
+  if (S.previewing) { S.previewing = false; applyTheme(); }
   $('#app').innerHTML = LAYOUTS[S.layout]();
   $('#overlay').innerHTML = S.stack.map(modalHTML).join('');
   $('#app').inert = S.stack.length > 0;
@@ -1392,12 +2151,13 @@ function render() {
       const el = tl.querySelector(`[data-turn="${S.scrollTurn}"]`);
       if (el) { tl.scrollTop = el.getBoundingClientRect().top - tl.getBoundingClientRect().top + tl.scrollTop - 6; el.classList.add('flash'); }
     } else if (S.scrollBottom || !m || m.bottom) tl.scrollTop = tl.scrollHeight;
-    else tl.scrollTop = m.top;
+    else if (!(anchor && restoreAnchor(tl, anchor))) tl.scrollTop = m.top;
     memo[key] = {top: tl.scrollTop, bottom: atBottom(tl)};
     if (memo[key].bottom) delete S.unseen[key];
     updateJump();
   }
   S.scrollTurn = null; S.scrollBottom = false;
+  $$('[data-keep]').forEach(el => { const v = S.keep[el.dataset.keep]; if (v) el.scrollTop = v; });
   // composer text lives in state, not in the DOM we just replaced
   const ta = $('#composer');
   if (ta) { ta.value = S.drafts[draftKey()] || ''; autosize(); }
@@ -1407,8 +2167,9 @@ function render() {
     const el = $(`#overlay [data-modal="${S.stack.length - 1}"]`); if (el) (top.kind === 'palette' ? $('#pal-q') : el).focus({preventScroll: true});
     if (top.kind === 'palette') renderPalette();
   } else if (S.refocus !== undefined && S.refocus !== null && !top) {
-    const el = S.refocus && $(`[data-fk="${S.refocus}"]`); if (el) el.focus({preventScroll: true});
+    const el = S.refocus && findRef(S.refocus); if (el) el.focus({preventScroll: true});
   } else if (S.focusComposer && ta && !ta.disabled) ta.focus({preventScroll: true});
+  else if (top && S.refocus) { const el = findRef(S.refocus, '#overlay '); if (el) el.focus({preventScroll: true}); }
   else if (top && ui.ms) $$('#overlay .m-body').forEach((x, i) => { if (ui.ms[i] !== undefined) x.scrollTop = ui.ms[i]; });
   else if (ui.ta && ui.ta.focus && ta && !ta.disabled) { ta.focus({preventScroll: true}); try { ta.setSelectionRange(ui.ta.s, ui.ta.e); } catch (e) { /* ignore */ } }
   else if (ui.fk) { const el = $(ui.fk); if (el) el.focus({preventScroll: true}); }
@@ -1433,6 +2194,8 @@ stageEl.addEventListener('click', e => {
   render();
 });
 stageEl.addEventListener('input', e => {
+  const f = e.target.dataset && e.target.dataset.f;
+  if (f && S.form) { S.form.v[f] = e.target.value; return; }
   if (e.target.id !== 'composer') return;
   S.drafts[draftKey()] = e.target.value; autosize();
   const s = $('#send'); if (s) s.disabled = !e.target.value.trim();
@@ -1441,12 +2204,14 @@ stageEl.addEventListener('keydown', e => {
   if (e.target.id === 'composer' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!$('#send').disabled) { startMessage(e.target.value); render(); } }
 });
 stageEl.addEventListener('change', e => {
+  const f = e.target.dataset && e.target.dataset.f;
+  if (f && S.form) { S.form.v[f] = e.target.value; if (e.target.dataset.rerender) render(); return; }
   if (e.target.id !== 'model') return;
   if (e.target.value === '__manage') { e.target.value = S.model; ACT_EL = null; openSettings('models'); render(); } else S.model = e.target.value;
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    if (S.menu) { S.menu = null; render(); } else if (S.stack.length) { popModal(); render(); }
+    if (S.menu) { S.menu = null; render(); } else if (S.stack.length) { popModal(); render(); } else if (isCV() && cvEsc()) render();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && S.layout === 'b') { e.preventDefault(); if (!S.stack.some(m => m.kind === 'palette')) { ACT_EL = null; pushModal({kind: 'palette'}); render(); } }
 });
 document.addEventListener('scroll', e => {
@@ -1502,7 +2267,7 @@ function syncHarness() {
   $('#frame').classList.toggle('narrow', S.narrow);
   try { history.replaceState(null, '', '#layout=' + S.layout + (S.narrow ? '&narrow=1' : '')); } catch (err) { /* a sandboxed viewer may refuse; the URL hash is only a convenience */ }
 }
-function setLayout(l) { S.layout = l; S.menu = null; S.stack = []; S.view = 'chat'; Object.keys(memo).forEach(k => delete memo[k]); S.scrollBottom = true; }
+function setLayout(l) { S.layout = l; S.menu = null; S.stack = []; S.view = 'chat'; S.cv = cvDefault(); S.form = null; if (CVS.includes(l)) S.detailTab = null; Object.keys(memo).forEach(k => delete memo[k]); S.scrollBottom = true; }
 $('#harness').addEventListener('click', e => {
   const b = e.target.closest('[data-h]'); if (!b) return;
   const h = b.dataset.h, v = b.dataset.v;
@@ -1519,13 +2284,19 @@ $('#harness').addEventListener('click', e => {
   render();
 });
 document.querySelectorAll('.harness details').forEach(d => d.addEventListener('toggle', () => { if (d.open) document.querySelectorAll('.harness details').forEach(o => { if (o !== d) o.open = false; }); }));
-new ResizeObserver(() => { const n = isNarrow(); if (S.narrowSeen !== undefined && S.narrowSeen !== n) { S.stack = S.stack.filter(m => m.kind !== 'panel'); render(); } S.narrowSeen = n; }).observe($('#stage'));
+new ResizeObserver(() => {
+  const n = isNarrow(), c = cvCompact(); let go = false;
+  if (S.narrowSeen !== undefined && S.narrowSeen !== n) { S.stack = S.stack.filter(m => m.kind !== 'panel'); go = true; }
+  if (S.compactSeen !== undefined && S.compactSeen !== c && isCV()) go = true;
+  S.narrowSeen = n; S.compactSeen = c;
+  if (go) render();
+}).observe($('#stage'));
 
 /* ---- start ---- */
 (function start() {
   const q = new URLSearchParams(location.hash.slice(1));
-  S = initialState({layout: ['a', 'b', 'c'].includes(q.get('layout')) ? q.get('layout') : 'a', narrow: q.get('narrow') === '1', theme: {preset: 'light', accent: 'teal'}});
-  S.narrowSeen = undefined; applyTheme(); S.scrollBottom = true; render();
+  S = initialState({layout: ['a', 'b', 'c'].concat(CVS).includes(q.get('layout')) ? q.get('layout') : 'a', narrow: q.get('narrow') === '1', theme: {preset: 'light', accent: 'teal'}});
+  S.narrowSeen = undefined; S.compactSeen = undefined; $('#frame').classList.toggle('narrow', S.narrow); applyTheme(); S.scrollBottom = true; render();
   window.__rf = {get state() { return S; }, clicks: clickLog, memo};
 })();
 </script>

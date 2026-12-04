@@ -1,9 +1,11 @@
-"""Guards for the A/B/C dashboard layout prototypes in design/dashboard/layouts (no browser, no Streamlit).
+"""Guards for the A/B/C and C1-C5 dashboard layout prototypes in design/dashboard/layouts (no browser, no Streamlit).
 
 The prototype is one self-contained HTML file with fictional data. These checks keep it honest: it
-stays offline and stateless, its palettes are the real ones from theme.py, it still offers the three
-layouts and the engine's own status wording, and it carries nothing that looks like private data.
-The browser walkthrough (walkthrough.cjs) covers behavior; it needs Node and Playwright and is not run here.
+stays offline and stateless, its palettes are the real ones from theme.py, it still offers the original
+three layouts, the five C variants and the engine's own status wording, it never implies that
+unregistering a project deletes files, and it carries nothing that looks like private data.
+The browser walkthroughs (walkthrough.cjs for A/B/C, walkthrough-c.cjs for C1-C5) cover behavior; they
+need Node and Playwright and are not run here.
 """
 import ast
 import json
@@ -45,13 +47,31 @@ class LayoutPrototypeTests(unittest.TestCase):
         self.assertEqual(embedded["accents"], theme.ACCENTS,
                          "the embedded accents drifted from rockflow.dashboard.theme.ACCENTS")
 
-    def test_three_layouts_and_the_required_controls_exist(self):
+    def test_original_layouts_and_the_c_variants_exist(self):
         text = page()
-        self.assertEqual(sorted(re.findall(r'data-h="layout" data-v="(\w)"', text)), ["a", "b", "c"])
-        self.assertIn("const LAYOUTS = {a: layoutA, b: layoutB, c: layoutC};", text)
+        self.assertEqual(sorted(re.findall(r'data-h="layout" data-v="(\w+)"', text)),
+                         ["a", "b", "c", "c1", "c2", "c3", "c4", "c5"])
+        self.assertIn(
+            "const LAYOUTS = {a: layoutA, b: layoutB, c: layoutC, c1: layoutC1, c2: layoutC2, c3: layoutC3, "
+            "c4: layoutC4, c5: layoutC5};", text)
+        self.assertIn("const CVS = ['c1', 'c2', 'c3', 'c4', 'c5'];", text)
         for label in ("New Chat", "Chats", "History", "All projects", "Settings", "Continue", "Open the full prompt"):
             self.assertIn(label, text)
         self.assertLess(text.index("New Chat"), text.index("Chats"), "New Chat comes before Chats")
+
+    def test_settings_stay_simple_and_never_imply_deleting_files(self):
+        text = page()
+        self.assertIn("Nothing is deleted", text, "the Unregister dialog must say project files stay")
+        # Unregister only removes a project from the list; no wording may suggest it removes files.
+        for implied in ("will be deleted", "Delete project", "Delete files", "Delete repository", "permanently"):
+            self.assertNotIn(implied, text, implied + " would imply Unregister removes files")
+        # The row actions are exactly Edit and Unregister, in that order.
+        row = re.search(r'aria-label="Edit \$\{esc\(p\.name\)\}">Edit</button>\s*<button class="sx-act quiet" '
+                        r'data-act="unreg"[^>]*>Unregister</button></span>', text)
+        self.assertIsNotNone(row, "a project row offers Edit then Unregister and nothing else")
+        # No secret entry: the prototype has no password field and no key/token inputs.
+        self.assertNotRegex(text, r'type="password"')
+        self.assertNotRegex(text, r"(?i)fld\('[^']*\b(?:api key|secret|password|credential|access token|auth token)\b")
 
     def test_status_wording_comes_from_the_engine(self):
         text = page()
