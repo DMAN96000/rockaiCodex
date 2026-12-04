@@ -121,7 +121,7 @@ _CHANGE = re.compile(r"\b(?:add|remove|delete|change|fix|implement|update|edit|r
                      r"replace|guard|apply|make)\b", re.I)
 _TURN = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{10}")
 _SEPARATE = re.compile(r"^\s*--new(?:\s+|$)")
-_TIMED_OUT = re.compile(r"\btimed out\b|\btimeout\b", re.I)
+TIMED_OUT = re.compile(r"\btimed out\b|\btimeout\b", re.I)
 
 
 def separate(message):
@@ -144,7 +144,7 @@ def smaller_step(state):
     Nothing is retried or planned for the operator. Continue would send the same request again.
     """
     if ((state or {}).get("status") != "blocked" or state.get("failure_category") != "temporary_failure"
-            or not _TIMED_OUT.search(str(state.get("error", "")))):
+            or not TIMED_OUT.search(str(state.get("error", "")))):
         return ""  # Only a model call that timed out: a Git or check timeout is not helped by a smaller question.
     return ("Continuing would send the same request again, which may time out again. To make progress, start a separate, "
             "smaller first step with --new, for example: --new Which files implement this? Then ask about those files.")

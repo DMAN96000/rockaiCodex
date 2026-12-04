@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from example.dashboard import fixture, scripted
-from rockflow.core import Stop, TemporaryFailure, load, save
+from rockflow.core import Record, Stop, TemporaryFailure, load, save
 from rockflow.git import GitRepo
 from rockflow.workspace import AUTOMATIC, RUNNER, Workspace, short_title, task_status
 
@@ -219,6 +219,43 @@ class WorkspaceTests(unittest.TestCase):
                 "sys.exit(1 if 'streamlit' in sys.modules else 0)")
         result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_analysis_worker_waits_retries_then_exits_mid_call(self):
+        conversation = self.new()
+        waits, reads = [], []
+        complete, note = scripted.PantryModel.complete, Record.note
+
+        def observe_read(record, stage, **details):
+            note(record, stage, **details)
+            if stage == "inspection" and record.state.get("kind") == "analysis":
+                reads.append(self.latest(conversation)["status"]["detail"])
+
+        def runner(model, role, system, ctx):
+            if role == "analysis" and ctx["observations"]:
+                waits.append(self.latest(conversation)["status"]["detail"])
+                if len(waits) == 1:
+                    model.last_call = {"role": role, "category": "timeout"}
+                    raise TemporaryFailure("Synthetic transport failure")
+                model.last_call = None
+                raise SystemExit  # The worker disappears with its last model_call still on disk.
+            return complete(model, role, system, ctx)
+
+        with patch.object(scripted.PantryModel, "complete", runner), patch.object(Record, "note", observe_read):
+            RUNNER.start(self.ws, conversation, scripted.ASK)
+            self.assertTrue(RUNNER.wait(10))
+        self.assertEqual(reads, ["Reading locally"])
+        self.assertEqual(len(waits), 2)
+        self.assertRegex(waits[0], r"Waiting on the model · \d+s elapsed")
+        self.assertRegex(waits[1], r"Retrying after a timeout · \d+s elapsed")
+        stopped = self.latest(conversation)
+        self.assertEqual((stopped["run"]["status"], stopped["status"]["key"]), ("running", "stopped"))
+        self.assertNotIn("elapsed", stopped["status"]["detail"])
+        self.assertIn("may repeat earlier inspections", stopped["status"]["detail"])
+        self.ws.send(conversation, "continue")
+        answered = self.latest(conversation)
+        self.assertEqual(answered["status"]["key"], "answered")
+        self.assertEqual(answered["run"]["retry_of"], stopped["run"]["id"])
+        self.assertEqual([run["id"] for run in answered["earlier"]], [stopped["run"]["id"]])
 
 
     def test_a_separate_request_can_start_after_a_timed_out_turn(self):

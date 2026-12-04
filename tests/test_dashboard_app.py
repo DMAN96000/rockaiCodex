@@ -734,6 +734,29 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("**Not demonstrated**", self.page())
         self.assertIn("crashed on the original code", self.page())
 
+    def test_continue_shows_the_interrupted_analysis_in_details(self):
+        complete = scripted.PantryModel.complete
+
+        def runner(model, role, system, ctx):
+            if role == "analysis" and ctx["observations"]:
+                raise KeyboardInterrupt
+            return complete(model, role, system, ctx)
+
+        with patch.object(scripted.PantryModel, "complete", runner):
+            self.say(scripted.ASK)
+        earlier = self.shown_turn()["run"]["id"]
+        stopped = self.page()
+        self.click("Continue")
+        self.wait()
+        self.assertIn("**Answered**", self.header())
+        self.click(key="toggle-details")
+        self.click(key="tab-process")
+        self.assertIn(earlier, self.page())
+        self.assertIn("interrupted", self.page())
+        self.assertIn(self.shown_turn()["run"]["id"], self.page())
+        self.assertIn("may repeat earlier inspections", stopped)
+        self.assertNotIn("restored in a fresh checkout", self.page())
+
     def test_artifact_details_open_from_the_summary(self):
         self.say(scripted.ASK)
         self.click("Implement option 2")

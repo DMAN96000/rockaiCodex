@@ -748,6 +748,14 @@ def main():
         runs = turn["earlier"] + ([turn["run"]] if turn.get("run") else [])
         lines = [f"- **Request**: {md(turn['message'])}"]
         for index, run in enumerate(runs):
+            if run.get("kind") == "analysis":
+                if index:
+                    lines.append("- **Continued** with a fresh analysis of the same revision.")
+                outcome = run.get("status", "")
+                if outcome == "running" and (index < len(runs) - 1 or not turn["status"]["live"]):
+                    outcome = "interrupted"
+                lines.append(f"- **Analysis run** `{run['id']}` · {md(outcome)}")
+                continue
             if index:
                 lines.append("- **Continued**: the last candidate and plan were restored in a fresh checkout, the "
                              "checks ran again, and each earlier finding needed the reviewer's explicit answer.")
@@ -836,7 +844,7 @@ def main():
                 cells[2].button("Open", key=f"detail-btn-{name.lower()}", type="tertiary", on_click=set_detail,
                                 args=(key,), help=f"Full detail: {DETAILS[key]}")
         available = [key for key in DETAILS if key in {row[0] for row in rows}
-                     or (key == "process" and run and run.get("kind") != "analysis")
+                     or (key == "process" and run and (turn["earlier"] or run.get("kind") != "analysis"))
                      or (key == "previews" and any(p.lower().endswith((".html", ".htm"))
                                                    for p in run.get("files_modified", [])))]
         if S.get("detail") not in available:

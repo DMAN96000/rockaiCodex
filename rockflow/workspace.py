@@ -19,6 +19,7 @@ configs it registers and backups/ for the previous version of every file it repl
 This module never imports Streamlit.
 """
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,7 @@ import re
 import threading
 import time
 
-from .conversation import Conversation, project as open_project, separate, smaller_step
+from .conversation import TIMED_OUT, Conversation, project as open_project, separate, smaller_step
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
 from .git import GitRepo
 from .memory import FIELDS, notes_path, read_notes
@@ -109,26 +110,63 @@ def _tail_events(directory, limit=65536):
     events = []
     for line in raw.splitlines()[1 if size > limit else 0:]:
         try:
-            events.append(json.loads(line))
+            event = json.loads(line)
+            if isinstance(event, dict):
+                events.append(event)
         except ValueError:
             continue
     return events
 
 
+def _model_wait(events):
+    """A retry records temporary_failure, optional transport metadata, then a fresh model_call."""
+    recent = (event for event in reversed(events) if event.get("stage") != "context_compacted")
+    latest = next(recent, {})
+    call = latest.get("stage") == "model_call"
+    failure = next(recent, {}) if call else latest
+    transport = {}
+    if failure.get("stage") == "model_transport":
+        transport = failure
+        failure = next(recent, {})
+    role = failure.get("role")
+    retry = (failure.get("stage") == "temporary_failure" and failure.get("operation") == "model"
+             and failure.get("will_retry") is True and latest.get("role", role) == role
+             and transport.get("role", role) == role
+             and (transport.get("category") == "timeout" or TIMED_OUT.search(str(failure.get("error", "")))))
+    if not (call or retry):
+        return None
+    detail = "Retrying after a timeout" if retry else "Waiting on the model"
+    if call:
+        try:
+            elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(latest["time"])
+        except (KeyError, TypeError, ValueError):
+            pass  # Older or incomplete timestamps still identify the phase.
+        else:
+            detail += f" · {max(0, int(elapsed.total_seconds()))}s elapsed"
+    return detail
+
+
 def live_stage(run, run_directory, turn_directory=None):
     """Which plain-English stage a running task is in, from its newest recorded events."""
-    for event in reversed(_tail_events(run_directory) if run_directory else []):
+    directory = run_directory or turn_directory
+    events = _tail_events(directory) if directory else []
+    wait = _model_wait(events)
+    attempt = len((run or {}).get("attempts", []))
+    for event in reversed(events):
         stage = event.get("stage")
-        attempt = len((run or {}).get("attempts", []))
+        if stage == "inspection" or ((run or {}).get("kind") == "analysis" and stage in ("git", "git_result")):
+            return "investigating", "Reading locally"
         if stage == "model_call":
             role = event.get("role")
             if role == "implement":
-                return "implementing", f"Writing the change, attempt {attempt + 1}"
-            if role == "review":
-                return "checking", "Independent review"
-            if role == "plan":
-                return "investigating", "Planning the change"
-            return "investigating", "Reading the code"
+                key, detail = "implementing", f"Writing the change, attempt {attempt + 1}"
+            elif role == "review":
+                key, detail = "checking", "Independent review"
+            elif role == "plan":
+                key, detail = "investigating", "Planning the change"
+            else:
+                return "investigating", wait or "Processing the model reply"
+            return key, f"{detail} · {wait}" if wait else detail
         if stage in ("check_start", "check_result", "verification_progress", "candidate", "verification_failed"):
             return "checking", "Running the checks"
         if stage in ("edit_start", "partial_edits", "edits_rejected", "planned", "correction_required", "plan_revised"):
@@ -136,7 +174,9 @@ def live_stage(run, run_directory, turn_directory=None):
         if stage in ("finalizing", "reviewed"):
             return "checking", "Saving the reviewed candidate"
         if stage == "started":
-            return "investigating", "Reading the code"
+            return "investigating", "Reading locally"
+    if wait:
+        return "investigating", wait  # The preceding call can fall outside the bounded event tail.
     if turn_directory and not run_directory:
         return "investigating", "Reading your request"
     return "investigating", "Working"
@@ -166,6 +206,8 @@ def task_status(view, *, live=False, eligibility=None):
     status = (state or turn).get("status")
 
     def result(key, detail="", **extra):
+        if key == "stopped" and extra.get("continuable") and (state or {}).get("kind") == "analysis":
+            detail += " Continue starts a fresh analysis and may repeat earlier inspections."
         found = dict(key=key, label=STATUS_LABELS[key], detail=detail, live=False, continuable=False)
         found.update(extra)
         return found
@@ -209,8 +251,8 @@ def task_status(view, *, live=False, eligibility=None):
         hint = smaller_step(state)
         return result("stopped", (state.get("error") or "The task stopped") + (" " + hint if hint else ""), continuable=True)
     if status in ("interrupted", "running"):
-        return result("stopped", "The task was interrupted. Continue picks it up from its records, or start a separate "
-                                 "request with --new", continuable=True)
+        return result("stopped", "The task was interrupted. Use Continue to retry or start a separate request "
+                                 "with --new.", continuable=True)
     if status == "finalizing":
         return result("stopped", "The reviewed candidate was not finalized. Continue completes it", continuable=True)
     if status == "select_project":
@@ -225,7 +267,7 @@ class TaskRunner:
     """Runs one task at a time in a background thread so the dashboard stays responsive.
 
     The engine writes its records as it goes, so the dashboard shows progress by reading them.
-    If the process stops, the records keep the task and Continue resumes it.
+    Continue uses the saved records. An interrupted analysis can repeat inspections.
     """
 
     BUSY = ("RockFlow is working on a task. Project and model settings can be saved when it finishes, so the "
@@ -514,13 +556,17 @@ class Workspace:
             except (OSError, ValueError):
                 continue
             run = self.read_run(storage, turn.get("run"))
-            earlier, previous = [], (run or {}).get("trigger") or {}
-            while previous.get("retry_of") and len(earlier) < 20:
-                older = self.read_run(storage, previous["retry_of"])
-                if not older:
+            earlier, previous = [], run
+            seen = {turn.get("run")}
+            while previous and len(earlier) < 20:
+                key = (previous.get("trigger") or {}).get("retry_of") or previous.get("retry_of")
+                if not isinstance(key, str) or key in seen:
                     break
-                earlier.insert(0, older)
-                previous = older.get("trigger") or {}
+                previous = self.read_run(storage, key)
+                if previous:
+                    seen.add(key)
+                    earlier.append(previous)
+            earlier.reverse()
             changes = engine.changed_settings(turn) if engine else []
             views.append({
                 "id": directory.name, "directory": directory, "turn": turn, "run": run, "earlier": earlier,

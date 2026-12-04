@@ -1,5 +1,29 @@
 # Verification record
 
+## Analysis status and Continue
+
+On `ee5d0141dc68e164ea2e8cbb0b74ff33248ed430`, the fictional pantry runner's
+model wait and timeout retry both appeared as reading code. After Continue,
+neither dashboard entry point offered the earlier analysis in Details.
+
+The regression tests observe the dashboard during a local inspection, a model
+call and its automatic retry. A fixed clock checks that each call has its own
+elapsed time. Exiting the worker during a call leaves the saved run marked
+running, but the dashboard shows Stopped and removes the timer. Both the
+script and notebook entry points show the earlier run ID and its interrupted
+outcome in Details after Continue.
+
+A separate synthetic subprocess exceeded a one-second fixture timeout twice.
+The dashboard showed the wait, the automatic retry and the stop. Continue
+then completed a fresh analysis and retained the timed-out run in its history.
+
+With Streamlit 1.50.0, full discovery on Python 3.9.25 and Git 2.25.1 passed
+all 594 tests. The standard and weekly demos and the seven-journey conversation
+replay each exited 0. On Python 3.12.14 and Git 2.56.1, full discovery during
+development passed 593 with one skip because a fresh venv lacks setuptools
+for the offline editable-install test. All 39 focused tests passed on that
+toolchain with the final changes. All runs used synthetic projects and models.
+
 ## Selected-option revision review
 
 On `644facbc0b85bae6c809222e97bf46a87a478fb9`, a disposable panel project

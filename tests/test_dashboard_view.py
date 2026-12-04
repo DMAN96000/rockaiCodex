@@ -1,8 +1,10 @@
 """Dashboard presentation and preview safety, without Streamlit: status, wording, summaries, sanitizing."""
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rockflow import items
 from rockflow.dashboard import view as V
@@ -103,6 +105,31 @@ class StatusTests(unittest.TestCase):
             with (run_dir / "events.jsonl").open("a") as stream:
                 stream.write('{"stage": "model_ca')  # A line still being written is ignored.
             self.assertEqual(task_status(view, live=True)["key"], "checking")
+
+    def test_elapsed_belongs_to_the_current_model_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            view = dict(turn_view(ready_run(kind="analysis", status="running")), run_directory=Path(tmp))
+
+            def record(stage, **fields):
+                with (Path(tmp) / "events.jsonl").open("a") as stream:
+                    stream.write(json.dumps(dict(stage=stage, role="analysis", **fields)) + "\n")
+                return task_status(view, live=True)["detail"]
+
+            with patch("rockflow.workspace.datetime", wraps=datetime) as clock:
+                clock.now.return_value = datetime(2026, 1, 1, 0, 0, 30, tzinfo=timezone.utc)
+                self.assertEqual(record("model_call", time="2026-01-01T00:00:10+00:00"),
+                                 "Waiting on the model · 20s elapsed")
+                self.assertEqual(record("temporary_failure", operation="model", will_retry=True, error="timed out"),
+                                 "Retrying after a timeout")
+                self.assertEqual(record("model_call", time="2026-01-01T00:00:27+00:00"),
+                                 "Retrying after a timeout · 3s elapsed")
+                self.assertNotIn("elapsed", record("model_transport", category="ok"))
+                self.assertEqual(record("inspection"), "Reading locally")
+                self.assertEqual(record("model_call", time="unavailable"), "Waiting on the model")
+                self.assertNotIn("Retrying", record("temporary_failure", operation="model", will_retry=False,
+                                                   error="timed out"))
+                self.assertNotIn("Retrying", record("temporary_failure", operation="inspection", will_retry=True,
+                                                   error="Git read timed out"))
 
 
 class WordingTests(unittest.TestCase):
