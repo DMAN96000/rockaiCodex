@@ -251,6 +251,22 @@ anything", offers no Implement button at all. Details also lists what stays
 open with its kind, the suggested verification, and which specialist
 guidance was used, for example "Methodology review · selected automatically".
 
+With a model connection set up for it, the composer has **Attach PNG**: one
+PNG screenshot of at most 5 MiB and 16,000,000 pixels, sent with a new request
+for read-only feedback. Attaching shows the chosen file's name and a **Remove
+screenshot** button. While the control is open the message box works only once
+RockFlow holds a valid PNG, so a file that is not one, or an upload that did
+not arrive, can never send the text alone; the reason is shown instead. The
+answer may rest on the screenshot without reading the repository, and treats
+it as visual evidence, never as source: it offers no Implement button, and a
+later "Implement option N" against it is refused. To change something,
+describe the change as a new request, and RockFlow checks it against the
+source. RockFlow sends the image with that one request and does not keep it,
+its name or its path: a request that stopped, or asked a question, is sent
+again with the screenshot attached. A connection accepts screenshots only when
+its model options set `"png_attachments": true`; see
+[PNG screenshot](SUBPROCESS_RUNNER.md#png-screenshot).
+
 An assumption is not evidence for a change. A guided analysis, such as a
 methodology review, records for each finding whether it was observed, inferred
 or assumed, and which findings each option rests on. RockFlow decides from that

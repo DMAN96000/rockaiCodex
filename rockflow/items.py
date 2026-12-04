@@ -18,6 +18,7 @@ import re
 from pathlib import PurePosixPath
 
 from .actions import DISCUSS, EVALUATE, EVIDENCE, IMPLEMENT, evidence as counts_as_evidence
+from .attachments import CITATION as SCREENSHOT
 from .core import Stop, matches, portable_path, scoped
 
 CONTRACT = "rockflow.analysis.v2"
@@ -168,12 +169,16 @@ def _version(value, where):
         _fail(where, f'must be "{CONTRACT}"')
 
 
-def parse(value, inspected):
+def parse(value, inspected, visual=False):
     """The model's reply, checked field by field. Raises Stop naming the first field that is wrong.
 
     inspected: the paths delivered during this analysis; every finding must cite only those. The reply is
     returned unchanged when valid. Nothing is inferred from its prose.
+
+    visual: the request came with a screenshot, so a finding may also cite it (rockflow.attachments.CITATION).
+    That citation is visual evidence, never an inspected source: evaluate() gives it no weight for a change.
     """
+    citable = set(inspected) | ({SCREENSHOT} if visual else set())
     if isinstance(value, dict) and "question" in value:
         _keys(value, "The reply", ("question",), ("contract_version",))
         if "contract_version" in value:
@@ -199,9 +204,9 @@ def parse(value, inspected):
             _text(path, f"{where}.evidence[{index}]", 400)
         if len(set(cited)) != len(cited):
             _fail(where + ".evidence", "lists a path twice")
-        if not set(cited) <= set(inspected):
+        if not set(cited) <= citable:
             _fail(where + ".evidence", "cites a path that was not inspected during this analysis: "
-                  + ", ".join(sorted(set(cited) - set(inspected)))[:300])
+                  + ", ".join(sorted(set(cited) - citable))[:300])
     items = _list(value["items"], "items", MAX_ITEMS)
     if not items:
         _fail("items", "must hold at least one item: the recommended next step first")
@@ -454,8 +459,10 @@ def _digest(value):
     return sha256(canonical(value).encode("ascii")).hexdigest()
 
 
-def publish(reply, scope, *, run, project, source_commit, origin=None, request=""):
-    """The immutable published snapshot of a validated reply, with identities, effective actions and a digest."""
+def publish(reply, scope, *, run, project, source_commit, origin=None, request="", screenshot=False):
+    """The immutable published snapshot of a validated reply, with identities, effective actions and a digest.
+
+    screenshot: the request came with a screenshot. Its answer holds implementation and says why, for good."""
     origin = origin or {}
     findings = []
     for number, finding in enumerate(reply["findings"], 1):
@@ -485,7 +492,8 @@ def publish(reply, scope, *, run, project, source_commit, origin=None, request="
         "turn": origin.get("turn"), "run": run, "source_commit": source_commit,
         "summary": reply["summary"], "verification": reply.get("verification", ""),
         "findings": findings, "items": items, "display": display, "open_questions": questions,
-        "presentation": {"recommended": items[0]["id"], "implementation_held": held(request)},
+        "presentation": {"recommended": items[0]["id"], "implementation_held": held(request) or bool(screenshot),
+                         **({"screenshot": True} if screenshot else {})},
     }
     snapshot["digest"] = _digest(snapshot)
     return snapshot

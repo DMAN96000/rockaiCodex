@@ -6,6 +6,7 @@ policy; that file is still read while it matches the current settings, and is ne
 """
 import json
 
+from .attachments import attached
 from .continuity import ASSUMED
 from .core import Stop, load, lock, save, text
 
@@ -95,12 +96,13 @@ def remember(engine, state):
     A clarification answer is not kept as a project decision: it settled one request, and a later conversation
     could otherwise read it as a decision the operator made for the project. Decisions are what the operator
     writes in the notes. An analysis adds its findings as hypotheses only, never as decisions or verified facts.
+    Screenshot feedback adds none: what an image showed once is not something to tell later requests about the project.
     """
     additions = {}
     if state["status"] == "ready":
         additions["verified_facts"] = [f"Run {state['id']} produced candidate {state['commit']} from {state['base']} "
                                        f"with verification {state['verification']}."]
-    if state["status"] == "analyzed":
+    if state["status"] == "analyzed" and not attached(state):
         additions["hypotheses"] = [hypothesis(state, number, finding)
                                    for number, finding in enumerate(state["analysis"]["findings"], 1)]
     path = identity_notes_path(engine)

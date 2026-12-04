@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import streamlit as st
 
-from rockflow.configure import appearance
+from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import settings_page, theme
 from rockflow.dashboard import view as V
@@ -193,26 +193,52 @@ def main():
         sheets.append(theme.swatch_css())
     st.markdown("<style>" + "\n".join(sheets) + "</style>", unsafe_allow_html=True)
 
-    def start(message, model=None, selection=None):
+    def start(message, model=None, selection=None, attachment=None):
         """Hand one message to the background runner. One task runs at a time.
 
         selection is the binding of the option a button showed (rockflow.items.binding). The engine checks it like
-        a typed choice; a binding from an answer that is no longer the latest one starts nothing."""
+        a typed choice; a binding from an answer that is no longer the latest one starts nothing.
+        attachment is one checked PNG screenshot, as bytes, passed straight on and never put in session state.
+        While the attach control is open only the composer sends: a button would start its action without the
+        screenshot and drop it unseen, so it starts nothing and says why."""
+        if S.get("attach_open") and attachment is None:
+            flash(V.ATTACH_OPEN)
+            return
         if not S.get("conversation"):
             S["conversation"] = ws.create_conversation(S["project"])["id"]
         S["sheet_task"] = None  # An open panel follows the task that is starting.
         if S.get("sheet") == "task":
             S["detail"] = None
         try:
-            RUNNER.start(ws, S["conversation"], message, model or S.get("model_saved", AUTOMATIC), selection=selection)
+            RUNNER.start(ws, S["conversation"], message, model or S.get("model_saved", AUTOMATIC), selection=selection,
+                         **({"attachment": attachment} if attachment is not None else {}))
         except Stop as exc:
             flash(str(exc))
 
+    def attach_key():
+        return f"attach-file-{S.get('attach_nonce', 0)}"
+
+    def open_attach():
+        S["attach_open"] = True
+
+    def close_attach():
+        """Remove the screenshot: the control closes and its file is dropped, so the next message is text only."""
+        S["attach_open"] = False
+        S["attach_nonce"] = S.get("attach_nonce", 0) + 1
+
     def submit_message():
-        """chat_input callback: runs before the page reruns, so the page shows the task already running."""
-        message = S.get("composer")
-        if message and message.strip():
-            start(message)
+        """chat_input callback: runs before the page reruns, so the page shows the task already running.
+
+        While the attach control is open the message goes only with a PNG RockFlow accepts, checked again here:
+        a file that did not arrive, or is not one, sends nothing, and the reason is shown."""
+        attaching = bool(S.get("attach_open"))
+        message, attachment, problem = V.composer_submission(S.get("composer"), attaching, S.get(attach_key()))
+        if problem:
+            flash(problem)
+        elif message:
+            if attaching:
+                close_attach()  # Sent once, with this message only.
+            start(message, attachment=attachment)
 
     # --------------------------------------------------------------------- top navigation
     def gear():
@@ -319,9 +345,9 @@ def main():
                 return
             st.markdown(status_line(view["header_status"]) + f" · :gray[Model: {md(V.model_used(turn))}]")
 
-    def you(text, key):
+    def you(text, key, note=""):
         with st.container(key=f"you-{key}"):
-            with st.expander("**You** · " + md(nav_title(text, 105))):
+            with st.expander("**You** · " + md(nav_title(text, 105)) + (f" · :gray[{md(note)}]" if note else "")):
                 st.markdown(md(text))
 
     def option_heading(item, held, tag, *, recommendation=":gray[recommended]"):
@@ -522,7 +548,7 @@ def main():
             st.markdown(md(run.get("summary", "Nothing to change.")))
 
     def messages(turn, latest, live, current=None):
-        you(turn["message"], turn["id"])
+        you(turn["message"], turn["id"], V.sent_note(turn["turn"]))
         run = turn.get("run") or {}
         for number, pair in enumerate(turn["turn"].get("answers", []) + run.get("answers", [])):
             with st.container(key=f"rfq-{turn['id']}-{number}"):
@@ -583,6 +609,8 @@ def main():
             placeholder = f"What would you like to do in {project['name']}?"
         elif status["key"] == "needs_answer":
             placeholder = "Answer RockFlow's question…"
+        elif status.get("screenshot_gone"):
+            placeholder = "Attach the screenshot and send the request again, or start with --new…"
         elif status["key"] == "stopped" and turn["turn"].get("failure_category") == "unsupported":
             # Refused for want of evidence. Nothing is there to retry, and the answer is still there to discuss.
             placeholder = "Ask about that answer, or describe the change you want…"
@@ -597,14 +625,39 @@ def main():
             status["key"] == "needs_answer" or status.get("continuable")) else ""
         if note:
             st.caption(":orange[●] " + md(note))
+        disabled = bool(busy) or bool(turn and turn.get("settings_changed")) or bool(project["error"])
+        # One PNG screenshot, only on a connection set up for it. Pressing Attach opens the control, and from then
+        # until the operator removes it the message box works only while RockFlow holds a PNG it accepts: a file
+        # that is not one, or an upload that did not arrive, cannot let the text go alone.
+        offered = accepts_screenshot(ws, project["id"])
+        attaching = offered and not disabled and bool(S.get("attach_open"))
+        if S.get("attach_open") and not attaching:
+            close_attach()  # Another project, or nothing can be sent now: nothing stays attached out of sight.
+        held = None
+        if attaching:
+            with st.container(horizontal=True, key="attach-row", vertical_alignment="center", gap="small"):
+                upload = st.file_uploader("PNG screenshot", type=["png"], key=attach_key(), label_visibility="collapsed")
+                st.button("Remove screenshot", key="attach-remove", icon=":material/close:", on_click=close_attach)
+            held, why = V.held_screenshot(upload)
+            waiting = bool(turn) and pending and not status.get("screenshot_gone")
+            if held is None:
+                st.caption(":orange[●] " + md(why))
+            elif waiting:
+                st.caption("A screenshot goes with a new request. This conversation is waiting for a reply, so start "
+                           "the message with --new.")
+            else:
+                st.caption("Sent with your next message only, for read-only feedback. RockFlow does not keep it.")
         with st.container(horizontal=True, key="composer-row", vertical_alignment="bottom", gap="small"):
             if pending:
                 st.selectbox("Model", [V.model_used(turn)], disabled=True, width=170)
             else:
                 st.selectbox("Model", labels, key="model_pick", disabled=bool(busy), width=170,
                              on_change=lambda: S.update(model_saved=S["model_pick"], model_chosen=True))
-            disabled = bool(busy) or bool(turn and turn.get("settings_changed")) or bool(project["error"])
-            st.chat_input(placeholder, key="composer", disabled=disabled, on_submit=submit_message)
+            if offered and not attaching:
+                st.button("Attach PNG", key="attach-png", icon=":material/image:", help=V.ATTACH_HELP,
+                          disabled=disabled, on_click=open_attach)
+            st.chat_input(placeholder, key="composer", disabled=disabled or (attaching and held is None),
+                          on_submit=submit_message)
 
     # --------------------------------------------------------------------- artifact panel
     def detail_plan(turn, run):

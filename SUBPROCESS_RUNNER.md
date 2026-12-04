@@ -76,6 +76,7 @@ environment. The live template requires the hook explicitly.
 | `timeout` | 240 seconds |
 | `max_output_tokens` | Omitted by default. Optional integer or per-role map. |
 | `api_types` | Omitted by default. The API types the runner accepts for a [named model](#named-models). |
+| `png_attachments` | `false`. Set to `true` only for a runner that reads a [PNG screenshot](#png-screenshot). |
 | `max_context_bytes` | 340,000 bytes in the serialized main file |
 | `max_request_bytes` | 384,000 combined main-file and request JSON bytes |
 | `max_response_bytes` | 1,000,000 bytes in the response envelope |
@@ -267,6 +268,66 @@ the exact retained disposable directory when finished. Live inference
 remains unverified until this acceptance is observed in the integration
 environment.
 
+## PNG screenshot
+
+A connection takes a screenshot only when its adapter options say so, with the
+exact boolean `true`:
+
+```json
+{"interpreter": "/approved/python", "runner": "/approved/runner.py",
+ "config_path": "/approved/runner-config.json",
+ "models": {"plan": "birch-std-r4", "implement": "birch-std-r4", "review": "birch-xl-r4", "weekly": "birch-std-r4"},
+ "png_attachments": true}
+```
+
+Set it only for a runner that reads the attachment and passes it to a model
+that accepts images. For this adapter the option changes no execution policy,
+so existing conversations stay continuable. Saved Model Test results for the
+connection are no longer current, because they are tied to its options: run
+Model Test again.
+
+With the option on, the dashboard's composer offers **Attach PNG** for that
+project. One PNG of at most 5 MiB and 16,000,000 pixels (no side over 8,000)
+can go with a new request, for read-only feedback. The adapter checks the file
+again, writes its exact bytes as `attachment-1.png` (its own name, never the
+uploaded one) with mode 0600 in the private per-request directory beside
+`request.json`, and names it in the request:
+
+```json
+"attachments": [
+  {"path": "/absolute/per-request/directory/attachment-1.png", "mime_type": "image/png"}
+]
+```
+
+The runner must refuse a path outside the request's own directory before it
+calls the model. Every analysis call of that one request carries the
+attachment; the routing, planning, implementation and review roles never do.
+A request without a screenshot sends `"attachments": []` exactly as before,
+with the option on or off. The directory and the file are removed when the
+call returns, fails or times out.
+
+RockFlow never sends a request without its screenshot. With the option off,
+more than one attachment, or a file that is not one complete PNG within the
+limits, the call is refused before a file or process exists. The adapter's
+`last_call` records only the number of attachments. Run records, events, logs
+and the troubleshooting bundle hold no image bytes, no file name and no
+temporary path: a turn and its run record only
+`{"type": "image/png", "retained": false}`.
+
+RockFlow checks the PNG's structure, chunk names, checksums and declared
+dimensions, and refuses an animated PNG. It does not decode the pixels or
+inflate any chunk, so a runner that decodes the image should bound what it
+inflates: the picture by the declared dimensions, and compressed text or
+colour-profile chunks by a limit of its own. Text and metadata chunks of the
+file reach the runner as they are. RockFlow cannot tell whether a runner used
+the attachment, so set `png_attachments` only for one that does.
+
+A process that is killed, or ends on a hang-up or an unhandled termination
+signal, while a call is in flight leaves that call's private directory behind
+with the request files, including the attachment. The directory is readable
+only by its owner. Remove stale `rockflow-runner-*` directories from the
+temporary directory after such a stop.
+
 ## Live validation scenarios
 
 Use a disposable application branch for these live checks:
@@ -283,6 +344,13 @@ Use a disposable application branch for these live checks:
 4. For an incomplete review, inspect `talk show`, then use `talk continue`.
    Confirm the saved tree, rerun check results and fresh review. Ask for an
    explanation and compare its cited implementation with the candidate diff.
+5. With `png_attachments` on and a runner that reads attachments, attach a
+   fresh synthetic PNG that shows a few lines of code found nowhere in the
+   repository or the message, and ask what the screenshot shows. Confirm the
+   answer quotes that code, offers no Implement action, and that the run
+   record, its events and the troubleshooting bundle hold no image bytes, file
+   name or temporary path. The automated tests prove only that the exact bytes
+   and descriptor reach a scripted runner, not that a model can see them.
 
 ## Evaluate the Parcel Dispatch challenge
 
