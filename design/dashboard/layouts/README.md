@@ -74,7 +74,8 @@ node design/dashboard/layouts/walkthrough.cjs OUT_DIR [--shots]
 
 `walkthrough-c.cjs` does the same for C1–C5 (same journeys, plus checks specific to each variant) and writes
 `results-c.json`. `ONLY=c3` limits it to one variant, `LAYOUT_FILE=path` tests a modified copy, `--shots` saves
-screenshots (a Run view, a Settings view and an Appearance view per variant and width).
+screenshots (a Run view, a Settings view and an Appearance view per variant and width). For C2 it also runs a
+"C2 refined" section at 1440, 700 and the Narrow-680 toggle (see below).
 
 ```
 node design/dashboard/layouts/walkthrough-c.cjs OUT_DIR [--shots]
@@ -125,12 +126,46 @@ Project switch → New Chat is **2 clicks** in all five at 1440×900, 700×820 a
 opens in full in 1 click and closing it returns focus and scroll position. Continue is one click, by the composer, with no
 navigation. The harness's Simulate and Paste buttons are not counted.
 
+## C2, refined (the chosen direction)
+
+C2 keeps its slim right-hand Run panel and its wide Details drawer. Three things changed; nothing else did (compact sent
+prompts, the status by the composer, and the simple Projects and Models rows are as before).
+
+- **New Chat is in the conversation.** A thin bar at the top of the chat holds **New Chat**, **Chats** and **History**,
+  starting on the left edge of the message column (not the app's edge), with the chat title after them and the
+  **Run panel** toggle at the right. It stays put while the conversation scrolls. A recent project (always visible) then
+  New Chat is still **2 clicks**; New Chat alone is 1.
+- **The Run panel uses its space for the run.** **Details** is a button in the panel header (the empty footer is gone), so
+  Plan, Changes, Checks and Review start higher; Changes shows four lines and Review the rest of what it showed before.
+  There is no standalone "Details" heading or timestamp line; the timestamp is in the drawer's Process tab (run metadata)
+  and in History. Every wording and value in the panel is exactly what it was (the 17 text lines match the earlier C2),
+  and the panel needs no scrolling in a 720 px-high window. Text size is unchanged.
+- **Details dismisses properly.** It closes on its X, **Esc**, a click outside it, its Run panel closing (the panel's X
+  or the toolbar toggle), or any move to another chat, project or New Chat. A click in the composer or on another control
+  both closes it and does what that control does; a press that starts inside the drawer (selecting text) and ends outside
+  does not close it. Focus goes back to the control that opened it (the Details button, a rail row, or the timeline's
+  Review and accept… link); Esc with the cursor in the composer leaves it there. Closing never moves the conversation, and
+  moving focus onto something the drawer covers (Shift+Tab out of it) closes it so focus is never hidden. The separate
+  **Accept** confirmation is untouched: clicks inside it are never "outside", Esc closes only it, and confirming is
+  still explicit and simulated.
+
+Covered by `walkthrough-c.cjs` ("C2 refined"): placement and alignment, panel content and order, every dismissal path
+at three widths (closed, same place in the chat, focus where it should be), the two-click path with Details open,
+the drag-select guard, the Accept dialog, keyboard order with no trap, accessible names and states, and target size.
+The checks were run against deliberately broken copies of the page (outside-click off, Esc off, panel close leaves
+Details, focus return lost, reveal-on-focus off, alignment padding, a timestamp line back in the panel, drag guard off,
+dialogs counted as outside, a generic Close name, a stuck `aria-expanded`, extra panel padding, scroll jumping to the
+bottom on close, and navigation that leaves Details open); each one fails at least one check.
+
 ### C1–C5: limits and what may not translate to Streamlit
 
 - Not verified in Streamlit (it is not installed here). The splitter drag (C1) has no native Streamlit equivalent and would
   need a custom component; the keyboard resize and the 340 px minimum come with it. In-layout drawers that cover only the
   conversation (C2, and every variant when narrow) and the sticky composer status are the least certain parts. C4's full
   Settings page is natural in Streamlit (a separate page), the others' dialogs map to `st.dialog` with less control over size.
+  For C2 specifically: a conversation bar that sits above the scrolling chat inside the main column, a non-modal drawer that
+  dismisses on an outside click, Esc and its parent panel closing, and focus return to its opener have no native Streamlit
+  equivalent; `st.dialog` is modal and `st.sidebar` cannot hold a second, wider panel. Expect a custom component.
   The hover preview (C2) and the matrix cells (C5) need custom HTML; Streamlit's widgets cannot preview on hover.
 - C5's side-by-side sheet needs width; under 860 px it falls back to tabs.
 - Hover previews do not exist on touch screens; the click still sets the theme.

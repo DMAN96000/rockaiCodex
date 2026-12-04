@@ -89,6 +89,26 @@ class LayoutPrototypeTests(unittest.TestCase):
         self.assertNotRegex(text, r"(?i)\b(?:api[_-]?key|secret|password|bearer)\s*[:=]\s*['\"]\w{8,}")
         self.assertNotRegex(text, r"[\w.+-]+@[\w-]+\.[\w.]+", "no e-mail addresses")
 
+    def test_c2_refinements_are_wired_and_the_accept_dialog_is_untouched(self):
+        # Static guards only; the browser walkthrough (walkthrough-c.cjs, section "C2 refined") proves behavior.
+        text = page()
+        self.assertIn('<div class="cv-bar" role="group" aria-label="Conversation">', text,
+                      "New Chat, Chats and History live in a labelled bar inside the conversation pane")
+        self.assertIn("const r2 = S.layout === 'c2' ? '' :", text, "C2's app header no longer carries the New Chat row")
+        self.assertIn("${S.layout === 'c2' ? c2Bar(chat) : ''}", text, "C2 renders New Chat in the conversation bar")
+        self.assertNotIn("cv-rail-foot", text, "Details moved out of the empty rail footer into the Run header")
+        self.assertIn("${cvPH('Run', det)}", text, "the Details button sits in the Run panel header")
+        for wired in ("function cvOutside(", "function cvDetailsGone(", "const dropped = isCV() && cvOutside(e);",
+                      "'cv-drawer-close'", "if (S.layout === 'c2') S.cv.drawer = false;"):
+            self.assertIn(wired, text, wired + " is how Details dismisses itself")
+        self.assertIn("aria-label=\"Close ${mode === 'settings' ? 'Settings' : 'Details'}\"", text)
+        # Safeguard: the Accept confirmation is its own dialog. Dismissing Details must never count a click in it
+        # as "outside", and its wording and explicit confirm button must not change.
+        self.assertIn(".cv-drawer, #overlay, #toast, .pop", text, "dialogs, notices and menus are not 'outside' Details")
+        for accept in ("Nothing is merged, rewritten or pushed.", 'data-act="accept-confirm"',
+                       "This prototype never accepts anything."):
+            self.assertIn(accept, text)
+
     def test_python_here_parses_on_python_39(self):
         for path in [Path(__file__)] + sorted(LAYOUTS.glob("*.py")):
             ast.parse(path.read_text(encoding="utf-8"), filename=str(path), feature_version=(3, 9))

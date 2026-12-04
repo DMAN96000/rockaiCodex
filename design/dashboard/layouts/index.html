@@ -471,9 +471,9 @@ body.resizing{cursor:col-resize;user-select:none}
 .rail-row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--rule);background:none;padding:8px 6px 9px;color:var(--ink);border-radius:0}
 .rail-row:hover{background:color-mix(in srgb,var(--ink) 5%,transparent)}
 .rail-row .nm{display:block;font:600 11.5px/1.4 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink3)}
-.rail-row .tx{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
-.cv-rail-foot{flex:none;padding:10px 12px;border-top:1px solid var(--rule)}
-.cv-rail-foot .btn{width:100%}
+.rail-row .tx{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--lc,3);overflow:hidden;font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+.rail-row.long{--lc:6}
+.rail-row.mid{--lc:4}
 
 /* ---- C3: balanced split that expands into master–detail ---- */
 .cv3-md{display:grid;grid-template-columns:minmax(260px,320px) minmax(0,1fr);min-height:0;flex:1}
@@ -645,6 +645,21 @@ body.resizing{cursor:col-resize;user-select:none}
   .modal.xl{width:100%;height:100%}
 }
 .modal.xl{width:min(1180px,100%);height:min(100%,740px)}
+
+/* ---- C2 refinement: the conversation bar sits in the pane on the chat column's left edge (same lane as the messages);
+        Details lives in the Run header; the rail no longer has a footer ---- */
+.cv2 .c-head{z-index:36}                                       /* menus opened from the header sit above the drawer */
+.cv-bar{position:relative;z-index:35;flex:none;box-sizing:border-box;min-height:49px;display:grid;align-items:center;background:var(--paper);border-bottom:1px solid var(--rule);
+  grid-template-columns:minmax(0,1fr) minmax(0,var(--lane)) minmax(max-content,1fr)}
+.cv-bar-l{grid-column:2;display:flex;align-items:center;gap:6px;min-width:0;padding:8px 22px}
+.cv-bar-l .ttl{flex:1 1 auto;min-width:0;max-width:40ch;margin-left:8px;padding-left:14px;border-left:1px solid var(--rule2);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cv-bar-r{grid-column:3;justify-self:end;padding:0 12px 0 8px}
+.cv2 .cv-rail .cv-ph{box-sizing:border-box;min-height:49px}
+.cv2 .cv-rail .cv-pb{padding:10px 12px 14px}
+@container stage (max-width:760px){
+  .cv-bar-l{padding-left:14px;padding-right:6px}
+  .cv-bar-l .ttl{max-width:16ch;margin-left:4px;padding-left:10px}
+}
 </style>
 </head>
 <body>
@@ -1748,16 +1763,24 @@ function cvDock(cs) {
   const other = cs.other ? `<div class="other-run"><span class="dot t-run pulse" aria-hidden="true"></span>${elsewhereHTML(cs.other)}</div>` : '';
   return `<div class="dock"><div class="dock-in" role="status" aria-live="polite" data-strip="${info.key}">${jumpHTML()}${other}${composerHTML(cs, {solo: true, left: stat})}</div></div>`;
 }
+/* New Chat, Chats, History and the title. C1, C3-C5 keep them in the header's second row; C2 puts them in its own conversation bar. */
+function chatCtl(chat) {
+  return `<button class="btn primary sm" data-act="new-chat" data-fk="new-chat">${ICON.plus}<span>New Chat</span></button>${popBtn('chats', 'Chats', ICON.chat, chatsPop('below')).replace('class="btn"', 'class="btn sm"')}${popBtn('history', 'History', ICON.clock, historyPop('below')).replace('class="btn"', 'class="btn sm"')}
+      <span class="ttl" title="${esc(chat ? chat.title : 'New chat')}">${chat ? esc(chat.title) : 'New chat'}</span>`;
+}
+const runToggle = (vis, page) => `<button class="btn sm" data-act="cv-toggle" data-fk="cv-toggle" aria-expanded="${vis}" ${page ? 'disabled' : ''}>${ICON.panel}<span>Run panel</span></button>`;
+/* C2: the conversation bar sits inside the conversation pane, on the chat column's left edge (same lane as the messages), above anything the drawer covers */
+const c2Bar = chat => `<div class="cv-bar" role="group" aria-label="Conversation"><div class="cv-bar-l">${chatCtl(chat)}</div><div class="cv-bar-r">${runToggle(panelVisible(), false)}</div></div>`;
 function cvPane(chat, cs, over) {
-  return `<div class="cv-pane"><div class="cv-tlwrap"><div class="timeline" data-key="${S.chatId || 'new:' + S.project}">${timelineHTML(chat, false)}</div>${over || ''}</div>${cvDock(cs)}</div>`;
+  return `<div class="cv-pane">${S.layout === 'c2' ? c2Bar(chat) : ''}<div class="cv-tlwrap"><div class="timeline" data-key="${S.chatId || 'new:' + S.project}">${timelineHTML(chat, false)}</div>${over || ''}</div>${cvDock(cs)}</div>`;
 }
 function cvHead() {
   const chat = curChat(), vis = panelVisible(), page = isCV() && S.layout === 'c4' && S.view === 'settings';
+  const r2 = S.layout === 'c2' ? '' : `
+    <div class="c-r2">${chatCtl(chat)}<span style="flex:1"></span>
+      ${runToggle(vis, page)}</div>`;
   return `<header class="c-head"><div class="c-r1"><span class="brand">RockFlow</span>${chipsHTML('tab')}<span class="pop-wrap"><button class="tab" data-act="menu" data-id="projects" data-fk="menu:projects" aria-haspopup="true" aria-expanded="${S.menu === 'projects'}">All projects ${ICON.chev}</button>${S.menu === 'projects' ? projectsPop('below') : ''}</span>
-      <span style="flex:1"></span>${settingsBtn('btn sm')}</div>
-    <div class="c-r2"><button class="btn primary sm" data-act="new-chat" data-fk="new-chat">${ICON.plus}<span>New Chat</span></button>${popBtn('chats', 'Chats', ICON.chat, chatsPop('below')).replace('class="btn"', 'class="btn sm"')}${popBtn('history', 'History', ICON.clock, historyPop('below')).replace('class="btn"', 'class="btn sm"')}
-      <span class="ttl" title="${esc(chat ? chat.title : 'New chat')}">${chat ? esc(chat.title) : 'New chat'}</span><span style="flex:1"></span>
-      <button class="btn sm" data-act="cv-toggle" data-fk="cv-toggle" aria-expanded="${vis}" ${page ? 'disabled' : ''}>${ICON.panel}<span>Run panel</span></button></div></header>`;
+      <span style="flex:1"></span>${settingsBtn('btn sm')}</div>${r2}</header>`;
 }
 const cvShell = (cls, body) => `<div class="cv ${cls} ${cvCompact() ? 'compact' : ''}">${cvHead()}${body}</div>`;
 
@@ -1778,12 +1801,11 @@ function layoutC1() {
 
 /* ================= C2: a slim rail; Details and Settings open in one wide drawer over the timeline ================= */
 function c2Rail(m) {
-  const head = cvPH('Run');
-  if (!m) return `<aside class="cv-rail" aria-label="Run panel">${head}<div class="cv-pb">${EMPTY_RUN}</div></aside>`;
-  const keys = ['answer', 'plan', 'changes', 'checks', 'review', 'decision'];
-  const rows = m.rows.filter(r => keys.includes(r.key)).map(r => `<button class="rail-row" data-act="rowtab" data-tab="${r.tab}" data-mode="select" data-fk="rr:${r.tab}"><span class="nm">${r.nm}</span><span class="tx">${r.tx}</span></button>`).join('');
-  return `<aside class="cv-rail" aria-label="Run panel">${head}<div class="cv-pb" data-keep="${kk('rail')}">${rtopHTML(m)}${rows}</div>
-    <div class="cv-rail-foot"><button class="btn" data-act="cv-drawer" data-fk="rail-details" aria-haspopup="dialog" aria-expanded="${S.cv.drawer === 'details'}">Details</button></div></aside>`;
+  if (!m) return `<aside class="cv-rail" aria-label="Run panel">${cvPH('Run')}<div class="cv-pb">${EMPTY_RUN}</div></aside>`;
+  const det = `<button class="btn sm" data-act="cv-drawer" data-fk="rail-details" aria-haspopup="dialog" aria-expanded="${S.cv.drawer === 'details'}">Details</button>`;
+  const keys = ['answer', 'plan', 'changes', 'checks', 'review', 'decision'], long = ['answer', 'plan', 'review'];   // Plan, Changes, Checks, Review first; Plan and Review get the most lines before they clamp, Changes a few more
+  const rows = m.rows.filter(r => keys.includes(r.key)).map(r => `<button class="rail-row ${long.includes(r.key) ? 'long' : r.key === 'changes' ? 'mid' : ''}" data-act="rowtab" data-tab="${r.tab}" data-mode="select" data-fk="rr:${r.tab}"><span class="nm">${r.nm}</span><span class="tx">${r.tx}</span></button>`).join('');
+  return `<aside class="cv-rail" aria-label="Run panel">${cvPH('Run', det)}<div class="cv-pb" data-keep="${kk('rail')}">${rtopHTML(m)}${rows}</div></aside>`;
 }
 function c2Drawer(m, chat, mode, compact) {
   let tabs = '', cur = '', body;
@@ -1798,7 +1820,7 @@ function c2Drawer(m, chat, mode, compact) {
     body = (compact ? rtopHTML(m) : '') + `<h3>${TABS[cur]}</h3>${detailBody(chat, m.turn, cur)}`;
   }
   return `<div class="cv-drawer ${compact ? 'full' : ''}" role="dialog" aria-label="${mode === 'settings' ? 'Settings' : 'Details'}" data-drawer tabindex="-1">
-    <div class="cv-dh">${tabs}<button class="icon-btn" data-act="cv-drawer-close" data-fk="sheet-first" aria-label="Close">${ICON.x}</button></div><div class="cv-db" data-keep="${kk('dr', cur)}">${body}</div></div>`;
+    <div class="cv-dh">${tabs}<button class="icon-btn" data-act="cv-drawer-close" data-fk="sheet-first" aria-label="Close ${mode === 'settings' ? 'Settings' : 'Details'}">${ICON.x}</button></div><div class="cv-db" data-keep="${kk('dr', cur)}">${body}</div></div>`;
 }
 function layoutC2() {
   const chat = curChat(), cs = dockState(chat), compact = cvCompact(), m = runModel(chat), open = !compact && S.cv.open;
@@ -2015,7 +2037,7 @@ function cvShowRun() {
   S.cv.settings = false;
   if (S.layout === 'c4') S.view = 'chat';
   if (cvCompact()) { S.cv.sheet = true; if (S.layout !== 'c2') S.cv.drawer = false; } else S.cv.open = true;
-  if (S.layout === 'c2' && !cvCompact()) { S.cv.drawer = 'details'; S.cv.ret = (ACT_EL && ACT_EL.dataset.fk) || 'cv-toggle'; S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; }
+  if (S.layout === 'c2' && !cvCompact()) { S.cv.drawer = 'details'; S.cv.ret = cvOpener(); S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; }
 }
 function cvOpenSettings() {
   const l = S.layout, ret = (ACT_EL && ACT_EL.dataset.fk) || 'settings';
@@ -2029,17 +2051,18 @@ Object.assign(ACT, {
   'cv-toggle': () => {
     const compact = cvCompact(), open = compact ? !S.cv.sheet : !S.cv.open;
     if (compact) { S.cv.sheet = open; if (open && S.layout === 'c2') S.cv.drawer = false; } else S.cv.open = open;
+    if (!open) cvDetailsGone();
     if (open) { S.cv.settings = false; S.cv.ret = 'cv-toggle'; if (compact) S.refocus = 'sheet-first'; } else if (compact) S.refocus = 'cv-toggle';
   },
-  'cv-close': () => { S.cv.settings = false; if (cvCompact()) S.cv.sheet = false; else S.cv.open = false; S.refocus = 'cv-toggle'; },
+  'cv-close': () => { S.cv.settings = false; if (cvCompact()) S.cv.sheet = false; else S.cv.open = false; cvDetailsGone(); S.refocus = 'cv-toggle'; },
   'cv-drawer': () => {
     const open = S.cv.drawer === 'details'; S.cv.drawer = open ? false : 'details'; S.cv.sheet = false;
-    if (!open) { S.cv.ret = ACT_EL.dataset.fk; S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; } else S.refocus = S.cv.ret || 'rail-details';
+    if (!open) { S.cv.ret = cvOpener(); S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; } else { S.refocus = S.cv.ret || 'rail-details'; S.cv.ret = ''; }
   },
   'cv-drawer-close': () => { S.cv.drawer = false; S.cv.sheet = false; S.refocus = S.cv.ret || 'cv-toggle'; S.cv.ret = ''; },
   rowtab: d => {
     S.detailTab = (d.mode === 'toggle' && S.detailTab === d.tab) ? null : d.tab;
-    if (S.layout === 'c2' && S.cv.drawer !== 'details' && !(cvCompact() && S.cv.sheet)) { S.cv.drawer = 'details'; S.cv.ret = (ACT_EL && ACT_EL.dataset.fk) || 'cv-toggle'; S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; }
+    if (S.layout === 'c2' && S.cv.drawer !== 'details' && !(cvCompact() && S.cv.sheet)) { S.cv.drawer = 'details'; S.cv.ret = cvOpener(); S.refocus = 'sel:.cv-drawer [aria-selected="true"]'; }
   },
   'rowtab-back': () => { S.refocus = 'rr:' + S.detailTab; S.detailTab = null; },
   'cv3-expand': () => {
@@ -2068,12 +2091,37 @@ Object.assign(ACT, {
 });
 function cvEsc() {
   const c = cvCompact();
-  if (S.layout === 'c2' && (S.cv.drawer || (c && S.cv.sheet))) { ACT['cv-drawer-close'](); return true; }
+  if (S.layout === 'c2' && (S.cv.drawer || (c && S.cv.sheet))) {
+    const ae = document.activeElement, away = ae && ae !== document.body && !ae.closest('.cv-drawer');   // focus is in the composer or elsewhere: leave it there
+    ACT['cv-drawer-close'](); if (away) S.refocus = null; return true;
+  }
   if (c && S.cv.sheet) { ACT['cv-close'](); return true; }
   if (S.layout === 'c3' && S.cv.settings) { ACT['cv3-back'](); return true; }
   if (S.layout === 'c3' && S.cv.expanded && !c) { S.cv.expanded = false; return true; }
   if (S.layout === 'c4' && S.view === 'settings') { S.view = 'chat'; S.refocus = 'settings'; return true; }
   return false;
+}
+
+/* ---- C2: the informational Details drawer. It closes on its X, Esc, any click outside it, its Run panel closing, or moving to another chat or project.
+        The Accept confirmation is a separate dialog and is not touched by any of this. ---- */
+let cvDownInside = false;                                            // did the press start inside the drawer? (a drag-select that ends outside must not close it)
+const c2DetailsOpen = () => S.layout === 'c2' && (S.cv.drawer === 'details' || (cvCompact() && S.cv.sheet));
+const cvOpener = () => {                                             // what to focus again when Details closes: the control that opened it, found by data-fk or, for a timeline link, by its turn
+  const el = ACT_EL; if (!el) return 'cv-toggle';
+  return el.dataset.fk || (el.dataset.turn ? `sel:[data-act="detail"][data-turn="${el.dataset.turn}"]` : 'cv-toggle');
+};
+function cvDetailsGone() { if (S.layout === 'c2' && S.cv.drawer === 'details') { S.cv.drawer = false; S.cv.ret = ''; } }   // its parent panel went away
+function cvOutside(e) {                                              // true: the click only dismissed Details (nothing else to run); false: carry on with the click
+  const inside = cvDownInside; cvDownInside = false;
+  if (inside || !c2DetailsOpen()) return false;
+  const t = e.target; if (!t || !t.closest) return false;
+  if (t.closest('.cv-drawer, #overlay, #toast, .pop')) return false;  // the drawer, any dialog (Accept included), notices and open menus are not "outside"
+  const act = t.closest('[data-act]'), a = act && act.dataset.act;
+  if (a === 'cv-drawer' || a === 'rowtab' || a === 'cv-toggle' || a === 'cv-close' || (a === 'detail' && act.closest('.cv-rail'))) return false;   // these open, switch or close Details themselves
+  const back = S.cv.ret || (cvCompact() ? 'cv-toggle' : 'rail-details');
+  S.cv.drawer = false; S.cv.sheet = false; S.cv.ret = '';
+  if (!act && !t.closest('textarea,input,select,button,a[href],summary,[tabindex]')) S.refocus = back;   // a click on empty space puts focus back on the opener; a click on a control keeps its own focus
+  return !act;
 }
 
 /* ---- scroll: stay on the same message when the panel opens, closes, resizes or expands ---- */
@@ -2092,9 +2140,20 @@ function findRef(ref, scope) { return ref.indexOf('sel:') === 0 ? $(ref.slice(4)
 /* ---- pointer and keyboard wiring for the new pieces ---- */
 (function cvEvents() {
   const st = $('#stage');
+  st.addEventListener('pointerdown', e => { cvDownInside = !!(e.target.closest && e.target.closest('.cv-drawer')); }, true);
+  document.addEventListener('keydown', () => { cvDownInside = false; }, true);
   st.addEventListener('mouseover', e => { const el = e.target.closest && e.target.closest('[data-prev]'); if (el && !(e.relatedTarget && el.contains(e.relatedTarget))) previewTheme(el); });
   st.addEventListener('mouseout', e => { const el = e.target.closest && e.target.closest('[data-prev]'); if (el && !(e.relatedTarget && el.contains(e.relatedTarget))) clearPreview(); });
   st.addEventListener('focusin', e => { const el = e.target.closest && e.target.closest('[data-prev]'); if (el) previewTheme(el); });
+  st.addEventListener('focusin', e => {                              // focus is never left hidden under Details: moving onto something the drawer covers dismisses it and focus stays put
+    const el = e.target; if (!c2DetailsOpen() || !el.closest || el.closest('.cv-drawer')) return;
+    requestAnimationFrame(() => {                                    // after the browser has scrolled the new focus into view
+      const dr = $('.cv-drawer'); if (!dr || document.activeElement !== el || !c2DetailsOpen()) return;
+      const r = el.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!hit || !dr.contains(hit)) return;
+      S.cv.drawer = false; S.cv.sheet = false; S.cv.ret = ''; S.refocus = null; render();
+    });
+  });
   st.addEventListener('focusout', e => { const el = e.target.closest && e.target.closest('[data-prev]'); if (el) clearPreview(); });
   st.addEventListener('pointerdown', e => {
     const sp = e.target.closest && e.target.closest('.cv-split'); if (!sp || e.button) return;
@@ -2183,8 +2242,9 @@ const stageEl = $('#stage');
 stageEl.addEventListener('click', e => {
   const scrim = e.target.classList && e.target.classList.contains('scrim');
   if (scrim) { popModal(); return render(); }
+  const dropped = isCV() && cvOutside(e);                       // C2: a click outside the Details drawer closes it
   const el = e.target.closest('[data-act]');
-  if (!el) { if (S.menu && !e.target.closest('.pop')) { S.menu = null; render(); } return; }
+  if (!el) { if (dropped || (S.menu && !e.target.closest('.pop'))) { S.menu = null; render(); } return; }
   if (el.disabled) return;
   ACT_EL = el;
   if (el.dataset.act !== 'menu') S.menu = null;

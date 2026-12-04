@@ -129,7 +129,7 @@ async function journey(browser, v, width, height, tag, narrowToggle) {
   const text = (await lines(root)).join('\n');
 
   /* -- hierarchy: no Details heading or timestamp line, each fact once, no redundant Details button, no status duplicate -- */
-  const heads = (await root.locator('h1, h2, h3, h4, .label, .cv-gh, .cv-ph, .cv-ph *').allTextContents()).map(s => s.trim());
+  const heads = (await root.locator('h1, h2, h3, h4, .label, .cv-gh, .cv-ph, .cv-ph *:not(button)').allTextContents()).map(s => s.trim());   // the Details button may sit in a header; a heading or text line may not
   check(`${T}: no standalone Details heading and no standalone timestamp line`, !heads.some(h => /^Details$/i.test(h)) && !/^(Today|Yesterday|Mon|Tue) \d\d:\d\d$/m.test(text), heads.join('|'));
   const dupBtn = await root.locator('button:text-is("Details")').count();
   check(`${T}: ${v === 'c2' && !compact ? 'the rail has one Details button (it opens the drawer)' : 'no redundant Details button where Details are shown'}`, dupBtn === (v === 'c2' && !compact ? 1 : 0), dupBtn);
@@ -369,6 +369,180 @@ async function onlyC2(browser) {
   check(`${T}: a rail row opens the drawer straight at that tab (one click)`, await page.locator('.cv-drawer [role="tab"][aria-selected="true"]:text-is("Checks")').count() === 1);
   await ctx.close();
 }
+/* ---------- C2 refinements: New Chat in the conversation, a denser Run panel, and a Details drawer that dismisses properly ---------- */
+async function c2Refine(browser, width, height, tag, narrowToggle) {
+  const T = `C2 refined @${tag}`, compact = width < 860 || narrowToggle;
+  const ctx = await browser.newContext({viewport: {width: narrowToggle ? 1440 : width, height: narrowToggle ? 900 : height}, deviceScaleFactor: 1});
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('console', m => { if (['error', 'warning'].includes(m.type())) errors.push(m.text()); });
+  page.on('pageerror', e => errors.push('pageerror: ' + e.message));
+  const fresh = () => load(page, 'c2', narrowToggle);
+  const opener = compact ? 'cv-toggle' : 'rail-details';                       // the control that opens Details at this width
+  const openD = async () => { await page.locator(`[data-fk="${opener}"]`).click(); await page.waitForTimeout(120); };
+  const drawerCount = () => page.locator('.cv-drawer').count();
+  const detailsState = () => state(page, s => !!(s.cv.drawer || s.cv.sheet));
+  const gone = async () => (await drawerCount()) === 0 && !(await detailsState());
+  const focusId = () => page.evaluate(() => { const a = document.activeElement; return !a || a === document.body ? 'BODY' : (a.dataset.fk || a.id || a.tagName); });
+  const same = (a, b) => !!a && !!b && a.id === b.id && Math.abs(a.off - b.off) <= 2;
+  const box = sel => page.locator(sel).first().boundingBox();
+  const shot = async name => { if (SHOTS) await snap(page, path.join(OUT, `c2r-${name}-${tag}.png`)); };
+  await fresh();
+
+  /* -- New Chat sits in the conversation, on the message column's left edge, beside Chats and History -- */
+  check(`${T}: New Chat appears once on the page, in the conversation bar and not in the app header`, await page.locator('[data-act="new-chat"]').count() === 1 && await page.locator('.cv-pane .cv-bar [data-fk="new-chat"]').count() === 1 && await page.locator('.c-head [data-act="new-chat"]').count() === 0);
+  const nc = await box('[data-fk="new-chat"]'), ch = await box('[data-fk="menu:chats"]'), hi = await box('[data-fk="menu:history"]'), turn = await box('.timeline section.turn');
+  check(`${T}: New Chat's left edge lines up with the message column (${Math.round(nc.x)} px vs ${Math.round(turn.x)} px)`, Math.abs(nc.x - turn.x) <= 2, `${nc.x} ${turn.x}`);
+  if (!compact) check(`${T}: it is not pinned to the far-left edge of the app (${Math.round(nc.x)} px in)`, nc.x >= 200, nc.x);
+  check(`${T}: New Chat, Chats and History share one row, in that order, close together`, Math.abs(nc.y - ch.y) <= 2 && Math.abs(ch.y - hi.y) <= 2 && nc.x < ch.x && ch.x < hi.x && ch.x - (nc.x + nc.width) <= 16 && hi.x - (ch.x + ch.width) <= 16, JSON.stringify([nc.x, ch.x, hi.x]));
+  check(`${T}: New Chat is in view and stays put while the conversation scrolls`, await inView(page, page.locator('[data-fk="new-chat"]')) && await (async () => { await scrollTL(page, 0); const a = await box('[data-fk="new-chat"]'); await scrollTL(page, 99999); const b = await box('[data-fk="new-chat"]'); return a.y === b.y && a.x === b.x; })());
+  const sizes = await page.evaluate(cmp => ['new-chat', 'menu:chats', 'menu:history', 'cv-toggle', 'rail-details'].map(k => { const e = document.querySelector(`[data-fk="${k}"]`); if (!e) return k + ':absent'; const r = e.getBoundingClientRect(); return r.width >= 24 && r.height >= 24 ? 'ok' : k + ':' + Math.round(r.width) + 'x' + Math.round(r.height); }).filter(s => s !== 'ok' && !(cmp && s === 'rail-details:absent')), compact);
+  check(`${T}: the changed controls are at least 24x24 px`, sizes.length === 0, sizes.join());
+  check(`${T}: the conversation bar is a labelled group`, await page.locator('.cv-bar[role="group"][aria-label="Conversation"]').count() === 1);
+
+  /* -- the Run panel: Details moved into its header, every fact once, nothing lost -- */
+  if (!compact) {
+    const rail = page.locator('.cv-rail'), hd = rail.locator('.cv-ph');
+    check(`${T}: Details is a button in the Run panel header, and the empty footer is gone`, await hd.locator('button:text-is("Details")').count() === 1 && await rail.locator('button:text-is("Details")').count() === 1 && await rail.locator('.cv-rail-foot').count() === 0);
+    const rl = await lines(rail);
+    check(`${T}: no standalone Details heading and no timestamp line in the panel`, rl.filter(l => /^Details$/i.test(l)).length === 1 && !rl.some(l => /^(Today|Yesterday|Mon|Tue)\b.*\d\d:\d\d$/.test(l)), rl.join('|'));
+    const dups = rl.filter((l, i) => l.length > 12 && rl.indexOf(l) !== i);
+    check(`${T}: each fact appears once in the panel`, dups.length === 0, dups.join('|'));
+    check(`${T}: the existing wording and values are all still there`, ['Have the shopping list use scale() output as it is, and delete its own rounding.', '2 files, +8 −3: shopping.py, test_shopping.py', '17 passed, 1 skipped',
+      'Passed. The list now reuses the scaled result and the double rounding is gone.', 'Proposed', 'Checks recorded', 'Acceptance pending', 'Review and accept…'].every(x => rl.includes(x)), rl.join('|'));
+    const ys = await page.evaluate(() => ['plan', 'changes', 'checks', 'review'].map(k => { const e = document.querySelector(`[data-fk="rr:${k}"]`); return e ? Math.round(e.getBoundingClientRect().top) : -1; }));
+    check(`${T}: Plan, Changes, Checks, Review come first, in that order`, ys.every(y => y > 0) && ys.every((y, i) => i === 0 || y > ys[i - 1]), ys.join());
+    await page.setViewportSize({width: 1440, height: 720}); await page.waitForTimeout(150);            // a laptop-sized window: the slack at 900 px would hide a regression
+    const sc = await page.evaluate(() => { const b = document.querySelector('.cv-rail .cv-pb'); return b.scrollHeight - b.clientHeight; });
+    check(`${T}: the panel needs no scrolling in a 720 px-high window`, sc <= 1, sc);
+    await page.setViewportSize({width: 1440, height: 900}); await page.waitForTimeout(150);
+    const rb = await rail.boundingBox(), bb = await box('.cv-bar'), hb = await hd.boundingBox();
+    check(`${T}: the panel header and the conversation bar line up (${Math.round(hb.height)} px, same top)`, Math.abs(hb.height - bb.height) <= 1 && Math.abs(rb.y - bb.y) <= 1, JSON.stringify([hb, bb]));
+    const fs = await page.evaluate(() => [...document.querySelectorAll('.cv-rail .rail-row .tx')].map(e => parseFloat(getComputedStyle(e).fontSize)));
+    check(`${T}: text was trimmed by spacing, not shrunk (smallest ${Math.min(...fs)} px)`, Math.min(...fs) >= 14, fs.join());
+    await shot('run');
+  }
+
+  /* -- the timestamp is still reachable: expanded metadata and History -- */
+  await openD();
+  const dtab = page.locator('.cv-drawer [role="tab"][data-tab="process"]');
+  if (await dtab.count()) { await dtab.click(); await page.waitForTimeout(60); }
+  check(`${T}: the timestamp is in the expanded metadata`, /(Today|Yesterday)\s+\d\d:\d\d/.test(await page.locator('.cv-db').innerText()));
+  await shot('drawer');
+  await page.keyboard.press('Escape'); await page.waitForTimeout(80);
+  await page.locator('[data-fk="menu:history"]').click();
+  check(`${T}: the timestamp is in History`, /(Today|Yesterday)\s+\d\d:\d\d/.test(await page.locator('.pop').innerText()));
+  await page.keyboard.press('Escape');
+
+  /* -- Details semantics -- */
+  await fresh();
+  const names = async () => ({exp: !compact ? await page.locator('[data-fk="rail-details"]').getAttribute('aria-expanded') : await page.locator('[data-fk="cv-toggle"]').getAttribute('aria-expanded')});
+  const e0 = (await names()).exp; await openD();
+  check(`${T}: the opener reports closed, then open, then closed again`, e0 === 'false' && (await names()).exp === 'true' && (await page.keyboard.press('Escape'), await page.waitForTimeout(80), (await names()).exp) === 'false', e0);
+  await openD();
+  check(`${T}: Details is a labelled dialog with a specific Close name`, await page.locator('.cv-drawer[role="dialog"][aria-label="Details"]').count() === 1 && await page.locator('.cv-drawer [data-act="cv-drawer-close"][aria-label="Close Details"]').count() === 1);
+  const visited = new Set(); let reached = false;
+  for (let i = 0; i < 30 && !reached; i++) { await page.keyboard.press('Tab'); visited.add(await focusId()); reached = await page.evaluate(() => !document.activeElement.closest('.cv-drawer') && document.activeElement !== document.body); }
+  check(`${T}: Tab leaves the drawer (no keyboard trap) after ${visited.size} stops`, reached && visited.size >= 2, [...visited].join());
+  check(`${T}: tabbing to the composer leaves Details open (the composer is not covered)`, await (async () => { await page.locator('#composer').focus(); await page.waitForTimeout(80); return (await drawerCount()) === 1; })());
+
+  /* -- focus is never left hidden under Details: moving onto covered content dismisses it, focus and place kept -- */
+  await fresh(); await scrollTL(page, 99999);
+  await page.evaluate(() => { document.addEventListener('focusin', () => { window.__ft = Math.round(document.querySelector('.timeline').scrollTop); }, true); });
+  await openD();
+  let revealed = false;
+  for (let i = 0; i < 20 && !revealed; i++) { await page.keyboard.press('Shift+Tab'); await page.waitForTimeout(90); revealed = (await drawerCount()) === 0; }
+  const seen = await page.evaluate(() => { const a = document.activeElement, r = a.getBoundingClientRect(), h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return {vis: !!h && (a === h || a.contains(h) || h.contains(a)), top: Math.round(document.querySelector('.timeline').scrollTop), was: window.__ft, drawerFlag: !!(window.__rf.state.cv.drawer || window.__rf.state.cv.sheet)}; });
+  check(`${T}: Shift+Tab onto covered content closes Details, keeps focus visible and the scroll where it was`, revealed && seen.vis && seen.top === seen.was && !seen.drawerFlag, JSON.stringify(seen));
+
+  /* -- every way out, each checked for: closed, same place in the conversation, focus -- */
+  const timelineBlank = async () => { const t = await box('.timeline'); await page.mouse.click(compact ? 6 : 40, t.y + 120); };   // empty space: left of the chat column (desktop); the bar's left margin sits above the drawer when compact
+  const paths = [
+    ['its X', () => page.locator('.cv-drawer [data-act="cv-drawer-close"]').click(), opener],
+    ['Escape (focus in the drawer)', async () => { await page.locator('.cv-drawer [aria-selected="true"]').focus(); await page.keyboard.press('Escape'); }, opener],
+    ['Escape (focus in the composer)', async () => { await page.locator('#composer').focus(); await page.keyboard.press('Escape'); }, 'composer'],
+    ['a click on empty space outside it', compact ? async () => { const b = await box('.cv-bar'); await page.mouse.click(b.x + 3, b.y + 3); } : timelineBlank, opener],
+    ['a click in the composer', () => page.locator('#composer').click(), 'composer'],
+    ['the opener pressed again', () => page.locator(`[data-fk="${opener}"]`).click(), opener]];
+  if (!compact) paths.push(['its Run panel closing (the panel X)', () => page.locator('.cv-rail [data-act="cv-close"]').click(), 'cv-toggle'], ['its Run panel closing (the toolbar toggle)', () => page.locator('[data-fk="cv-toggle"]').click(), 'cv-toggle']);
+  for (const [name, how, want] of paths) {
+    await fresh(); await scrollTL(page, 700); const a0 = await anchor(page);
+    await openD(); check(`${T}: [${name}] Details opened first`, (await drawerCount()) === 1);
+    await how(); await page.waitForTimeout(140);
+    const a1 = await anchor(page), f = await focusId();
+    check(`${T}: ${name} closes Details`, await gone());
+    check(`${T}: ${name} keeps the place in the conversation`, same(a0, a1), JSON.stringify([a0, a1]));
+    check(`${T}: ${name} leaves keyboard focus on "${want}"`, f === want, f);
+    if (name.startsWith('its Run panel')) {
+      await page.locator('[data-fk="cv-toggle"]').click(); await page.waitForTimeout(100);
+      check(`${T}: after ${name}, reopening the panel does not bring Details back`, (await drawerCount()) === 0 && await page.locator('.cv-rail').count() === 1);
+    }
+  }
+  if (!compact) {
+    for (const [fk, how] of [['rr:checks', 'a rail row'], ['review-t5', 'a Review and accept… link in the conversation']]) {
+      await fresh(); await scrollTL(page, 99999);
+      const el = page.locator(`[data-fk="${fk}"]`).first(); await el.scrollIntoViewIfNeeded(); await el.click(); await page.waitForTimeout(120);
+      check(`${T}: [${how}] opens Details`, (await drawerCount()) === 1);
+      await page.keyboard.press('Escape'); await page.waitForTimeout(100);
+      check(`${T}: Escape after opening from ${how} returns focus to that control`, await gone() && (await focusId()) === fk, await focusId());
+    }
+  }
+
+  /* -- moving on: switching chat or project, or New Chat, never leaves Details behind -- */
+  await fresh(); await openD();
+  await page.locator('[data-fk="menu:chats"]').click(); await page.waitForTimeout(100);
+  const pop = page.locator('.pop'), items = pop.locator('[data-act="chat"]');
+  const reach = await page.evaluate(() => { const p = document.querySelector('.pop .pop-i, .pop [data-act="chat"]'); if (!p) return false; const r = p.getBoundingClientRect(), h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!h && p.contains(h); });
+  check(`${T}: opening Chats closes Details and the menu is on top and clickable`, (await drawerCount()) === 0 && await pop.count() === 1 && reach);
+  const before = await state(page, s => s.chatId);
+  await items.nth(1).click().catch(() => {}); await page.waitForTimeout(100);
+  const after = await state(page, s => s.chatId);
+  check(`${T}: picking another chat switches to it and Details is not there`, after !== before && await gone(), `${before} -> ${after}`);
+  await fresh(); await openD(); const c0 = await clicks(page);
+  await page.locator('[data-act="project"][data-id="reading"]').first().click();
+  await page.locator('[data-act="new-chat"]').first().click(); await page.waitForTimeout(100);
+  const blank = await state(page, s => ({chat: s.chatId, project: s.project}));
+  check(`${T}: with Details open, a recent project then New Chat is still two clicks to a blank Reading Room chat`, (await clicks(page)) - c0 === 2 && blank.chat === null && blank.project === 'reading' && await gone() && await focusId() === 'composer', JSON.stringify(blank));
+  await shot('newchat');
+  await fresh(); const c1 = await clicks(page);
+  await page.locator('[data-act="new-chat"]').first().click(); await page.waitForTimeout(80);
+  check(`${T}: New Chat in the same project is one click`, (await clicks(page)) - c1 === 1 && await state(page, s => s.chatId) === null);
+
+  for (const k of ['project', 'new-chat', 'chat']) {                           // a route that bypasses the click handler must not leave Details behind either
+    await fresh(); await openD();
+    await page.evaluate(`(() => { const o = S.chats.find(c => c.project === S.project && c.id !== S.chatId); ACT[${JSON.stringify(k)}]({id: ${JSON.stringify(k)} === 'project' ? 'reading' : o.id}); render(); })()`);
+    check(`${T}: moving on by "${k}" without a click still leaves no Details open`, await gone());
+  }
+
+  /* -- inside the drawer is not outside -- */
+  await fresh(); await openD();
+  await page.locator('.cv-db').click({position: {x: 30, y: 30}}); await page.locator('.cv-drawer [role="tab"]').nth(1).click(); await page.waitForTimeout(80);
+  check(`${T}: clicking inside the drawer, or on one of its tabs, keeps it open`, (await drawerCount()) === 1 && await page.locator('.cv-drawer [aria-selected="true"]').count() === 1);
+  const drb = await page.locator('.cv-db').boundingBox(), outX = compact ? 6 : 40, outY = compact ? (await box('.cv-bar')).y + 4 : (await box('.timeline')).y + 120;
+  await page.mouse.move(drb.x + 40, drb.y + 20); await page.mouse.down(); await page.mouse.move(outX, outY, {steps: 6}); await page.mouse.up(); await page.waitForTimeout(100);
+  check(`${T}: a drag-select that starts inside and ends outside does not close it`, (await drawerCount()) === 1);
+
+  /* -- the Accept confirmation is a separate dialog and is unchanged -- */
+  await fresh(); await openD();
+  const st0 = await state(page, s => s.chats.map(c => c.turns.map(t => t.status).join()).join('|'));
+  await page.locator('.cv-drawer [data-act="detail"][data-tab="decision"], [data-fk="cv-next"]').first().click(); await page.waitForTimeout(100);
+  await page.locator('.cv-drawer [data-act="accept-open"]').click(); await page.waitForTimeout(120);
+  const modal = page.locator('#overlay .modal');
+  const mt = await modal.innerText();
+  check(`${T}: Accept still opens its own confirmation, over Details, with its text and the explicit Accept button`, await modal.count() === 1 && mt.includes('Accept candidate') && mt.includes('Nothing is merged, rewritten or pushed.') && await modal.locator('[data-act="accept-confirm"]').count() === 1 && (await drawerCount()) === 1);
+  await modal.locator('p').first().click(); await page.waitForTimeout(80);
+  check(`${T}: clicking inside that dialog neither closes it nor closes Details`, await modal.count() === 1 && (await drawerCount()) === 1);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(100);
+  check(`${T}: Escape closes only the Accept dialog (Details stays, focus returns to the button that opened it)`, await modal.count() === 0 && (await drawerCount()) === 1 && await focusId() === 'accept-open', await focusId());
+  await page.locator('.cv-drawer [data-act="accept-open"]').click(); await page.waitForTimeout(100);
+  await modal.locator('[data-act="accept-confirm"]').click(); await page.waitForTimeout(100);
+  check(`${T}: confirming is still explicit, simulated and changes nothing`, (await modal.innerText()).includes('This prototype never accepts anything.') && await state(page, s => s.chats.map(c => c.turns.map(t => t.status).join()).join('|')) === st0);
+  await page.keyboard.press('Escape'); await page.waitForTimeout(60);
+  check(`${T}: no way of dismissing Details accepted or changed any task (${st0.split('|').length} chats unchanged)`, await state(page, s => s.chats.map(c => c.turns.map(t => t.status).join()).join('|')) === st0);
+
+  check(`${T}: no horizontal overflow and no console errors or warnings`, (await page.evaluate('document.documentElement.scrollWidth - innerWidth')) <= 0 && errors.length === 0, errors.join(' | '));
+  await ctx.close();
+}
 async function onlyC3(browser) {
   const T = 'C3 expand';
   const ctx = await browser.newContext({viewport: {width: 1440, height: 900}});
@@ -513,6 +687,7 @@ async function states(browser, v) {
   }
   const only = {c1: onlyC1, c2: onlyC2, c3: onlyC3, c4: onlyC4, c5: onlyC5};
   for (const v of VARIANTS) { console.log('·', NAMES[v], 'specific'); await only[v](browser); }
+  if (VARIANTS.includes('c2')) for (const [w, h, tag, tog] of [[1440, 900, 'desktop', false], [700, 820, 'narrow', false], [700, 820, 'toggle680', true]]) { console.log('·', NAMES.c2, 'refinements', tag); await c2Refine(browser, w, h, tag, tog); }
   await browser.close();
   const failed = results.filter(r => !r.ok);
   fs.writeFileSync(path.join(OUT, 'results-c.json'), JSON.stringify({total: results.length, failed: failed.length, results}, null, 1));
