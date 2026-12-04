@@ -21,13 +21,13 @@ from rockflow.workspace import Workspace
 
 
 class DashboardBrowserTestCase(unittest.TestCase):
-    def start_dashboard(self, home):
+    def start_dashboard(self, home, script=ROOT / "rockflow/dashboard/app.py", **environment):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}"
-        argv = streamlit_argv(ROOT / "rockflow/dashboard/app.py", port, "127.0.0.1")
-        server = subprocess.Popen(argv, cwd=ROOT, env=dict(os.environ, ROCKFLOW_DASHBOARD_HOME=str(home)))
+        argv = streamlit_argv(script, port, "127.0.0.1")
+        server = subprocess.Popen(argv, cwd=ROOT, env=dict(os.environ, ROCKFLOW_DASHBOARD_HOME=str(home), **environment))
         self.addCleanup(server.wait, 20)
         self.addCleanup(server.terminate)
         for _ in range(200):

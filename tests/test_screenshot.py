@@ -4,7 +4,9 @@ Models are scripted and the PNG is synthetic (tests/synthetic_png.py). A scripte
 hands to an adapter; it does not prove that a real model can see an image.
 """
 import base64
+import gc
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -336,26 +338,72 @@ class ConversationScreenshotTests(unittest.TestCase):
         start = len(self.seen)
         button = contract.binding(state["published"], 1, "button")
         # The button first: a button is only ever accepted for the answer just given.
-        for message, options in (("Implement recommendation 1", {"selection": button}), ("Implement option 1", {}),
-                                 (GO, {})):
+        for message, options in (("Implement recommendation 1", {"selection": button}), ("Implement option 1", {})):
             with self.assertRaises(Stop) as caught:
                 self.send(message, **options)
             self.assertEqual(str(caught.exception), attachments.READ_ONLY)
             self.assertEqual((self.turn()["status"], self.turn()["failure_category"]), ("handoff_stopped", "unsupported"))
-        self.assertEqual(self.roles(start), ["routing"])  # Only "Go ahead with that." had to be routed to be understood.
+        self.assertEqual(self.roles(start), [])  # Refused as typed or pressed: no model was asked.
         self.assertEqual(self.refused("refresh", attachments.NOT_KEPT), (0, True))
 
-    def test_a_change_asked_for_after_a_screenshot_answer_stands_alone(self):
-        self.send(ASK, attachment=PNG)
-        handed = {}
+    def handed(self):
+        """Stand in for Engine.change. Returns the list each change it was asked to start is added to."""
+        started = []
 
         def change(engine, request, **options):
-            handed.update(options)
+            started.append(dict(options, request=request))
             return {"status": "blocked", "id": options["key"]}
 
-        with patch.object(Engine, "change", change):
+        patcher = patch.object(Engine, "change", change)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return started
+
+    def test_a_message_after_a_screenshot_answer_starts_no_change_however_it_is_routed(self):
+        self.send(ASK, attachment=PNG)
+        started = self.handed()
+        # "Go ahead with that." names no change of its own. Whatever routing makes of it, and of a change written
+        # out in full in the same breath, nothing starts: only a separate request does.
+        for message, route in ((GO, {"action": "followup", "target": "tracker", "recommendation": 1}),
+                               (GO, {"action": "change", "target": "tracker"}),
+                               (GO, {"action": "change", "target": "history"}),
+                               (DIRECT, {"action": "change", "target": "tracker"})):
+            self.routes[message] = route
+            with self.assertRaises(Stop) as caught:
+                self.send(message)
+            self.assertEqual((str(caught.exception), caught.exception.category),
+                             (attachments.SEPARATE_REQUEST, "unsupported"))
+            self.assertEqual((self.turn()["status"], self.turn()["failure_category"], self.turn()["error"]),
+                             ("handoff_stopped", "unsupported", attachments.SEPARATE_REQUEST))
+        self.assertEqual(started, [])
+        # The answer stays to read and ask about, and the turn that was refused is not left waiting.
+        self.assertEqual(self.send(NEXT)["status"], "analyzed")
+
+    def test_a_separate_request_after_a_screenshot_answer_stands_alone(self):
+        self.send(ASK, attachment=PNG)
+        started = self.handed()
+        self.send(DIRECT, fresh=True)  # As --new does.
+        [change] = started
+        self.assertEqual((change["request"], change["from_analysis"]), (DIRECT, None))  # Verified against source alone.
+
+    def test_a_vague_go_ahead_after_an_ordinary_answer_is_handed_over_as_before(self):
+        state = self.send(ASK)
+        started = self.handed()
+        self.send(GO)
+        [change] = started
+        self.assertEqual((change["from_analysis"], change["recommendation"], change["selection"]["origin"]),
+                         (state["id"], 1, "routed"))
+
+    def test_a_change_already_under_way_after_a_screenshot_answer_does_not_inherit_it(self):
+        # A turn routed as a change before RockFlow refused such a message outright: continued, it still takes
+        # nothing from the screenshot answer.
+        from rockflow import conversation
+        self.send(ASK, attachment=PNG)
+        started = self.handed()
+        with patch.object(conversation.screenshots, "attached", lambda state: False):
             self.send(DIRECT)
-        self.assertIsNone(handed["from_analysis"])  # Verified against source, not against the screenshot answer.
+        self.send("continue")
+        self.assertIsNone(started[-1]["from_analysis"])
 
     def test_a_text_only_held_answer_still_accepts_a_later_selection(self):
         state = self.send("Analysis only. " + ASK)
@@ -476,6 +524,49 @@ class WorkspaceScreenshotTests(unittest.TestCase):
         # Sent again with its screenshot, it is a new request and is answered.
         screenshot_project.script(self.runner, self.log)
         self.assertEqual(self.ws.send(self.conversation, ASK, attachment=PNG)["status"], "analyzed")
+        self.assert_nothing_kept()
+
+    def test_nothing_is_kept_when_the_call_times_out(self):
+        self.runner, self.log = screenshot_project.use_runner(self.ws, self.root, mode="timeout", timeout=1)
+        state = self.ws.send(self.conversation, ASK, attachment=PNG)
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        timed_out = [call for call in screenshot_project.calls(self.log) if call["role"] == "analysis"]
+        self.assertTrue(timed_out)
+        for call in timed_out:  # Each try staged the image for the runner, and each one's directory is gone.
+            self.assertEqual(base64.b64decode(call["attachment_files"][0]["base64"]), PNG)
+        self.assertEqual(list(Path(tempfile.gettempdir()).glob("rockflow-runner-*/attachment-*.png")), [])
+        self.assert_nothing_kept()
+        status = self.latest()["status"]
+        self.assertEqual((status["key"], status["continuable"], status["screenshot_gone"]), ("stopped", False, True))
+
+    def test_the_background_runner_lets_go_of_the_screenshot_when_its_task_ends(self):
+        for mode in ("scripted", "process_failure"):
+            screenshot_project.script(self.runner, self.log, mode, exit=1)
+            data = bytes(bytearray(PNG))  # An object of this test's own, so every reference to it can be counted.
+            before = sys.getrefcount(data)
+            runner = TaskRunner()
+            runner.start(self.ws, self.ws.create_conversation("reading-room")["id"], ASK, attachment=data)
+            self.assertTrue(runner.wait(60))
+            gc.collect()
+            self.assertEqual(sys.getrefcount(data), before, mode)
+
+    def test_a_temporary_image_path_the_model_repeats_never_reaches_a_record(self):
+        # The runner is handed the staged file's path, so a model can repeat it: as evidence, which RockFlow refuses
+        # and reports, or in what it writes, which RockFlow saves. Neither may carry the path into a record.
+        cited = screenshot_project.answer(["{staged}"], screenshot_project.SEEN)
+        screenshot_project.script(self.runner, self.log, replies=dict(
+            screenshot_project.REPLIES, **{"analysis+attachment": cited}))
+        state = self.ws.send(self.conversation, ASK, attachment=PNG)
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "invalid_response"))
+        self.assertIn(attachments.PATH_REMOVED, state["error"])  # The refusal names what was cited, without the path.
+        self.assertIn(attachments.PATH_REMOVED, self.latest()["status"]["detail"])
+        self.assert_nothing_kept()
+        written = screenshot_project.answer([attachments.CITATION], "The image at {staged} shows settle().")
+        screenshot_project.script(self.runner, self.log, replies=dict(
+            screenshot_project.REPLIES, **{"analysis+attachment": written}))
+        state = self.ws.send(self.conversation, ASK, attachment=PNG)
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        self.assertEqual(state["analysis"]["summary"], f"The image at {attachments.PATH_REMOVED} shows settle().")
         self.assert_nothing_kept()
 
     def test_a_question_asked_of_a_screenshot_request_is_shown_with_what_to_do(self):

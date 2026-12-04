@@ -1094,6 +1094,82 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="project-tab-pantry-planner")
         self.assertEqual(self.buttons("attach-"), [])
 
+    def test_a_connection_that_loses_screenshot_support_blocks_the_send_until_the_screenshot_is_removed(self):
+        composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
+        _, log = screenshot_project.use_runner(self.ws, self.root.parent)
+        self.click(key="project-tab-reading-room")
+        self.click(key="attach-png")
+        # The connection is changed while the control is open: saved from another window, or edited on disk.
+        screenshot_project.use_runner(self.ws, self.root.parent, capable=False)
+        self.run_app()
+        self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-remove"])  # Still there to remove.
+        self.assertTrue(composer().disabled)
+        self.assertIn(V.ATTACH_UNSUPPORTED, self.captions())
+        composer().set_value("What is visible in this screenshot?").run()
+        self.assertIsNone(RUNNER.active())
+        self.assertEqual((self.ws.conversations("reading-room"), screenshot_project.calls(log)), ([], []))
+        self.assertEqual([t.value for t in self.at.toast], [V.ATTACH_UNSUPPORTED + " Nothing was sent."])
+        self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-remove"])
+        self.click(key="attach-remove")  # The operator's own remove: now, and only now, the text goes alone.
+        self.assertEqual(self.buttons("attach-"), [])
+        self.assertFalse(composer().disabled)
+        self.say("How is the catalogue kept?")
+        self.assertIn("**Answered**", self.header())
+        self.assertEqual({str(call["attachments"]) for call in screenshot_project.calls(log)}, {"[]"})
+
+    def test_an_open_attach_control_stays_with_the_project_and_chat_it_was_opened_in(self):
+        composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
+        opened = lambda: [b.key for b in self.buttons("attach-")]  # noqa: E731
+        toasts = lambda: [t.value for t in self.at.toast]  # noqa: E731
+        for project in ("reading-room", "pantry-planner"):  # Both accept a screenshot, each on its own runner.
+            screenshot_project.use_runner(self.ws, self.root.parent, project=project)
+        first, second = (self.ws.create_conversation("reading-room")["id"] for _ in range(2))
+        for conversation in (first, second):
+            self.ws.send(conversation, "How is the catalogue kept?")
+        self.click(key="project-tab-reading-room")
+        self.click(key=f"conv-{first}")
+        # Another project: its runner must never be handed what was attached here.
+        self.click(key="attach-png")
+        self.assertEqual(opened(), ["attach-remove"])
+        self.click(key="project-tab-pantry-planner")
+        self.assertEqual((opened(), toasts()), (["attach-png"], [V.ATTACH_MOVED]))
+        self.assertFalse(composer().disabled)
+        self.click(key="project-tab-reading-room")
+        self.click(key=f"conv-{first}")
+        self.assertEqual((opened(), toasts()), (["attach-png"], []))  # And it does not come back.
+        # Another chat of the same project, and a new chat.
+        for leave in (f"conv-{second}", "new-conversation"):
+            self.click(key="attach-png")
+            self.click(key=leave)
+            self.assertEqual((opened(), toasts()), (["attach-png"], [V.ATTACH_MOVED]), leave)
+            self.click(key=f"conv-{first}")
+        # Looking at Details or the Run panel is not leaving: the control stays as it was.
+        self.click(key="attach-png")
+        self.click(key="toggle-details")
+        self.assertEqual((opened(), toasts()), (["attach-remove"], []))
+        self.assertEqual(self.at.session_state["conversation"], first)
+
+    def test_go_ahead_after_a_screenshot_answer_starts_nothing_and_says_what_to_do(self):
+        image = png(text="PRIVATE_FIXTURE_MARKER")
+        runner, log = screenshot_project.use_runner(self.ws, self.root.parent)
+        conversation = self.ws.create_conversation("reading-room")["id"]
+        self.ws.send(conversation, "What is visible in this screenshot?", attachment=image)
+        self.click(key="project-tab-reading-room")
+        self.at.session_state["conversation"] = conversation
+        self.run_app()
+        # Routing takes the vague message for a change. RockFlow starts none from screenshot feedback.
+        screenshot_project.script(runner, log, replies=dict(
+            screenshot_project.REPLIES, intake={"action": "change", "target": "reading-room"}))
+        before = len(screenshot_project.calls(log))
+        self.say("Go ahead with that.")
+        self.assertEqual([call["role"] for call in screenshot_project.calls(log)[before:]], ["intake"])
+        self.assertIn(attachments.SEPARATE_REQUEST, self.page().replace("\\", ""))
+        self.assertEqual(self.buttons("continue-") + self.buttons("do-"), [])
+        self.assertEqual(self.at.chat_input(key="composer").placeholder,
+                         "Ask about that answer, or start with --new to describe a change in full…")
+        self.assertFalse(self.at.chat_input(key="composer").disabled)
+        self.assertIn("(start the message with --new)", V.SCREENSHOT_HINT)
+
     def test_a_screenshot_answer_offers_no_implement_and_a_stopped_one_no_continue(self):
         image = png(text="PRIVATE_FIXTURE_MARKER")
         both = dict(screenshot_project.REPLIES, **{"analysis+attachment": screenshot_project.REPLIES["analysis"]})

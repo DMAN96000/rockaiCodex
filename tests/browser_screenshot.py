@@ -5,9 +5,11 @@ synthetic. This proves what the dashboard lets through and what the runner is ha
 tested descriptor. The runner is a script, not a model, so nothing here proves that a real model can see an image.
 """
 import base64
+import json
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -46,8 +48,24 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
     def turns(self):
         return [turn for entry in self.ws.conversations("reading-room") for turn in self.ws.view(entry["id"])["turns"]]
 
+    def uploads(self, stored, state=None):
+        """Wait until the server's upload store and the session's widget state hold exactly these file names."""
+        wanted, found = {"stored": stored, "state": stored if state is None else state}, None
+        for _ in range(100):
+            try:
+                found = json.loads(self.probe.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                found = None
+            if found == wanted:
+                return
+            time.sleep(0.1)
+        self.assertEqual(found, wanted)
+
     def test_attach_remove_send_and_every_way_an_upload_can_fail(self):
-        url = self.start_dashboard(self.ws.home)
+        # The dashboard itself, followed by a note of the uploads the server still holds (see the probe's docstring).
+        self.probe = self.root / "uploads.json"
+        url = self.start_dashboard(self.ws.home, Path(__file__).parent / "fixtures/dashboard_upload_probe.py",
+                                   ROCKFLOW_TEST_UPLOAD_PROBE=str(self.probe))
         with sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
             page = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -106,9 +124,11 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         choose(MARKER + ".png")
         expect(dock).to_contain_text(MARKER + ".png")
         expect(box).to_be_enabled()
+        self.uploads([MARKER + ".png"])  # The server holds the upload, under the name it was chosen by.
         remove.click()
         expect(attach).to_be_visible()
         expect(dock).not_to_contain_text(MARKER + ".png")
+        self.uploads([])  # Remove releases it: the server keeps neither the file nor its name.
         box.fill(PLAIN)
         box.press("Enter")
         expect(page.locator(".st-key-timeline")).to_contain_text(screenshot_project.READ, timeout=60000)
@@ -131,6 +151,7 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         expect(page.get_by_role("button", name="Implement", exact=False)).to_have_count(0)
         expect(attach).to_be_visible()  # The control closed with the send: the next message is text only.
         expect(dock).not_to_contain_text(MARKER + ".png")
+        self.uploads([])  # And sending released the upload.
         [analysis] = [call for call in self.calls()[before:] if call["role"] == "analysis"]
         folder = Path(analysis["request"]).parent
         self.assertEqual(analysis["attachments"], [{"path": str(folder / "attachment-1.png"), "mime_type": "image/png"}])
@@ -144,6 +165,45 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         self.assertEqual((answered["run"]["status"], answered["run"]["inspected_files"], answered["run"]["verification"]),
                          ("analyzed", [], "screenshot_inspection"))
         self.assertEqual(answered["turn"]["attachment"], {"type": "image/png", "retained": False})
+
+        # A staged screenshot stays where it was attached. Leaving for another chat or another project removes it,
+        # says so, and releases the upload: it can never be sent to the runner of the project arrived at.
+        toast = page.locator('[data-testid="stToast"]')
+        tab = lambda name: page.locator(f".st-key-project-tab-{name}").get_by_role("button").first  # noqa: E731
+        for leave in (page.locator(".st-key-new-conversation").get_by_role("button").first, tab("pantry-planner")):
+            attach.click()
+            choose(MARKER + ".png")
+            expect(box).to_be_enabled()
+            self.uploads([MARKER + ".png"])
+            leave.click()
+            expect(toast.last).to_contain_text(V.ATTACH_MOVED)
+            expect(remove).to_have_count(0)
+            expect(dock).not_to_contain_text(MARKER + ".png")
+            self.uploads([])
+        tab("reading-room").click()
+        expect(attach).to_be_visible()  # Back where it was attached, it has not come back.
+        expect(dock).not_to_contain_text(MARKER + ".png")
+        sent = len(self.calls())
+
+        # The connection stops accepting screenshots while one is staged. The message box does not work, the reason
+        # is shown, and the text cannot go alone until the operator removes the screenshot.
+        attach.click()
+        choose(MARKER + ".png")
+        expect(box).to_be_enabled()
+        box.fill(ASK)
+        screenshot_project.use_runner(self.ws, self.root, capable=False)
+        box.press("Enter")  # Pressed while the page still shows the box enabled: refused on the server.
+        expect(toast.last).to_contain_text(V.ATTACH_UNSUPPORTED[:80])  # A toast shows the start of a long notice.
+        nothing_can_be_sent(V.ATTACH_UNSUPPORTED)
+        expect(remove).to_be_visible()
+        self.assertEqual(len(self.calls()), sent)
+        remove.click()
+        expect(remove).to_have_count(0)
+        expect(attach).to_have_count(0)  # Not offered either, now.
+        self.uploads([])
+        expect(box).to_be_enabled()
+        screenshot_project.use_runner(self.ws, self.root)
+        self.assertEqual(len(self.calls()), sent)
 
         # A runner that fails: the request stops with what to do, no Continue, and its directory is gone.
         screenshot_project.script(self.runner, self.log, "process_failure", exit=1)

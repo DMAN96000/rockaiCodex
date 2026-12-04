@@ -127,5 +127,31 @@ class PngValidationTests(unittest.TestCase):
         self.assertEqual(zlib.crc32(b""), 0)  # The checksum used above is the standard one.
 
 
+class TemporaryPathTests(unittest.TestCase):
+    """What a model repeats of the staged image's path is taken out of its reply before the reply is used."""
+
+    NAME = "rockflow-runner-k3x9q2ab"
+    GONE = attachments.PATH_REMOVED
+
+    def test_every_path_through_the_request_directory_is_replaced_whole(self):
+        staged = "/tmp/" + self.NAME + "/attachment-1.png"
+        for text, wanted in (
+                ('{"evidence": ["' + staged + '"]}', '{"evidence": ["' + self.GONE + '"]}'),
+                ("See file://" + staged + " and " + staged + " here.", f"See {self.GONE} and {self.GONE} here."),
+                ("(" + self.NAME + ")", self.GONE),
+                ("/private" + staged + "\nnext line", self.GONE + "\nnext line"),  # A JSON escape ends the path.
+                (self.NAME + self.NAME, self.GONE),
+                ("Nothing of it here: rockflow-runner-other/attachment-1.png",
+                 "Nothing of it here: rockflow-runner-other/attachment-1.png")):
+            self.assertEqual(attachments.without_path(text, self.NAME), wanted)
+
+    def test_a_long_unbroken_reply_is_read_once(self):
+        # A reply is the model's own, up to the adapter's response limit, and may hold no space at all.
+        text = "x" * 150000 + self.NAME + "y" * 150000 + " " + "z" * 300000
+        started = time.monotonic()
+        self.assertEqual(attachments.without_path(text, self.NAME), self.GONE + " " + "z" * 300000)
+        self.assertLess(time.monotonic() - started, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

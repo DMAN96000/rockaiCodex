@@ -1,5 +1,108 @@
 # Verification record
 
+## Integrated candidate: screenshot feedback on the research fix, with five review fixes
+
+Branch `review/png-tst-integrated`, started from
+`bb211bfbcbb443b6043468599fa82d6298faabf7` (`fix/research-evidence`). The
+screenshot feature of `dd0c55c295b27f0ef1ddec0e30df4ea98479d4fc` was brought in
+as one commit; the two conflicts were in `Engine._ask` (both keywords kept: a
+screenshot run passes `attachments` and skips the delegated-evidence read,
+since nothing is implemented from it) and in this file. The commit after it
+holds the five fixes below. All projects, runner replies and images were
+synthetic, and the runner was the fictional script in
+`tests/fixtures/fake_runner.py`. It proves transport, not that a model can see
+an image. Nothing in this section is live-verified.
+
+Each finding of the independent review was reproduced by a failing check
+before it was fixed.
+
+1. **A staged screenshot followed the operator to another project.** With the
+   attach control open in one project, opening another project that also
+   accepts screenshots showed the control still open
+   (`['attach-remove']` where `['attach-png']` was expected). The control now
+   records the project and conversation it was opened in. Arriving anywhere
+   else removes the screenshot before the page is drawn and says so, and a
+   press of send checks the same binding again. Looking at Details does not
+   count as leaving.
+2. **Remove left the upload on the server.** In the real composer, a test-only
+   entry script (`tests/fixtures/dashboard_upload_probe.py`) wrote down what
+   Streamlit's upload store and the session's widget state held after each
+   run. After a file was chosen and Remove pressed, the store still held it
+   under its original name (`wide.png` beside the next upload). Remove,
+   sending, and leaving now delete the session's uploads and the widget's
+   state, and every run with the control closed does so again, which covers a
+   file that arrives after Remove. The probe showed both empty after each of
+   the three. Staged request files: the checks added for a timed-out call
+   through the workspace, and for the background runner holding no reference
+   to the bytes once its task ends (success and failure), passed without a
+   code change; the second was confirmed to fail when a reference was kept on
+   purpose.
+3. **Losing screenshot support dropped the screenshot silently.** With the
+   control open, changing the connection so it no longer accepted screenshots
+   closed the control on the next run and left a working text box
+   (`[]` where `['attach-remove']` was expected). The control now stays in
+   sight, the message box is disabled with the reason, a send that reaches the
+   server is refused with nothing sent, and only the operator's own Remove
+   lets text go alone. In the browser this was done with a real file staged
+   and the send pressed while the page still showed the box enabled.
+4. **A vague follow-up could be routed into a change.** After a screenshot
+   answer, "Go ahead with that." routed as `change` was handed to
+   `Engine.change` (`Stop not raised`). Now any message after a screenshot
+   answer that routing turns into `followup`, `change` or `revise`, for this
+   project or another, ends the turn as `handoff_stopped` (`unsupported`)
+   with a fixed explanation, and nothing is planned. This is deliberately
+   strict: a change written out in full in the same conversation is refused
+   the same way, because the engine has no structured way to tell it from a
+   vague one. A separate request (`--new`) stands alone and is verified
+   against the source. The answer stays available to ask about. A vague
+   go-ahead after an ordinary text-only answer is handed over as before.
+5. **A temporary image path reached the records.** The fictional runner
+   repeated the staged file's path as a finding's evidence. The run ended with
+   `findings[1].evidence cites a path that was not inspected during this
+   analysis: /tmp/rockflow-runner-<random>/attachment-1.png`, saved in the run
+   record, the events and the stopped turn's detail. For a call that carried
+   a screenshot, the subprocess adapter now replaces every path through its
+   request directory in the reply with `<temporary-path-removed>` before the
+   reply is used. The same scenario then showed the placeholder in the error,
+   and a reply that named the path in its summary was saved with the
+   placeholder; no record, event, bundle or turn view held the directory name
+   or the staged file name. The first version of this replacement took 33.8 s
+   on a 150,000-character reply with no space in it; it was replaced by a
+   single pass, checked by a test that failed at that figure.
+
+**Checks added** (17 test executions, 660 before, 677 now): six in
+`tests/test_screenshot.py` (one replacing the earlier "stands alone" test),
+one in `tests/test_subprocess_adapter.py`, two in `tests/test_attachments.py`,
+two in `tests/test_dashboard_view.py`, three in `tests/test_dashboard_app.py`
+(each from both entry points), and new steps in `tests/browser_screenshot.py`
+for findings 1, 2 and 3 with a real file.
+
+**Results, on the committed tree** (clean export of the commit that adds this
+section). Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated
+`HOME`:
+
+- Full discovery: 677 tests, all passed, none skipped.
+- `tests/test_analysis_evidence.py`: all eight text-only evidence regressions
+  passed.
+- `tests/test_screenshot.py` (hand-off through engine, conversation, workspace
+  and the real subprocess adapter): 33 passed.
+- `browser_screenshot.py`, `browser_dashboard.py`, `browser_accept.py`
+  (Chromium): one test each, all passed.
+- Standard demo, weekly demo, seven-journey replay, offline smoke check and
+  smoke run: each exited 0.
+
+**Not verified here, and known limits.** Live vision through a real runner and
+model. A private adapter that stages the image itself must remove its own
+paths from its reply; the engine does not know them. The path replacement
+takes a whole path token, so punctuation written directly after a repeated
+path goes with it. A follow-up question about a screenshot answer is an
+ordinary analysis that must inspect the source; an option of that later
+answer can be implemented under the ordinary evidence rules. The upload
+release uses Streamlit 1.50.0's upload store through the script run context;
+on a version without it nothing is released early, and the browser test
+would fail. Text typed into the composer is not restored when a send is
+refused.
+
 ## Evidence for a proposed save guard
 
 On `37808203bb56ece1cebc0312bd633e685d389b8c`, a synthetic register delegated
@@ -39,6 +142,7 @@ Full discovery passed all 605 tests with zero failures, errors or skips on
 Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0. The direct demo, weekly demo and
 seven-journey conversation replay each exited 0. The eight focused tests also
 passed on Python 3.12.14 and Git 2.56.1.
+
 ## Manual PNG screenshot feedback
 
 Base `37808203bb56ece1cebc0312bd633e685d389b8c` (`ui/c2-integrated`). All

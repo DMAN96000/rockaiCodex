@@ -683,6 +683,13 @@ class Conversation:
                 else:
                     record.finish("routing", error=str(exc), failure_category=category)
                 raise
+            if screenshots.attached(assessment) and (decision.get("proposed_action") or decision).get("action") in (
+                    "followup", "change", "revise"):
+                # What routing made of a message that follows screenshot feedback is no ground for a change: "go
+                # ahead with that" names none of its own. Nothing starts, in this project or another, and the turn
+                # ends. A separate request stands alone and is verified against the source.
+                record.finish("handoff_stopped", error=screenshots.SEPARATE_REQUEST, failure_category="unsupported")
+                raise Stop(screenshots.SEPARATE_REQUEST, category="unsupported")
             if "select_project" in decision:
                 target = decision["select_project"]
                 return record.finish("select_project", proposed_action=decision["proposed_action"],
@@ -736,7 +743,9 @@ class Conversation:
             try:  # The operator describes this change directly. An assessment of assumptions only is no evidence for it.
                 assessed = source_engine.status(source["id"])
                 if screenshots.attached(assessed):
-                    same_source = False  # Screenshot feedback is no assessment of source: this change stands alone.
+                    # Only a turn routed before such a message was refused outright reaches this: screenshot
+                    # feedback is no assessment of source, so the change stands alone.
+                    same_source = False
                 elif contract.is_contract(assessed):  # Read from its checked snapshot; a damaged one stops here.
                     same_source = any(finding["counts_as_evidence"]
                                       for finding in source_engine.completed_analysis(assessed)["findings"])

@@ -38,14 +38,16 @@ REPLIES = {
 }
 
 
-def use_runner(ws, root, project="reading-room", *, capable=True, mode="scripted", replies=None):
-    """Put the project on the fictional runner. Returns (runner config, the file that logs each call)."""
+def use_runner(ws, root, project="reading-room", *, capable=True, mode="scripted", replies=None, **adapter):
+    """Put the project on the fictional runner. Returns (runner config, the file that logs each call).
+    adapter: further options of the connection, such as timeout."""
     config, runner, log = Path(ws.project(project)["config"]), root / (project + "-runner.json"), root / (project + "-calls.jsonl")
     script(runner, log, mode, replies)
     options = {"interpreter": sys.executable, "runner": str(RUNNER), "config_path": str(runner),
                "models": dict.fromkeys(("plan", "implement", "review", "weekly"), "fixture")}
     if capable:
         options[attachments.CAPABILITY] = True
+    options.update(adapter)
     save(config, dict(load(config), adapter=ADAPTER, model_options=options))
     return runner, log
 

@@ -108,6 +108,8 @@ def main():
         output["text"] = json.dumps(smoke_reply(request, context))
     elif mode == "scripted":
         output["text"] = json.dumps(scripted_reply(options["replies"], request, context))
+        if request.get("attachments"):  # "{staged}" in a scripted reply: a model repeating the path it was handed.
+            output["text"] = output["text"].replace("{staged}", request["attachments"][0]["path"])
     elif mode == "incomplete":
         output.update(complete=False, text=secret)
     elif mode == "runner_failure":

@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -337,6 +338,27 @@ class SubprocessAdapterTests(unittest.TestCase):
         self.assertNotIn("attachments", request)
         self.assertEqual(request["images"], [{"path": str(directory / "attachment-1.png"), "mime_type": "image/png"}])
         self.assertEqual(names, ["attachment-1.png", "context.json", "request.json", "response.json"])
+
+    def test_a_reply_that_repeats_the_staged_path_is_returned_without_it(self):
+        # A runner can hand the path it was given to its model, and the model can repeat it in what it writes.
+        reply = {"summary": "See {staged} and file://{staged} here.", "evidence": ["{staged}"]}
+        model = self.model("scripted", {"replies": {"analysis": reply}}, png_attachments=True)
+        text = model.complete("analysis", "instructions", {}, attachments=[PNG])
+        directory = Path(self.assert_clean()["request"]).parent
+        for secret in (str(directory), directory.name, "rockflow-runner-", "attachment-1"):
+            self.assertNotIn(secret, text)
+        gone = attachments.PATH_REMOVED
+        self.assertEqual(json.loads(text), {"summary": f"See {gone} and {gone} here.", "evidence": [gone]})
+        # A long reply with no space in it is read once: the call returns at once.
+        model = self.model("scripted", {"replies": {"analysis": {"summary": "x" * 150000}}}, png_attachments=True)
+        started = time.monotonic()
+        self.assertEqual(json.loads(model.complete("analysis", "instructions", {}, attachments=[PNG])),
+                         {"summary": "x" * 150000})
+        self.assertLess(time.monotonic() - started, 5)
+        # A request without a screenshot is returned exactly as the runner wrote it.
+        plain = {"summary": "The folder rockflow-runner-notes/attachment-1.png is tracked."}
+        model = self.model("scripted", {"replies": {"analysis": plain}}, png_attachments=True)
+        self.assertEqual(model.complete("analysis", "instructions", {}), json.dumps(plain))
 
     def test_nothing_of_the_image_stays_on_the_adapter_or_in_its_call_record(self):
         model = self.model("ok", png_attachments=True)

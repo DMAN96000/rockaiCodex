@@ -350,6 +350,10 @@ class SubprocessModel:
                 reply = data.get(self.response_fields["text"])
                 if not isinstance(reply, str) or not reply.strip():
                     fail("response", "Model runner returned empty or non-text output")
+                if images:
+                    # The runner was handed the staged file's path and its model may repeat it. This directory is
+                    # gone when the call returns, so whatever names it is taken out before the reply is used.
+                    reply = screenshots.without_path(reply, directory.name)
                 fence = JSON_FENCE.fullmatch(reply)
                 category = "ok"
                 return fence[1] if fence else reply

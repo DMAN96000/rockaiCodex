@@ -257,14 +257,25 @@ for read-only feedback. Attaching shows the chosen file's name and a **Remove
 screenshot** button. While the control is open the message box works only once
 RockFlow holds a valid PNG, so a file that is not one, or an upload that did
 not arrive, can never send the text alone; the reason is shown instead. The
-answer may rest on the screenshot without reading the repository, and treats
-it as visual evidence, never as source: it offers no Implement button, and a
-later "Implement option N" against it is refused. To change something,
-describe the change as a new request, and RockFlow checks it against the
-source. RockFlow sends the image with that one request and does not keep it,
-its name or its path: a request that stopped, or asked a question, is sent
-again with the screenshot attached. A connection accepts screenshots only when
-its model options set `"png_attachments": true`; see
+same holds when the connection stops accepting screenshots while one is
+attached: the message box stays blocked, with the reason, until you remove the
+screenshot yourself. A screenshot stays with the project and conversation it
+was attached in. Leaving for another project or conversation removes it and
+says so, so it never reaches another project's runner. Remove, sending, and
+leaving each release the uploaded file and its name from the dashboard server.
+
+The answer may rest on the screenshot without reading the repository, and
+treats it as visual evidence, never as source: it offers no Implement button,
+and a later "Implement option N" against it is refused. Nor does a message
+that follows it start a change, whatever it says: "Go ahead with that" names
+no change of its own, and RockFlow does not let routing guess one from
+screenshot feedback. To change something, describe the change in full as a
+separate request (start the message with `--new`), and RockFlow checks it
+against the source. You can still ask about the answer. RockFlow sends the
+image with that one request and does not keep it, its name or its path: a
+request that stopped, or asked a question, is sent again with the screenshot
+attached. A connection accepts screenshots only when its model options set
+`"png_attachments": true`; see
 [PNG screenshot](SUBPROCESS_RUNNER.md#png-screenshot).
 
 An assumption is not evidence for a change. A guided analysis, such as a

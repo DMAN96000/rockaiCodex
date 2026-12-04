@@ -402,10 +402,18 @@ capability needs no change. A request with a screenshot is refused before
 anything is recorded when the adapter that would answer does not declare it,
 and is never sent without the image. The adapter must not keep the bytes, a
 file name or a path in `last_call`, on itself or in an error message: RockFlow
-records `last_call` and error text as given. Conversation and dashboard hosts
+records `last_call` and error text as given. Nor may it return a path it
+staged the image under in its reply: RockFlow saves a reply's text, and names
+a citation it refuses. The subprocess adapter removes its own
+(`rockflow.attachments.without_path`); an adapter that stages the image
+elsewhere removes its own in the same way. Conversation and dashboard hosts
 pass the image as `attachment=` to `Conversation.send`, `Workspace.send` or
 `TaskRunner.start`. The answer is read-only: no change is started from it by
-any route, the image is not kept, and a later request never carries it; see
+any route, including a message that follows it and is routed as a change
+(the turn ends as `handoff_stopped`, category `unsupported`, and a separate
+request is needed), the image is not kept, and a later request never carries
+it. A host that holds the upload for the operator binds it to the project and
+conversation it was attached in and releases it on remove, send and leave; see
 [PNG screenshot](SUBPROCESS_RUNNER.md#png-screenshot).
 
 ## Repository and checkout

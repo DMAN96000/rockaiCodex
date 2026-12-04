@@ -31,10 +31,17 @@ NEW_REQUEST_ONLY = ("A screenshot can only be attached to a new request, so noth
 NOT_KEPT = ("This request included a screenshot, which RockFlow did not keep, so it cannot be continued or asked "
             "again without it. Send the request again with the screenshot attached.")
 READ_ONLY = ("That answer is screenshot feedback, which is read-only: RockFlow did not keep the image and starts no "
-             "change from it. Describe the change you want as a separate request, and RockFlow will verify it "
-             "against the source.")
+             "change from it. Describe the change you want in full as a separate request (start the message with "
+             "--new), and RockFlow will verify it against the source.")
+SEPARATE_REQUEST = ("The latest answer here is screenshot feedback, which is read-only: RockFlow did not keep the "
+                    "image or check it against the source, so it starts no change from this message. To change the "
+                    "code, send a separate request that describes the change in full (start the message with --new), "
+                    "and RockFlow will verify it against the source.")
 NO_SELECTION = ("A screenshot is for read-only feedback, so it cannot be sent with an instruction to implement an "
                 "option. Nothing was sent. Remove the screenshot, or ask about it without selecting an option.")
+
+# What stands in a model's reply where it repeated the path of the staged image, which is gone when the call ends.
+PATH_REMOVED = "<temporary-path-removed>"
 
 # Appended to the analysis role's instructions for a request with a screenshot. Engine-owned and fixed.
 INSTRUCTION = (
@@ -53,6 +60,28 @@ _SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _DEPTHS = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
 _CRITICAL = (b"IHDR", b"PLTE", b"IDAT", b"IEND")
 _ANIMATION = (b"acTL", b"fcTL", b"fdAT")
+_PATH_ENDS = frozenset(" \t\r\n\f\v\"'<>\\")
+
+
+def without_path(text, name):
+    """text with every path that runs through the directory called name replaced by PATH_REMOVED.
+
+    name is the request directory an adapter staged the image in. A path is taken to run from the nearest
+    whitespace, quote, angle bracket or backslash on either side, so a JSON escape or a closing quote ends it.
+    One pass, whatever the text holds: a model's reply can be long and need not contain a single space.
+    """
+    kept, done = [], 0
+    while True:
+        found = text.find(name, done)
+        if found < 0:
+            return "".join(kept) + text[done:]
+        start, end = found, found + len(name)
+        while start > done and text[start - 1] not in _PATH_ENDS:
+            start -= 1
+        while end < len(text) and text[end] not in _PATH_ENDS:
+            end += 1
+        kept += [text[done:start], PATH_REMOVED]
+        done = end
 
 
 def marker():

@@ -209,24 +209,39 @@ REFRESH_HINT = ("This answer was recorded before RockFlow published structured o
 
 
 SCREENSHOT_HINT = ("This is feedback on a screenshot, so nothing here changes the code, and RockFlow did not keep the "
-                   "image. To change something, describe the change as a new request: RockFlow will check it against "
-                   "the source.")
+                   "image. To change something, describe the change in full as a separate request (start the message "
+                   "with --new): RockFlow will check it against the source.")
 
 
 CHOOSE_PNG = "Choose a PNG screenshot (up to 5 MiB) to attach, or remove the screenshot to send text only."
 NOT_SENT = "Nothing was sent."
 ATTACH_OPEN = ("A screenshot is attached, and it goes only with a request you type. Nothing was started. Send it with "
                "your request, or remove the screenshot first.")
+ATTACH_UNSUPPORTED = ("This project's model connection is not set up for screenshots now, so the attached one cannot "
+                      "be sent. Remove the screenshot to send text only.")
+ATTACH_MOVED = "The screenshot was removed when you left the chat it was attached in. Nothing of it was sent."
 ATTACH_HELP = ("Attach one PNG screenshot (up to 5 MiB) to a new request, for read-only feedback. RockFlow sends it "
                "with that request only and does not keep it.")
 
 
-def held_screenshot(upload):
+def attached_here(bound, project, conversation):
+    """True when the open attach control was opened in this project and this conversation.
+
+    bound is what was recorded when it was opened: [project id, conversation id], with None for a conversation
+    not yet started. A screenshot is never carried to another project's runner, or into another conversation.
+    """
+    return bound is not None and list(bound) == [project, conversation]
+
+
+def held_screenshot(upload, supported=True):
     """(bytes, "") when the chosen file is a PNG RockFlow accepts, else (None, why it is not).
 
     upload is what Streamlit hands the dashboard for a chosen file, or None when none is held: nothing was chosen,
-    or the upload did not arrive. Only its size and bytes are read, never its name.
+    or the upload did not arrive. Only its size and bytes are read, never its name. supported is whether the
+    project's connection accepts a screenshot now: when it stopped doing so, nothing is held, whatever was chosen.
     """
+    if not supported:
+        return None, ATTACH_UNSUPPORTED
     if upload is None:
         return None, CHOOSE_PNG
     try:
@@ -237,21 +252,30 @@ def held_screenshot(upload):
         return None, str(exc)
 
 
-def composer_submission(message, attaching, upload):
+def composer_submission(message, attaching, upload, supported=True, bound=True):
     """(message, attachment, problem) for one press of send.
 
     attaching is True while the operator has the attach control open. Then the message goes only together with
     a PNG RockFlow accepts: with none, nothing is sent and problem says why. The text is never sent alone until
     the operator removes the screenshot, which closes the control. With the control closed no file is read.
+    supported and bound are checked again at the press itself: a connection that no longer accepts a screenshot,
+    or a control opened in another project or conversation (attached_here), sends nothing.
     """
     if not message or not message.strip():
         return None, None, ""
     if not attaching:
         return message, None, ""
-    data, problem = held_screenshot(upload)
+    if not bound:
+        return None, None, ATTACH_MOVED + " " + NOT_SENT
+    data, problem = held_screenshot(upload, supported)
     if data is None:
         return None, None, problem + " " + NOT_SENT
     return message, data, ""
+
+
+def separate_request_needed(turn):
+    """True for a message that started nothing because the answer before it is screenshot feedback."""
+    return turn.get("error") in (screenshots.READ_ONLY, screenshots.SEPARATE_REQUEST)
 
 
 def sent_note(turn):

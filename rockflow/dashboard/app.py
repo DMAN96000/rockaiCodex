@@ -14,6 +14,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import streamlit as st
+from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
@@ -58,6 +59,20 @@ def status_line(status):
 
 def flash(message):
     S["flash"] = message
+
+
+def release_uploads():
+    """Drop every file Streamlit holds for this browser session, and what its widgets remember of one.
+
+    The attach control is the dashboard's only uploader. Streamlit keeps a chosen file, with the name it was
+    chosen by, in the server's upload store until the browser session ends, even after its widget is gone. So
+    once the control is closed nothing uploaded is kept: not the file, not its name."""
+    for key in [key for key in S if str(key).startswith("attach-file-")]:
+        del S[key]
+    context = get_script_run_ctx(suppress_warning=True)
+    manager = getattr(context, "uploaded_file_mgr", None)
+    if manager is not None:
+        manager.remove_session_files(context.session_id)
 
 
 def tab_row(options, selected, on_click, key_prefix, names=None):
@@ -219,20 +234,28 @@ def main():
         return f"attach-file-{S.get('attach_nonce', 0)}"
 
     def open_attach():
-        S["attach_open"] = True
+        """Open the attach control for the project and conversation on screen, and for no other."""
+        S["attach_open"], S["attach_for"] = True, [S.get("project"), S.get("conversation")]
 
     def close_attach():
-        """Remove the screenshot: the control closes and its file is dropped, so the next message is text only."""
+        """Remove the screenshot: the control closes, and its file and name are released from the server, so
+        the next message is text only. Also what happens once it was sent, and on leaving where it was attached."""
         S["attach_open"] = False
+        S.pop("attach_for", None)
         S["attach_nonce"] = S.get("attach_nonce", 0) + 1
+        release_uploads()
 
     def submit_message():
         """chat_input callback: runs before the page reruns, so the page shows the task already running.
 
         While the attach control is open the message goes only with a PNG RockFlow accepts, checked again here:
-        a file that did not arrive, or is not one, sends nothing, and the reason is shown."""
+        a file that did not arrive, or is not one, sends nothing, and the reason is shown. So does a connection
+        that no longer accepts a screenshot, and a control that was opened somewhere else."""
         attaching = bool(S.get("attach_open"))
-        message, attachment, problem = V.composer_submission(S.get("composer"), attaching, S.get(attach_key()))
+        message, attachment, problem = V.composer_submission(
+            S.get("composer"), attaching, S.get(attach_key()),
+            supported=not attaching or accepts_screenshot(ws, S.get("project")),
+            bound=V.attached_here(S.get("attach_for"), S.get("project"), S.get("conversation")))
         if problem:
             flash(problem)
         elif message:
@@ -271,6 +294,13 @@ def main():
         S["conversation"] = None
     if "conversation" not in S:
         S["conversation"] = known[0] if known else None
+    if not S.get("attach_open"):
+        release_uploads()  # Closed: nothing uploaded is kept, even a file that arrived after it was removed.
+    elif not V.attached_here(S.get("attach_for"), S["project"], S["conversation"]):
+        # Another project or conversation: what was attached is removed and released before anything is drawn,
+        # so it is never shown here and can never be sent to this project's runner.
+        close_attach()
+        flash(V.ATTACH_MOVED)
 
     def chats_menu():
         if not conversations:
@@ -611,6 +641,8 @@ def main():
             placeholder = "Answer RockFlow's question…"
         elif status.get("screenshot_gone"):
             placeholder = "Attach the screenshot and send the request again, or start with --new…"
+        elif status["key"] == "stopped" and V.separate_request_needed(turn["turn"]):
+            placeholder = "Ask about that answer, or start with --new to describe a change in full…"
         elif status["key"] == "stopped" and turn["turn"].get("failure_category") == "unsupported":
             # Refused for want of evidence. Nothing is there to retry, and the answer is still there to discuss.
             placeholder = "Ask about that answer, or describe the change you want…"
@@ -629,16 +661,16 @@ def main():
         # One PNG screenshot, only on a connection set up for it. Pressing Attach opens the control, and from then
         # until the operator removes it the message box works only while RockFlow holds a PNG it accepts: a file
         # that is not one, or an upload that did not arrive, cannot let the text go alone.
+        # It stays open, in sight, until the operator removes it, sends it or leaves: a connection that stops
+        # accepting screenshots meanwhile blocks the message box, and never lets the text go without it.
         offered = accepts_screenshot(ws, project["id"])
-        attaching = offered and not disabled and bool(S.get("attach_open"))
-        if S.get("attach_open") and not attaching:
-            close_attach()  # Another project, or nothing can be sent now: nothing stays attached out of sight.
+        attaching = bool(S.get("attach_open"))
         held = None
         if attaching:
             with st.container(horizontal=True, key="attach-row", vertical_alignment="center", gap="small"):
                 upload = st.file_uploader("PNG screenshot", type=["png"], key=attach_key(), label_visibility="collapsed")
                 st.button("Remove screenshot", key="attach-remove", icon=":material/close:", on_click=close_attach)
-            held, why = V.held_screenshot(upload)
+            held, why = V.held_screenshot(upload, supported=offered)
             waiting = bool(turn) and pending and not status.get("screenshot_gone")
             if held is None:
                 st.caption(":orange[●] " + md(why))
