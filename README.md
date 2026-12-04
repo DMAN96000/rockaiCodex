@@ -261,16 +261,19 @@ same holds when the connection stops accepting screenshots while one is
 attached: the message box stays blocked, with the reason, until you remove the
 screenshot yourself. A screenshot stays with the project and conversation it
 was attached in. Leaving for another project or conversation removes it and
-says so, so it never reaches another project's runner. Remove, sending, and
-leaving each release the uploaded file and its name from the dashboard server.
+says so, so it never reaches another project's runner. **New Chat** does the
+same, also from a draft that was never sent. Remove, sending, and leaving each
+release the uploaded file and its name from the dashboard server.
 
 The answer may rest on the screenshot without reading the repository, and
 treats it as visual evidence, never as source: it offers no Implement button,
 and a later "Implement option N" against it is refused. Nor does a message
 that follows it start a change, whatever it says: "Go ahead with that" names
 no change of its own, and RockFlow does not let routing guess one from
-screenshot feedback. To change something, describe the change in full as a
-separate request (start the message with `--new`), and RockFlow checks it
+screenshot feedback. The same check is made again before a saved request is
+continued, retried or resumed, so a change recorded after screenshot feedback
+is stopped too, before anything is planned or written. To change something,
+start a new chat and describe the change in full, and RockFlow checks it
 against the source. You can still ask about the answer. RockFlow sends the
 image with that one request and does not keep it, its name or its path: a
 request that stopped, or asked a question, is sent again with the screenshot

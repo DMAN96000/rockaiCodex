@@ -75,6 +75,31 @@ def release_uploads():
         manager.remove_session_files(context.session_id)
 
 
+def attach_key():
+    return f"attach-file-{S.get('attach_nonce', 0)}"
+
+
+def open_attach():
+    """Open the attach control for the project and conversation on screen, and for no other."""
+    S["attach_open"], S["attach_for"] = True, [S.get("project"), S.get("conversation")]
+
+
+def close_attach():
+    """Remove the screenshot: the control closes, and its file and name are released from the server, so
+    the next message is text only. Also what happens once it was sent, and on leaving where it was attached."""
+    S["attach_open"] = False
+    S.pop("attach_for", None)
+    S["attach_nonce"] = S.get("attach_nonce", 0) + 1
+    release_uploads()
+
+
+def leave_attach():
+    """The operator left the chat a screenshot was attached in: it is removed and released, and they are told."""
+    if S.get("attach_open"):
+        close_attach()
+        flash(V.ATTACH_MOVED)
+
+
 def tab_row(options, selected, on_click, key_prefix, names=None):
     """A row of plain buttons acting as tabs: the selected one is filled. Native and fully testable."""
     with st.container(horizontal=True, key=f"{key_prefix}-row"):
@@ -101,6 +126,8 @@ def choose_conversation(key):
 
 
 def new_conversation():
+    # A draft that was never sent has no conversation to tell apart from the new one, so New Chat always leaves.
+    leave_attach()
     S["conversation"], S["sheet"], S["detail"], S["view"] = None, None, None, None
 
 
@@ -230,21 +257,6 @@ def main():
         except Stop as exc:
             flash(str(exc))
 
-    def attach_key():
-        return f"attach-file-{S.get('attach_nonce', 0)}"
-
-    def open_attach():
-        """Open the attach control for the project and conversation on screen, and for no other."""
-        S["attach_open"], S["attach_for"] = True, [S.get("project"), S.get("conversation")]
-
-    def close_attach():
-        """Remove the screenshot: the control closes, and its file and name are released from the server, so
-        the next message is text only. Also what happens once it was sent, and on leaving where it was attached."""
-        S["attach_open"] = False
-        S.pop("attach_for", None)
-        S["attach_nonce"] = S.get("attach_nonce", 0) + 1
-        release_uploads()
-
     def submit_message():
         """chat_input callback: runs before the page reruns, so the page shows the task already running.
 
@@ -299,8 +311,7 @@ def main():
     elif not V.attached_here(S.get("attach_for"), S["project"], S["conversation"]):
         # Another project or conversation: what was attached is removed and released before anything is drawn,
         # so it is never shown here and can never be sent to this project's runner.
-        close_attach()
-        flash(V.ATTACH_MOVED)
+        leave_attach()
 
     def chats_menu():
         if not conversations:
@@ -642,7 +653,7 @@ def main():
         elif status.get("screenshot_gone"):
             placeholder = "Attach the screenshot and send the request again, or start with --new…"
         elif status["key"] == "stopped" and V.separate_request_needed(turn["turn"]):
-            placeholder = "Ask about that answer, or start with --new to describe a change in full…"
+            placeholder = "Ask about that answer. For a code change, start a new chat…"
         elif status["key"] == "stopped" and turn["turn"].get("failure_category") == "unsupported":
             # Refused for want of evidence. Nothing is there to retry, and the answer is still there to discuss.
             placeholder = "Ask about that answer, or describe the change you want…"

@@ -84,8 +84,17 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         def choose(name):
             chooser.set_input_files(str(self.files / name))
 
+        # While a run is redrawing the dock, the message box of the page before it and the new one are both there
+        # for a moment. A step that changed the dock's rows waits for the run to finish before it reads the box.
+        idle = page.locator('[data-testid="stApp"][data-test-script-state="notRunning"]')
+
+        def gone():
+            expect(remove).to_have_count(0)
+            expect(idle).to_be_visible()
+
         def nothing_can_be_sent(reason):
             expect(dock).to_contain_text(reason)
+            expect(idle).to_be_visible()
             expect(box).to_be_disabled()
             send.click(force=True)  # And pressing send on the disabled box sends nothing either.
 
@@ -108,6 +117,7 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
 
         # An upload that never arrives: the server holds no file, so the box stays disabled.
         remove.click()
+        gone()
         expect(attach).to_be_visible()
         page.route("**/_stcore/upload_file/**", lambda route: route.abort())
         attach.click()
@@ -120,12 +130,14 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
 
         # Attach: the chosen file's name is shown. Remove: it is gone, and the text goes alone as it always has.
         remove.click()
+        gone()
         attach.click()
         choose(MARKER + ".png")
         expect(dock).to_contain_text(MARKER + ".png")
         expect(box).to_be_enabled()
         self.uploads([MARKER + ".png"])  # The server holds the upload, under the name it was chosen by.
         remove.click()
+        gone()
         expect(attach).to_be_visible()
         expect(dock).not_to_contain_text(MARKER + ".png")
         self.uploads([])  # Remove releases it: the server keeps neither the file nor its name.
@@ -170,14 +182,16 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         # says so, and releases the upload: it can never be sent to the runner of the project arrived at.
         toast = page.locator('[data-testid="stToast"]')
         tab = lambda name: page.locator(f".st-key-project-tab-{name}").get_by_role("button").first  # noqa: E731
-        for leave in (page.locator(".st-key-new-conversation").get_by_role("button").first, tab("pantry-planner")):
+        new_chat = page.locator(".st-key-new-conversation").get_by_role("button").first
+        # New Chat from the answered chat, New Chat again from the draft that was never sent, then another project.
+        for leave in (new_chat, new_chat, tab("pantry-planner")):
             attach.click()
             choose(MARKER + ".png")
             expect(box).to_be_enabled()
             self.uploads([MARKER + ".png"])
             leave.click()
             expect(toast.last).to_contain_text(V.ATTACH_MOVED)
-            expect(remove).to_have_count(0)
+            gone()
             expect(dock).not_to_contain_text(MARKER + ".png")
             self.uploads([])
         tab("reading-room").click()
@@ -198,7 +212,7 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         expect(remove).to_be_visible()
         self.assertEqual(len(self.calls()), sent)
         remove.click()
-        expect(remove).to_have_count(0)
+        gone()
         expect(attach).to_have_count(0)  # Not offered either, now.
         self.uploads([])
         expect(box).to_be_enabled()

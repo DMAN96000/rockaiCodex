@@ -49,10 +49,11 @@ class SaveEvidenceTests(unittest.TestCase):
         root = Path(temp.name)
         self.config = Settings.parse(load(create_demo(root, "rockflow.demo:DemoModel")), root)
 
-    def analyze(self, helper_body, *, readable=True, inspections=12, calls=16, preamble="", available=True, same_file=False):
+    def analyze(self, helper_body, *, readable=True, inspections=12, calls=16, preamble="", available=True, same_file=False,
+                signature="def update_row(register, name, username):\n"):
         cfg = replace(self.config, read=("*",) if readable else ("records.py",),
                       budgets=replace(self.config.budgets, inspections_per_role=inspections, calls_per_role=calls))
-        helper = preamble + "def update_row(register, name, username):\n" + helper_body
+        helper = preamble + signature + helper_body
         caller = CALLER.split("\n", 1)[1] + helper if same_file else CALLER
         (cfg.repo / "records.py").write_text(caller)
         if available and not same_file:
@@ -119,3 +120,34 @@ class SaveEvidenceTests(unittest.TestCase):
         self.assertEqual(state["inspected_files"], ["records.py", "rows.py"])
         self.assertEqual(option["kind"], actions.IMPLEMENT)
         self.assertEqual(option["button"], "Implement option 1")
+
+    # A read is one window of a file. A window that ends inside the helper has not shown what the helper does.
+    def pending(self, state, option):
+        self.assertEqual(state["inspected_files"], ["records.py", "rows.py"])
+        self.assertEqual(option["kind"], actions.EVIDENCE)
+        self.assertIn("update_row", option["text"])
+        self.assertIn("rows.py", option["text"])
+        self.assertIsNone(option["button"])
+
+    def test_truncated_helper_showing_only_an_introductory_comment(self):
+        # The guard is there, below a comment longer than any window: the excerpt ends before it.
+        self.pending(*self.analyze("    # How registers are written.\n" * 400 + GUARD + WRITE))
+
+    def test_truncated_helper_showing_only_a_multiline_signature(self):
+        signature = "def update_row(\n    register,\n    name,\n    username,\n" + "".join(
+            f"    option_{number}=None,\n" for number in range(300)) + "):\n"
+        self.pending(*self.analyze(GUARD + WRITE, signature=signature))
+
+    def test_truncated_helper_whose_docstring_reaches_the_margin(self):
+        # Text at the left margin inside a docstring is not the end of the helper.
+        docstring = '    """Store a username.\n\nColumns:\n' + "name, username\n" * 300 + '    """\n'
+        self.pending(*self.analyze(docstring + GUARD + WRITE))
+
+    def test_whole_helper_in_a_truncated_excerpt_still_decides(self):
+        # The window ends later in the file, after the helper has: what it does was shown in full.
+        rest = "\n\nFORMATS = ['plain']\n" + "# register formats\n" * 300
+        state, option = self.analyze(GUARD + WRITE + rest)
+        self.assertIn("already rejects", state["analysis"]["summary"])
+        self.assertIsNone(option["button"])
+        state, option = self.analyze(WRITE + rest)
+        self.assertEqual((option["kind"], option["button"]), (actions.IMPLEMENT, "Implement option 1"))

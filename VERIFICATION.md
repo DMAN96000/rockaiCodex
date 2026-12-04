@@ -1,5 +1,122 @@
 # Verification record
 
+## Integrated candidate, second review round: five further fixes
+
+Branch `review/png-tst-integrated`, on top of
+`21f1451b467900d33b1af5f7d84a26438b4fbd97` (the section below). All projects,
+runner replies and images were synthetic, and the runner was the fictional
+script in `tests/fixtures/fake_runner.py`. Nothing in this section is
+live-verified, and it does not show that a model can see an image.
+
+Each finding of the independent re-review was reproduced first: the new checks
+were run against the engine code of `21f1451` and failed as quoted.
+
+1. **A change saved after screenshot feedback was dispatched without a second
+   check.** The refusal was made once, when the message was routed. A turn
+   already recorded as a change, follow-up or revision of a screenshot answer
+   (dispatched, blocked, interrupted and retried, waiting for an answer,
+   finalizing, or waiting for a project to be chosen) was handed to the engine
+   when it was continued (`Stop not raised`). The conversation now checks the
+   turn's recorded source before every hand-off: after routing, at dispatch,
+   and at the start of every continue, retry and resume. When the source is
+   screenshot feedback the turn ends as `handoff_stopped` (`unsupported`)
+   before any engine call, with nothing planned, no candidate and no write.
+   The check reads the recorded source only; no wording is examined, so a
+   change written out in full after a screenshot answer is refused like a
+   vague one. The message now says to start a new chat. A saved change that
+   follows an ordinary text-only answer is continued as before. Reviewing
+   this fix showed one more case: when the project's settings had changed
+   since the screenshot answer, the recheck stopped with `Run belongs to a
+   different project or configuration` and left the turn waiting. The
+   screenshot marker is now read from the answer's record as saved, whatever
+   the settings are now, so that saved change is refused like the others and
+   its turn ends.
+2. **New Chat from an unsent draft kept the staged screenshot.** With a
+   screenshot staged in a draft that had no conversation yet, New Chat left
+   the control open (`['attach-remove']` where `['attach-png']` was
+   expected): the draft before and the draft after were both "no
+   conversation", so the binding check saw no move. New Chat now closes the
+   control, releases the upload and says so, whatever the draft's state. In
+   the browser the upload store and the widget state were both empty
+   afterwards.
+3. **A truncated helper excerpt was taken as the helper.** When the read of a
+   called helper was cut off and showed only its introductory comment, only a
+   signature spread over several lines, or a docstring, the proposal was
+   published as eligible (`'implement_change' != 'collect_evidence'`, three
+   checks). A truncated excerpt now counts only when it shows the definition
+   through to a line of code at or left of the definition's own indentation,
+   that is, the whole body. Otherwise the helper is requested again, and if
+   the decisive part is still not shown the recommendation is published as
+   pending evidence. A helper that fits in the excerpt still decides, as
+   before.
+4. **A relative staged path reached the records.** The runner works in the
+   request directory, so a model can name the image as `./attachment-1.png`.
+   The run then ended with `findings[1].evidence cites a path that was not
+   inspected during this analysis: ./attachment-1.png.`, saved in the run
+   record, the events and the stopped turn. For a call that carried a
+   screenshot the adapter now also replaces the staged file's own name, alone
+   or behind `./`, with `<temporary-path-removed>`. A longer name or path that
+   only contains it (`docs/attachment-1.png`, `attachment-1.png.orig`) is left
+   alone, absolute paths are replaced once as before, and a reply to a call
+   without a screenshot is returned unchanged. The replacement is still a
+   single pass, timed on a 620,000-character reply.
+5. **A background worker could outlive its test.** One screenshot test
+   started a second background task and ended without waiting for it, so the
+   task could still be writing while the fixture's folder was removed. The
+   test now waits for it. Every test of that class also ends with a check that
+   no `rockflow-task` thread is running; with the wait taken out again, that
+   check failed three times out of three
+   (`[<Thread(rockflow-task, ...)>] != []`).
+
+**A browser-test race, found while repeating the suite.** One of fourteen runs
+of `browser_screenshot.py` failed with a strict-mode error: two message boxes
+matched for a moment after Remove. Streamlit keeps the previous page's node
+until a run finishes; 71 repeats of that step alone never showed a second box
+that stayed. The test now waits for the page to report that no run is in
+progress before it reads the box, as `browser_accept.py` already did. It then
+passed six runs in a row. This was a fault in the test, not in the dashboard.
+
+**Checks added** (9 test executions, 677 before, 686 now): four in
+`tests/test_analysis_evidence.py`; three in `tests/test_screenshot.py`, one of
+them replacing an earlier test that expected a change already under way to
+go on; one in `tests/test_attachments.py`; one in `tests/test_dashboard_app.py`
+from both entry points. Existing checks in `tests/test_screenshot.py`,
+`tests/test_attachments.py`, `tests/test_subprocess_adapter.py` and
+`tests/test_dashboard_app.py` were extended for relative paths and the new
+wording, and `tests/browser_screenshot.py` has a New Chat step from an unsent
+draft.
+
+**Results, on the committed tree** (clean export of the commit that adds this
+section). Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated
+`HOME`:
+
+- Full discovery: 686 tests, all passed, none skipped.
+- `tests/test_analysis_evidence.py`: 12 passed (text-only evidence).
+- `tests/test_screenshot.py`: 35 passed (hand-off through engine,
+  conversation, workspace and the real subprocess adapter).
+- `tests/test_attachments.py` 14 passed, `tests/test_subprocess_adapter.py`
+  23 passed.
+- `browser_screenshot.py`, `browser_dashboard.py`, `browser_accept.py`
+  (Chromium): one test each, all passed.
+- Standard demo, weekly demo, seven-journey replay, offline smoke check and
+  smoke run: each exited 0.
+
+**Not verified here, and known limits.** Live vision through a real runner and
+model. A helper longer than one read (120 lines or 14,000 characters from its
+definition) is never shown whole, so a recommendation that depends on it
+stays pending evidence. Whether an excerpt shows the whole helper is judged
+from indentation and parentheses, without parsing the language; where that
+cannot tell, the recommendation stays pending. In a reply to a screenshot
+call, a repository file at the root that is itself named `attachment-1.png`
+would be replaced too. A private adapter that stages the image itself must
+remove its own paths. If the record of a screenshot answer has been deleted
+or cannot be parsed, a saved turn that followed it is handled as it was
+before this round: nothing then says it was screenshot feedback. A request started with `--new` in the same conversation
+has no recorded source, so it is not screenshot feedback's follow-up and is
+verified against the source like a request in a new chat; the dashboard and
+the refusal point to a new chat. The other limits of the section below still
+apply.
+
 ## Integrated candidate: screenshot feedback on the research fix, with five review fixes
 
 Branch `review/png-tst-integrated`, started from

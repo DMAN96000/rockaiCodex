@@ -209,8 +209,8 @@ REFRESH_HINT = ("This answer was recorded before RockFlow published structured o
 
 
 SCREENSHOT_HINT = ("This is feedback on a screenshot, so nothing here changes the code, and RockFlow did not keep the "
-                   "image. To change something, describe the change in full as a separate request (start the message "
-                   "with --new): RockFlow will check it against the source.")
+                   "image. To change something, start a new chat and describe the change in full: RockFlow will "
+                   "check it against the source.")
 
 
 CHOOSE_PNG = "Choose a PNG screenshot (up to 5 MiB) to attach, or remove the screenshot to send text only."

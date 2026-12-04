@@ -349,6 +349,11 @@ class SubprocessAdapterTests(unittest.TestCase):
             self.assertNotIn(secret, text)
         gone = attachments.PATH_REMOVED
         self.assertEqual(json.loads(text), {"summary": f"See {gone} and {gone} here.", "evidence": [gone]})
+        # The runner works in the request directory, so its model can name the staged file from there.
+        reply = {"summary": "See ./attachment-1.png here.", "evidence": ["./attachment-1.png", "attachment-1.png"]}
+        model = self.model("scripted", {"replies": {"analysis": reply}}, png_attachments=True)
+        text = model.complete("analysis", "instructions", {}, attachments=[PNG])
+        self.assertEqual(json.loads(text), {"summary": f"See {gone} here.", "evidence": [gone, gone]})
         # A long reply with no space in it is read once: the call returns at once.
         model = self.model("scripted", {"replies": {"analysis": {"summary": "x" * 150000}}}, png_attachments=True)
         started = time.monotonic()
@@ -356,7 +361,7 @@ class SubprocessAdapterTests(unittest.TestCase):
                          {"summary": "x" * 150000})
         self.assertLess(time.monotonic() - started, 5)
         # A request without a screenshot is returned exactly as the runner wrote it.
-        plain = {"summary": "The folder rockflow-runner-notes/attachment-1.png is tracked."}
+        plain = {"summary": "The folder rockflow-runner-notes/attachment-1.png is tracked, and so is ./attachment-1.png."}
         model = self.model("scripted", {"replies": {"analysis": plain}}, png_attachments=True)
         self.assertEqual(model.complete("analysis", "instructions", {}), json.dumps(plain))
 

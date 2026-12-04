@@ -463,8 +463,35 @@ class Conversation:
         save(self.pointer, {"turn": key})
         return engine, self._dispatch(engine, record, attachment)
 
+    @staticmethod
+    def _authorize(record, decision=None):
+        """Stop a change, follow-up or revision whose turn follows screenshot feedback. Analyses pass.
+
+        Called with the decision routing just made, and again before every saved decision is acted on: a turn
+        left waiting is handed over, retried, resumed, finalized or moved to another project only after this.
+        The check is the recorded source alone, never the wording of the message. The turn ends, nothing is
+        planned or written, and the answer stays to ask about.
+
+        The source's record is read as it was saved, whatever the project's settings are now: what it says about
+        a screenshot does not depend on them. One that cannot be read at all says nothing, and the hand-off that
+        follows deals with it as it always has.
+        """
+        state = record.state
+        decision = decision or state.get("decision") or state.get("proposed_action") or {}
+        source = state.get("source")
+        if (decision.get("proposed_action") or decision).get("action") not in ("followup", "change", "revise") or not source:
+            return
+        try:
+            answered = load(project(Path(source["config"])).status_path(source["id"]))
+        except (OSError, ValueError):
+            return
+        if screenshots.attached(answered):
+            record.finish("handoff_stopped", error=screenshots.SEPARATE_REQUEST, failure_category="unsupported")
+            raise Stop(screenshots.SEPARATE_REQUEST, category="unsupported")
+
     def _continue(self, record, engine, config, message, status, explicit_config):
         state = record.state
+        self._authorize(record)  # Before the waiting turn is touched: a refused one is not retried or resumed.
         retry = message.strip().lower() in ("retry", "continue", "resume")
         if status == "select_project":
             if not retry or not explicit_config or config == Path(state["config"]):
@@ -635,6 +662,7 @@ class Conversation:
 
     def _dispatch(self, engine, record, attachment=None):
         state = record.state
+        self._authorize(record)  # A saved decision is checked again here, whichever way the turn got here.
         if state.get("retry_of"):
             old_key = state["retry_of"]
             try:
@@ -683,13 +711,10 @@ class Conversation:
                 else:
                     record.finish("routing", error=str(exc), failure_category=category)
                 raise
-            if screenshots.attached(assessment) and (decision.get("proposed_action") or decision).get("action") in (
-                    "followup", "change", "revise"):
-                # What routing made of a message that follows screenshot feedback is no ground for a change: "go
-                # ahead with that" names none of its own. Nothing starts, in this project or another, and the turn
-                # ends. A separate request stands alone and is verified against the source.
-                record.finish("handoff_stopped", error=screenshots.SEPARATE_REQUEST, failure_category="unsupported")
-                raise Stop(screenshots.SEPARATE_REQUEST, category="unsupported")
+            # What routing made of a message that follows screenshot feedback is no ground for a change: "go
+            # ahead with that" names none of its own. Nothing starts, in this project or another, and the turn
+            # ends. A change is asked for in a new chat, where it stands alone and is verified against the source.
+            self._authorize(record, decision)
             if "select_project" in decision:
                 target = decision["select_project"]
                 return record.finish("select_project", proposed_action=decision["proposed_action"],
@@ -742,11 +767,7 @@ class Conversation:
         if same_source:
             try:  # The operator describes this change directly. An assessment of assumptions only is no evidence for it.
                 assessed = source_engine.status(source["id"])
-                if screenshots.attached(assessed):
-                    # Only a turn routed before such a message was refused outright reaches this: screenshot
-                    # feedback is no assessment of source, so the change stands alone.
-                    same_source = False
-                elif contract.is_contract(assessed):  # Read from its checked snapshot; a damaged one stops here.
+                if contract.is_contract(assessed):  # Read from its checked snapshot; a damaged one stops here.
                     same_source = any(finding["counts_as_evidence"]
                                       for finding in source_engine.completed_analysis(assessed)["findings"])
                 else:

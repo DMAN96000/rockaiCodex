@@ -1149,6 +1149,18 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual((opened(), toasts()), (["attach-remove"], []))
         self.assertEqual(self.at.session_state["conversation"], first)
 
+    def test_new_chat_removes_a_screenshot_staged_in_a_draft_that_was_never_sent(self):
+        screenshot_project.use_runner(self.ws, self.root.parent)
+        self.click(key="project-tab-reading-room")
+        self.assertIsNone(self.at.session_state["conversation"])  # A draft: nothing sent, so no conversation yet.
+        self.click(key="attach-png")
+        self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-remove"])
+        self.click(key="new-conversation")
+        self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-png"])
+        self.assertEqual([t.value for t in self.at.toast], [V.ATTACH_MOVED])
+        self.assertFalse(self.at.chat_input(key="composer").disabled)
+        self.assertEqual(self.ws.conversations("reading-room"), [])
+
     def test_go_ahead_after_a_screenshot_answer_starts_nothing_and_says_what_to_do(self):
         image = png(text="PRIVATE_FIXTURE_MARKER")
         runner, log = screenshot_project.use_runner(self.ws, self.root.parent)
@@ -1166,9 +1178,9 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn(attachments.SEPARATE_REQUEST, self.page().replace("\\", ""))
         self.assertEqual(self.buttons("continue-") + self.buttons("do-"), [])
         self.assertEqual(self.at.chat_input(key="composer").placeholder,
-                         "Ask about that answer, or start with --new to describe a change in full…")
+                         "Ask about that answer. For a code change, start a new chat…")
         self.assertFalse(self.at.chat_input(key="composer").disabled)
-        self.assertIn("(start the message with --new)", V.SCREENSHOT_HINT)
+        self.assertIn("start a new chat", V.SCREENSHOT_HINT)
 
     def test_a_screenshot_answer_offers_no_implement_and_a_stopped_one_no_continue(self):
         image = png(text="PRIVATE_FIXTURE_MARKER")

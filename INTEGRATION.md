@@ -404,16 +404,22 @@ and is never sent without the image. The adapter must not keep the bytes, a
 file name or a path in `last_call`, on itself or in an error message: RockFlow
 records `last_call` and error text as given. Nor may it return a path it
 staged the image under in its reply: RockFlow saves a reply's text, and names
-a citation it refuses. The subprocess adapter removes its own
-(`rockflow.attachments.without_path`); an adapter that stages the image
-elsewhere removes its own in the same way. Conversation and dashboard hosts
+a citation it refuses. The subprocess adapter removes its own, absolute and
+relative to the directory its runner works in
+(`rockflow.attachments.without_path(text, directory_name, staged_names)`); an
+adapter that stages the image elsewhere removes its own in the same way.
+Conversation and dashboard hosts
 pass the image as `attachment=` to `Conversation.send`, `Workspace.send` or
 `TaskRunner.start`. The answer is read-only: no change is started from it by
 any route, including a message that follows it and is routed as a change
-(the turn ends as `handoff_stopped`, category `unsupported`, and a separate
-request is needed), the image is not kept, and a later request never carries
+(the turn ends as `handoff_stopped`, category `unsupported`, and the operator
+is told to start a new chat). The conversation checks this from the turn's
+recorded source, not from its wording, when the message is routed and again
+each time a saved turn is dispatched, continued, retried or resumed, before
+any engine call. The image is not kept, and a later request never carries
 it. A host that holds the upload for the operator binds it to the project and
-conversation it was attached in and releases it on remove, send and leave; see
+conversation it was attached in and releases it on remove, send and leave,
+including leaving a draft that has no conversation yet; see
 [PNG screenshot](SUBPROCESS_RUNNER.md#png-screenshot).
 
 ## Repository and checkout

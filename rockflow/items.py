@@ -421,8 +421,35 @@ def _covers_helper(read, dependency):
     match = re.search(definition, read["text"])
     if not match:
         return False
-    # A signature on the last line of a partial window does not show the body.
-    return not read["excerpt_truncated"] or "\n" in read["text"][match.end():].rstrip()
+    # A partial window that ends inside the helper has not shown what it does: its signature, a comment or a
+    # docstring alone decides nothing. Only a window that also shows where the helper ends counts.
+    return not read["excerpt_truncated"] or _shows_end(read["text"], match.end())
+
+
+def _shows_end(text, defined):
+    """True when text also shows a line of code after the definition that starts on the line holding defined.
+
+    The definition's own lines are its signature, up to where its parentheses close, and every later line that
+    is blank, a comment, inside a triple-quoted string or indented deeper than its first line. The first other
+    line is code after it. Without one the excerpt may have stopped inside the body, and the answer is no.
+    """
+    lines = text[text.rfind("\n", 0, defined) + 1:].split("\n")
+    margin = len(lines[0]) - len(lines[0].lstrip())
+    depth, quote = 0, None
+    for number, line in enumerate(lines):
+        if number == 0 or depth > 0:  # Still in the signature.
+            depth += line.count("(") - line.count(")")
+            continue
+        if quote:
+            quote = None if quote in line else quote
+            continue
+        quote = next((mark for mark in ('"""', "'''") if line.count(mark) % 2), None)
+        code = line.strip()
+        if quote or not code or code.startswith(("#", "//", "/*", "*")):
+            continue
+        if len(line) - len(line.lstrip()) <= margin:
+            return True
+    return False
 
 
 def helper_inspection(dependency, observations):

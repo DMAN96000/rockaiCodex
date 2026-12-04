@@ -145,11 +145,28 @@ class TemporaryPathTests(unittest.TestCase):
                  "Nothing of it here: rockflow-runner-other/attachment-1.png")):
             self.assertEqual(attachments.without_path(text, self.NAME), wanted)
 
+    def test_the_staged_file_named_from_inside_its_directory_is_replaced_too(self):
+        # The runner starts in the request directory, so the staged file can be named without it.
+        staged = ("attachment-1.png",)
+        for text, wanted in (
+                ('{"evidence": ["./attachment-1.png"]}', '{"evidence": ["' + self.GONE + '"]}'),
+                ('{"evidence": ["attachment-1.png"]}', '{"evidence": ["' + self.GONE + '"]}'),
+                ("See ./attachment-1.png. Then (././attachment-1.png), and attachment-1.png",
+                 f"See {self.GONE}. Then ({self.GONE}), and {self.GONE}"),
+                ("/tmp/" + self.NAME + "/attachment-1.png", self.GONE),  # Once, as before, not twice.
+                # Another file that only shares the name is left alone: a tracked one can be cited.
+                ("docs/attachment-1.png ../attachment-1.png my-attachment-1.png attachment-1.png.orig attachment-1.pngs",
+                 "docs/attachment-1.png ../attachment-1.png my-attachment-1.png attachment-1.png.orig attachment-1.pngs")):
+            self.assertEqual(attachments.without_path(text, self.NAME, staged), wanted)
+        self.assertEqual(attachments.without_path("./attachment-1.png", self.NAME), "./attachment-1.png")  # None staged.
+
     def test_a_long_unbroken_reply_is_read_once(self):
         # A reply is the model's own, up to the adapter's response limit, and may hold no space at all.
         text = "x" * 150000 + self.NAME + "y" * 150000 + " " + "z" * 300000
         started = time.monotonic()
         self.assertEqual(attachments.without_path(text, self.NAME), self.GONE + " " + "z" * 300000)
+        text = "./" * 150000 + "attachment-1.png" * 20000
+        self.assertEqual(len(attachments.without_path(text, self.NAME, ("attachment-1.png",))), len(text))
         self.assertLess(time.monotonic() - started, 2)
 
 

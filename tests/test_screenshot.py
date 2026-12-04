@@ -8,13 +8,14 @@ import gc
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 from rockflow import attachments
 from rockflow import items as contract
 from rockflow.conversation import Conversation
-from rockflow.core import Settings, Stop, load
+from rockflow.core import Settings, Stop, load, save
 from rockflow.demo import REQUEST, create_demo
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
@@ -394,16 +395,79 @@ class ConversationScreenshotTests(unittest.TestCase):
         self.assertEqual((change["from_analysis"], change["recommendation"], change["selection"]["origin"]),
                          (state["id"], 1, "routed"))
 
-    def test_a_change_already_under_way_after_a_screenshot_answer_does_not_inherit_it(self):
-        # A turn routed as a change before RockFlow refused such a message outright: continued, it still takes
-        # nothing from the screenshot answer.
+    def saved_turn(self, status="dispatched", **fields):
+        """A change turn that follows a screenshot answer and was saved before RockFlow refused such a message,
+        left waiting in the given state. Returns its record's path."""
         from rockflow import conversation
-        self.send(ASK, attachment=PNG)
-        started = self.handed()
         with patch.object(conversation.screenshots, "attached", lambda state: False):
             self.send(DIRECT)
+        path = self.session / load(self.session / "current.json")["turn"] / "run.json"
+        state = dict(load(path), status=status, **fields)
+        if status == "select_project":
+            state["proposed_action"] = state.pop("decision")
+        save(path, state)
+        return path
+
+    def test_a_saved_change_after_a_screenshot_answer_is_refused_again_before_it_is_dispatched(self):
+        # However the turn was left waiting, and whatever it would do next (hand over, retry, resume, finalize,
+        # move to another project), it is checked again first: nothing is planned, retried, resumed or written.
+        self.send(ASK, attachment=PNG)
+        started = self.handed()
+        for name in ("retry", "resume"):
+            patcher = patch.object(Engine, name, lambda engine, *args, _name=name, **options: started.append(_name))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        followup = {"action": "followup", "target": "tracker", "recommendation": 1}
+        for status, fields, message, options in (
+                ("dispatched", {}, "continue", {}),
+                ("dispatched", {"decision": followup}, "continue", {}),
+                ("dispatched", {"decision": {"action": "revise", "target": "tracker"}}, "continue", {}),
+                ("blocked", {}, "continue", {}),
+                ("interrupted", {}, "retry", {}),
+                ("needs_input", {}, "Use the creation date.", {}),
+                ("finalizing", {}, "continue", {}),
+                ("select_project", {}, "continue", {"config": self.configs["history"]})):
+            with self.subTest(status=status, fields=fields):
+                path = self.saved_turn(status, **fields)
+                del started[:]
+                calls, runs = len(self.seen), sorted((self.root / "tracker-runs").rglob("*"))
+                with self.assertRaises(Stop) as caught:
+                    Conversation(self.session).send(message, options.get("config", self.configs["tracker"]))
+                self.assertEqual((str(caught.exception), caught.exception.category),
+                                 (attachments.SEPARATE_REQUEST, "unsupported"))
+                saved = load(path)
+                self.assertEqual((saved["status"], saved["failure_category"], saved["error"]),
+                                 ("handoff_stopped", "unsupported", attachments.SEPARATE_REQUEST))
+                self.assertNotIn("retry_of", saved)  # Refused before the turn was touched.
+                self.assertEqual((started, len(self.seen) - calls), ([], 0))
+                self.assertEqual(sorted((self.root / "tracker-runs").rglob("*")), runs)
+        self.assertIn("start a new chat", attachments.SEPARATE_REQUEST)
+        self.assertIn("start a new chat", attachments.READ_ONLY)
+        self.assertEqual(self.send(NEXT)["status"], "analyzed")  # The answer is still there to ask about.
+
+    def test_a_saved_change_is_refused_by_the_recorded_marker_whatever_the_settings_are_now(self):
+        # The project's settings changed after the screenshot answer, so its record no longer matches them. What
+        # the record says about the screenshot still decides: the saved change is refused and its turn ends.
+        from rockflow.conversation import project
+        self.send(ASK, attachment=PNG)
+        started = self.handed()
+        path = self.saved_turn()
+        del started[:]  # What saving that turn handed over, before RockFlow refused such a message.
+        source = load(path)["source"]
+        answer = project(Path(source["config"])).status_path(source["id"])
+        save(answer, dict(load(answer), policy="settings-since-changed", recovery_policy="settings-since-changed"))
+        with self.assertRaises(Stop) as caught:
+            self.send("continue")
+        self.assertEqual((str(caught.exception), caught.exception.category),
+                         (attachments.SEPARATE_REQUEST, "unsupported"))
+        self.assertEqual((load(path)["status"], started), ("handoff_stopped", []))
+
+    def test_a_saved_change_after_an_ordinary_answer_is_continued_as_before(self):
+        state = self.send(ASK)
+        started = self.handed()
+        self.send(DIRECT)
         self.send("continue")
-        self.assertIsNone(started[-1]["from_analysis"])
+        self.assertEqual([change["from_analysis"] for change in started], [state["id"]] * 2)
 
     def test_a_text_only_held_answer_still_accepts_a_later_selection(self):
         state = self.send("Analysis only. " + ASK)
@@ -456,6 +520,15 @@ class WorkspaceScreenshotTests(unittest.TestCase):
         self.ws = Workspace(fixture.create(self.root / "demo"))
         self.runner, self.log = screenshot_project.use_runner(self.ws, self.root)
         self.conversation = self.ws.create_conversation("reading-room")["id"]
+        self.addCleanup(self.no_task_left_running)  # Registered last, so it runs before the folder is removed.
+
+    def no_task_left_running(self):
+        """A background task writes records under the test's folder, so a test waits for every one it starts.
+        One still running here is joined, so removing the folder cannot race it, and the test fails."""
+        running = [thread for thread in threading.enumerate() if thread.name == "rockflow-task"]
+        for thread in running:
+            thread.join(60)
+        self.assertEqual(running, [], "a background task was still running when the test ended")
 
     def latest(self):
         return self.ws.view(self.conversation)["turns"][-1]
@@ -561,6 +634,15 @@ class WorkspaceScreenshotTests(unittest.TestCase):
         self.assertIn(attachments.PATH_REMOVED, state["error"])  # The refusal names what was cited, without the path.
         self.assertIn(attachments.PATH_REMOVED, self.latest()["status"]["detail"])
         self.assert_nothing_kept()
+        # Named from inside the request directory, where the runner works: no directory in it, and still not kept.
+        for relative in ("./attachment-1.png", "attachment-1.png"):
+            screenshot_project.script(self.runner, self.log, replies=dict(
+                screenshot_project.REPLIES,
+                **{"analysis+attachment": screenshot_project.answer([relative], screenshot_project.SEEN)}))
+            state = self.ws.send(self.conversation, ASK, attachment=PNG)
+            self.assertEqual((state["status"], state["failure_category"]), ("blocked", "invalid_response"), relative)
+            self.assertIn(attachments.PATH_REMOVED, state["error"])
+            self.assert_nothing_kept()
         written = screenshot_project.answer([attachments.CITATION], "The image at {staged} shows settle().")
         screenshot_project.script(self.runner, self.log, replies=dict(
             screenshot_project.REPLIES, **{"analysis+attachment": written}))
@@ -610,7 +692,9 @@ class WorkspaceScreenshotTests(unittest.TestCase):
         self.assertEqual(self.latest()["status"]["key"], "answered")
         [analysis] = [call for call in screenshot_project.calls(self.log) if call["role"] == "analysis"]
         self.assertEqual(base64.b64decode(analysis["attachment_files"][0]["base64"]), PNG)
-        self.assertNotIn("screenshot", TaskRunner().start(self.ws, self.conversation, "Explain finding 1."))
+        plain = TaskRunner()
+        self.assertNotIn("screenshot", plain.start(self.ws, self.conversation, "Explain finding 1."))
+        self.assertTrue(plain.wait(60))  # It writes under this test's folder until it is done.
 
     def test_only_a_connection_set_up_for_screenshots_is_reported_as_accepting_them(self):
         self.assertIs(configure.accepts_screenshot(self.ws, "reading-room"), True)

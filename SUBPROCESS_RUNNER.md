@@ -316,13 +316,17 @@ temporary path: a turn and its run record only
 given to its model, and the model may repeat it, as evidence or in what it
 writes. So for a call that carried a screenshot the adapter replaces every
 path through that call's request directory in the reply with
-`<temporary-path-removed>` before the reply is used. A citation of it is then
-refused like any path that was not inspected, and neither the refusal nor a
-saved answer names the directory. Replies to calls without a screenshot are
-returned exactly as before.
+`<temporary-path-removed>` before the reply is used. The runner's working
+directory is that directory, so the staged file's own name is replaced as
+well, alone or as `./attachment-1.png`; a longer name or path that merely
+contains it, such as `docs/attachment-1.png`, is left alone. A citation of it
+is then refused like any path that was not inspected, and neither the refusal
+nor a saved answer names the directory or the file. Replies to calls without a
+screenshot are returned exactly as before.
 
 In the dashboard a staged screenshot belongs to the project and conversation
-it was attached in: leaving either removes it. Remove, sending, and leaving
+it was attached in: leaving either removes it, and so does New Chat from a
+draft that was never sent. Remove, sending, and leaving
 each delete the uploaded file and its name from the dashboard server's upload
 store, which would otherwise keep them until the browser session ends. If the
 connection's `png_attachments` is turned off while a screenshot is staged, the

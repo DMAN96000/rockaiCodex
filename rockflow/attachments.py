@@ -31,12 +31,11 @@ NEW_REQUEST_ONLY = ("A screenshot can only be attached to a new request, so noth
 NOT_KEPT = ("This request included a screenshot, which RockFlow did not keep, so it cannot be continued or asked "
             "again without it. Send the request again with the screenshot attached.")
 READ_ONLY = ("That answer is screenshot feedback, which is read-only: RockFlow did not keep the image and starts no "
-             "change from it. Describe the change you want in full as a separate request (start the message with "
-             "--new), and RockFlow will verify it against the source.")
-SEPARATE_REQUEST = ("The latest answer here is screenshot feedback, which is read-only: RockFlow did not keep the "
-                    "image or check it against the source, so it starts no change from this message. To change the "
-                    "code, send a separate request that describes the change in full (start the message with --new), "
-                    "and RockFlow will verify it against the source.")
+             "change from it. To change the code, start a new chat and describe the change in full: RockFlow will "
+             "verify it against the source.")
+SEPARATE_REQUEST = ("The latest answer in this chat is screenshot feedback, which is read-only: RockFlow did not keep "
+                    "the image or check it against the source, so no change is started here. To change the code, "
+                    "start a new chat and describe the change in full: RockFlow will verify it against the source.")
 NO_SELECTION = ("A screenshot is for read-only feedback, so it cannot be sent with an instruction to implement an "
                 "option. Nothing was sent. Remove the screenshot, or ask about it without selecting an option.")
 
@@ -63,18 +62,21 @@ _ANIMATION = (b"acTL", b"fcTL", b"fdAT")
 _PATH_ENDS = frozenset(" \t\r\n\f\v\"'<>\\")
 
 
-def without_path(text, name):
-    """text with every path that runs through the directory called name replaced by PATH_REMOVED.
+def without_path(text, name, staged=()):
+    """text with every path to a staged file replaced by PATH_REMOVED.
 
-    name is the request directory an adapter staged the image in. A path is taken to run from the nearest
-    whitespace, quote, angle bracket or backslash on either side, so a JSON escape or a closing quote ends it.
-    One pass, whatever the text holds: a model's reply can be long and need not contain a single space.
+    name is the request directory an adapter staged the image in: every path that runs through it goes. Such a
+    path is taken to run from the nearest whitespace, quote, angle bracket or backslash on either side, so a
+    JSON escape or a closing quote ends it. staged is the file names written there. The runner works in that
+    directory, so its model can also name a file from inside it, as "attachment-1.png" or "./attachment-1.png":
+    those go too. A longer path or name that only ends the same way ("docs/attachment-1.png") is another file
+    and stays. One pass each, whatever the text holds: a reply can be long and need not contain a single space.
     """
     kept, done = [], 0
     while True:
         found = text.find(name, done)
         if found < 0:
-            return "".join(kept) + text[done:]
+            break
         start, end = found, found + len(name)
         while start > done and text[start - 1] not in _PATH_ENDS:
             start -= 1
@@ -82,6 +84,25 @@ def without_path(text, name):
             end += 1
         kept += [text[done:start], PATH_REMOVED]
         done = end
+    text = "".join(kept) + text[done:]
+    for file in staged:
+        kept, done, look = [], 0, 0
+        while True:
+            found = text.find(file, look)
+            if found < 0:
+                break
+            start, end = found, found + len(file)
+            look = end
+            while start - 2 >= done and text[start - 2:start] == "./":
+                start -= 2
+            before, after = text[start - 1:start] if start > done else "", text[end:end + 2]
+            if (before and (before.isalnum() or before in "_-./")) or after[:1].isalnum() or after[:1] in tuple("_-/") or (
+                    after[:1] == "." and after[1:].isalnum()):
+                continue  # Part of a longer name or path: not the staged file.
+            kept += [text[done:start], PATH_REMOVED]
+            done = end
+        text = "".join(kept) + text[done:]
+    return text
 
 
 def marker():
