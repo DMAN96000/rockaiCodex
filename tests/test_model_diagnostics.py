@@ -14,6 +14,8 @@ from rockflow.core import LocalRunner, Settings, Stop, TemporaryFailure
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.model import finish_reason, load_model, usage_counts
+from rockflow.troubleshooting import bundle
+from rockflow.workspace import task_status
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PLAN = json.dumps({"summary": "Raise the font size", "steps": ["Edit the stylesheet."], "paths": ["web/site.css"],
@@ -151,6 +153,48 @@ class EngineTests(unittest.TestCase):
                                    "checks": [], "budgets": {"invalid_responses": invalid_responses}}, self.root)
         state = Engine(settings, model, LocalRunner()).change("Make the order summary easier to scan")
         return state, model
+
+    def test_runner_failures_reach_studio_and_details_with_only_safe_evidence(self):
+        marker = "SENSITIVE_FIXTURE_MARKER"
+        config = self.root / "runner.json"
+        adapter = "rockflow.subprocess_adapter:SubprocessModel"
+        options = {"interpreter": sys.executable, "runner": str((FIXTURES / "fake_runner.py").resolve()),
+                   "config_path": str(config), "timeout": 1,
+                   "models": dict.fromkeys(("plan", "implement", "review", "weekly"), "fixture")}
+        settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "checks": [],
+                                   "adapter": adapter, "model_options": options}, self.root)
+        cases = (
+            ("process_failure", 1, {}, "process",
+             ("without usable provider error details", "exit 1", "Cause unknown", "local logs")),
+            ("provider_meta", 1, {"status_code": 401}, "process", ("provider", "authentication", "HTTP 401", "exit 1")),
+            ("provider_meta", 0, {"status_code": 504}, "runner_failure", ("provider", "HTTP 504", "Cause unknown", "local logs")),
+            ("provider_meta", 1, {"error": {"code": "permission_denied", "message": marker}},
+             "process", ("provider", "permission", "exit 1")),
+            ("provider_meta", 1, {"status_code": 429}, "rate_limit", ("provider", "rate limit", "HTTP 429", "exit 1")),
+            ("timeout", None, {}, "temporary_failure", ("RockFlow", "deadline", "1 s")),
+        )
+        for mode, exit_code, fields, category, expected in cases:
+            with self.subTest(mode=mode, fields=fields):
+                config.write_text(json.dumps({"mode": mode, "exit": exit_code, "stderr": marker,
+                                              "fields": {"success": False, "text": marker, "error": marker,
+                                                         "provider_model": marker, marker: marker, **fields}}))
+                engine = Engine(settings, load_model(adapter, options), LocalRunner())
+                state = engine.change("Make the order summary easier to scan")
+                directory = engine.status_path(state["id"]).parent
+                events = (directory / "events.jsonl").read_text()
+                calls = [row for row in map(json.loads, events.splitlines()) if row["stage"] == "model_transport"]
+                self.assertEqual(len(calls), 2 if mode == "timeout" else 1)
+                self.assertEqual((state["status"], state["failure_category"]), ("blocked", category))
+                self.assertEqual(calls[-1].get("exit_code"), exit_code)
+                status = task_status({"turn": {"status": "dispatched"}, "run": state})["detail"]
+                for display in (status, bundle(state)):
+                    for word in ("plan", "s elapsed", *expected):
+                        self.assertIn(word, display)
+                    self.assertNotIn(marker, display)
+                    if mode != "timeout":
+                        self.assertNotIn("runner deadline", display)
+                self.assertNotIn(marker, events)
+                self.assertNotIn(marker, (directory / "run.json").read_text())
 
     def test_normal_completion_totals_usage_in_any_supported_shape(self):
         state, model = self.run_plan([(PLAN, {"finish_reason": "END_TURN", "usage": {"inputTokens": 30, "outputTokens": 8}})])

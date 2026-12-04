@@ -4,9 +4,29 @@ import tempfile
 import unittest
 
 from rockflow.troubleshooting import _source_digest, bundle
+from rockflow.workspace import task_status
 
 
 class TroubleshootingTests(unittest.TestCase):
+    def test_older_exit_uses_the_recorded_role_time_and_fixed_exit_message(self):
+        call = dict(category="process", role="review", elapsed_seconds=2.25)
+        run = dict(status="blocked", runtime_identity={"adapter": "subprocess"}, model_diagnostic=call,
+                   failure_category="process", error="Model runner exited with code 1")
+        status = task_status({"turn": {"status": "dispatched"}, "run": run})["detail"]
+        self.assertIn(status, bundle(run))
+        for fact in ("review", "2.250 s elapsed", "exit 1", "Cause unknown", "local logs"):
+            self.assertIn(fact, status)
+        self.assertNotIn("exit_code", call)
+        self.assertNotIn("local logs", bundle(dict(run, failure_category="policy")))
+        earlier_timeout = dict(run, error="Model runner timed out after 240 seconds", failure_category="temporary_failure",
+                               model_diagnostic=dict(call, category="timeout", elapsed_seconds=240.18))
+        self.assertIn("240 s deadline", bundle(earlier_timeout))
+
+        marker = "SECRET_FROM_RECORD"
+        call.update(role=marker, provider_code=marker, status_code=marker, elapsed_seconds=marker)
+        self.assertNotIn(marker, bundle(run))
+        self.assertNotIn("local logs", bundle(dict(run, error="Model runner exited with code 1 " + marker)))
+
     def test_source_digest_can_be_verified_across_install_locations(self):
         with tempfile.TemporaryDirectory() as directory:
             for install in ("first", "second"):

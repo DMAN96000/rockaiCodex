@@ -55,6 +55,8 @@ def main():
             **{k: request[k] for k in ("max_output_tokens", "api_type") if k in request},
         }), encoding="utf-8")
     mode = options["mode"]
+    if "stderr" in options:
+        print(options["stderr"], file=sys.stderr, flush=True)
     if mode == "needs_provider" and os.environ.get("PILOT_ENV") != "loaded":
         return 1
     if mode == "timeout":
@@ -73,7 +75,7 @@ def main():
         return 0
     if mode == "process_failure":
         print(secret)
-        return 7
+        return options.get("exit", 7)
     output = {"success": True, "complete": True, "text": '{"ok":true}'}
     if mode == "smoke":
         output["text"] = json.dumps(smoke_reply(request, context))
@@ -111,7 +113,7 @@ def main():
     if "response_text_key" in options:
         output[options["response_text_key"]] = output.pop("text")
     args.response.write_text(json.dumps(output), encoding="utf-8")
-    return 7 if mode in ("rate_process", "rate_qualified") else 0
+    return options.get("exit", 7 if mode in ("rate_process", "rate_qualified") else 0)
 
 
 if __name__ == "__main__":

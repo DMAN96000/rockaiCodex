@@ -32,6 +32,7 @@ from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, te
 from .git import GitRepo
 from .memory import FIELDS, notes_path, read_notes
 from .model import model_entry
+from .troubleshooting import recorded_runner_failure
 
 AUTOMATIC = "Automatic"
 HOME_VARIABLE = "ROCKFLOW_DASHBOARD_HOME"
@@ -245,11 +246,15 @@ def task_status(view, *, live=False, eligibility=None):
         if state.get("failure_category") == "budget" and reviewed[0].get("review", {}).get("verdict") == "block":
             return result("review_blocked", "The independent review did not pass the candidate. Nothing has touched "
                                             "the target branch", continuable=True)
+        detail = recorded_runner_failure(state)
         if state.get("failure_category") == "rate_limit":
-            return result("stopped", f"The model provider asked RockFlow to wait until {state.get('retry_at', 'later')}",
-                          continuable=True, retry_at=state.get("retry_at"))
+            retry_at = state.get("retry_at")
+            if detail and retry_at:
+                detail += f" Retry after {retry_at}."
+            return result("stopped", detail or f"The model provider asked RockFlow to wait until {retry_at or 'later'}",
+                          continuable=True, retry_at=retry_at)
         hint = smaller_step(state)
-        return result("stopped", (state.get("error") or "The task stopped") + (" " + hint if hint else ""), continuable=True)
+        return result("stopped", (detail or state.get("error") or "The task stopped") + (" " + hint if hint else ""), continuable=True)
     if status in ("interrupted", "running"):
         return result("stopped", "The task was interrupted. Use Continue to retry or start a separate request "
                                  "with --new.", continuable=True)

@@ -90,6 +90,13 @@ rate-limit error code, or error text naming rate limiting, including an SDK
 exception name ending in `RateLimitError`. The adapter reports a sanitized
 rate-limit failure so the operator can retry when allowed.
 
+For a deadline, runner exit or provider failure, Studio and the troubleshooting
+bundle in Details show the failing role and elapsed time. A RockFlow deadline
+includes its configured duration. A runner exit includes the process exit
+code. A provider failure can also include a reported HTTP status or a
+recognized provider error. When the runner exits without usable evidence of a
+cause, consult the approved runner's local logs.
+
 ### Response contract
 
 The runner writes one JSON object to the response file. Rename any field with

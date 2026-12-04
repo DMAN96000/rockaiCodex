@@ -121,7 +121,7 @@ class SubprocessAdapterTests(unittest.TestCase):
             "incomplete": ("complete output", "incomplete"),
             "missing": ("is missing", "response"), "empty": ("is empty", "response"),
             "malformed": ("malformed", "response"), "runner_failure": ("reported failure", "runner_failure"),
-            "process_failure": ("exited with code 7", "process"),
+            "process_failure": ("exit 7", "process"),
             "wrong_types": ("reported failure", "runner_failure"), "empty_text": ("non-text", "response"),
         }
         for mode, (message, category) in cases.items():
@@ -146,8 +146,9 @@ class SubprocessAdapterTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 with patch.object(SubprocessModel, "_provider", return_value=provider):
                     model = self.model(mode, environment_provider="fake:provider")
-                with self.assertRaisesRegex(Stop, "429" if "rate" in mode else "exited") as error:
+                with self.assertRaisesRegex(Stop, "rate limit" if "rate" in mode else "exited") as error:
                     model.complete("weekly", "private system prompt", {"secret_source": "private context"})
+                self.assertEqual("HTTP 429" in str(error.exception), mode in ("rate", "rate_without_response"))
                 combined = str(error.exception) + repr(model.last_call)
                 for secret in ("never-report-this-token", "private system prompt", "private context"):
                     self.assertNotIn(secret, combined)
@@ -179,6 +180,15 @@ class SubprocessAdapterTests(unittest.TestCase):
                 self.assertEqual(model.last_call["response"]["characters"], len(fields["text"]))
             self.assertNotIn("secret partial content", str(model.last_call))
             self.assertNotIn("usage", model.last_call)
+
+    def test_console_numbers_do_not_establish_a_provider_status_or_cause(self):
+        model = self.model("process_failure", {"exit": 1, "stderr": "Scanned 429 records. Check credentials."})
+        with self.assertRaises(Stop) as caught:
+            model.complete("intake", "private prompt", {})
+        self.assertIn("exit 1", str(caught.exception))
+        self.assertIn("Cause unknown", str(caught.exception))
+        for unsupported in ("HTTP", "rate limit", "credentials", "auth"):
+            self.assertNotIn(unsupported, str(caught.exception))
 
     def test_provider_resolves_without_shell_setup(self):
         hook = self.root / "private_pilot_env.py"

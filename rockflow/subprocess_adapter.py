@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from .core import Stop, TemporaryFailure, capture, number, object_keys, text
 from .model import (JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
                     response_shape, usage_counts)
+from .troubleshooting import PROVIDER_CAUSES, RUNNER_FAILURES, subprocess_failure
 
 
 REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens", "api_type")
@@ -26,6 +27,9 @@ OUTPUT_TOKEN_RANGE = (1, 2000000)
 TIMEOUT_RANGE = (1, 900)
 _PROVIDER_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,119}")
 RATE_LIMIT = re.compile(r"\b(?:429|\w*RateLimitError|rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded))?)\b", re.IGNORECASE)
+# A number in arbitrary console output is weaker evidence than an HTTP status or a named exception.
+RATE_LIMIT_REPORT = re.compile(
+    r"\b(?:(?P<http>HTTP(?:/\d(?:\.\d)?)?\s+429)|\w*RateLimitError|rate_limit_(?:error|exceeded))\b", re.I)
 
 
 class SubprocessModel:
@@ -184,14 +188,30 @@ class SubprocessModel:
         started = time.monotonic()
         model = self.models.get(role)
         category = "process"
+        exit_code = None
         metadata = {}
 
         def fail(kind, message):
-            nonlocal category
+            nonlocal category, metadata
             category = kind
+            if kind in RUNNER_FAILURES:
+                # On transport failure even a short, valid-looking provider label can contain private data.
+                metadata = {key: metadata[key] for key in (
+                    "deadline_seconds", "status_code", "provider_code",
+                    "rate_limit_report", "usage", "finish_reason", "retry_at") if key in metadata}
+                if exit_code is not None:
+                    metadata["exit_code"] = exit_code
+                metadata["elapsed_seconds"] = round(time.monotonic() - started, 3)
+                message = subprocess_failure(dict(metadata, role=role, category=kind)) or message
             if kind == "timeout":
                 raise TemporaryFailure(message)
             raise Stop(message, category=kind)
+
+        def rate_limit(report):
+            match = RATE_LIMIT_REPORT.search(report)
+            if match:
+                metadata["rate_limit_report"] = "http_429" if match["http"] else "named_error"
+            fail("rate_limit", "Model runner reported a rate limit.")
 
         try:
             if model is None:
@@ -228,13 +248,15 @@ class SubprocessModel:
                     directory, self.timeout, env,
                 )
                 if result.error:
+                    metadata["deadline_seconds"] = self.timeout
                     fail("timeout", f"Model runner timed out after {self.timeout} seconds")
+                exit_code = result.code
                 category = "response"
                 try:
                     data = self._response(response, fail) if result.code == 0 else self._failed_response(response)
                 except Stop:
                     if RATE_LIMIT.search(result.output):
-                        fail("rate_limit", "Model runner reported a rate limit (429). Retry after the provider permits it.")
+                        rate_limit(result.output)
                     raise
                 error = data.get(self.response_fields["error"])
                 code = data.get(self.response_fields["status_code"])
@@ -274,10 +296,7 @@ class SubprocessModel:
                                                   else f"<{type(provider_model).__name__}>")
                 success = data.get(self.response_fields["success"]) is True
                 error_info = (error.get("code", "") if isinstance(error, dict) else error) or ""
-                if isinstance(error_info, str) and error_info in (
-                    "insufficient_quota", "billing_hard_limit_reached", "rate_limit_exceeded",
-                    "rate_limit_error", "invalid_api_key", "permission_denied", "context_length_exceeded"
-                ):
+                if not success and isinstance(error_info, str) and error_info in PROVIDER_CAUSES:
                     metadata["provider_code"] = error_info
                 if not success and re.search(r"insufficient_quota|billing_hard_limit_reached|quota exhausted",
                                              str(error_info), re.I):
@@ -285,7 +304,7 @@ class SubprocessModel:
                 if code in (429, "429") or (not success and (
                     (isinstance(error_info, str) and RATE_LIMIT.search(error_info)) or RATE_LIMIT.search(result.output)
                 )):
-                    fail("rate_limit", "Model runner reported a rate limit (429). Retry after the provider permits it.")
+                    rate_limit((error_info if isinstance(error_info, str) else "") + "\n" + result.output)
                 if not success and metadata.get("provider_code") == "context_length_exceeded":
                     fail("context_limit", "Provider rejected the request for exceeding its context window.")
                 if result.code != 0:

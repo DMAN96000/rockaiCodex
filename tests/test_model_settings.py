@@ -138,7 +138,8 @@ class RunnerTests(unittest.TestCase):
         unknown = probe_model(self.model("probe", {"serves": ["birch-std-r4"]}, api_types=["messages"]),
                               dict(BIRCH, deployment="oak-1"), nonce="ab12")
         self.assertFalse(unknown["ok"])
-        self.assertEqual(unknown["summary"], "The model call failed: Model runner reported failure")
+        self.assertIn("Model runner reported failure without usable provider error details", unknown["summary"])
+        self.assertIn("Cause unknown", unknown["summary"])
         self.assertEqual(self.sent()["label"], "oak-1")
         undeclared = probe_model(self.model("probe", api_types=["responses"]), BIRCH, nonce="ab12")
         self.assertIn("API type messages is not one this model connection supports", undeclared["summary"])

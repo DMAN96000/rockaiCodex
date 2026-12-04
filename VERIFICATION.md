@@ -1,5 +1,25 @@
 # Verification record
 
+## Subprocess runner failure diagnostics
+
+Six synthetic failure cases reproduced missing transport details on
+`ee079639f54959978b3d5b65508bed5937548195`. On the patched branch, the
+stopped task and the troubleshooting bundle showed the plan role and measured
+elapsed time for an opaque exit 1, HTTP 401, HTTP 504, an explicit permission
+error, HTTP 429, and a one-second RockFlow deadline. The provider's HTTP 504
+appeared with exit 0. Only the local deadline produced an automatic retry.
+
+The runner wrote a private marker to stderr and included it in failure
+envelopes. The marker was absent from the saved transport events, run records
+and both diagnostics. Two Streamlit AppTest checks ran the script and notebook
+entry points. Each opened Details after the fixture process exited with code 1
+and checked the diagnostic in the task header and the troubleshooting bundle.
+
+Full discovery passed all 597 tests on Python 3.9.25, Git 2.25.1 and
+Streamlit 1.50.0. The 54 focused tests passed on Python 3.12.14 and Git 2.56.1.
+The standard and weekly demos and the offline adapter smoke check and smoke
+run each exited 0. All projects and runner replies were synthetic.
+
 ## Analysis status and Continue
 
 On `ee5d0141dc68e164ea2e8cbb0b74ff33248ed430`, the fictional pantry runner's

@@ -9,6 +9,7 @@ import re
 import sys
 
 from .core import CHECK_COUNT_SOURCES, TEST_COUNTS
+from .model import ROLES
 
 COMPLETED = ("ready", "blocked", "no_change", "analyzed")
 ADAPTERS = ("subprocess", "Codex CLI", "custom")
@@ -18,6 +19,15 @@ UNKNOWN = "not available"
 NA = "not applicable"
 EFFECTIVE_DIFF = "effective base to reviewed tree"
 PRIOR_DIFF = "prior candidate to reviewed tree"
+RUNNER_FAILURES = ("timeout", "process", "runner_failure", "rate_limit", "quota_exhausted", "context_limit")
+
+# Only these runner-reported codes carry a provider-specific explanation.
+PROVIDER_CAUSES = {
+    "invalid_api_key": "authentication failed", "permission_denied": "permission denied",
+    "rate_limit_exceeded": "rate limited", "rate_limit_error": "rate limited",
+    "insufficient_quota": "quota exhausted", "billing_hard_limit_reached": "quota exhausted",
+    "context_length_exceeded": "context window exceeded",
+}
 
 
 def _source_digest(root):
@@ -157,6 +167,69 @@ def _check_line(label, row):
             f"{count_text} | counts source: {source}")
 
 
+def subprocess_failure(call):
+    """One shareable failure line for the built-in runner, from typed transport facts alone."""
+    if not isinstance(call, dict) or call.get("category") not in RUNNER_FAILURES:
+        return ""
+    code, http = call.get("exit_code"), call.get("status_code")
+    code = code if type(code) is int and -(2**31) <= code < 2**32 else None
+    http = http if type(http) is int and 100 <= http <= 599 else None
+    fields = [_fixed(call.get("role"), ROLES)]
+    elapsed = call.get("elapsed_seconds")
+    if type(elapsed) in (int, float) and 0 <= elapsed < 1e8:
+        fields.append(f"{elapsed:.3f} s elapsed")
+    if code is not None:
+        fields.append(f"exit {code}")
+    if http is not None:
+        fields.append(f"HTTP {http}")
+    provider_code = call.get("provider_code")
+    cause = PROVIDER_CAUSES.get(provider_code) if isinstance(provider_code, str) else None
+    unknown = " Cause unknown. Check the approved runner's local logs."
+    advice = ""
+    if call["category"] == "timeout":
+        message = "RockFlow timed out at its runner deadline"
+        limit = call.get("deadline_seconds")
+        if type(limit) is int and 1 <= limit <= 900:
+            fields.append(f"{limit} s deadline")
+    elif cause or (http is not None and http >= 400):
+        message = "Runner reported a provider failure"
+        cause = cause or {401: "authentication failed", 403: "access denied", 429: "rate limited"}.get(http)
+        if cause:
+            fields.append(cause)
+        else:
+            advice = unknown
+    elif call["category"] == "rate_limit" and call.get("rate_limit_report") in ("http_429", "named_error"):
+        message = "Model runner reported a rate limit"
+        if http is None and call["rate_limit_report"] == "http_429":
+            fields.append("HTTP 429")
+    elif code is not None:
+        message = "Model runner exited" if code else "Model runner reported failure"
+        message += " without usable provider error details"
+        advice = unknown
+    else:
+        return ""
+    return f"{message} ({', '.join(fields)})." + advice
+
+
+def recorded_runner_failure(run):
+    call = run.get("model_diagnostic")
+    if (run.get("runtime_identity") or {}).get("adapter") != "subprocess" or not isinstance(call, dict):
+        return ""
+    category = call.get("category")
+    if run.get("failure_category") != ("temporary_failure" if category == "timeout" else category):
+        return ""  # A later stop can have a different cause.
+    if category == "process" and "exit_code" not in call:
+        # Earlier adapters kept the exit code and deadline only in fixed RockFlow messages.
+        match = re.fullmatch(r"Model runner exited with code (-?[0-9]{1,10})", str(run.get("error", "")))
+        if match:
+            call = dict(call, exit_code=int(match[1]))
+    elif category == "timeout" and "deadline_seconds" not in call:
+        match = re.fullmatch(r"Model runner timed out after ([0-9]{1,3}) seconds", str(run.get("error", "")))
+        if match:
+            call = dict(call, deadline_seconds=int(match[1]))
+    return subprocess_failure(call)
+
+
 def bundle(run):
     """Render only typed identifiers, fixed labels, timestamps and numerical evidence."""
     runtime = run.get("runtime_identity") or {}
@@ -182,9 +255,12 @@ def bundle(run):
         f"prior candidate: {_id(previous.get('commit')) if previous is not None else NA}",
         f"Candidate commit: {NA if no_candidate else _id(run.get('commit'))} | tree: {NA if no_candidate else _id(tree)}",
         f"Retry of: {NA if retry is None else _run_id(retry)}",
-        "",
-        "Review input passed by RockFlow to the model adapter",
     ]
+    if status == "blocked":
+        diagnostic = recorded_runner_failure(run)
+        if diagnostic:
+            lines.append(diagnostic)
+    lines.extend(("", "Review input passed by RockFlow to the model adapter"))
     review_calls = run.get("review_calls")
     if not review_calls:
         lines.append("None. Verdict: not applicable" if review_calls == [] else "Review input and call-bound verdict: not retained")
