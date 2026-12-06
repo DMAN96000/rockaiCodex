@@ -131,12 +131,14 @@ RF.register({
 .c15-sg em { font-style: normal; font-size: 12px; font-weight: 700; color: var(--tm); white-space: nowrap; } .c15-sg.s-current em, .c15-sg.s-stopped em { color: var(--ti); font-weight: 800; }
 .c15-card { background: var(--rf-surface); color: var(--rf-fg); border-radius: 14px; padding: 9px 12px; font-size: 13.5px; line-height: 1.35; } .c15-card b { display: block; font-size: 12.5px; color: var(--rf-muted); font-weight: 800; }
 .c15-older { border: 2px dashed rgba(255, 255, 255, .55); border-radius: 14px; padding: 8px 12px; font-size: 13px; line-height: 1.35; } .c15-older b { font-weight: 800; }
-.c15-mk { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: #08241a; color: #fff; } .c15-mk.t-wait { background: transparent; color: inherit; } .c15-mk.t-stop { background: #b0301f; } .c15-mk.t-warn { background: #ffd447; color: #241c04; }
+.c15-mk { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; background: #08241a; color: #fff; } .c15-mk.t-wait, .c15-mk.t-half, .c15-mk.t-off { background: transparent; color: inherit; } .c15-mk svg { display: block; } .c15-mk.t-stop { background: #b0301f; } .c15-mk.t-warn { background: #ffd447; color: #241c04; }
 .c15-rows { display: grid; gap: 7px; } .c15-row { display: grid; grid-template-columns: 24px 1fr; gap: 10px; align-items: start; font-size: 13.5px; line-height: 1.3; } .c15-row b { display: block; font-size: 14px; font-weight: 800; }
 .c15-minis { gap: 12px; flex-wrap: wrap; font-size: 13px; font-weight: 800; } .c15-minis span { display: inline-flex; align-items: center; gap: 6px; }
 .c15-ob { display: inline-flex; gap: 6px; align-items: center; padding: 5px 12px 5px 9px; border-radius: 12px; background: var(--ti); color: var(--tc); font-weight: 800; font-size: 13.5px; box-shadow: 0 3px 0 rgba(0, 0, 0, .28); transition: transform .09s, box-shadow .09s; }
 .c15-ob:hover { transform: translateY(-1px); } .c15-ob:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(0, 0, 0, .28); } .c15-oshort { display: none; }
 .c15-dtag { align-self: flex-start; display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 800; padding: 3px 11px; border-radius: 999px; background: var(--ti); color: var(--tc); }
+.c15-dm { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; } .c15-dm p { margin: 0; } .c15-dm .c15-why { font-size: 14px; color: var(--ti); } .c15-dm .c15-opts { margin-top: 4px; } @container tile (min-height: 300px) { .c15-dm .c15-why { display: block; } } @container tile (min-height: 400px) { .c15-dm .c15-opt { padding: 13px 14px; gap: 5px; } .c15-dm .c15-opt b { font-size: 15px; } .c15-dm .c15-opt span { font-size: 13px; } } .c15-dm .c15-dfoot { margin-top: auto; display: grid; gap: 8px; } .c15-qs { padding: 4px 0 2px; } .c15-qs p { padding: 7px 0; border-top: 2px solid rgba(29, 17, 6, .22); font-size: 13.5px; line-height: 1.35; font-weight: 600; } .c15-qs b { font-weight: 800; margin-right: 4px; }
+.c15-tile .c15-dm .c15-lead { font-size: clamp(17px, 6cqh, 30px); }
 .c15-opts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .c15-opt { display: grid; gap: 3px; align-content: start; padding: 9px 11px; border-radius: 14px; background: var(--rf-surface); color: var(--rf-fg); box-shadow: 0 3px 0 rgba(0, 0, 0, .22); transition: transform .09s, box-shadow .09s; }
 .c15-opt:hover { transform: translateY(-1px); } .c15-opt:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(0, 0, 0, .22); }
@@ -158,7 +160,7 @@ RF.register({
 .c15-tile .rf-skill { background: var(--rf-surface); color: var(--rf-fg); } .c15-tile .rf-skill.sm { background: none; } .c15-tile .rf-skill.is-available { color: var(--rf-muted); }
 .c15-tile .rf-model { background: var(--rf-surface); border-color: var(--rf-fg); border-width: 2px; border-radius: 14px; padding: 6px 14px; align-self: flex-start; }
 .c15-modelchip .rf-model-n { font-size: 24px; font-weight: 800; letter-spacing: -.02em; } .c15-modelchip .rf-model-r { font-size: 13px; font-weight: 700; }
-.c15-bars { display: flex; gap: 18px; font-size: 13px; font-weight: 700; align-items: center; } .c15-tile .rf-bars i { background: #d6d1c8; } .c15-tile .rf-bars i.on { background: #1b1d24; }
+.c15-bars { display: flex; gap: 18px; font-size: 13px; font-weight: 700; align-items: center; } .c15-rate { display: flex; flex-direction: column; gap: 4px; } .c15-rl { font-size: 12.5px; font-weight: 700; color: var(--tm); } .c15-tile .rf-bars i { background: #d6d1c8; } .c15-tile .rf-bars i.on { background: #1b1d24; }
 .c15-thread { flex: 1; min-height: 0; overflow-y: auto; } .c15-tile .rf-thread { gap: 6px; } .c15-tile .rf-msg-w { color: var(--tm); font-weight: 700; } .c15-tile .rf-msg p { background: var(--rf-surface); color: var(--rf-fg); font-size: 13px; line-height: 1.35; } .c15-tile .rf-msg.from-you p { background: #241c04; color: #fff; }
 .c15-tile .rf-chatform { flex: none; } .c15-tile .rf-chatform input { border: 2px solid #241c04; border-radius: 12px; background: var(--rf-surface); color: var(--rf-fg); } .c15-tile .rf-sendbtn { border-radius: 12px; background: #241c04; color: #fff; width: 38px; }
 .c15-one { flex: none; font-size: 13.5px; line-height: 1.35; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 0; }
@@ -355,7 +357,12 @@ RF.register({
     function seg(steps, labels, tone) {
       return '<div class="c15-seg" role="img" aria-label="Seven steps">' + steps.map(function (s) { return '<span class="c15-sg s-' + s.state + '"><i></i>' + (labels ? '<em>' + esc(s.short) + '</em>' : '') + '</span>'; }).join('') + '</div>';
     }
-    function mark(tone, why) { return '<span class="c15-mk t-' + tone + '"' + (why ? ' title="' + esc(why) + '"' : '') + '>' + (tone === 'ok' ? icon('check', 14) : (tone === 'stop' ? icon('x', 14) : (tone === 'warn' ? icon('alert', 14) : icon('clock', 20)))) + '</span>'; }
+    /* ok: done. warn: done with a caveat, or written but not verified. half: one half recorded. off: not run, nothing is waiting. wait: not yet. stop: failed. Only ok is ever green. */
+    var RING = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">';
+    function mark(tone, why) {
+      var g = tone === 'ok' ? icon('check', 14) : (tone === 'stop' ? icon('x', 14) : (tone === 'warn' ? icon('alert', 14) : (tone === 'half' ? RING + '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>' : (tone === 'off' ? RING + '<circle cx="12" cy="12" r="9" stroke-dasharray="4 3.4"/></svg>' : icon('clock', 20)))));
+      return '<span class="c15-mk t-' + tone + '"' + (why ? ' title="' + esc(why) + '"' : '') + '>' + g + '</span>';
+    }
     function mono(s) {
       return '<button type="button" class="rf-skill sm c15-mono ' + (s.applied ? 'is-applied' : 'is-available') + '" data-rf="skill" data-act="skill-info" data-skill="' + esc(s.id) + '" data-c15-f="sk:' + esc(s.id) + '" aria-label="' + esc(s.name) + (s.applied ? ', applied' : ', available') + '" title="' + esc(s.name) + '"><span class="rf-skill-mono">' + esc(s.mono) + '</span></button>';
     }
@@ -371,11 +378,12 @@ RF.register({
       if (c.status === 'pass') { big = '<span class="c15-big"><span>' + c.passed + '</span> of ' + c.total + '</span>'; sub = 'checks pass on the candidate'; }
       else if (c.status === 'pending') { big = '<span class="c15-big txt">Not run yet</span>'; sub = 'Checks start at step 5'; }
       else { big = '<span class="c15-big txt">No result</span>'; sub = 'The checks never finished'; }
-      var ct = c.status === 'pass' ? 'ok' : (c.status === 'pending' ? 'wait' : 'stop');
-      var pt = e.proof.status === 'demonstrated' ? 'ok' : (v.scenario === 'interrupted' ? 'stop' : 'wait');
-      var rt = e.review.status === 'not_started' ? 'wait' : (e.review.caveat ? 'warn' : 'ok');   /* a review that passed with a caveat is not a plain green tick */
-      var dt = v.diff.partial ? (v.scenario === 'interrupted' ? 'stop' : 'wait') : 'ok';
-      return { big: big, sub: sub, ct: ct, pt: pt, rt: rt, dt: dt };
+      var live = v.scenario === 'running', ok = c.status === 'pass';
+      var ct = ok ? 'ok' : (c.status === 'pending' ? 'wait' : 'off');   /* checks that never ran are not failed checks, so no red cross */
+      var pt = e.proof.status === 'demonstrated' ? 'ok' : (e.proof.before.recorded ? 'half' : 'wait');   /* the shared data records the "before" half only until the checks finish */
+      var rt = e.review.status === 'not_started' ? (live ? 'wait' : 'off') : (e.review.caveat ? 'warn' : 'ok');   /* a review that passed with a caveat is not a plain green tick */
+      var dt = v.diff.partial ? 'wait' : (ok ? 'ok' : 'warn');   /* all files written is not the same as verified */
+      return { big: big, sub: sub, ct: ct, pt: pt, rt: rt, dt: dt, pl: e.proof.statusLabel.toLowerCase() };
     }
     function chatForm() { return '<form class="rf-chatform" data-act="chat-form" autocomplete="off"><input name="msg" type="text" data-c15-f="chat-in" placeholder="Ask or tell RockFlow something" aria-label="Message"><button type="submit" class="rf-sendbtn" aria-label="Send">' + icon('send', 15) + '</button></form>'; }
 
@@ -399,8 +407,9 @@ RF.register({
     BODY.decisions = function (v, sz) {
       var d = v.decision, q = v.decisions.slice(1);
       if (sz === 'S') return '<div data-rf="decision"><div class="c15-split" style="align-items:center"><div class="c15-num"><b>' + v.pendingCount + '</b><span>waiting</span></div><span class="c15-dtag">' + dueTag(d) + '</span></div><p class="c15-one c15-dq">' + esc(d.question) + '</p></div>';
-      if (sz === 'M') return '<div data-rf="decision" class="c15-dm" style="display:flex;flex-direction:column;gap:9px;flex:1;min-height:0;justify-content:space-between"><span class="c15-dtag">' + dueTag(d) + ': ' + esc(d.due) + '</span><p class="c15-lead">' + esc(d.question) + '</p><p class="c15-tall c15-lbl" style="margin:0;font-size:14px;color:var(--ti)">' + esc(d.why) + '</p>' + opts(d) +
-        '<p class="c15-lbl" style="margin:0">' + q.length + ' more in the queue. <button type="button" class="c15-undo" data-c15-expand="decisions" data-c15-f="more">See them</button></p></div>';
+      if (sz === 'M') return '<div data-rf="decision" class="c15-dm"><span class="c15-dtag">' + dueTag(d) + ': ' + esc(d.due) + '</span><p class="c15-lead">' + esc(d.question) + '</p><p class="c15-tall c15-lbl c15-why">' + esc(d.why) + '</p>' + opts(d) +
+        '<div class="c15-dfoot"><div class="c15-tall c15-qs">' + q.map(function (x) { return '<p><b>' + dueTag(x) + '</b> ' + esc(x.question) + '</p>'; }).join('') + '</div>' +
+        '<p class="c15-lbl">' + q.length + ' more in the queue. <button type="button" class="c15-undo" data-c15-expand="decisions" data-c15-f="more">See them</button></p></div></div>';
       return '<div class="c15-screen" data-rf="decision"><span class="c15-dtag" style="background:#1d1106;color:#fff;display:inline-flex;margin-bottom:8px">' + (d.blocking ? 'Blocking: ' : 'Not blocking: ') + esc(d.due) + '</span><p class="c15-lead" style="font-size:21px">' + esc(d.question) + '</p><p class="mu">' + esc(d.why) + '</p>' + ui.checklist(d) + opts(d) +
         '<h3 style="margin-top:18px">Also waiting</h3>' + q.map(function (x) {
           return '<div class="c15-qrow"><b>' + esc(x.question) + '</b><span class="mu">' + esc(x.why) + '</span>' + (x.answered ? '<p class="mu" style="margin-top:4px">' + esc(x.answeredOption.consequence) + ' <button type="button" class="c15-undo" data-act="unanswer" data-decision="' + esc(x.id) + '">Undo</button></p>' :
@@ -408,10 +417,10 @@ RF.register({
     };
     BODY.evidence = function (v, sz) {
       var e = v.evidence, b = evBits(v);
-      if (sz === 'S') return '<div>' + b.big + '<p class="c15-lbl" style="margin:4px 0 0">' + esc(b.sub) + '</p></div><div class="c15-minis c15-tall-s"><span>' + mark(b.ct) + 'Checks</span><span>' + mark(b.pt) + 'Proof</span><span>' + mark(b.rt, b.rt === 'warn' ? e.review.statusLabel : '') + 'Review' + (b.rt === 'warn' ? ' (caveat)' : '') + '</span></div>';
-      if (sz === 'M') return '<div class="c15-rows"><div class="c15-row">' + mark(b.ct) + '<div><b>Checks</b>' + esc(e.checks.candidate.label) + '</div></div><div class="c15-row">' + mark(b.dt) + '<div><b>Diff</b>' + esc(v.diff.note) + '</div></div>' +
+      if (sz === 'S') return '<div>' + b.big + '<p class="c15-lbl" style="margin:4px 0 0">' + esc(b.sub) + '</p></div><div class="c15-minis c15-tall-s"><span>' + mark(b.ct) + 'Checks</span><span>' + mark(b.pt, b.pt === 'half' ? 'Proof of fix: ' + b.pl : '') + 'Proof' + (b.pt === 'half' ? ' ' + b.pl : '') + '</span><span>' + mark(b.rt, b.rt === 'warn' ? e.review.statusLabel : '') + 'Review' + (b.rt === 'warn' ? ' (caveat)' : '') + '</span></div>';
+      if (sz === 'M') return '<div class="c15-rows"><div class="c15-row">' + mark(b.ct) + '<div><b>Checks</b>' + esc(e.checks.candidate.label) + '</div></div><div class="c15-row">' + mark(b.dt) + '<div><b>Diff</b>' + esc(v.diff.note) + (b.dt === 'warn' ? ' Not verified.' : '') + '</div></div>' +
         '<div class="c15-row">' + mark(b.pt) + '<div><b>Proof of fix: ' + esc(e.proof.statusLabel.toLowerCase()) + '</b>' + esc(e.proof.after.recorded ? 'Fails on main, passes on the candidate.' : 'Fails on main. ' + e.proof.after.detail) + '</div></div>' +
-        '<div class="c15-row">' + mark(b.rt) + '<div><b>Independent review: ' + esc(e.review.statusLabel.toLowerCase()) + '</b>' + (e.review.caveat ? esc(e.review.caveat.split('. ')[0]) + '.' : 'Review starts at step 6.') + '</div></div></div>';
+        '<div class="c15-row">' + mark(b.rt) + '<div><b>Independent review: ' + esc(e.review.statusLabel.toLowerCase()) + '</b>' + (e.review.caveat ? esc(e.review.caveat.split('. ')[0]) + '.' : (v.scenario === 'running' ? 'Review starts at step 6.' : 'The run stopped before step 6.')) + '</div></div></div>';
       var body;
       if (st.evTab === 'checks') body = '<p class="c15-lead">' + esc(e.verdict.text) + '</p><div class="c15-twin"><div>' + mark('ok') + '<b>Main</b>' + esc(e.checks.base.label) + '</div><div>' + mark(b.ct) + '<b>Candidate</b>' + esc(e.checks.candidate.label) + '</div><div>' + mark(b.pt) + '<b>Proof of fix</b>' + esc(e.proof.statusLabel) + '</div><div>' + mark(b.rt) + '<b>Independent review</b>' + esc(e.review.statusLabel) + '</div></div>' + ui.testRows(v) + '<p class="c15-note">Showing the ' + e.tests.length + ' checks that matter for this change. ' + e.checks.candidate.total + ' run in full.</p>';
       else if (st.evTab === 'diff') body = '<p class="mu">' + esc(v.diff.note) + ' Pick a skill to see which hunks it shaped.</p><div class="c15-chips" style="margin:8px 0 12px">' + v.skills.filter(function (s) { return s.applied; }).map(function (s) {
@@ -442,11 +451,12 @@ RF.register({
     BODY.model = function (v, sz) {
       var m = v.models, a = m.active;
       var bars = function (n) { var s = ''; for (var i = 1; i <= 5; i++) s += '<i class="' + (i <= n ? 'on' : '') + '"></i>'; return '<span class="rf-bars">' + s + '</span>'; };
-      if (sz === 'S') return '<span class="c15-lbl c15-hs">Writes run ' + esc(v.run.num) + '</span><span class="c15-modelchip">' + ui.modelChip(v) + '</span><div class="c15-bars c15-tall-s"><span>Speed ' + bars(a.speed) + '</span><span>Depth ' + bars(a.depth) + '</span></div><span class="c15-lbl">Reviewed by <b>' + esc(m.reviewer.name) + '</b>' + (m.changed ? '. Next run: ' + esc(m.next.name) : '') + '</span>';
-      if (sz === 'M') return '<span class="c15-modelchip">' + ui.modelChip(v) + '</span><div class="c15-bars"><span>Speed ' + bars(a.speed) + '</span><span>Depth ' + bars(a.depth) + '</span><span>' + esc(a.context) + '</span></div><p class="c15-lbl" style="margin:0">' + esc(m.note) + '</p><p class="c15-tall c15-lbl" style="margin:0">' + esc(a.blurb) + ' ' + esc(a.pace) + '</p><div class="c15-tall2">' + m.list.map(function (x) {
+      var rate = function (cls, extra) { return '<div class="c15-rate ' + cls + '"><span class="c15-rl">Catalogue rating, not measured</span><div class="c15-bars"><span>Speed ' + bars(a.speed) + '</span><span>Depth ' + bars(a.depth) + '</span>' + (extra || '') + '</div></div>'; };
+      if (sz === 'S') return '<span class="c15-lbl c15-hs">Writes run ' + esc(v.run.num) + '</span><span class="c15-modelchip">' + ui.modelChip(v) + '</span>' + rate('c15-tall-s') + '<span class="c15-lbl">Reviewed by <b>' + esc(m.reviewer.name) + '</b>' + (m.changed ? '. Next run: ' + esc(m.next.name) : '') + '</span>';
+      if (sz === 'M') return '<span class="c15-modelchip">' + ui.modelChip(v) + '</span>' + rate('', '<span>' + esc(a.context) + '</span>') + '<p class="c15-lbl" style="margin:0">' + esc(m.note) + '</p><p class="c15-tall c15-lbl" style="margin:0">' + esc(a.blurb) + ' ' + esc(a.pace) + '</p><div class="c15-tall2">' + m.list.map(function (x) {
           return '<div class="c15-pr"><span><b>' + esc(x.name) + '</b> ' + esc(x.size) + (x.id === a.id ? ', this run' : '') + (x.id === m.reviewer.id ? ', reviewer' : '') + '</span><button type="button" class="c15-pick" data-act="model-pick" data-model="' + esc(x.id) + '" aria-pressed="' + (x.id === m.next.id) + '">' + (x.id === m.next.id ? 'Next run uses this' : 'Use for next run') + '</button></div>'; }).join('') + '</div><p class="c15-lbl" style="margin:auto 0 0">Reviewed by <b>' + esc(m.reviewer.name) + '</b>. ' + esc(m.reviewerRule) + '</p>';
       return '<div class="c15-screen"><p class="c15-lead sm">' + esc(m.note) + '</p>' + m.list.map(function (x) {
-        return '<div class="c15-mrow"><div><b>' + esc(x.name) + '</b> <span class="mu">' + esc(x.size) + ', ' + esc(x.context) + '</span>' + (x.id === a.id ? ' <span class="c15-kind fact">this run</span>' : '') + (x.id === m.reviewer.id ? ' <span class="c15-kind">reviewer</span>' : '') + '<p>' + esc(x.blurb) + ' ' + esc(x.pace) + '</p><p>Speed ' + bars(x.speed) + ' Depth ' + bars(x.depth) + '</p></div><button type="button" class="c15-pick" data-act="model-pick" data-model="' + esc(x.id) + '" aria-pressed="' + (x.id === m.next.id) + '">' + (x.id === m.next.id ? 'Next run uses this' : 'Use for next run') + '</button></div>'; }).join('') +
+        return '<div class="c15-mrow"><div><b>' + esc(x.name) + '</b> <span class="mu">' + esc(x.size) + ', ' + esc(x.context) + '</span>' + (x.id === a.id ? ' <span class="c15-kind fact">this run</span>' : '') + (x.id === m.reviewer.id ? ' <span class="c15-kind">reviewer</span>' : '') + '<p>' + esc(x.blurb) + ' ' + esc(x.pace) + '</p><p>Catalogue rating, not measured. Speed ' + bars(x.speed) + ' Depth ' + bars(x.depth) + '</p></div><button type="button" class="c15-pick" data-act="model-pick" data-model="' + esc(x.id) + '" aria-pressed="' + (x.id === m.next.id) + '">' + (x.id === m.next.id ? 'Next run uses this' : 'Use for next run') + '</button></div>'; }).join('') +
         '<p class="c15-note">' + esc(m.reviewerRule) + '</p>' + ui.metrics(v, ['tokens', 'cost']) + '</div>';
     };
     BODY.chat = function (v, sz) {
