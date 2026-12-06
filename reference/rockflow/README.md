@@ -21,6 +21,8 @@ The original application port, `ui/c2-integrated` at `37808203bb56ece1cebc0312bd
 
 The saved Claude export `rockflow-c2-ui.patch`, Library version 0, has SHA-256 `06d41a7449b00c36b6984990241ae1667710c43d6491b0008140568ecadc9675`. Its compatible polish is integrated in the [dashboard](../../rockflow/dashboard/app.py), [Settings](../../rockflow/dashboard/settings_page.py) and [layout styles](../../rockflow/dashboard/style.css). The app puts **All projects** at the start of the Settings row, puts the Add project and Add model controls before their lists, folds long prose while leaving actions and Details visible, and shows the recorded model and step. The catalog keeps a single application implementation. The static C2 mockup predates this toolbar alignment.
 
+The later [Claude C2 Steady Polish reference](claude/c2-steady-polish/README.md) includes a [sanitized source patch](claude/c2-steady-polish/rockflow-c2-steady-polish-public.patch) for the Quiet and Basalt appearance workflow. The patch targets its original base. Use the compatibility notes to port selected behavior to the current app.
+
 ## Claude diagnosis concept
 
 The [Step 3 brief](claude/step-3-diagnosis/BRIEF.md) is the exact public brief from `claude/fervent-darwin-7hix6c` at `6a5f42ba33b86705ab917162aa31e3c58975713d`. It proposes evidence that distinguishes competing explanations and describes two fictional fixtures. The source branch contains the fixtures, grader and probe. There is no Step 3 engine implementation in that branch. Compare its separation criteria with the current evidence rules before deciding whether to port it. [Diagnosis fixtures and probe](https://github.com/DMAN96000/rockaiCodex/tree/6a5f42ba33b86705ab917162aa31e3c58975713d/example/diagnosis)
@@ -39,6 +41,6 @@ The standalone Codex patches describe the same five inputs. The saved `rockflow-
 
 ## Requested variants without an obtainable implementation
 
-The GitHub refs, coding checkout and available RockFlow export names did not identify exact deliverables for the later `ui/steady-polish`, `ui/modular-workspace` or `ui/design-playground` requests. The saved C2 polish and older prototypes above are the obtainable sources. The later requested Appearance work and any other Claude session edits need an exact commit or an approved generic export before they can be compared.
+The GitHub refs, coding checkout and available RockFlow exports did not identify exact deliverables for the later `ui/modular-workspace` or `ui/design-playground` requests. The Steady Polish implementation is available as the separate reference above.
 
 > Identify the exact commit, branch, or files for each later RockFlow UI variant you implemented. Compare them with this checkout and list the missing behaviors or artifacts. Leave work-side configuration, model wiring, company data and credentials out. If Dylan separately authorizes publication, put only the approved generic missing work on a new review branch. Keep the working application and main intact.

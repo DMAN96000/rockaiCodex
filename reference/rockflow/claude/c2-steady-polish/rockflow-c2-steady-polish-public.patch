@@ -1,0 +1,1411 @@
+diff --git a/AGENTS.md b/AGENTS.md
+index 8b91a0e40328780c5f814c4836676ccd134a3523..681eec5b80e008bce386e658871f34b51561c4d0 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -21,7 +21,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
+ | `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |
+ | `rockflow/workspace.py` | Dashboard API: project and model lists, conversation index, task status, background runner |
+ | `rockflow/configure.py` | Settings layer: appearance, project registration and edits (through `onboarding`), model list and Model Test, with backups and atomic writes |
+-| `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` and `settings_page.py` are the only Streamlit imports; `app.main()` is the entry point), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags, `.streamlit/config.toml` and the live presets), `style.css` and `appearance.css` |
++| `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` and `settings_page.py` are the only Streamlit imports; `app.main()` is the entry point), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags, `.streamlit/config.toml`, the live presets and the two looks Settings offers), `style.css`, `appearance.css` and `basalt.css` |
+ | `example/dashboard/` | Fictional dashboard projects and the scripted model used by its tests and `--demo` |
+ | `example/conversations/options.py` | The two-option fixture: two eligible changes to the same UI file, a scripted implementer that can write the wrong one and a reviewer that reads the diff; `tests/test_options_journey.py` drives it |
+ 
+@@ -65,7 +65,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
+   success through public entry points. Update `VERIFICATION.md` with observed results.
+ - After changing `rockflow/dashboard/theme.py`, run `python -m rockflow.dashboard --write-config .`
+   so the checkout's `.streamlit/config.toml` matches; a test fails until it does.
+-- Keep every palette color in `theme.py`. `style.css` and `appearance.css` use its `--rf-*`
++- Keep every palette color in `theme.py`. `style.css`, `appearance.css` and `basalt.css` use its `--rf-*`
+   variables and Streamlit's `data-testid`, `data-baseweb` and `st-key-*` hooks, never generated
+   class names. `appearance.css` also matches Streamlit 1.50.0's own colored-text values, which a
+   test checks against the installed Streamlit. After a Streamlit upgrade, recheck the presets in a
+diff --git a/README.md b/README.md
+index 5e47f78499782bbfc9d0a32c47bc71e0ee040df2..3cbcea91a459dab1ccf74b59f472ab26f14fe5da 100644
+--- a/README.md
++++ b/README.md
+@@ -203,12 +203,20 @@ off. The page uses system fonts and made no requests beyond the local server in
+ testing. Keep the address local: the dashboard has no sign-in and can move the
+ target branch.
+ 
+-The page is one conversation at a readable width under a top bar:
+-**RockFlow | project | Chats | History | Notes | ⚙**. Chats lists the project's
+-conversations and starts a new one. History lists every task with its status,
+-time and conversation, and opens a task with its details. Both lists close when
+-you click elsewhere or press Escape. Notes shows the read-only project notes in
+-the side panel. **Details** beside the task heading opens the side panel for
++The page is one conversation at a readable width. The top row holds the
++RockFlow name and the first projects. Every control you need while working is
++in one row of the conversation bar: **All projects | Settings | History |
++Chats | New Chat**, the chat title and **Run panel**. A host that covers the
++top row loses nothing, and on narrow screens the bar's controls become icons
++that keep their names. All projects switches project. Chats lists the
++project's conversations. History lists every task with its status, time and
++conversation, and opens a task with its details. Both lists close when you
++click elsewhere or press Escape. Notes, inside History, shows the read-only
++project notes in the side panel. A short reply is shown whole. A long one
++shows a preview and **Show the rest**; options, warnings and buttons are never
++inside that fold. One quiet line above the composer says which model answered
++and where the task is, such as "Birch (Automatic) · Candidate ready", read
++from the task's records. **Details** beside the task heading opens the side panel for
+ that task. The panel starts with Plan, Changes, Checks, Review, Proof and
+ Decision, each opening its full evidence, and the conversation narrows beside
+ it until you close it. The composer and its model picker follow the latest
+@@ -389,7 +397,7 @@ model answers every role of the task, including the independent review, which
+ is still a separate fresh request. Its optional `max_output_tokens` and
+ `timeout` replace the model connection's configured values for tasks that use
+ that model; without them the configured values apply as before. A task keeps its model through answers and
+-Continue, and the task header shows the model it used. A named model needs an
++Continue, and the line above the composer shows the model it used. A named model needs an
+ adapter with `for_model()`, such as the subprocess adapter. The list has no
+ credential fields. Authentication stays with the adapter and its environment.
+ 
+@@ -409,18 +417,23 @@ read-only.
+ 
+ ### Settings
+ 
+-The gear at the end of the top bar opens Settings in place of the
+-conversation; **Back to conversation** returns to the same conversation, panel
+-and model choice. Settings has three sections:
+-
+-- **Appearance**: Light (the Concept A theme), Dark, Grey and Red background,
+-  and an accent color. A choice applies at once and is kept in
+-  `appearance.json` in the dashboard home. Streamlit's own configuration is not
+-  changed: the presets are CSS over the native theme, so a few native details
+-  stay in Streamlit's colors (see VERIFICATION.md).
+-- **Projects**: the registered projects with their repository, base branch and
+-  checks. **Add project** asks for the repository, a name, the base branch, the
+-  read and write scope and the regression checks (reuse another project's,
++**Settings** in the conversation bar opens Settings over the conversation;
++**Close** returns to the same conversation, panel and model choice. Settings
++has three sections:
++
++- **Appearance**: two looks. **Quiet** is the Concept A theme: warm paper, thin
++  rules, a teal accent. **Basalt** has a dark band across the top, a chalk page,
++  rounder shapes and a raspberry accent. **Preview** shows a look in this
++  browser session only, ends when you leave the section or close Settings, and
++  saves nothing. **Use this look** keeps it in `appearance.json` in the dashboard
++  home, and **Reset to Quiet** returns to the default. A Dark, Grey, Red or
++  accent choice saved by an earlier version still displays until you pick a
++  look. Streamlit's own configuration is not changed: the looks are CSS over
++  the native theme, so a few native details stay in Streamlit's colors (see
++  VERIFICATION.md).
++- **Projects**: **Add project** is at the top, above the registered projects
++  with their repository, base branch and checks. It asks for the repository, a
++  name, the base branch, the read and write scope and the regression checks (reuse another project's,
+   detect them from the repository, or enter a test command), then shows exactly
+   what will be saved before anything is written. Registration uses the same
+   validation as `rockflow register`, reports every problem at once, writes the
+@@ -430,7 +443,8 @@ and model choice. Settings has three sections:
+   removes a project from the list only; its repository, configuration, run
+   records, conversations, notes and task branches stay, and **Register again**
+   brings it back with its history.
+-- **Models**: the models the composer offers, each with a display name, the
++- **Models**: **Add model** is at the top. These are the models the composer
++  offers, each with a display name, the
+   model identifier its model connection expects, and an API type chosen from
+   those the connection declares. **Test** sends one small request through the
+   selected project's connection and reports what came back. **Set default**,
+diff --git a/VERIFICATION.md b/VERIFICATION.md
+index 96b13731def3e132b4c7826aaa5279be37ef74c2..c651b8e6f9a4406f74cc5871ffbaea35ce21f4e3 100644
+--- a/VERIFICATION.md
++++ b/VERIFICATION.md
+@@ -1,5 +1,49 @@
+ # Verification record
+ 
++## Dashboard polish: one control row, two looks, folded replies, a quiet run line
++
++Branch `ui/c2-polish`, from `19bcdae`. All projects, conversations and replies were synthetic: the fictional
++fixture, plus a scratch adapter that lengthens one scripted answer. Nothing here touched a live checkout, the
++notebook launcher or a private runner. Hosted Studio was not available, so how Studio draws its own header over
++the brand row is not verified; the check below hides that row instead.
++
++What changed: All projects moved into the conversation bar beside Settings, History, Chats, New Chat and Run
++panel. Add project and Add model lead their sections. Appearance offers two looks (Quiet, the existing Concept A,
++and Basalt) with a session-only preview, Use this look, and Reset; an appearance saved earlier still displays.
++Prose replies longer than 700 characters or 12 lines show a preview and "Show the rest"; options, warnings and
++buttons are never inside the fold. One quiet line above the composer reads "model · step" from existing run
++state. A bug found on the way: in every non-default preset `appearance.css` painted Streamlit's 56 px header over
++the project row, so the row disappeared; the header is now transparent there.
++
++Fail before, pass after: the new and updated dashboard tests were run against the `19bcdae` dashboard code with
++the tests of this branch. Eight tests failed there (16 results, each from the app file and the notebook entry
++point): the one-row bar with All projects, two looks with a session-only preview, an earlier appearance still
++displaying, Add at the top, short and long replies, short and long messages of yours, the model and step line,
++and the candidate journey that reads that line. They pass on the branch.
++
++Results on this branch, Streamlit 1.50.0:
++
++| Run | Result |
++| --- | --- |
++| Full discovery, Python 3.13.18, Git 2.43.0 | 705 tests, OK, 1 skipped (offline editable install in a fresh venv) |
++| Full discovery, Python 3.9.25, Git 2.43.0 | 705 tests, OK, 2 skipped (packaging tests: this venv has no wheel) |
++| `python -m rockflow demo`, `demo --weekly` | both exit 0 |
++| `tests/browser_dashboard.py` (Chromium, 1440 and 680 wide) | OK |
++
++Git 2.25.1 was not run: its source and packages were not reachable from this environment, and the Python 3.9 run
++used Git 2.43.0. The branch changes no Git invocation (`rockflow/git.py` is untouched).
++
++Checked in a real browser at 1440, 1100, 768, 680 and 390 px wide on a synthetic project set with a 9-task chat,
++one long answer, five projects and one very long project name: the six controls share a row and stay inside the
++window at every width (icon-only, still named for screen readers, 40 px targets below 860 px of lane); no
++horizontal scroll; scrolling the thread keeps the bar and the composer in place and leaves the scroll position
++alone when a fold opens; with the brand row hidden, All projects still switches project; previewing Basalt does
++not save, ends on leaving the section or closing Settings, and Keep and Reset write `appearance.json`.
++
++Not verified: how hosted Studio frames the page; Basalt's display type on a machine without its system fonts
++(Avenir Next, Century Gothic and Trebuchet MS are tried in order); a chat where the newest turn is far below the
++first, which opens at its start (this branch does not change that).
++
+ ## Integrated candidate, second review round: five further fixes
+ 
+ Branch `review/png-tst-integrated`, on top of
+diff --git a/rockflow/dashboard/app.py b/rockflow/dashboard/app.py
+index 6fabcfcfc1d2b0177e49c219f094c9c2d7e31dea..02b9c35af5f7c80424d5aae9e85a39e21caf88fa 100644
+--- a/rockflow/dashboard/app.py
++++ b/rockflow/dashboard/app.py
+@@ -114,11 +114,11 @@ def open_settings():
+     if S.get("view") == "settings":
+         close_settings()
+     else:
+-        S.update(view="settings", sheet=None, detail=None)
++        S.update(view="settings", sheet=None, detail=None, look_preview=None)
+ 
+ 
+ def close_settings():
+-    S.update(view=None, project_form=None, model_form=None)
++    S.update(view=None, project_form=None, model_form=None, look_preview=None)
+ 
+ 
+ def choose_conversation(key):
+@@ -227,10 +227,14 @@ def main():
+     # st.html sanitizes away <style> and <iframe>; markdown with unsafe_allow_html is Streamlit's way to add CSS.
+     # The saved appearance is read on every run, so a change in Settings applies on the next rerun.
+     look = appearance(ws.home)
++    if S.get("view") == "settings" and S.get("look_preview") in theme.LOOKS:
++        look = dict(look, **{k: theme.LOOKS[S["look_preview"]][k] for k in ("preset", "accent")})  # Not saved.
+     sheets = [theme.css_variables(look["preset"], look["accent"]),
+               Path(__file__).with_name("style.css").read_text(encoding="utf-8")]
+     if not theme.is_native(look["preset"], look["accent"]):
+         sheets.append(Path(__file__).with_name("appearance.css").read_text(encoding="utf-8"))
++    if look["preset"] == "basalt":
++        sheets.append(Path(__file__).with_name("basalt.css").read_text(encoding="utf-8"))
+     if S.get("view") == "settings":
+         sheets.append(theme.swatch_css())
+     st.markdown("<style>" + "\n".join(sheets) + "</style>", unsafe_allow_html=True)
+@@ -341,13 +345,14 @@ def main():
+             for item in tabs:
+                 st.button(md(nav_title(item["name"], 32)), key=f"project-tab-{item['id']}",
+                           type="secondary" if item == project else "tertiary", on_click=select_project, args=(item["id"],))
+-        with st.popover("All projects"):
+-            for item in projects:
+-                st.button(md(item["name"]), key=f"all-project-{item['id']}", width="stretch",
+-                          type="secondary" if item == project else "tertiary", on_click=select_project, args=(item["id"],))
+ 
+     def conversation_bar():
+         with st.container(horizontal=True, key="conversation-bar", vertical_alignment="center", gap="small"):
++            with st.popover("All projects", icon=":material/folder_open:"):
++                for item in projects:
++                    st.button(md(item["name"]), key=f"all-project-{item['id']}", width="stretch",
++                              type="secondary" if item == project else "tertiary", on_click=select_project,
++                              args=(item["id"],))
+             gear()
+             with st.popover("History", icon=":material/history:"):
+                 history_menu()
+@@ -357,7 +362,8 @@ def main():
+             st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary",
+                       on_click=new_conversation)
+             title = next((c["title"] for c in conversations if c["id"] == S.get("conversation")), "New chat")
+-            st.html(f'<div class="rf-chat-title" title="{escape(title)}">{escape(title)}</div>')
++            st.html(f'<div class="rf-chat-title" title="{escape(project["name"])}: {escape(title)}">'
++                    f'<span class="rf-chat-project">{escape(project["name"])}</span>{escape(title)}</div>')
+             st.button("Run panel", key="toggle-run", icon=":material/right_panel_open:", on_click=toggle_rail)
+             # At compact widths the same control opens Details directly, without an intervening rail.
+             st.button("Run panel", key="compact-run", icon=":material/right_panel_open:", on_click=toggle_details,
+@@ -384,12 +390,23 @@ def main():
+             if not turn:
+                 st.subheader("What would you like to do?", anchor=False)
+                 return
+-            st.markdown(status_line(view["header_status"]) + f" · :gray[Model: {md(V.model_used(turn))}]")
++            line, more = V.run_line(turn, view["header_status"])
++            st.caption(md(line), help=md(more) if more else None)
++
++    def prose(text, key, suffix=""):
++        """RockFlow's or the operator's words: short ones inline, long ones as a preview with the rest behind a
++        control. Only prose folds. Options, warnings and buttons are drawn outside it, so they stay in view."""
++        preview, rest = V.fold_text(text)
++        st.markdown(md(preview) + (suffix if not rest else ""))
++        if rest:
++            with st.container(key=f"fold-{key}"):
++                with st.expander(f"Show the rest · {V.plural(len(rest.split()), 'more word')}"):
++                    st.markdown(md(rest) + suffix)
+ 
+     def you(text, key, note=""):
+         with st.container(key=f"you-{key}"):
+-            with st.expander("**You** · " + md(nav_title(text, 105)) + (f" · :gray[{md(note)}]" if note else "")):
+-                st.markdown(md(text))
++            st.caption("You" + (f" · {md(note)}" if note else ""))
++            prose(text, f"you-{key}")
+ 
+     def option_heading(item, held, tag, *, recommendation=":gray[recommended]"):
+         number = item["number"]
+@@ -523,7 +540,7 @@ def main():
+             label("Candidate review")
+             tone = "green" if accepted else "orange"
+             st.markdown(f":{tone}[●] **{decision}** · `{run['commit'][:12]}`")
+-            st.markdown(md(attempt.get("summary", run.get("commit_message", "").split("\n")[0])) + ".")
++            prose(attempt.get("summary", run.get("commit_message", "").split("\n")[0]), f"candidate-{turn['id']}", ".")
+             show_stages(stages)
+             if acceptance:
+                 branch = acceptance["branch"].removeprefix("refs/heads/")
+@@ -557,7 +574,7 @@ def main():
+                 return
+             with st.container(key=f"analysis-summary-{turn['id']}", gap="small"):
+                 label("RockFlow analysis")
+-                st.markdown(md(V.answer_text(turn)[0]))
++                prose(V.answer_text(turn)[0], f"answer-{turn['id']}")
+                 st.caption(f"Read {V.plural(len(run.get('inspected_files', [])), 'file')}. No tests ran.")
+             if V.source_changed(run):  # An answer built on an earlier one says when the source moved underneath it.
+                 st.caption(md(V.follow_up_note(run)))
+@@ -579,14 +596,14 @@ def main():
+                               on_click=start, args=("continue",), help="Restores this candidate, corrects the open "
+                                                                      "findings and has it reviewed again.")
+         elif key == "stopped":
+-            st.markdown(md(status["detail"]))
++            prose(status["detail"], f"stopped-{turn['id']}")
+             if latest and status.get("continuable"):
+                 st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(RUNNER.active()),
+                           on_click=start, args=("continue",))
+         elif key in ("ready", "accepted"):
+             candidate_review(turn, run, latest, current or status)
+         elif key == "no_change":
+-            st.markdown(md(run.get("summary", "Nothing to change.")))
++            prose(run.get("summary", "Nothing to change."), f"nochange-{turn['id']}")
+ 
+     def messages(turn, latest, live, current=None):
+         you(turn["message"], turn["id"], V.sent_note(turn["turn"]))
+@@ -614,7 +631,7 @@ def main():
+                               on_click=open_sheet, args=("task", turn["id"]))
+         if view.get("error") and not view["live"] and (not turns or turns[-1]["status"]["detail"] != view["error"]):
+             with st.container(key="rf-error"):
+-                st.markdown("I stopped: " + md(view["error"]))
++                prose("I stopped: " + view["error"], "error")
+ 
+     @st.fragment(run_every=1.5)
+     def live_conversation(conversation_id, dock_status):
+diff --git a/rockflow/dashboard/appearance.css b/rockflow/dashboard/appearance.css
+index bfe7b76d224e11f63dfad0339f015595c18c7a58..7597b2456ce582277e06172d27428169001222eb 100644
+--- a/rockflow/dashboard/appearance.css
++++ b/rockflow/dashboard/appearance.css
+@@ -7,8 +7,10 @@
+ :root { color-scheme: var(--rf-scheme); }
+ 
+ /* Page, header and the bottom area. */
+-.stApp, [data-testid="stApp"], [data-testid="stHeader"], [data-testid="stMain"], [data-testid="stBottom"],
++.stApp, [data-testid="stApp"], [data-testid="stMain"], [data-testid="stBottom"],
+ [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] { background: var(--rf-paper); color: var(--rf-ink); }
++/* Streamlit's header keeps its height whatever style.css asks for. Painted, it would hide the project row. */
++[data-testid="stHeader"] { background: transparent; }
+ [data-testid="stSidebar"] { background: var(--rf-paper2); }
+ [data-testid="stHeader"] button, [data-testid="stToolbar"] button { color: var(--rf-ink2); }
+ [data-testid="stDecoration"] { display: none; }
+diff --git a/rockflow/dashboard/basalt.css b/rockflow/dashboard/basalt.css
+new file mode 100644
+index 0000000000000000000000000000000000000000..d959ca0661f5db52c9b16540c6afaaa8f1898fc5
+--- /dev/null
++++ b/rockflow/dashboard/basalt.css
+@@ -0,0 +1,67 @@
++/* The Basalt look: a dark band across the top, chalk below, rounder shapes, display type on titles and a
++   raspberry accent. Loaded after appearance.css and only when the Basalt preset is on screen (live, or
++   previewed in Settings). Colors are --rf-* variables from theme.py, never values written here. Quiet, the
++   default, needs none of this. */
++
++:root { --rf-display: "Avenir Next", "Century Gothic", "Trebuchet MS", "Gill Sans", "Segoe UI", sans-serif; }
++
++/* Type: titles, the brand, buttons and labels take the display face; reading text keeps the system face. */
++.stApp h1, .stApp h2, .stApp h3, .stApp h4, .rf-brand, .rf-chat-title, .rf-label, .rf-question,
++.stApp [data-testid^="stBaseButton-"], .stApp [data-testid="stPopoverButton"] {
++  font-family: var(--rf-display); }
++.stApp h3, .stApp h4 { font-weight: 700; letter-spacing: -.01em; }
++.rf-brand { font-weight: 700; font-size: 20px; letter-spacing: -.02em; color: var(--rf-on-chrome); }
++.rf-question { font-size: 17px; font-weight: 500; }
++.rf-label { text-transform: none; letter-spacing: 0; font-size: 13px; font-weight: 700; color: var(--rf-accent); }
++
++/* The band: project row and conversation row read as one dark strip. */
++.st-key-topnav, .st-key-conversation-bar { background: var(--rf-chrome); color: var(--rf-on-chrome); }
++.st-key-topnav { border-bottom: 1px solid var(--rf-chrome2); }
++.st-key-conversation-bar { border-bottom: 0; box-shadow: 0 6px 16px -10px var(--rf-ink); position: relative; z-index: 2; }
++.st-key-topnav [data-testid="stBaseButton-tertiary"] { color: var(--rf-on-chrome); }
++.st-key-topnav [data-testid="stBaseButton-tertiary"]:hover { color: var(--rf-accent-chrome); background: var(--rf-chrome2); }
++.st-key-topnav [data-testid="stBaseButton-secondary"] { background: transparent; color: var(--rf-on-chrome); border-color: transparent;
++  box-shadow: inset 0 -3px var(--rf-accent-chrome); }
++.st-key-conversation-bar [data-testid="stBaseButton-secondary"], .st-key-conversation-bar [data-testid="stPopoverButton"] {
++  background: var(--rf-chrome2); color: var(--rf-on-chrome); border-color: var(--rf-chrome2); border-radius: 999px; }
++.st-key-conversation-bar [data-testid="stBaseButton-secondary"]:hover, .st-key-conversation-bar [data-testid="stPopoverButton"]:hover {
++  border-color: var(--rf-accent-chrome); color: var(--rf-on-chrome); }
++.st-key-conversation-bar [data-testid="stBaseButton-primary"] {
++  background: var(--rf-accent-chrome); border-color: var(--rf-accent-chrome); color: var(--rf-chrome); border-radius: 999px; font-weight: 700; }
++.st-key-conversation-bar [data-testid="stBaseButton-primary"]:hover { background: var(--rf-on-chrome); border-color: var(--rf-on-chrome); color: var(--rf-chrome); }
++.st-key-conversation-bar [data-testid="stBaseButton-secondary"]:focus-visible, .st-key-conversation-bar [data-testid="stPopoverButton"]:focus-visible,
++.st-key-conversation-bar [data-testid="stBaseButton-primary"]:focus-visible, .st-key-topnav button:focus-visible {
++  outline: 2px solid var(--rf-accent-chrome); outline-offset: 2px; }
++.st-key-conversation-bar [data-testid="stBaseButton-secondary"]:disabled { background: var(--rf-chrome2); color: var(--rf-on-chrome); opacity: .55; }
++.rf-chat-title { color: var(--rf-on-chrome); border-left-color: var(--rf-chrome2); font-weight: 700; }
++.rf-chat-project { color: color-mix(in srgb, var(--rf-on-chrome) 70%, var(--rf-chrome)); font-weight: 500; }
++.rf-chat-project::after { color: var(--rf-accent-chrome); }
++
++/* Messages: yours is a solid accent bubble with one square corner; cards are rounder with a thick stratum edge. */
++.stApp [class*="st-key-you-"] { background: var(--rf-accent); border-radius: 20px 20px 5px 20px; padding: .6rem 1.05rem .7rem; }
++.stApp [class*="st-key-you-"] p, .stApp [class*="st-key-you-"] [data-testid="stCaptionContainer"],
++.stApp [class*="st-key-you-"] [data-testid="stCaptionContainer"] p, .stApp [class*="st-key-you-"] [data-testid="stExpander"] summary p {
++  color: var(--rf-on-accent); }
++.stApp [class*="st-key-you-"] [data-testid="stExpander"] summary svg { color: var(--rf-on-accent); fill: var(--rf-on-accent); }
++.stApp [class*="st-key-you-"] summary:focus-visible { outline-color: var(--rf-on-accent); }
++[class*="st-key-analysis-summary-"], [class*="st-key-option-card-"], [class*="st-key-change-preview-"],
++[class*="st-key-candidate-review-"] { border-radius: 18px; padding: .8rem 1.1rem; }
++[class*="st-key-analysis-summary-"] { background: var(--rf-surface); border-color: var(--rf-rule2); border-left: 5px solid var(--rf-accent); }
++[class*="st-key-candidate-review-"] { border-left: 5px solid var(--rf-accent); }
++[class*="st-key-option-card-selected-"] { box-shadow: inset 5px 0 var(--rf-accent), 0 8px 18px -14px var(--rf-accent); }
++.rf-preview-files li, .rf-review-stages li { border-radius: 999px; }
++.rf-review-stages { border-radius: 999px; padding: .3rem .4rem; }
++
++/* Buttons are pills; the composer is a card that floats above the thread. */
++.stApp [data-testid^="stBaseButton-"], .stApp [data-testid="stPopoverButton"] { border-radius: 999px; }
++.stApp [data-testid="stBaseButton-primary"] { font-weight: 700; }
++.st-key-dock { background: var(--rf-surface); border-top: 0; box-shadow: 0 -12px 22px -18px var(--rf-ink); }
++.stApp [data-testid="stChatInput"], .stApp [data-testid="stChatInput"] > div { border-radius: 22px; }
++.stApp [data-baseweb="select"] > div { border-radius: 14px; }
++
++/* Panels. */
++.st-key-drawer { border-left: 4px solid var(--rf-accent); }
++.st-key-run-rail { border-left: 0; box-shadow: inset 1px 0 var(--rf-rule2); }
++[class*="st-key-fold-"] [data-testid="stExpander"] summary p { color: var(--rf-accent); }
++.st-key-look-quiet, .st-key-look-basalt { border-radius: 18px; }
++.rf-look-sample { border-radius: 14px; }
+diff --git a/rockflow/dashboard/settings_page.py b/rockflow/dashboard/settings_page.py
+index ec91d1f1712f756bfcfa0eb87c8c7614e7868040..3bbcd623a98938511148d6ca9fc2a6498441ff15 100644
+--- a/rockflow/dashboard/settings_page.py
++++ b/rockflow/dashboard/settings_page.py
+@@ -66,6 +66,7 @@ def section_row(current):
+ 
+ 
+ def choose_section(key):
++    S["look_preview"] = None
+     S["settings_section"] = key
+     S["settings_problems"] = []
+     S.pop("settings_notice", None)
+@@ -85,29 +86,61 @@ def checks_line(project):
+ 
+ 
+ # ----------------------------------------------------------------------------- appearance
+-def appearance_section(ws):
+-    current = C.appearance(ws.home)
+-    if current["error"]:
+-        st.warning(md(current["error"]))
++def look_sample():
++    """A small picture of a look, colored by theme.swatch_css from the look's own palette."""
++    st.html('<div class="rf-look-sample" aria-hidden="true"><span class="bar"></span>'
++            '<span class="bubble"></span><span class="reply"></span><span class="button"></span></div>')
++
+ 
+-    def choose(preset=None, accent=None):
++def appearance_section(ws):
++    saved = C.appearance(ws.home)
++    if saved["error"]:
++        st.warning(md(saved["error"]))
++    here = theme.look_key(saved["preset"], saved["accent"])
++    trying = S.get("look_preview") if S.get("look_preview") in theme.LOOKS else None
++
++    def keep(key):
++        look = theme.LOOKS[key]
+         try:
+-            C.save_appearance(ws.home, preset or current["preset"], accent or current["accent"])
++            C.save_appearance(ws.home, look["preset"], look["accent"])
+         except (Stop, OSError) as exc:
+             notice(str(exc), "error")
+-
+-    st.markdown("#### Theme")
+-    with st.container(horizontal=True, key="presets"):
+-        for key, preset in theme.PRESETS.items():
+-            st.button(preset["label"], key=f"preset-{key}", on_click=choose, kwargs={"preset": key},
+-                      type="primary" if key == current["preset"] else "secondary")
+-    st.markdown("#### Accent")
+-    with st.container(horizontal=True, key="accents"):
+-        for key, accent in theme.ACCENTS.items():
+-            st.button(accent["label"], key=f"accent-{key}", on_click=choose, kwargs={"accent": key},
+-                      type="primary" if key == current["accent"] else "secondary")
+-    st.caption(f"Changes apply right away and are kept in {C.APPEARANCE} in the dashboard home. Streamlit's own "
+-               "configuration is not changed.", help=md(ws.home / C.APPEARANCE))
++        else:
++            S["look_preview"] = None
++
++    def preview(key):
++        S["look_preview"] = key
++
++    def stop_previewing():
++        S["look_preview"] = None
++
++    st.caption("Preview a look on this page and keep it only if you like it. Looks change colors and shapes, never "
++               "what RockFlow does.")
++    if trying:
++        with st.container(horizontal=True, key="look-preview-note", vertical_alignment="center"):
++            st.markdown(f"Previewing **{md(theme.LOOKS[trying]['label'])}**. It is not saved yet.")
++            st.button(f"Keep {theme.LOOKS[trying]['label']}", key="look-keep", type="primary", on_click=keep, args=(trying,))
++            st.button("Stop previewing", key="look-stop", on_click=stop_previewing)
++    columns = st.columns(len(theme.LOOKS))
++    for column, (key, look) in zip(columns, theme.LOOKS.items()):
++        with column, st.container(key=f"look-{key}", border=True, gap="small"):
++            look_sample()
++            st.markdown(f"**{md(look['label'])}**" + (" :gray[current]" if key == here else ""))
++            st.caption(md(look["about"]))
++            with st.container(horizontal=True):
++                st.button("Preview", key=f"look-preview-{key}", disabled=key == trying or (key == here and not trying),
++                          on_click=preview, args=(key,))
++                st.button("Use this look", key=f"look-use-{key}", type="primary" if key != here else "secondary",
++                          disabled=key == here, on_click=keep, args=(key,))
++    if here is None:
++        earlier = f"{theme.PRESETS[saved['preset']]['label']} with the {theme.ACCENTS[saved['accent']]['label']} accent"
++        st.caption(f"Your saved look is {md(earlier)}, from an earlier version. It still works. Choosing one of "
++                   "the looks above replaces it.")
++    default = theme.look_key(theme.DEFAULT["preset"], theme.DEFAULT["accent"])
++    st.button(f"Reset to {theme.LOOKS[default]['label']}", key="look-reset",
++              disabled=here == default and not trying, on_click=keep, args=(default,))
++    st.caption(f"Kept in {C.APPEARANCE} in the dashboard home. Streamlit's own configuration is not changed.",
++               help=md(ws.home / C.APPEARANCE))
+ 
+ 
+ # ----------------------------------------------------------------------------- projects
+@@ -313,6 +346,10 @@ def unregister_dialog(ws, project_id):
+ 
+ def projects_section(ws, projects, busy):
+     form = S.get("project_form") or ""
++    if form == "add":
++        add_form(ws, projects, busy)
++    elif not form.startswith("edit:"):
++        st.button("Add project", key="project-add", icon=":material/add:", on_click=start_add, args=(ws,))
+     for project in projects:
+         with st.container(key=f"srow-p-{project['id']}"):
+             cells = st.columns([3, 2], vertical_alignment="center")
+@@ -329,10 +366,6 @@ def projects_section(ws, projects, busy):
+             edit_form(ws, project, projects, busy)
+     if not projects:
+         st.caption("No projects are registered yet.")
+-    if form == "add":
+-        add_form(ws, projects, busy)
+-    elif not form.startswith("edit:"):
+-        st.button("Add project", key="project-add", on_click=start_add, args=(ws,))
+     try:
+         hidden = C.unregistered(ws)
+     except Stop as exc:
+@@ -487,9 +520,13 @@ def models_section(ws, project, busy):
+                    "or removed. " + md(models["error"]))
+         return
+     found = C.connections_capabilities(ws)
++    form = S.get("model_form") or ""
++    if form == "add":
++        model_form(ws, found, busy)
++    elif not form.startswith("edit:"):
++        st.button("Add model", key="model-add", icon=":material/add:", on_click=start_model)
+     st.caption(f"Model tests use the connection for {md(project['name'])}.")
+     automatic_row(ws, models, busy)
+-    form = S.get("model_form") or ""
+     for index, entry in enumerate(models["models"]):
+         with st.container(key=f"srow-m-{index}"):
+             cells = st.columns([2, 5], vertical_alignment="center")
+@@ -513,10 +550,6 @@ def models_section(ws, project, busy):
+             st.rerun()
+         if form == f"edit:{entry['name']}":
+             model_form(ws, found, busy, original=entry["name"])
+-    if form == "add":
+-        model_form(ws, found, busy)
+-    elif not form.startswith("edit:"):
+-        st.button("Add model", key="model-add", on_click=start_model)
+     broken = [item for item in found if item["error"]]
+     for item in broken:
+         st.caption(f":orange[●] The model connection of {md(item['name'])} could not be loaded: {md(item['error'])}")
+diff --git a/rockflow/dashboard/style.css b/rockflow/dashboard/style.css
+index 7891a6bc8e37767cd621a349f9a885450689695d..b8011edcd6844c572e65e30b9c4a9c38f19c9c61 100644
+--- a/rockflow/dashboard/style.css
++++ b/rockflow/dashboard/style.css
+@@ -69,7 +69,8 @@
+ [data-testid="stHeader"] { height: 0; }
+ [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] { gap: 0; }
+ .st-key-topnav { height: 54px; margin: 0; padding: 0 18px; gap: 6px; flex-wrap: nowrap; background: var(--rf-paper2); }
+-.st-key-topnav button, .st-key-conversation-bar button, .st-key-rail-head button,
++.st-key-topnav button, .st-key-conversation-bar button, .st-key-conversation-bar [data-testid="stPopoverButton"],
++.st-key-rail-head button,
+ .st-key-settings-head button, .st-key-tab-row button { min-height: 30px; padding: 2px 8px; }
+ .st-key-topnav [data-testid="stHtml"], .st-key-rail-head [data-testid="stHeading"] { width: auto; }
+ .st-key-topnav [class*="st-key-project-tab-"] button { border: 0; border-radius: 0; }
+@@ -82,6 +83,8 @@
+ .st-key-conversation-bar > :has(.rf-chat-title) { min-width: 0; flex: 1 1 0; overflow: hidden; }
+ .rf-chat-title { border-left: 1px solid var(--rf-rule2); padding-left: 12px; color: var(--rf-ink);
+   font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
++.rf-chat-project { color: var(--rf-ink3); font-weight: 500; }
++.rf-chat-project::after { content: "/"; margin: 0 .5em; color: var(--rf-rule2); }
+ .st-key-compact-run { display: none; }
+ .st-key-timeline-shell { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
+ .st-key-timeline { height: 100%; overflow-y: auto; padding: 16px max(16px, calc((100% - 960px) / 2)); }
+@@ -114,19 +117,53 @@
+ .st-key-tab-row, .st-key-settings-sections { gap: 4px; }
+ .st-key-drawer-head { flex-wrap: nowrap; }
+ .st-key-drawer-head .st-key-tab-row { flex-wrap: nowrap; overflow-x: auto; }
+-[class*="st-key-you-"] { width: min(620px, 92%); margin-left: auto; padding: 0; background: var(--rf-accent-wash); border: 0; }
+-[class*="st-key-you-"] summary p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
++[class*="st-key-you-"] { width: min(620px, 92%); margin-left: auto; padding: .5rem .9rem .6rem; background: var(--rf-accent-wash);
++  border: 0; gap: .15rem; }
++[class*="st-key-you-"] [data-testid="stCaptionContainer"] { font-size: .78rem; line-height: 1.2; }
++[class*="st-key-you-"] [data-testid="stMarkdownContainer"] p { overflow-wrap: anywhere; }
++
++/* A long reply: its preview reads as the reply, and the rest sits behind one quiet control in the accent. */
++[class*="st-key-fold-"] [data-testid="stExpander"] details { border: 0; background: transparent; }
++[class*="st-key-fold-"] [data-testid="stExpander"] summary { padding: .15rem 0; min-height: 2rem; width: fit-content; }
++[class*="st-key-fold-"] [data-testid="stExpander"] summary p { font-size: .86rem; font-weight: 600; color: var(--rf-accent); }
++[class*="st-key-fold-"] [data-testid="stExpander"] summary svg { color: var(--rf-accent); fill: var(--rf-accent); }
++[class*="st-key-fold-"] [data-testid="stExpanderDetails"] { padding: .1rem 0 0; }
++[class*="st-key-fold-"] summary:focus-visible { outline: 2px solid var(--rf-accent); outline-offset: 2px; }
++
++/* The one line above the composer: model and step. It is quiet on purpose. */
++.st-key-dock .st-key-task-head [data-testid="stCaptionContainer"] p { color: var(--rf-ink3); font-size: .8rem; }
+ @media (max-width: 859px) {
+   .st-key-run-rail, .st-key-toggle-run { display: none; }
+   .st-key-compact-run { display: block; }
+   .st-key-drawer { width: 100%; }
+   .st-key-conversation-bar { padding: 6px 10px; }
+   .st-key-topnav { overflow-x: auto; }
++  .rf-chat-project { display: none; }
+ }
+-@media (max-width: 600px) {
+-  .st-key-conversation-bar { gap: 3px; }
+-  .st-key-conversation-bar button { padding: 2px 4px; }
+-  .st-key-conversation-bar button [data-testid="stIconMaterial"] { display: none; }
++/* Narrow lanes (a phone, or a window with the Run panel open): the six controls become icons that keep their names
++   for screen readers, and the project name gives way to the chat title, then the title to the controls. This follows
++   the lane's own width, not the window's, because the Run panel takes space from it. */
++.st-key-chat-lane { container: lane / inline-size; }
++@container lane (max-width: 860px) {
++  .rf-chat-project { display: none; }
++  .st-key-conversation-bar { gap: 4px; padding: 6px 8px; }
++  .st-key-conversation-bar button, .st-key-conversation-bar [data-testid="stPopoverButton"] {
++    min-width: 40px; min-height: 40px; padding: 2px 8px; justify-content: center; }
++  .st-key-conversation-bar [data-testid="stBaseButton-secondary"] > div, .st-key-conversation-bar [data-testid="stBaseButton-primary"] > div,
++  .st-key-conversation-bar [data-testid="stPopoverButton"] > div { gap: 0; }
++  .st-key-conversation-bar [data-testid="stBaseButton-secondary"] [data-testid="stMarkdownContainer"],
++  .st-key-conversation-bar [data-testid="stBaseButton-primary"] [data-testid="stMarkdownContainer"],
++  .st-key-conversation-bar [data-testid="stPopoverButton"] [data-testid="stMarkdownContainer"] {
++    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
++  .st-key-conversation-bar [data-testid="stPopoverButton"] > div:last-child svg { display: none; }
++  .st-key-conversation-bar > :has(.rf-chat-title) { flex: 1 1 0; min-width: 0; }
++  .rf-chat-title { border-left: 0; padding-left: 4px; }
++  .st-key-dock { padding: 6px 10px 10px; }
++  .st-key-timeline { padding: 12px 12px; }
++}
++@container lane (max-width: 440px) {
++  .rf-chat-title { display: none; }
++  .st-key-conversation-bar { justify-content: space-between; }
+ }
+ 
+ /* Streamlit 1.50 wraps each container in a flex item. Size the item that participates in its parent layout. */
+@@ -142,3 +179,15 @@
+ }
+ .st-key-project-tabs { flex-wrap: nowrap; gap: 6px; }
+ .st-key-dock .st-key-task-head p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
++
++/* Settings > Appearance: two looks, each with a small picture built from its own palette (theme.swatch_css). */
++.rf-look-sample { position: relative; height: 92px; border-radius: 10px; overflow: hidden; background: var(--s-paper);
++  box-shadow: inset 0 0 0 1px var(--s-rule); }
++.rf-look-sample .bar { position: absolute; inset: 0 0 auto 0; height: 22px; background: var(--s-chrome); }
++.rf-look-sample .bubble { position: absolute; right: 12px; top: 32px; width: 46%; height: 16px; border-radius: 9px;
++  background: var(--s-accent); }
++.rf-look-sample .reply { position: absolute; left: 12px; top: 56px; width: 58%; height: 22px; border-radius: 7px;
++  background: var(--s-surface); box-shadow: inset 0 0 0 1px var(--s-rule); }
++.rf-look-sample .button { position: absolute; right: 12px; bottom: 8px; width: 34px; height: 12px; border-radius: 4px;
++  background: var(--s-ink); opacity: .85; }
++.st-key-look-preview-note { background: var(--rf-accent-wash); border-radius: 10px; padding: .4rem .8rem; flex-wrap: wrap; }
+diff --git a/rockflow/dashboard/theme.py b/rockflow/dashboard/theme.py
+index 4b67b80d19e13b552631189446cd8903405c8f79..64f834a5ecf4371aa2fa1325a46ba80d3bbb5d45 100644
+--- a/rockflow/dashboard/theme.py
++++ b/rockflow/dashboard/theme.py
+@@ -7,7 +7,7 @@ writes that file from THEME, so the values are never copied by hand. This module
+ 
+ THEME is the approved Concept A palette: the Light preset with the Teal accent. Streamlit reads its
+ native theme once, at server start, so the other presets and accents are applied live as CSS
+-variables (`css_variables`) used by `style.css` and `appearance.css`. Every color is defined here.
++variables (`css_variables`) used by `style.css`, `appearance.css` and, for the Basalt look, `basalt.css`. Every color is defined here.
+ """
+ import json
+ from pathlib import Path
+@@ -36,6 +36,13 @@ PRESETS = {
+             "ok": "#a6e3ae", "attn": "#ffd47c", "stop": "#ffbcae", "warn": "#ffd47c",
+             "add": "#3f5a3b", "del": "#8a2b27"},
+ }
++# The Basalt look adds a dark band (chrome) over a cool chalk page. Every preset defines chrome, on_chrome and
++# chrome2 (palette fills them from paper2 and ink when a preset has no band), so one stylesheet can use them.
++PRESETS["basalt"] = {"label": "Basalt", "dark": False, "paper": "#eceef5", "paper2": "#dfe3ee", "surface": "#fbfbfe",
++                     "ink": "#171b2e", "ink2": "#454b66", "ink3": "#585e78", "rule": "#d3d8e6", "rule2": "#a4abc4",
++                     "ok": "#1f6b46", "attn": "#8a5200", "stop": "#a02b3f", "warn": "#8a5200",
++                     "add": "#dcf0e4", "del": "#f7dfe3", "chrome": "#1a1f36", "on_chrome": "#eef0fa",
++                     "chrome2": "#2d3558"}
+ # Each accent has a variant for light presets and one for dark presets.
+ ACCENTS = {
+     "teal": {"label": "Teal", "light": "#2b5c58", "dark": "#6fc0b6"},
+@@ -44,6 +51,14 @@ ACCENTS = {
+     "amber": {"label": "Amber", "light": "#8a590d", "dark": "#f0b94f"},
+     "red": {"label": "Red", "light": "#b3362c", "dark": "#ff9a8c"},
+     "graphite": {"label": "Graphite", "light": "#3a3834", "dark": "#d8d3c8"},
++    "raspberry": {"label": "Raspberry", "light": "#b3175b", "dark": "#ff8fb8"},
++}
++# What Settings offers: two looks, each a preset and an accent. Anything else saved earlier still displays.
++LOOKS = {
++    "quiet": {"label": "Quiet", "preset": "light", "accent": "teal",
++              "about": "Warm paper, thin rules and a teal accent. Stays out of the way."},
++    "basalt": {"label": "Basalt", "preset": "basalt", "accent": "raspberry",
++               "about": "A dark band across the top, chalk below, rounder shapes and a raspberry accent."},
+ }
+ DEFAULT = {"preset": "light", "accent": "teal"}
+ 
+@@ -128,12 +143,20 @@ def palette(preset="light", accent="teal"):
+     """Every color for a preset and accent, including the derived accent shades."""
+     base = dict(PRESETS[preset])
+     color = ACCENTS[accent]["dark" if base["dark"] else "light"]
+-    base.update(accent=color, accent_hover=mix(color, "#ffffff", 0.14) if base["dark"] else mix(color, "#000000", 0.16),
++    base.setdefault("chrome", base["paper2"])
++    base.setdefault("on_chrome", base["ink"])
++    base.setdefault("chrome2", base["rule"])
++    base.update(accent=color, accent_chrome=ACCENTS[accent]["dark"], accent_hover=mix(color, "#ffffff", 0.14) if base["dark"] else mix(color, "#000000", 0.16),
+                 on_accent="#1b1713" if luminance(color) > 0.4 else "#ffffff",
+                 accent_wash=mix(base["surface"], color, 0.13), scheme="dark" if base["dark"] else "light")
+     return base
+ 
+ 
++def look_key(preset, accent):
++    """The name of the look a saved preset and accent make, or None for a combination Settings no longer offers."""
++    return next((key for key, look in LOOKS.items() if (look["preset"], look["accent"]) == (preset, accent)), None)
++
++
+ def is_native(preset, accent):
+     """True when the native theme (THEME) already draws this appearance, so no override CSS is needed."""
+     return (preset, accent) == (DEFAULT["preset"], DEFAULT["accent"])
+@@ -157,4 +180,10 @@ def swatch_css():
+     for key, accent in ACCENTS.items():
+         rules.append(f".st-key-accent-{key} button::before {{ background: {accent['light']}; "
+                      f"box-shadow: inset -9px 0 0 {accent['dark']}; }}")
++    for key, look in LOOKS.items():
++        colors = palette(look["preset"], look["accent"])
++        rules.append(f".st-key-look-{key} .rf-look-sample {{ --s-paper: {colors['paper']}; --s-surface: {colors['surface']}; "
++                     f"--s-chrome: {colors['chrome']}; --s-on-chrome: {colors['on_chrome']}; "
++                     f"--s-accent: {colors['accent']}; --s-on-accent: {colors['on_accent']}; "
++                     f"--s-ink: {colors['ink']}; --s-rule: {colors['rule2']}; }}")
+     return "\n".join(rules)
+diff --git a/rockflow/dashboard/view.py b/rockflow/dashboard/view.py
+index 748523f60b7d7d485510a82a846aa61d2128dc11..2e8f6d8bcb6e49512c52af53664d8ea4c762f9bb 100644
+--- a/rockflow/dashboard/view.py
++++ b/rockflow/dashboard/view.py
+@@ -560,6 +560,46 @@ def model_used(view):
+     return run.get("model") or "Project default"
+ 
+ 
++def run_line(turn, status):
++    """The one quiet line above the composer: the model that answered, and where the task is. Read from records.
++
++    While a task runs the step is the first part of the engine's own live detail ("Independent review"); the rest,
++    such as the seconds waiting on the model, is returned separately for a tooltip. Otherwise it is the status
++    label, or the blocked-acceptance wording the candidate review already uses."""
++    detail = status.get("detail") or ""
++    if status.get("live") and detail:
++        step, _, more = detail.partition(" · ")
++    else:
++        step, more = ("Acceptance blocked" if status.get("blocked") else status["label"]), ""
++    return f"{model_used(turn)} · {step}", more
++
++
++# A reply this long, or this many lines, shows a preview and the rest behind a control. Shorter ones stay inline.
++FOLD_CHARS, FOLD_LINES, PREVIEW_CHARS, PREVIEW_LINES = 700, 12, 380, 6
++
++
++def fold_text(text):
++    """Split a reply into (preview, rest). A short reply is (text, ""); a long one is cut at a paragraph, line or
++    sentence boundary, so both halves read on their own and nothing is repeated or dropped."""
++    text = str(text).strip()
++    if len(text) <= FOLD_CHARS and text.count("\n") < FOLD_LINES:
++        return text, ""
++    for separator in (re.compile(r"\n\s*\n"), re.compile(r"\n")):
++        starts = [0] + [m.end() for m in separator.finditer(text)]  # Where each paragraph (or line) begins.
++        ends = [m.start() for m in separator.finditer(text)] + [len(text)]
++        kept = 0
++        while kept < len(starts) and (not kept or (ends[kept] <= PREVIEW_CHARS and kept < PREVIEW_LINES)):
++            kept += 1
++        if 0 < kept < len(starts) and ends[0] <= PREVIEW_CHARS:
++            return text[:ends[kept - 1]].rstrip(), text[starts[kept]:].lstrip()
++    window = text[:PREVIEW_CHARS]
++    sentences = [m.end() for m in re.finditer(r"[.!?](?=\s)", window)]
++    if sentences and sentences[-1] > PREVIEW_CHARS // 3:
++        return text[:sentences[-1]].rstrip(), text[sentences[-1]:].lstrip()
++    at = window.rfind(" ")
++    return (text[:at].rstrip() + "…", text[at:].lstrip()) if at > 0 else (text, "")
++
++
+ _MODEL_FIELDS = ("api_type", "deployment", "max_output_tokens", "timeout")
+ 
+ 
+diff --git a/tests/browser_dashboard.py b/tests/browser_dashboard.py
+index d270db4a92cc98a02a6362863cbdcd5c45ed0a8a..479b7e846ae36d8f001334c4072071d564be94eb 100644
+--- a/tests/browser_dashboard.py
++++ b/tests/browser_dashboard.py
+@@ -62,11 +62,15 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
+             expect(rail).to_be_visible()
+         else:
+             expect(rail).to_be_hidden()
+-        prompt = page.locator('[class*="st-key-you-"] details').first
+-        expect(prompt).not_to_have_attribute("open", "")
+-        prompt.locator("summary").click()
+-        expect(prompt).to_have_attribute("open", "")
+-        prompt.locator("summary").click()
++        expect(page.locator('[class*="st-key-you-"]').first).to_contain_text("scale a recipe")  # Short: inline.
++        expect(page.locator('[class*="st-key-you-"] details')).to_have_count(0)
++        # The six controls share one row and all fit, so nothing is lost when the brand row above is covered.
++        names = ("All projects", "Settings", "History", "Chats", "New Chat", "Run panel")
++        boxes = [page.get_by_role("button", name=name).first.bounding_box() for name in names]
++        self.assertEqual(len({round(box["y"] / 10) for box in boxes}), 1, boxes)
++        self.assertTrue(all(box["x"] >= 0 and box["x"] + box["width"] <= width for box in boxes), boxes)
++        if width < 860:  # Compact: icon-only controls are still comfortable touch targets.
++            self.assertTrue(all(box["width"] >= 36 and box["height"] >= 36 for box in boxes), boxes)
+         capture("conversation")
+         opener.click()
+         expect(drawer).to_be_visible()
+@@ -119,7 +123,9 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
+         expect(drawer).to_be_visible()
+         button("project-tab-reading-room").click()
+         expect(drawer).to_have_count(0)
+-        expect(page.locator(".st-key-dock")).to_contain_text("Cause unknown")
++        expect(page.locator(".st-key-dock")).to_contain_text("Stopped")  # One quiet line: the model and the step.
++        expect(page.locator(".st-key-dock")).not_to_contain_text("Cause unknown")
++        expect(page.locator(".st-key-timeline")).to_contain_text("Cause unknown")  # The reason stays in the thread.
+         opener.click()
+         for fact in ("Stopped", "analysis", "s elapsed", "exit 1", "Cause unknown", "local logs"):
+             expect(drawer).to_contain_text(fact)
+@@ -127,6 +133,23 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
+         capture("stopped")
+         button("new-conversation").click()
+         expect(drawer).to_have_count(0)
+-        expect(page.locator(".rf-chat-title")).to_have_text("New chat")
++        if width == 1440:
++            expect(page.locator(".rf-chat-title")).to_contain_text("New chat")
+         expect(composer).to_have_attribute("placeholder", "What would you like to do in reading-room?")
+         self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), width)
++
++        # A host that covers the brand and project row (hosted Studio) loses no control: All projects switches.
++        page.add_style_tag(content=".st-key-topnav { visibility: hidden; }")
++        page.get_by_role("button", name="All projects").first.click()
++        page.locator(".st-key-all-project-pantry-planner").get_by_role("button").first.click()
++        expect(page.locator(".st-key-dock")).to_contain_text("Candidate ready")  # Its latest conversation opened.
++
++        # Another look must not paint over the project row (Streamlit's header keeps its height).
++        button("open-settings").click()
++        button("settings-tab-appearance").click()
++        button("look-preview-basalt").click()
++        expect(page.locator(".st-key-topnav")).to_have_css("background-color", "rgb(26, 31, 54)")
++        expect(page.locator('[data-testid="stHeader"]')).to_have_css("background-color", "rgba(0, 0, 0, 0)")
++        capture("basalt")
++        button("look-stop").click()
++        button("settings-back").click()
+diff --git a/tests/test_dashboard_app.py b/tests/test_dashboard_app.py
+index f7b7c632e86cd75396adf8b6f9a495f2d1770cab..755dea3d8731080a3c4934b702901a1d33c14814 100644
+--- a/tests/test_dashboard_app.py
++++ b/tests/test_dashboard_app.py
+@@ -98,7 +98,9 @@ class DashboardAppTests(unittest.TestCase):
+         return [s.value.replace("\\", "") for s in self.at.subheader]
+ 
+     def header(self):
+-        return next((m.value for m in self.at.markdown if "●" in m.value and "Model" in m.value), "")
++        """The one quiet line above the composer: the model and the step, from the task's records."""
++        lines = [c.value for box in self.keyed("task-head") for c in self.blocks(box) if getattr(c, "type", "") == "caption"]
++        return lines[0] if lines else ""
+ 
+     def blocks(self, node=None):
+         """Every element below node, in page order."""
+@@ -132,7 +134,10 @@ class DashboardAppTests(unittest.TestCase):
+         toolbar = self.keyed("conversation-bar")[0]
+         controls = [b.key if b.type == "button" else b.proto.popover.label
+                     for b in toolbar.children.values() if b.type in ("popover", "button")]
+-        self.assertEqual(controls, ["open-settings", "History", "Chats", "new-conversation", "toggle-run", "compact-run"])
++        # Every control is on one row, so a host that covers the brand row loses none of them.
++        self.assertEqual(controls, ["All projects", "open-settings", "History", "Chats", "new-conversation",
++                                    "toggle-run", "compact-run"])
++        self.assertEqual([b.type for b in self.keyed("topnav")[0].children.values() if b.type == "popover"], [])
+         self.assertTrue(self.in_popover("History", "open-notes"))
+ 
+     def project_names(self):
+@@ -144,19 +149,19 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertIn("What would you like to do", self.page())
+         self.say(scripted.ASK)
+         title = "How could I scale a recipe to a different number of servings?"
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         self.assertEqual([b.label for b in self.chats()], [title])
+         self.click(key="project-tab-reading-room")
+         self.assertEqual(self.chats(), [])
+         self.assertIn("What would you like to do", self.page())
+         self.assertIn("reading-room", self.at.chat_input(key="composer").placeholder)
+         self.click(key="all-project-pantry-planner")
+-        self.assertIn("**Answered**", self.header())  # The project's most recent conversation opens again.
++        self.assertIn("· Answered", self.header())  # The project's most recent conversation opens again.
+         self.click("New Chat", key="new-conversation")
+         self.assertEqual(self.header(), "")
+         self.assertIn("What would you like to do", self.titles()[0])
+         self.click(title)
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         reloaded = self.make_app()  # A new browser session resumes it too.
+         reloaded.run()
+         self.assertTrue(any(b.label == title for b in reloaded.button if (b.key or "").startswith("conv-")))
+@@ -182,7 +187,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertEqual(self.keyed("thread"), [])
+         self.say(scripted.MOCKUPS)
+         self.assertEqual(len(self.chats()), 2)
+-        self.assertIn("**Candidate ready**", self.header())
++        self.assertIn("· Candidate ready", self.header())
+ 
+     def test_history_lists_tasks_and_opens_one_in_its_conversation(self):
+         self.say(scripted.ASK)
+@@ -200,7 +205,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertEqual(self.at.session_state["sheet"], "task")
+         self.assertIn("How could I scale a recipe to a different number of servings?",
+                       [c.value.replace("\\", "") for c in self.at.caption])
+-        self.assertIn("**Candidate ready**", self.header())  # The header follows that conversation's latest task.
++        self.assertIn("· Candidate ready", self.header())  # The header follows that conversation's latest task.
+         self.assertEqual(self.at.session_state["detail"], "answer")
+ 
+     def test_notes_open_and_close_over_the_same_conversation(self):
+@@ -230,7 +235,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertTrue(self.keyed("timeline") and self.keyed("dock"))
+         self.click(key="toggle-run")
+         self.assertTrue(self.keyed("run-rail"))
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+ 
+     def test_composer_follows_the_task_and_locks_while_working(self):
+         composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
+@@ -254,11 +259,11 @@ class DashboardAppTests(unittest.TestCase):
+             self.assertTrue(composer().disabled)
+             self.assertEqual(composer().placeholder, "RockFlow is working…")
+             self.assertTrue(self.at.selectbox(key="model_pick").disabled)
+-            self.assertIn("**Investigating**", self.header())
++            self.assertRegex(self.header(), r"^[^·]+ · (Reading|Working|Waiting)")  # The model, then the engine's own live step.
+             gate.set()
+             self.wait()
+         self.assertFalse(composer().disabled)
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+ 
+     def test_option_tradeoffs_sit_in_tooltips_in_the_conversation_and_in_full_in_the_panel(self):
+         self.say(scripted.ASK)
+@@ -285,7 +290,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertEqual([b.label for b in self.buttons("panel-do-")], ["Implement option 2"])  # Both places agree.
+         self.buttons("panel-do-")[0].click().run()
+         self.wait()
+-        self.assertIn("**Candidate ready**", self.header())
++        self.assertIn("· Candidate ready", self.header())
+ 
+     def reply_text(self, turn_id):
+         """Only RockFlow's reply in the conversation, not the panel or dialog."""
+@@ -338,7 +343,7 @@ class DashboardAppTests(unittest.TestCase):
+ 
+     def test_an_explanation_only_question_offers_no_implementation_buttons(self):
+         self.say(scripted.EXPLAIN)
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         turn = self.latest_turn()
+         text = self.reply_text(turn["id"]).replace("\\", "")
+         self.assertEqual(self.buttons("do-"), [])
+@@ -355,7 +360,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertEqual(self.buttons("panel-do-"), [])  # Details follow the same rule as the conversation.
+         self.assertIn("Add scale_recipe() in a new pantry/scaling.py", self.page().replace("\\", ""))
+         self.say("Implement recommendation 2")  # Implementation is one message away.
+-        self.assertIn("**Candidate ready**", self.header())
++        self.assertIn("· Candidate ready", self.header())
+         self.assertTrue(self.latest_turn()["title"].startswith("Option 2: Add scale_recipe()"))
+ 
+     # ------------------------------------------------------------------ what each option leads to
+@@ -412,7 +417,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.click("Plan this evaluation")
+         self.wait()
+         plan = self.shown_turn()
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         self.assertEqual(plan["message"], "Analysis only. Prepare an evaluation plan for option 1 of your last answer.")
+         self.assertEqual(plan["title"], "Prepare an evaluation plan for option 1 of your last answer")
+         self.assertEqual((plan["run"]["kind"], plan["run"]["status"]), ("analysis", "analyzed"))
+@@ -444,7 +449,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertEqual(review["guidance"], ["methodology-review"])
+         self.click("Implement option 2")
+         self.wait()
+-        self.assertIn("**Candidate ready**", self.header())
++        self.assertIn("· Candidate ready", self.header())
+         change = self.shown_turn()
+         self.assertEqual(change["message"], "Implement recommendation 2")
+         self.assertEqual(change["run"]["trigger"]["prior_analysis"]["run_id"], review["id"])
+@@ -562,7 +567,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertNotEqual(latest["run"]["id"], first["run"]["id"])
+         self.click("Implement option 2")
+         self.wait()
+-        self.assertIn("**Candidate ready**", self.header())
++        self.assertIn("· Candidate ready", self.header())
+         chosen = self.shown_turn()["run"]["trigger"]["prior_analysis"]["selected_item"]
+         published = latest["run"]["published"]
+         self.assertEqual((chosen["binding"]["origin"], chosen["run"], chosen["item_id"], chosen["digest"]),
+@@ -594,7 +599,7 @@ class DashboardAppTests(unittest.TestCase):
+                       shown)
+         self.assertNotIn("for example “Implement recommendation", shown)
+         self.say("Implement recommendation 2")  # Typed outright, it is still refused, and it says why.
+-        self.assertIn("**Stopped**", self.header())
++        self.assertIn("· Stopped", self.header())
+         self.assertIn("Every finding in that assessment is recorded as an assumption", self.page().replace("\\", ""))
+         self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+         # Nothing is there to retry, so the composer says what still works.
+@@ -624,8 +629,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertIn("**Awaiting review**", self.reply_text(turn["id"]))
+         stages = next(e.proto.body for e in self.at.get("html") if 'class="rf-review-stages"' in e.proto.body)
+         self.assertIn("<li>Proposed</li><li>Checks recorded</li><li>Acceptance pending</li>", stages)
+-        self.assertIn("**Candidate ready**", self.header())
+-        self.assertIn("Model: Birch \\(Automatic\\)", self.header())
++        self.assertEqual(self.header(), "Birch \\(Automatic\\) · Candidate ready")
+         self.assertEqual([b.label for b in self.at.button if (b.key or "").startswith("accept-open")], [])
+         self.click(prefix="review-")  # The chat only opens the decision; it never accepts.
+         self.assertEqual(self.button(key="tab-decision").proto.type, "primary")
+@@ -641,7 +645,7 @@ class DashboardAppTests(unittest.TestCase):
+         confirm.click().run()
+         self.run_app()
+         self.assertEqual(repo.head("main"), run["commit"])
+-        self.assertIn("**Accepted**", self.header())
++        self.assertIn("· Accepted", self.header())
+         self.assertIn("**Accepted**", self.reply_text(turn["id"]))
+         self.assertEqual(self.ws.view(conversation)["turns"][-1]["run"]["acceptance"]["commit"], run["commit"])
+ 
+@@ -696,10 +700,11 @@ class DashboardAppTests(unittest.TestCase):
+ 
+         repo.git("commit", "--allow-empty", "-m", "Advance past the accepted change")
+         self.run_app()
+-        self.assertIn("currently contains", self.header())
++        self.assertIn("currently contains", self.captions())
++        self.assertEqual(self.header().split(" · ")[-1], "Accepted")  # The line carries the step, not the detail.
+         repo.git("reset", "--hard", a)
+         self.run_app()
+-        self.assertIn("no longer contains", self.header())
++        self.assertIn("no longer contains", self.captions())
+         card = self.reply_text(self.latest_turn()["id"]).replace("\\", "")
+         self.assertIn("Accepted into main.", card)
+         self.assertIn(f"main no longer contains {c[:12]}", card)
+@@ -709,18 +714,17 @@ class DashboardAppTests(unittest.TestCase):
+         repo.git("checkout", "-b", "elsewhere")
+         repo.git("branch", "-D", "main")
+         self.run_app()
+-        self.assertIn("could not be verified", self.header())
++        self.assertIn("could not be verified", self.captions())
+         self.assertEqual([(directory / name).read_bytes() for name in ("run.json", "events.jsonl")], saved)
+ 
+     def test_model_choice_is_used_locked_while_pending_and_kept(self):
+         self.at.selectbox(key="model_pick").set_value("Birch Large").run()
+         self.say(scripted.REPEATS)
+-        self.assertIn("**Needs your answer**", self.header())
+-        self.assertIn("Model: Birch Large", self.header())
++        self.assertEqual(self.header(), "Birch Large · Needs your answer")
+         locked = [s for s in self.at.selectbox if s.disabled and s.label == "Model"]
+         self.assertEqual([s.options for s in locked], [["Birch Large"]])  # The pending task keeps its model.
+         self.say("Only the same recipe counts.")
+-        self.assertIn("**Candidate ready**", self.header())
++        self.assertIn("· Candidate ready", self.header())
+         self.assertEqual({name for _, name in scripted.LOG}, {"Birch Large"})
+         self.assertEqual(self.at.selectbox(key="model_pick").value, "Birch Large")
+         self.click(key="new-conversation")  # The choice is kept for the next conversation too.
+@@ -728,11 +732,11 @@ class DashboardAppTests(unittest.TestCase):
+ 
+     def test_review_blocked_then_continue_recovers(self):
+         self.say(scripted.CRASH)
+-        self.assertIn("**Review blocked**", self.header())
++        self.assertIn("· Review blocked", self.header())
+         self.assertIn("returning an empty list would pass", self.page())
+         self.click("Continue")
+         self.wait()
+-        self.assertIn("**Candidate ready**", self.header())
++        self.assertIn("· Candidate ready", self.header())
+         self.click(key="toggle-details")
+         self.click(key="tab-process")
+         self.assertIn("**Continued**", self.page())
+@@ -754,7 +758,7 @@ class DashboardAppTests(unittest.TestCase):
+         stopped = self.page()
+         self.click("Continue")
+         self.wait()
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         self.click(key="toggle-details")
+         self.click(key="tab-process")
+         self.assertIn(earlier, self.page())
+@@ -855,7 +859,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertIn('title="design/recipe-card/b-compact.html"', next(m.value for m in self.at.markdown if "<iframe" in m.value))
+         self.click("Continue with b-compact.html")
+         self.wait()
+-        self.assertIn("**Candidate ready**", self.header())
++        self.assertIn("· Candidate ready", self.header())
+         latest = self.ws.view(self.ws.conversations("pantry-planner")[0]["id"])["turns"][-1]
+         self.assertEqual(latest["message"], "Continue with design/recipe-card/b-compact.html")
+ 
+@@ -868,7 +872,8 @@ class DashboardAppTests(unittest.TestCase):
+         self.ws.accept("pantry-planner", run["id"], run["commit"])
+         self.at.session_state["conversation"] = second
+         self.run_app()
+-        self.assertIn("main has moved since this was reviewed", self.header())
++        self.assertEqual(self.header().split(" · ")[-1], "Acceptance blocked")
++        self.assertIn("main has moved since this was reviewed", self.captions())  # The reason stays in the conversation.
+         self.click(prefix="review-")
+         self.assertIn("RockFlow only fast-forwards", "\n".join(w.value for w in self.at.warning))
+         self.assertFalse([b for b in self.at.button if (b.key or "").startswith("accept-open")])
+@@ -902,29 +907,81 @@ class DashboardAppTests(unittest.TestCase):
+                          ["settings-tab-projects", "settings-tab-models", "settings-tab-appearance"])
+         self.click(key="settings-back")
+         self.assertEqual((self.at.session_state["conversation"], self.at.session_state["sheet"]), (conversation, None))
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         self.assertFalse(self.keyed("drawer"))
+         self.open_settings()
+         self.click(key="open-settings")  # The gear also closes Settings.
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+ 
+-    def test_appearance_applies_at_once_and_survives_a_restart(self):
+-        self.assertNotIn("Live appearance", self.styles())  # Concept A is the native theme: no override CSS.
++    def test_two_looks_preview_without_saving_then_keep_and_reset(self):
++        self.assertNotIn("Live appearance", self.styles())  # Quiet is the native theme: no override CSS.
+         self.assertIn("--rf-paper: #f6f3ed;", self.styles())
+         self.open_settings("appearance")
+-        self.click(key="preset-red")
+-        self.click(key="accent-amber")
+-        self.assertEqual(load(self.home / "appearance.json"), {"preset": "red", "accent": "amber"})
+-        self.assertIn("Live appearance", self.styles())
+-        self.assertIn("--rf-paper: #62181c;", self.styles())
+-        self.assertIn(f"--rf-accent: {theme.ACCENTS['amber']['dark']};", self.styles())
+-        self.assertEqual(self.button(key="preset-red").proto.type, "primary")
++        self.assertEqual([b.key for b in self.buttons("look-")],
++                         ["look-preview-quiet", "look-use-quiet", "look-preview-basalt", "look-use-basalt", "look-reset"])
++        self.assertTrue(self.button(key="look-use-quiet").disabled)  # It is the look in use.
++        self.assertTrue(self.button(key="look-reset").disabled)
++        self.click(key="look-preview-basalt")
++        self.assertIn("--rf-paper: #eceef5;", self.styles())  # Shown now...
++        self.assertIn("--rf-display", self.styles())  # ...with its own shapes and type.
++        self.assertIn("Previewing **Basalt**. It is not saved yet.", self.page())
++        self.assertFalse((self.home / "appearance.json").exists())  # ...and nothing is saved.
++        self.assertEqual(self.make_app().run().markdown[0].value.count("--rf-paper: #f6f3ed;"), 1)  # Not for other sessions.
++        self.click(key="look-stop")
++        self.assertIn("--rf-paper: #f6f3ed;", self.styles())
++        self.click(key="look-preview-basalt")
++        self.click(key="settings-tab-models")  # Leaving the section ends a preview.
++        self.assertIn("--rf-paper: #f6f3ed;", self.styles())
++        self.click(key="settings-tab-appearance")
++        self.click(key="look-preview-basalt")
++        self.click(key="settings-back")  # So does closing Settings.
++        self.assertIn("--rf-paper: #f6f3ed;", self.styles())
++        self.assertFalse((self.home / "appearance.json").exists())
++        self.open_settings("appearance")
++        self.click(key="look-use-basalt")
++        self.assertEqual(load(self.home / "appearance.json"), {"preset": "basalt", "accent": "raspberry"})
++        self.assertIn("--rf-paper: #eceef5;", self.styles())
++        self.assertTrue(self.button(key="look-use-basalt").disabled)
+         restarted = self.make_app()
+         restarted.run()
+-        self.assertIn("--rf-paper: #62181c;", "\n".join(m.value for m in restarted.markdown))
+-        self.click(key="preset-light")
+-        self.click(key="accent-teal")
++        self.assertIn("--rf-paper: #eceef5;", "\n".join(m.value for m in restarted.markdown))
++        self.click(key="look-reset")
++        self.assertEqual(load(self.home / "appearance.json"), {"preset": "light", "accent": "teal"})
+         self.assertNotIn("Live appearance", self.styles())
++        self.assertTrue(self.button(key="look-reset").disabled)
++
++    def test_an_appearance_saved_by_an_earlier_version_still_displays_and_can_be_replaced(self):
++        configure.save_appearance(self.home, "red", "amber")
++        self.run_app()
++        self.assertIn("--rf-paper: #62181c;", self.styles())
++        self.open_settings("appearance")
++        self.assertIn("Your saved look is Red background with the Amber accent, from an earlier version",
++                      self.captions())
++        self.assertFalse(self.button(key="look-reset").disabled)
++        self.assertEqual([b.proto.type for b in (self.button(key="look-use-quiet"), self.button(key="look-use-basalt"))],
++                         ["primary", "primary"])
++        self.click(key="look-reset")
++        self.assertEqual(load(self.home / "appearance.json"), {"preset": "light", "accent": "teal"})
++
++    def test_add_project_and_add_model_lead_their_sections(self):
++        def order(*keys):
++            found = [b.key or getattr(getattr(b, "proto", None), "id", "") for b in self.blocks()]
++            return [next(i for i, name in enumerate(found) if name.endswith(key)) for key in keys]
++
++        self.open_settings("projects")
++        first, row = order("project-add", "srow-p-pantry-planner")
++        self.assertLess(first, row)
++        self.click(key="project-add")
++        form, row = order("project-form", "srow-p-pantry-planner")
++        self.assertLess(form, row)  # The form opens where the button was.
++        self.click(key="project-cancel")
++        self.click(key="settings-tab-models")
++        first, automatic, row = order("model-add", "srow-m-automatic", "srow-m-0")
++        self.assertLess(first, automatic)
++        self.assertLess(automatic, row)
++        self.click(key="model-add")
++        form, automatic = order("model-form", "srow-m-automatic")
++        self.assertLess(form, automatic)
+ 
+     def test_projects_are_added_edited_unregistered_and_registered_again(self):
+         app = self.root / "seed-tracker"
+@@ -1015,7 +1072,7 @@ class DashboardAppTests(unittest.TestCase):
+             self.click(key="settings-tab-models")
+             self.assertTrue(all(b.disabled for b in self.buttons("model-test-") + self.buttons("model-remove-")))
+             self.click(key="settings-tab-appearance")
+-            self.assertFalse(self.button(key="preset-dark").disabled)  # How the page looks never affects a task.
++            self.assertFalse(self.button(key="look-use-basalt").disabled)  # How the page looks never affects a task.
+             gate.set()
+             self.assertTrue(RUNNER.wait(60))
+         self.click(key="settings-tab-projects")
+@@ -1048,11 +1105,75 @@ class DashboardAppTests(unittest.TestCase):
+         save(turn["directory"] / "run.json", {k: v for k, v in turn["turn"].items() if k != "model_choice"})
+         self.at.session_state["conversation"] = conversation
+         self.run_app()
+-        self.assertIn("Model: Birch \\(scripted test double\\)", self.header())  # The run's recorded adapter label.
++        self.assertEqual(self.header(), "Birch \\(scripted test double\\) · Candidate ready")  # The run's recorded adapter label.
+         self.click(key="toggle-details")
+         self.click(key="tab-proof")
+         self.assertIn("reason code `unrecorded`", self.page())
+ 
++    # ------------------------------------------------------------------ long replies
++    LONG_SUMMARY = ("A recipe stores one servings number. " + " ".join(
++        f"Point {i} says the planner, the shopping list and the print view each read amounts at a different moment."
++        for i in range(1, 11)) + "\n\nThe closing paragraph names the decision that remains.")
++
++    def long_answers(self):
++        original = scripted.PantryModel._analysis
++
++        def wide(ctx):
++            reply = original(ctx)
++            if str(reply.get("summary", "")).startswith("A recipe stores"):
++                reply = dict(reply, summary=self.LONG_SUMMARY)
++            return reply
++
++        return patch.object(scripted.PantryModel, "_analysis", staticmethod(wide))
++
++    def test_short_replies_stay_inline_and_long_ones_fold_without_hiding_actions(self):
++        self.say(scripted.ASK)
++        turn = self.shown_turn()
++        self.assertEqual(self.keyed(f"fold-answer-{turn['id']}"), [])  # Short: shown whole, no control.
++        self.assertFalse([e for e in self.at.expander if e.label.startswith("Show the rest")])
++        self.assertIn("The real choice is where that happens", self.reply_text(turn["id"]).replace("\\", ""))
++        self.click("New Chat", key="new-conversation")
++        with self.long_answers():
++            self.say(scripted.ASK)
++        turn = self.shown_turn()
++        preview, rest = V.fold_text(self.LONG_SUMMARY)
++        self.assertTrue(preview and rest)
++        fold, = self.keyed(f"fold-answer-{turn['id']}")
++        hidden = [e for e in self.blocks(fold) if getattr(e, "type", "") == "expander"]
++        self.assertEqual(len(hidden), 1)
++        self.assertRegex(hidden[0].label, r"^Show the rest · \d+ more words$")
++        shown = self.reply_text(turn["id"])
++        self.assertIn(V.md(preview), shown)  # The preview reads as the reply...
++        self.assertIn(V.md(rest), "\n".join(m.value for m in self.blocks(fold) if getattr(m, "type", "") == "markdown"))
++        self.assertEqual(" ".join((preview + " " + rest).split()), " ".join(self.LONG_SUMMARY.split()))  # Nothing lost.
++        # What needs a decision is never inside the fold: options, their buttons and the hint stay in view.
++        self.assertEqual([b for b in self.blocks(fold) if getattr(b, "type", "") == "button"], [])
++        self.assertTrue(self.buttons("proposal-preview-"))
++        self.assertIn("Option 1", shown)
++        self.assertIn("Recommended", shown)
++
++    def test_a_long_message_of_yours_folds_and_a_short_one_does_not(self):
++        self.say(scripted.ASK)
++        turn = self.shown_turn()
++        self.assertEqual(self.keyed(f"fold-you-{turn['id']}"), [])
++        self.assertEqual([e for e in self.at.expander if e.label.startswith("You")], [])  # No closed box around it.
++        self.click("New Chat", key="new-conversation")
++        message = "Explain how the weekly planner picks dinners. " + "It matters because the week is short. " * 30
++        self.say(message)
++        turn = self.shown_turn()
++        fold, = self.keyed(f"fold-you-{turn['id']}")
++        self.assertTrue([e for e in self.blocks(fold) if getattr(e, "type", "") == "expander"])
++
++    def test_the_line_above_the_composer_is_the_model_and_the_step_and_nothing_else(self):
++        self.assertEqual(self.header(), "")  # Nothing has run: there is nothing to say.
++        self.say(scripted.ASK)
++        self.assertEqual(self.header(), "Birch Mini \\(Automatic\\) · Answered")
++        self.assertEqual(len([c for box in self.keyed("task-head") for c in self.blocks(box)
++                              if getattr(c, "type", "") == "caption"]), 1)
++        self.click("Implement option 2")
++        self.wait()
++        self.assertEqual(self.header(), "Birch \\(Automatic\\) · Candidate ready")
++
+     # ------------------------------------------------------------------ a PNG screenshot
+     # AppTest cannot choose a file, so a real upload is exercised in tests/browser_screenshot.py. Here: when the
+     # control is offered, and that an open control without a PNG never lets the text go alone.
+@@ -1079,7 +1200,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-png"])
+         self.assertFalse(composer().disabled)
+         self.say("How is the catalogue kept?")  # Removed: the text goes alone, as it always has.
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         self.assertEqual({str(call["attachments"]) for call in screenshot_project.calls(log)}, {"[]"})
+         # While the control is open nothing else starts either: an option's button would go without the screenshot.
+         self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 1"])
+@@ -1114,7 +1235,7 @@ class DashboardAppTests(unittest.TestCase):
+         self.assertEqual(self.buttons("attach-"), [])
+         self.assertFalse(composer().disabled)
+         self.say("How is the catalogue kept?")
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         self.assertEqual({str(call["attachments"]) for call in screenshot_project.calls(log)}, {"[]"})
+ 
+     def test_an_open_attach_control_stays_with_the_project_and_chat_it_was_opened_in(self):
+@@ -1191,11 +1312,11 @@ class DashboardAppTests(unittest.TestCase):
+         self.click(key="project-tab-reading-room")
+         self.at.session_state["conversation"] = answered
+         self.run_app()
+-        self.assertIn("**Answered**", self.header())
++        self.assertIn("· Answered", self.header())
+         self.assertIn("Add a sorted view", self.page())  # The option is described, and would be eligible otherwise.
+         self.assertEqual(self.buttons("do-"), [])
+         self.assertIn(V.SCREENSHOT_HINT, self.captions())
+-        self.assertIn("Screenshot attached (not kept)", " ".join(e.label for e in self.at.expander).replace("\\", ""))
++        self.assertIn("Screenshot attached (not kept)", self.captions())
+         self.assertEqual(self.at.chat_input(key="composer").placeholder, "Ask a follow-up question…")
+         # A screenshot request that stopped cannot be continued: no Continue, and what to do instead.
+         screenshot_project.script(runner, log, "process_failure", exit=1)
+diff --git a/tests/test_dashboard_view.py b/tests/test_dashboard_view.py
+index 77b47625e3be2b7c45cfa4dbb8573d1748a6faa1..da2203d7dc2ae3084aa82cb1c03a1c5ce06f8f07 100644
+--- a/tests/test_dashboard_view.py
++++ b/tests/test_dashboard_view.py
+@@ -502,6 +502,70 @@ class WordingTests(unittest.TestCase):
+         self.assertEqual(V.model_used(turn_view(None)), "Project default")
+ 
+ 
++class RunLineTests(unittest.TestCase):
++    """The one quiet line above the composer is read from existing run state, never made up."""
++
++    def status(self, **changes):
++        return dict({"key": "checking", "label": "Checking", "detail": "", "live": False, "blocked": False}, **changes)
++
++    def test_live_tasks_show_the_engines_own_step_and_keep_the_rest_for_a_tooltip(self):
++        selected = ready_run(model_selection={"mode": "automatic", "purpose": "changes", "name": "Birch",
++                                              "api_type": "dialogue-v2", "deployment": "birch-std-r4"})
++        live = self.status(live=True, detail="Independent review · Waiting on the model · 12s elapsed")
++        self.assertEqual(V.run_line(turn_view(selected), live),
++                         ("Birch (Automatic) · Independent review", "Waiting on the model · 12s elapsed"))
++        self.assertEqual(V.run_line(turn_view(None), self.status(live=True, detail="Reading locally")),
++                         ("Project default · Reading locally", ""))
++        # With no recorded event yet the engine's own fallback is shown, not an invented stage.
++        started = task_status(turn_view(None, status="routing"), live=True)
++        self.assertEqual(V.run_line(turn_view(None), started)[0], "Project default · Working")
++
++    def test_finished_tasks_show_their_label_not_the_long_detail(self):
++        view = turn_view(ready_run())
++        for key, shown in (("ready", "Candidate ready"), ("stopped", "Stopped"), ("answered", "Answered"),
++                           ("needs_answer", "Needs your answer"), ("review_blocked", "Review blocked")):
++            status = self.status(key=key, label=STATUS_LABELS[key], detail="A long explanation. " * 5)
++            self.assertEqual(V.run_line(view, status), (f"Project default · {shown}", ""), key)
++
++    def test_a_ready_candidate_that_cannot_be_accepted_says_so_in_the_existing_words(self):
++        status = self.status(key="ready", label="Candidate ready", detail="main has moved", blocked=True)
++        self.assertEqual(V.run_line(turn_view(ready_run(model="Birch")), status)[0], "Birch · Acceptance blocked")
++
++
++class FoldTests(unittest.TestCase):
++    PARAGRAPHS = "\n\n".join(f"Paragraph {i}. " + "word " * 40 for i in range(1, 7))
++    SENTENCES = "One sentence is here. " + "Another sentence follows it closely. " * 30
++
++    def test_short_replies_are_never_folded(self):
++        for text in ("", "Done.", "x " * 300, "\n".join(f"line {i}" for i in range(V.FOLD_LINES - 1)), "  padded  "):
++            with self.subTest(length=len(text)):
++                self.assertEqual(V.fold_text(text), (str(text).strip(), ""))
++
++    def test_a_long_reply_splits_without_losing_or_repeating_a_word(self):
++        samples = {"paragraphs": self.PARAGRAPHS, "sentences": self.SENTENCES,
++                   "lines": "\n".join(f"line {i}" for i in range(30)), "one run of words": "word " * 200}
++        for name, text in samples.items():
++            with self.subTest(name):
++                preview, rest = V.fold_text(text)
++                self.assertTrue(preview and rest)
++                self.assertLessEqual(len(preview), V.PREVIEW_CHARS + 1)
++                self.assertEqual(" ".join((preview.rstrip("…") + " " + rest).split()), " ".join(text.split()))
++
++    def test_it_cuts_at_the_largest_whole_unit_that_fits(self):
++        preview, rest = V.fold_text(self.PARAGRAPHS)
++        self.assertEqual(preview.count("Paragraph"), 1)  # Whole paragraphs, never half of one.
++        self.assertTrue(rest.startswith("Paragraph 2."))
++        preview, rest = V.fold_text(self.SENTENCES)
++        self.assertTrue(preview.endswith("closely."))  # Ends on a sentence.
++        lines, tail = V.fold_text("\n".join(f"line {i}" for i in range(30)))
++        self.assertEqual(lines.splitlines(), [f"line {i}" for i in range(V.PREVIEW_LINES)])
++        self.assertTrue(tail.startswith(f"line {V.PREVIEW_LINES}"))
++
++    def test_text_that_cannot_be_split_is_left_whole(self):
++        text = "x" * 2000
++        self.assertEqual(V.fold_text(text), (text, ""))
++
++
+ class PreviewSafetyTests(unittest.TestCase):
+     HOSTILE = """<!doctype html><html><head><meta http-equiv="refresh" content="0;url=https://example.invalid/">
+ <base href="https://example.invalid/"><link rel="stylesheet" href="https://example.invalid/a.css">
+diff --git a/tests/test_settings.py b/tests/test_settings.py
+index a44e3cd46610a3596d30ea47d90b79800f63b766..f01c3032aeb47f60683cd3bfc9e9a2647aff93d3 100644
+--- a/tests/test_settings.py
++++ b/tests/test_settings.py
+@@ -76,11 +76,14 @@ class AppearanceTests(Base):
+                          (theme.THEME["backgroundColor"], theme.THEME["secondaryBackgroundColor"],
+                           theme.THEME["textColor"], theme.THEME["borderColor"], theme.THEME["primaryColor"]))
+         self.assertTrue(theme.is_native("light", "teal"))
+-        self.assertEqual([p["label"] for p in theme.PRESETS.values()], ["Light", "Dark", "Grey", "Red background"])
++        self.assertEqual([p["label"] for p in theme.PRESETS.values()], ["Light", "Dark", "Grey", "Red background", "Basalt"])
++        self.assertEqual({key: (look["preset"], look["accent"]) for key, look in theme.LOOKS.items()},
++                         {"quiet": ("light", "teal"), "basalt": ("basalt", "raspberry")})  # What Settings offers.
+         self.assertIn("red", theme.ACCENTS)
+         used = set()
+-        for sheet in ("style.css", "appearance.css"):
+-            used |= set(re.findall(r"var\(--rf-([a-z0-9-]+)", (DASHBOARD / sheet).read_text(encoding="utf-8")))
++        for sheet in ("style.css", "appearance.css", "basalt.css"):
++            text = (DASHBOARD / sheet).read_text(encoding="utf-8")
++            used |= set(re.findall(r"var\(--rf-([a-z0-9-]+)", text)) - set(re.findall(r"--rf-([a-z0-9-]+)\s*:", text))
+         for preset in theme.PRESETS:
+             for accent in theme.ACCENTS:
+                 block = theme.css_variables(preset, accent)
+@@ -88,8 +91,36 @@ class AppearanceTests(Base):
+                 self.assertLessEqual(used, defined, (preset, accent))
+                 self.assertFalse(theme.is_native(preset, accent) and (preset, accent) != ("light", "teal"))
+ 
++    def test_two_looks_map_to_saved_presets_and_anything_earlier_is_recognised(self):
++        self.assertEqual(list(theme.LOOKS), ["quiet", "basalt"])
++        self.assertEqual(theme.look_key("light", "teal"), "quiet")
++        self.assertEqual(theme.look_key("basalt", "raspberry"), "basalt")
++        self.assertIsNone(theme.look_key("dark", "violet"))  # Saved by an earlier version: still valid, not offered.
++        for key, look in theme.LOOKS.items():
++            self.assertIn(look["preset"], theme.PRESETS)
++            configure.save_appearance(self.home, look["preset"], look["accent"])
++            self.assertEqual(configure.appearance(self.home)["preset"], look["preset"])
++        self.assertTrue(theme.is_native(*[theme.LOOKS["quiet"][k] for k in ("preset", "accent")]))
++        self.assertFalse(theme.is_native(*[theme.LOOKS["basalt"][k] for k in ("preset", "accent")]))
++
++    def test_the_two_looks_differ_in_more_than_a_tint(self):
++        quiet, basalt = (theme.palette(look["preset"], look["accent"]) for look in theme.LOOKS.values())
++        self.assertEqual(quiet["chrome"], quiet["paper2"])  # Quiet has no dark band: it uses its soft panel color.
++        self.assertGreater(theme.luminance(quiet["chrome"]), 0.5)
++        self.assertLess(theme.luminance(basalt["chrome"]), 0.05)  # Basalt's band is dark.
++        self.assertGreaterEqual(theme.contrast(basalt["on_chrome"], basalt["chrome"]), 7)
++        self.assertGreaterEqual(theme.contrast(basalt["accent_chrome"], basalt["chrome"]), 4.5)  # Active tab on the band.
++        self.assertGreaterEqual(theme.contrast(basalt["on_chrome"], basalt["chrome2"]), 4.5)
++        self.assertNotEqual(quiet["accent"], basalt["accent"])
++        shape = (DASHBOARD / "basalt.css").read_text(encoding="utf-8")
++        self.assertIn("border-radius: 999px", shape)  # Pills, where Quiet has small radii.
++        self.assertIn("--rf-display", shape)  # Its own type for titles.
++        samples = theme.swatch_css()
++        for key in theme.LOOKS:
++            self.assertIn(f".st-key-look-{key} .rf-look-sample", samples)  # Each card draws its own palette.
++
+     def test_colors_are_defined_once_and_settings_need_no_streamlit(self):
+-        for sheet in ("style.css", "appearance.css"):
++        for sheet in ("style.css", "appearance.css", "basalt.css"):
+             text = (DASHBOARD / sheet).read_text(encoding="utf-8")
+             self.assertEqual(re.findall(r"#[0-9a-fA-F]{3,8}\b", text), [], sheet)  # Colors live in theme.py.
+             self.assertNotIn("st-emotion-cache", text)  # No generated class names.
