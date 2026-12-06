@@ -84,6 +84,10 @@
       toast: function (msg, tone) {
         var t = mk(ctx.doc, 'div', 'rf-toast' + (tone ? ' t-' + tone : ''));
         t.setAttribute('role', 'status'); t.textContent = msg;
+        /* Toasts stack upward instead of overprinting each other; at most three stay on screen. */
+        var older = layer.querySelectorAll('.rf-toast');
+        while (older.length >= 3) { older[0].parentNode.removeChild(older[0]); older = layer.querySelectorAll('.rf-toast'); }
+        for (var ti = 0; ti < older.length; ti++) older[ti].style.bottom = (18 + (older.length - ti) * 48) + 'px';
         layer.appendChild(t);
         var rm = function () { if (t.parentNode) t.parentNode.removeChild(t); };
         if (!ctx.static && !store.frozen) g.setTimeout(rm, 3600);
@@ -116,9 +120,24 @@
   };
 
   /* ---------- popovers ---------- */
-  function closePop(ctx) {
+  /* Closing a popover hands focus back to whatever opened it (or the lab frame), so Esc does not strand the keyboard. */
+  function closePop(ctx, quiet) {
     var ps = ctx.layer.querySelectorAll('.rf-pop');
+    if (!ps.length) return;
+    var root = ctx.shell.getRootNode ? ctx.shell.getRootNode() : null;
+    var had = !!(root && root.activeElement && ctx.layer.contains(root.activeElement));
     for (var i = 0; i < ps.length; i++) ps[i].parentNode.removeChild(ps[i]);
+    if (quiet || ctx.static || !had) return;
+    var back = ctx._popFrom;
+    if (back && back.isConnected) { try { back.focus({ preventScroll: true }); return; } catch (e) { /* fall through */ } }
+    ctx.focus();
+  }
+  /* The control to re-anchor a popover to after the concept re-rendered its chips. */
+  function anchorFor(ctx, attr, id) {
+    if (ctx._popFrom && ctx._popFrom.isConnected) return ctx._popFrom;
+    var all = ctx.shell.querySelectorAll('[data-act="' + attr + '"][data-skill="' + id + '"]');
+    for (var i = 0; i < all.length; i++) { var r = all[i].getBoundingClientRect(); if (r.width > 1 && r.height > 1) return all[i]; }
+    return null;
   }
   function place(ctx, pop, anchor) {
     var s = ctx.size();
@@ -130,7 +149,8 @@
     pop.style.left = x + 'px'; pop.style.top = y + 'px';
   }
   function openSkill(ctx, id, anchor) {
-    closePop(ctx);
+    var from = anchor || ctx._popFrom;
+    closePop(ctx, true); ctx._popFrom = from;
     var v = ctx.view();
     var s = v.skills.filter(function (x) { return x.id === id; })[0];
     if (!s) return;
@@ -149,7 +169,8 @@
   }
   function bars(n) { var o = ''; for (var i = 1; i <= 5; i++) o += '<i class="' + (i <= n ? 'on' : '') + '"></i>'; return '<span class="rf-bars" aria-label="' + n + ' of 5">' + o + '</span>'; }
   function openModel(ctx, anchor) {
-    closePop(ctx);
+    var from = anchor || ctx._popFrom;
+    closePop(ctx, true); ctx._popFrom = from;
     var v = ctx.view(), m = v.models;
     var pop = mk(ctx.doc, 'div', 'rf-pop rf-pop-model');
     pop.setAttribute('role', 'dialog'); pop.setAttribute('aria-label', 'Model');
@@ -177,12 +198,12 @@
         case 'skill-info': ctx.openSkill(t.getAttribute('data-skill'), t); break;
         case 'skill-queue':
           r = store.toggleSkill(t.getAttribute('data-skill')); ctx.toast(r.reason);
-          ctx.openSkill(t.getAttribute('data-skill'), null); break;
+          ctx.openSkill(t.getAttribute('data-skill'), anchorFor(ctx, 'skill-info', t.getAttribute('data-skill'))); break;
         case 'model-info': ctx.openModel(t); break;
         case 'model-pick':
           if (t.getAttribute('aria-disabled') === 'true') { r = store.pickModel(t.getAttribute('data-model')); ctx.toast(r.reason, 'warn'); break; }
           r = store.pickModel(t.getAttribute('data-model')); ctx.toast(r.reason, r.ok ? '' : 'warn');
-          if (shell.querySelector('.rf-pop-model')) ctx.openModel(null); break;
+          if (shell.querySelector('.rf-pop-model')) ctx.openModel(ctx._popFrom && ctx._popFrom.isConnected ? ctx._popFrom : shell.querySelector('[data-act="model-info"]')); break;
         case 'answer': r = store.answer(t.getAttribute('data-decision'), t.getAttribute('data-option')); ctx.toast(r.reason); break;
         case 'unanswer': store.clearAnswer(t.getAttribute('data-decision')); break;
         case 'scenario': store.setScenario(t.getAttribute('data-value')); break;
@@ -198,7 +219,7 @@
       var inp = f.elements.msg;
       if (!inp || !inp.value.trim()) return;
       store.sendChat(inp.value); inp.value = '';
-      g.setTimeout(function () { var i = shell.querySelector('[data-act="chat-form"] input'); if (i && !ctx.static) i.focus({ preventScroll: true }); }, 0);
+      g.setTimeout(function () { var i = (f.isConnected && f.elements.msg) || shell.querySelector('[data-act="chat-form"] input'); if (i && !ctx.static) i.focus({ preventScroll: true }); }, 0);
     });
     shell.addEventListener('pointerdown', function (e) {
       if (!ctx.static) ctx.focus();
@@ -226,7 +247,11 @@
     sr.appendChild(style); sr.appendChild(shell);
     var ctx = RF.makeCtx({ def: def, shell: shell, app: app, layer: layer, host: host, static: !!opts.static });
     wire(shell, ctx);
-    var offFrozen = store.subscribe(function () { shell.classList.toggle('rf-frozen', store.frozen); });
+    var lastScenario = store.scenario;
+    var offFrozen = store.subscribe(function () {
+      shell.classList.toggle('rf-frozen', store.frozen);
+      if (store.scenario !== lastScenario) { lastScenario = store.scenario; closePop(ctx, true); }
+    });
     try { def.mount(app, ctx); } catch (e) { ctx.fail(e); }
     return {
       ctx: ctx, shell: shell,

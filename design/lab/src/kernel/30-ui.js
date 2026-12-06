@@ -75,6 +75,8 @@
   };
 
   /* ---------- diffs ---------- */
+  /* Long diff lines are clipped with an ellipsis; the full line stays available as a tooltip. */
+  function tip(t) { return t && t.length > 52 ? ' title="' + esc(t) + '"' : ''; }
   function splitRows(lines) {
     var rows = [], i = 0;
     while (i < lines.length) {
@@ -107,15 +109,15 @@
           var a = r[0], b = r[1];
           var ao = a ? (file.status === 'A' ? '' : o++) : '', bo = b ? n++ : '';
           if (a && a[0] === ' ') { /* context counts on both sides */ }
-          out += '<div class="rf-sl ' + (a && a[0] === '-' ? 'del' : '') + '"><i>' + ao + '</i><code>' + esc(a ? a[1] : '') + '</code></div>';
-          out += '<div class="rf-sl ' + (b && b[0] === '+' ? 'add' : '') + '"><i>' + bo + '</i><code>' + esc(b ? b[1] : '') + '</code></div>';
+          out += '<div class="rf-sl ' + (a && a[0] === '-' ? 'del' : '') + '"><i>' + ao + '</i><code' + tip(a && a[1]) + '>' + esc(a ? a[1] : '') + '</code></div>';
+          out += '<div class="rf-sl ' + (b && b[0] === '+' ? 'add' : '') + '"><i>' + bo + '</i><code' + tip(b && b[1]) + '>' + esc(b ? b[1] : '') + '</code></div>';
         });
         out += '</div>';
       } else {
         h.lines.forEach(function (l) {
           var kind = l[0] === '+' ? 'add' : (l[0] === '-' ? 'del' : 'ctx');
           var num = l[0] === '+' ? n++ : (l[0] === '-' ? o++ : (o++, n++));
-          out += '<div class="rf-dl ' + kind + '"><i>' + (l[0] === '-' && file.status === 'A' ? '' : num) + '</i><b>' + (l[0] === ' ' ? '' : l[0]) + '</b><code>' + esc(l[1]) + '</code></div>';
+          out += '<div class="rf-dl ' + kind + '"><i>' + (l[0] === '-' && file.status === 'A' ? '' : num) + '</i><b>' + (l[0] === ' ' ? '' : l[0]) + '</b><code' + tip(l[1]) + '>' + esc(l[1]) + '</code></div>';
         });
       }
       if (opts.why) {

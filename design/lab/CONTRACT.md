@@ -82,7 +82,7 @@ RF.register({
 | --- | --- |
 | `ctx.view()` | the current view (see below). Never cache it. |
 | `ctx.subscribe(fn)` | calls `fn(view)` now and after every change (scenario, answers, model, skills, chat). Re-render from it. Returns an unsubscribe. |
-| `ctx.act` / `RF.store` | `store.setScenario`, `pickModel(id)`, `toggleSkill(id)`, `answer(decisionId, optionId)`, `clearAnswer(id)`, `sendChat(text)`, `resetDemo()`. Each action returns `{ok, reason}`; show `reason` with `ctx.toast(reason)`. |
+| `ctx.store` (same object as `RF.store`; there is no `ctx.act`) | `store.setScenario`, `pickModel(id)`, `toggleSkill(id)`, `answer(decisionId, optionId)`, `clearAnswer(id)`, `sendChat(text)`, `resetDemo()`. Each action returns `{ok, reason}`; show `reason` with `ctx.toast(reason)`. |
 | `ctx.ui`, `ctx.icon(name,size)`, `ctx.fmt`, `ctx.esc` | shared drawing helpers (see 30-ui.js). Icons: `chevron-right/left/up/down x check alert clock branch file folder skill model chat project play pause stop evidence decision popout dock pin plus minus search grid expand collapse eye lock refresh send info dashed diff link layers sliders history home grip`. |
 | `ctx.point(e)` | pointer position in your root's CSS pixels. **Always use it for drag maths** (previews are scaled). |
 | `ctx.drag(el, {selector?, start, move({dx,dy,x,y,e,target}), end({moved})})` | scale-aware dragging with pointer capture. |
@@ -241,3 +241,13 @@ node tools/check.js c07                                     # the contract; must
 6. Run `node tools/check.js cNN` until 0 FAIL, and read every warn.
 7. Final answer: a short JSON-able report (the workflow asks for the schema). Be honest about
    anything unfinished.
+
+## Notes from the first build
+
+- `ctx.store` is the way to act on the demo (`answer`, `toggleSkill`, `pickModel`, `sendChat`). There is no `ctx.act`.
+- The kernel clock overwrites every `[data-rf="elapsed"]` element with the active run's time. Put another time (an older run, a scrub position) under your own attribute.
+- `ctx.after` and `ctx.every` run at once, or not at all, while the lab is frozen or the preview is static. Use a raw timer for anything that must measure real time, such as press-and-hold, and clear it in `ctx.onDispose`.
+- `ctx.onKey` only reports key down. Add your own `keyup` listener on the `.rf-root` shell if you need it, and remove it in `ctx.onDispose`.
+- Toasts now stack upward (three at most). A concept that needs the bottom edge can still override `.rf-toast` in its own CSS.
+- A popover returns focus to what opened it when it closes, and closes itself when the scenario changes.
+- Long diff lines end in an ellipsis and carry the full line as a tooltip. A concept that wants horizontal scrolling can override `.rf-dl code` itself.

@@ -301,6 +301,7 @@
     var v = els.sheet; v.innerHTML = '';
     store.setFrozen(true);
     var natural = q.fit === '0', W = 3380;
+    if (natural) els.bar.hidden = true; /* the export tool wants the sheet alone, without the gallery bar */
     var vp = q.vp && VPS[q.vp] && q.vp !== 'fill' ? VPS[q.vp] : VPS['1440x900'], thH = Math.round(600 * vp.h / vp.w);
     var sizer = h('div', { class: 'sh-size' }), wrap = h('div', { class: 'sh-wrap', id: 'sheet' });
     var head = '<div class="sh-head"><h1>RockFlow Design Lab</h1><p>25 desktop dashboard concepts · same fictional project in all · scenario: <b>' + esc(scLabel(store.scenario)) + '</b> · laid out at ' + vp.w + ' × ' + vp.h + ' · simulation only</p></div>';
@@ -332,6 +333,7 @@
   function show(which) {
     ['gallery', 'preview', 'ab', 'sheet'].forEach(function (k) { els[k].hidden = k !== which; });
     els.tray.hidden = which !== 'gallery' || (!st.pickA && !st.pickB);
+    els.bar.hidden = false;
     document.body.setAttribute('data-view', which);
   }
   function route() {

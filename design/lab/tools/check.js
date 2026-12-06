@@ -25,8 +25,11 @@ const IN_PAGE = `
     const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false;
     let p = el;
     while (p && p !== shell) { const c = getComputedStyle(p); if (c.display === 'none' || c.visibility === 'hidden' || parseFloat(c.opacity) < 0.1) return false; p = p.parentElement || (p.getRootNode() && p.getRootNode().host); }
-    const fr = frame.getBoundingClientRect(); const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    if (cx < fr.left || cx > fr.right || cy < fr.top || cy > fr.bottom) return false;
+    const fr = frame.getBoundingClientRect();
+    /* judge the part of the element that is inside the frame, so a tall scrolling view whose centre is below the fold still counts */
+    const l = Math.max(r.left, fr.left), rt = Math.min(r.right, fr.right), t = Math.max(r.top, fr.top), bt = Math.min(r.bottom, fr.bottom);
+    if (rt - l < 2 || bt - t < 2) return false;
+    const cx = (l + rt) / 2, cy = (t + bt) / 2;
     const top = sr.elementFromPoint(cx, cy); return !!top && (el === top || el.contains(top) || top.contains(el));
   }
   function anyVis(sel) { return Array.from(sr.querySelectorAll(sel)).filter(vis); }
