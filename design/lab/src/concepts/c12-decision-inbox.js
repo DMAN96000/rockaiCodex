@@ -312,6 +312,8 @@ ${C12_COMPACT}
       if (had && !ctx.static && (!a || !root.parentNode.contains(a) || !a.getClientRects().length)) ctx.focus();   /* the focused control was replaced or hidden: keep keyboard shortcuts alive */
     }
     function hasFocus() { var a = root.getRootNode().activeElement; return !!(a && root.parentNode.contains(a)); }
+    /* the line under the options is a preview, so it must never read as if the answer was already given */
+    function preview(t) { t = clean(t).replace(/^Accepted \(simulated\)\.\s*/, 'Simulated accept. ').replace(/would now be at/, 'would then be at').replace(/Here nothing changed\./, 'Here nothing changes.'); return t; }
     function clean(t) { t = String(t || '').replace(/^Simulated:\s*/, ''); return t.charAt(0).toUpperCase() + t.slice(1); }
     function pill(t) { return /simulated/i.test(t) && !/^Simulated:/.test(t) ? '' : '<span class="c12-pill">' + esc(ctx.copy.simShort) + '</span>'; }
     var HINT_SHORT = { 'confirm-waitlist:ask': 'Keeps the waitlist, asks again at review.' };   /* UI-only shorter wording for one long hint, used when the answer bar is narrow */
@@ -481,7 +483,7 @@ ${C12_COMPACT}
         return;
       }
       var o = d.options.filter(function (x) { return x.id === previewOpt; })[0] || d.options.filter(function (x) { return x.recommended; })[0] || d.options[0];
-      prevEl.innerHTML = '<span class="t"><span class="lead">If you choose</span> <b>' + esc(o.label) + ':</b> ' + esc(clean(o.consequence)) + '</span><span class="c12-pills">' + (guardOf(v, d, o) ? '<span class="c12-gate">' + icon('lock', 12) + 'confirm first</span>' : '') + pill(o.consequence) + '</span>';
+      prevEl.innerHTML = '<span class="t"><span class="lead">If you choose</span> <b>' + esc(o.label) + ':</b> ' + esc(preview(o.consequence)) + '</span><span class="c12-pills">' + (guardOf(v, d, o) ? '<span class="c12-gate">' + icon('lock', 12) + 'confirm first</span>' : '') + pill(o.consequence) + '</span>';
     }
     function renderDecide(v) {
       var d = cur(v);

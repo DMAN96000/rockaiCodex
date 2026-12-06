@@ -267,7 +267,7 @@ RF.register({
           '<div class="c01-lo">' + evRow('ok', 'Checks on main', esc(e.checks.base.label.replace(/ on main$/, ''))) + '</div>' + evRow(ct, 'Checks on the candidate', esc(c.label.replace(/ on the candidate$/, ''))) +
           evRow(pt, 'Proof of fix: ' + esc(e.proof.statusLabel), 'Before: ' + esc(bd[0]) + (bd[1] ? '<span class="c01-lo"> at ' + brk(bd.slice(1).join(' at ')) + '</span>' : ''), 'After: ' + esc(e.proof.after.detail)) +
           evRow(rv.status === 'not_started' ? 'wait' : (rv.status === 'pass_caveat' ? 'warn' : 'ok'), 'Review by ' + esc(rv.reviewer) + ': ' + esc(rv.statusLabel), rv.caveat ? esc(firstSentence) : 'Review has not started.') +
-          evRow(dt, 'Diff', esc(dtext)) + '<div class="c01-lo">' + evRow('ok', 'Safety', esc(e.safety.label)) + '</div>' +
+          evRow(dt, 'Diff', esc(dtext)) + '<div class="c01-lo">' + evRow(sc === 'ready' ? 'ok' : 'wait', 'Safety', esc(e.safety.label) + (sc === 'interrupted' ? ' so far' : '')) + '</div>' +
           sec('What a traveler sees', '<div class="c01-ba bad"><b>' + esc(e.behavior.before.label) + ': ' + esc(e.behavior.before.headline) + '</b>' + esc(e.behavior.before.lines[0]) + '</div>' +
             (e.behavior.after ? '<div class="c01-ba good"><b>' + esc(e.behavior.after.label) + ': ' + esc(e.behavior.after.headline) + '</b>' + esc(e.behavior.after.lines[0]) + '</div>' : '<div class="c01-ba"><b>On the candidate</b>' + ui.unavailable('Not recorded') + ' ' + esc(e.behavior.afterNote) + '</div>'), 'c01-lo');
       }
