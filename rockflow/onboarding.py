@@ -44,16 +44,26 @@ def add_register(commands, prog="rockflow"):
 CLI_LABELS = {"repo": "REPO", "model_config": "--model-config", "checks_from": "--checks-from", "python": "--python"}
 
 
-def check_problems(checks, source, label):
-    """Every problem in a list of raw checks, each prefixed with where it came from."""
-    if not isinstance(checks, list):
-        return [f"{label} {source} must be a project config with a checks list."]
-    problems = []
+def _check_errors(checks):
+    """Validate each check in order, leaving list rules and wording to the caller."""
     for check in checks:
         try:
             Check.parse(check)
         except Stop as exc:
-            problems.append(f"{label} {source}: {exc}")
+            yield str(exc)
+
+
+def _with_interpreter(checks, interpreter):
+    """Expand the configuration's interpreter placeholder in each argv."""
+    return [dict(check, argv=[str(interpreter) if arg == "{python}" else arg for arg in check["argv"]])
+            for check in checks]
+
+
+def check_problems(checks, source, label):
+    """Every problem in a list of raw checks, each prefixed with where it came from."""
+    if not isinstance(checks, list):
+        return [f"{label} {source} must be a project config with a checks list."]
+    problems = [f"{label} {source}: {error}" for error in _check_errors(checks)]
     names = [check.get("name") for check in checks if isinstance(check, dict)]
     if len(set(map(str, names))) != len(names):
         problems.append(f"{label} {source}: Check names must be unique")
@@ -99,11 +109,8 @@ def _problems(args, labels=CLI_LABELS):
         else:
             if not isinstance(checks, list):
                 problems.append(f"{labels['checks_from']} {args.checks_from} must be a project config with a checks list.")
-        for check in checks if isinstance(checks, list) else ():
-            try:
-                Check.parse(check)
-            except Stop as exc:
-                problems.append(f"{labels['checks_from']} {args.checks_from}: {exc}")
+        if isinstance(checks, list):
+            problems.extend(f"{labels['checks_from']} {args.checks_from}: {error}" for error in _check_errors(checks))
         if args.python and isinstance(checks, list) and checks and not any(
                 "{python}" in check.get("argv", ()) for check in checks if isinstance(check, dict)):
             problems.append(f"{labels['python']} has no effect with {labels['checks_from']} {args.checks_from}: "
@@ -198,12 +205,9 @@ def build(args):
     interpreter = (args.python or Path(sys.executable)).absolute()
     checks = []
     if args.checks_from:
-        checks = load(args.checks_from)["checks"]
-        for check in checks:
-            check["argv"] = [str(interpreter) if arg == "{python}" else arg for arg in check["argv"]]
+        checks = _with_interpreter(load(args.checks_from)["checks"], interpreter)
     elif getattr(args, "checks", None) is not None:
-        checks = [dict(check, argv=[str(interpreter) if arg == "{python}" else arg for arg in check["argv"]])
-                  for check in args.checks]
+        checks = _with_interpreter(args.checks, interpreter)
     elif args.suite or python_files:
         checks.append(regression_check(interpreter, args.suite or ("pytest" if pytest else "unittest"), files, tests))
     model = load(args.model_config)

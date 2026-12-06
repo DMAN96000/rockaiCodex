@@ -5,7 +5,7 @@ from fnmatch import fnmatch
 from pathlib import PurePosixPath
 import re
 
-from .core import _UNITTEST_SUMMARY, Stop, _python_module
+from .core import Stop, _last_unittest_summary, _python_module
 
 
 # A stable code for every proof outcome, beside its explanatory reason. Readers branch on the code,
@@ -134,9 +134,7 @@ def errors_attributed(output, results):
     unittest prints errors before failures, so a truncated head loses error reports first.
     Without full attribution a reported failure may hide an error in the same test.
     """
-    summary = None
-    for summary in _UNITTEST_SUMMARY.finditer(output):
-        pass
+    summary = _last_unittest_summary(output)
     if summary is None:
         return False
     counts = {name: int(value) for name, value in re.findall(r"(?:^|, )(failures|errors)=([0-9]+)", summary[3] or "")}

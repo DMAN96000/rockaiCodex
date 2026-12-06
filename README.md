@@ -20,6 +20,9 @@ python -m rockflow demo --weekly
 python -m unittest discover -s tests -v
 ```
 
+Compare full synthetic answers across model and guidance choices, or import a
+locally collected study for blind pairwise review. See the [offline quality benchmark](example/quality/README.md).
+
 To get a `rockflow` command that works from any directory, install the
 checkout in editable mode into the Python environment you use for RockFlow.
 Offline, `--no-build-isolation` makes pip use the setuptools already installed
@@ -203,16 +206,25 @@ off. The page uses system fonts and made no requests beyond the local server in
 testing. Keep the address local: the dashboard has no sign-in and can move the
 target branch.
 
-The page is one conversation at a readable width under a top bar:
-**RockFlow | project | Chats | History | Notes | ⚙**. Chats lists the project's
-conversations and starts a new one. History lists every task with its status,
-time and conversation, and opens a task with its details. Both lists close when
-you click elsewhere or press Escape. Notes shows the read-only project notes in
-the side panel. **Details** beside the task heading opens the side panel for
-that task. The panel starts with Plan, Changes, Checks, Review, Proof and
-Decision, each opening its full evidence, and the conversation narrows beside
-it until you close it. The composer and its model picker follow the latest
-message.
+The RockFlow title and quick project tabs sit above the conversation toolbar.
+The toolbar starts with **All projects** at the left edge, followed by
+**Settings**, **History**, **Chats** and **New Chat**, with **Run panel** to the
+right. History opens earlier tasks and read-only project notes, and Chats lists
+the selected project's conversations. Settings puts **Add project** and
+**Add model** before their respective lists. The composer shows the recorded
+model and step while work is running, once that information is available.
+
+**Reviews**, below the composer, opens four read-only presets. Choose
+**Simplify**, **Find bugs**, **Review UX** or **Check product fit**, and add
+an optional area, journey or app purpose. **Run review** starts a new review
+chat in the selected project using the composer’s model choice. With Automatic,
+the review uses the questions model. Find the citations, limits and suggested
+next steps in **Details**.
+
+The pilot reviews source. If a screenshot is staged in the composer, finish
+or remove it there before running a preset. A review can be clarified or
+retried in its own chat. Use **New Chat** for a separate request and **Reviews**
+to run another preset.
 
 A finished change reads as one line each in the conversation: checks, review
 verdict and proof, plus a pointer when there are things worth knowing. The
@@ -221,9 +233,16 @@ worded by kind of change. A new feature or interface improvement is never shown
 as a failed bug fix, and a bug fix still needs a test that fails before and
 passes after.
 
-An answer's options say what RockFlow would do with each, and the
-conversation and Details show the same thing. Only an option that plainly
-asks for a change to the repository has an **Implement option N** button,
+The conversation shows the answer first. Longer prose has a preview and a
+**Read full response** control, with actions and **Details** outside the fold.
+**Details** opens the numbered
+findings, source citations, qualifications, all options and remaining questions.
+Eligible actions keep their option numbers in both places. Use **Preview change**
+to open a proposal’s file list and verification plan. A follow-up can open the
+earlier answer’s evidence from its Details panel when that turn is in the same
+chat.
+
+Only an option that plainly asks for a change to the repository has an **Implement option N** button,
 which starts the usual candidate, checks, review and acceptance. Plainly
 means an instruction to edit whose object is a thing a repository holds
 ("add a warning", "change the status mapping") or that names code ("guard
@@ -299,63 +318,35 @@ not attached to it as prior analysis.
 
 ### Other ways to start the dashboard
 
-`python -m rockflow.dashboard` passes the Concept A theme to Streamlit as
-flags. A host that starts Streamlit itself reads the theme from
-`.streamlit/config.toml` in the **Streamlit server's working directory**, which
-is not necessarily the script's directory. The checkout root contains that
-file, generated from `rockflow/dashboard/theme.py`. To put it in another
-directory, generate it there. The command refuses to overwrite a file it did
-not generate and never writes `~/.streamlit/config.toml`:
+The module launcher (`python -m rockflow.dashboard`) passes the theme as
+Streamlit flags. For a host that starts Streamlit itself, use either entry point
+below. Both need the RockFlow checkout on Python's import path. An editable
+install makes it importable from any directory. Set `ROCKFLOW_DASHBOARD_HOME`
+in the Streamlit process when using a home other than the default.
+
+| Entry point | Start it |
+| --- | --- |
+| Streamlit script | From the checkout root, run `streamlit run rockflow/dashboard/app.py`. Without an editable install, put the checkout root on `PYTHONPATH`. |
+| Notebook Preview App | Run `python -m rockflow.dashboard --write-notebook DIR`. Open the generated `rockflow_dashboard.local.ipynb` in that directory and start Preview App. |
+
+A direct Streamlit launch or Preview App reads `.streamlit/config.toml` from
+the **server's working directory**. The checkout already has the generated theme
+config. `--write-notebook` writes it beside the notebook copy. If the server
+starts elsewhere, generate the theme in its working directory:
 
 ```sh
 python -m rockflow.dashboard --write-config /directory/the/server/starts/in
 ```
 
-Every way of starting the dashboard needs the same three things:
+`--write-config` refuses to overwrite a file it did not generate and never
+writes `~/.streamlit/config.toml`. A server without the theme config uses
+Streamlit's default colors and fonts.
 
-1. `ROCKFLOW_DASHBOARD_HOME` set in the environment of the Streamlit process,
-   unless the default `~/.rockflow/dashboard` is the home you want.
-2. The checkout importable by that process. The editable install provides that
-   from any directory. Without it, run from the checkout root with the checkout
-   on `PYTHONPATH`.
-3. The generated `.streamlit/config.toml` in the Streamlit server's working
-   directory, for the theme.
-
-With those in place, Streamlit can run the app file directly from the checkout
-root:
-
-```sh
-streamlit run rockflow/dashboard/app.py
-```
-
-`rockflow_dashboard.ipynb` in the checkout root is the notebook entry point for
-platforms whose Preview App turns notebook cells into a Streamlit app. Its only
-cell is:
-
-```python
-from rockflow.dashboard.app import main
-
-main()
-```
-
-Notebook platforms save execution counts, outputs and metadata into the
-notebook they open. To keep the checkout unchanged, open a working copy rather
-than the tracked file. This command writes `rockflow_dashboard.local.ipynb`,
-with the same two lines, and the theme config into the directory you name:
-
-```sh
-python -m rockflow.dashboard --write-notebook /directory/the/platform/opens
-```
-
-Inside the checkout, `*.local.ipynb` is ignored by Git, so
-`python -m rockflow.dashboard --write-notebook .` is also safe. Running the
-command again keeps an existing working copy, including anything the platform
-saved into it; delete the copy to start fresh. Open the copy and start the
-platform's Preview App. Importing `main` shows nothing by itself. The notebook
-carries no configuration, so the three prerequisites above come from the
-environment. If the platform starts Streamlit somewhere other than the
-notebook's directory, run `--write-config` for that directory. Without the
-file, the dashboard still works, but in Streamlit's default colors and fonts.
+The tracked `rockflow_dashboard.ipynb` and the generated copy both import
+`main` from `rockflow.dashboard.app` and call it. Use the copy to keep notebook
+outputs and execution metadata out of the tracked file. Generating the copy
+again preserves it, including the platform's saved metadata. Git ignores
+`*.local.ipynb` when you generate the copy inside the checkout.
 
 The dashboard keeps its files in `~/.rockflow/dashboard`, or in the directory
 named by `--home` or `ROCKFLOW_DASHBOARD_HOME`. List trusted project configs in

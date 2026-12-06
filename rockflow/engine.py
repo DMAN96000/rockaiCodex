@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import actions, continuity
+from . import actions, continuity, reviews
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -168,7 +168,8 @@ class Engine:
         error = ""
         invalid = 0
         failed_replies, output_limits = set(), 0  # Consecutive invalid replies: identical ones cannot succeed.
-        notes = {k: v[-6:] for k, v in read_notes(self).items() if v}
+        review_mode = record.state.get("review_preset") is not None
+        notes = {} if review_mode else {k: v[-6:] for k, v in read_notes(self).items() if v}
         while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, budgets.context_bytes // 8):
             field = max(notes, key=lambda k: len(json.dumps(notes[k])))
             notes[field].pop(0)
@@ -190,7 +191,7 @@ class Engine:
                 progress["decision"] = ("Does the requested implementation already provide the proposed behavior? "
                                         "If so, return a discuss_or_clarify item explaining why to keep the current behavior. "
                                         "Cite the exact path from each read. A report still needs at least one item.")
-            memory = list(self.decisions)
+            memory = [] if review_mode else list(self.decisions)
             while memory and len(json.dumps(memory, ensure_ascii=True)) > budgets.context_bytes // 4:
                 memory.pop(0)
             payload = {"project_decisions": memory, **context, "observations": observations, "inspection_progress": progress}
@@ -662,6 +663,8 @@ class Engine:
         if (state.get("kind") != "analysis" or state.get("status") != "analyzed"
                 or state.get("repo") != str(self.cfg.repo)):
             raise Stop("A follow-up needs a completed analysis of this project")
+        if "review_preset" in state:
+            raise Stop(reviews.SCOPE, category="unsupported")
         self.completed_analysis(state)
         return state
 
@@ -796,7 +799,7 @@ class Engine:
         self._keep_guidance(record, entry, suffix)
 
     def analyze(self, request, *, key=None, answers=(), from_change=None, model_selection=None, guidance=None,
-                follow_up=None, origin=None, attachment=None):
+                follow_up=None, origin=None, attachment=None, review=None):
         """Answer a question from source, read-only.
 
         attachment is one PNG screenshot, as bytes, for a project whose model connection accepts one. It is visual
@@ -811,8 +814,14 @@ class Engine:
         is supplied as context; see rockflow.continuity.
 
         origin is {"conversation", "turn"}: where the request was asked, recorded in the published answer.
+        review is an explicit dashboard preset key for source-only, non-actionable analysis.
         """
         request = text(request, "Analysis request", 8000)
+        if review is not None:
+            reviews.preset(review)
+            if from_change is not None or follow_up is not None or attachment is not None:
+                raise Stop("Reviews use the selected project's source and the submitted focus.", category="review")
+            guidance = specialist.NONE
         if attachment is not None:
             screenshots.png(attachment)
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
@@ -830,10 +839,10 @@ class Engine:
         choice = specialist.decided(guidance) if isinstance(guidance, dict) else specialist.decide(request, host=guidance)
         return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection,
                                     guidance=specialist.freeze(choice) if choice else None, follow_up=link,
-                                    origin=origin, attachment=attachment)
+                                    origin=origin, attachment=attachment, review=review)
 
     def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=None,
-                        follow_up=None, structure=None, version=contract.CONTRACT, origin=None, attachment=None):
+                        follow_up=None, structure=None, version=contract.CONTRACT, origin=None, attachment=None, review=None):
         """guidance is (entry, suffix) as recorded, or None when the run still has to choose. structure is what a
         retried run recorded about its evidence structure, so a retry asks for exactly what its original asked for.
         version is the analysis contract, pinned before the first model call; None only for the retry of a run
@@ -841,10 +850,10 @@ class Engine:
         selection = model_selection(selection)
         with self.using_model(selection):
             return self._open_analysis(request, base, key, answers, retry_of, prior, selection, guidance, follow_up,
-                                       structure, version, origin, attachment)
+                                       structure, version, origin, attachment, review)
 
     def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=None, follow_up=None,
-                       structure=None, version=contract.CONTRACT, origin=None, attachment=None):
+                       structure=None, version=contract.CONTRACT, origin=None, attachment=None, review=None):
         if attachment is not None and (version is None or not accepts_png(self.model)):
             # Refused before the run exists: the request is never recorded, or answered, without its screenshot.
             raise Stop(screenshots.UNSUPPORTED, category="attachment")
@@ -861,6 +870,8 @@ class Engine:
                 "runtime_identity": runtime_identity(self.cfg.adapter), "review_calls": [],
                 **self.recorded_context(),
             }
+            if review is not None:
+                state["review_preset"] = review
             if version is not None:
                 state["analysis_contract_version"] = version  # Pinned for corrections, resume and retry.
             if isinstance(origin, dict):
@@ -934,13 +945,19 @@ class Engine:
 
         moved = []
         version = state.get("analysis_contract_version")
+        review = state.get("review_preset")
+        review_instruction = reviews.instruction(review) if review is not None else ""
+        if review is not None and version != contract.CONTRACT:
+            raise Stop("The saved review has no valid analysis contract.", category="integrity")
         if version is not None and version not in contract.KNOWN:  # Never read as an older record.
             raise Stop(f"This analysis was started under contract {str(version)[:40]}, which this RockFlow does not know. "
                        "Ask again as a new request.", category="integrity")
 
         def validate(value):
-            if version is not None:  # The contract reply is taken exactly as given: nothing is moved or reworded.
+            if version is not None:
                 result = contract.parse(value, explorer.delivered_paths, visual=visual)
+                if review is not None:
+                    result = reviews.advice(result)
             else:
                 if "question" not in value:  # A tradeoff listed as one more option is moved beside its option first.
                     value, attached = actions.attach_tradeoffs(value)
@@ -969,6 +986,7 @@ class Engine:
         # The contract asks for each finding's basis and each item's support itself; the older reply needs it added.
         structure = ("\n\n" + actions.EVIDENCE_INSTRUCTION
                      if state.get("evidence_structure") == "requested" and version is None else "")
+        follow_up_focus = "\n\n" + continuity.RESPONSE_FOCUS if link and version is not None else ""
         try:
             # A screenshot is visual evidence for its own answer: that answer may rest on it without a file being
             # read. Every other analysis must inspect source before it completes, exactly as before.
@@ -977,8 +995,8 @@ class Engine:
                 {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
                  "source_commit": state["base"], "previous_candidate": prior, **evidence},
                 explorer, record, validate, inspect=not visual,
-                suffix=instruction + self._guidance_suffix(record) + structure
-                + ("\n\n" + screenshots.INSTRUCTION if visual else ""),
+                suffix=instruction + self._guidance_suffix(record) + structure + follow_up_focus
+                + ("\n\n" + screenshots.INSTRUCTION if visual else "") + review_instruction,
                 prompt=contract.PROMPT if version is not None else None,
                 # A screenshot answer is never implemented, so there is no proposed change to check behind it.
                 evidence_read=evidence_read if version is not None and not visual else None,
@@ -1009,7 +1027,7 @@ class Engine:
             # Identities, effective actions and the digest are assigned here, once. Everything later reads this.
             published = contract.publish(result, self._target_scope(repo, state["base"], explorer, evidence),
                                          run=state["id"], project=self.identity, source_commit=state["base"],
-                                         origin=state.get("origin"), request=state["request"], screenshot=visual)
+                                         origin=state.get("origin"), request=state["request"], screenshot=visual, review=review)
             state["contract_validation"] = {"contract_version": version, "status": "valid"}
             rested_on = ("source_inspection" if not visual else "screenshot_and_source_inspection"
                          if explorer.delivered_paths else "screenshot_inspection")
@@ -1203,6 +1221,8 @@ class Engine:
             analysis = source.status(from_analysis)
             if analysis.get("kind") != "analysis" or analysis.get("status") != "analyzed":
                 raise Stop("The supplied run is not a completed analysis")
+            if "review_preset" in analysis:
+                raise Stop(reviews.SCOPE, category="unsupported")
             findings = analysis.get("analysis")
             published = source.completed_analysis(analysis)  # A damaged contract record stops here.
             if screenshots.attached(analysis) or ((published or {}).get("presentation") or {}).get("screenshot"):
@@ -1452,7 +1472,7 @@ class Engine:
                 return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key,
                                             state.get("previous_candidate"), selection=selection, structure=structure,
                                             guidance=guidance, follow_up=link, version=version,
-                                            origin=state.get("origin"))
+                                            origin=state.get("origin"), review=state.get("review_preset"))
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests",

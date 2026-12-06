@@ -9,7 +9,7 @@ import re
 import sys
 
 from .core import CHECK_COUNT_SOURCES, TEST_COUNTS
-from .model import ROLES
+from .model import ROLES, finish_reason, usage_counts
 
 COMPLETED = ("ready", "blocked", "no_change", "analyzed")
 ADAPTERS = ("subprocess", "Codex CLI", "custom")
@@ -230,12 +230,84 @@ def recorded_runner_failure(run):
     return subprocess_failure(call)
 
 
-def bundle(run):
+# Event details include private inputs. Render only fixed activity labels and typed transport facts.
+_LOCAL_STEPS = {
+    "routing": "Routing request", "dispatched": "Request dispatched", "started": "Starting local work",
+    "git": "Local Git operation started", "git_result": "Local Git operation finished",
+    "inspection": "Local source inspection", "inspection_failed": "Local source inspection failed",
+    "planned": "Plan recorded", "edit_start": "Applying edits locally", "candidate": "Candidate staged",
+    "check_start": "Local check started", "check_result": "Local check finished",
+    "reviewed": "Review recorded", "finalizing": "Saving reviewed candidate",
+}
+_TRANSPORT_STATES = RUNNER_FAILURES + ("ok", "output_limit", "incomplete", "response", "response_size",
+                                       "request_size", "request", "environment", "routing", "attachment")
+
+
+def _transport_line(event):
+    finish, _ = finish_reason(event.get("finish_reason"))
+    usage, _ = usage_counts(event.get("usage"))
+    tokens = ", ".join(f"{name} {_integer(usage.get(name + '_tokens'))}" for name in ("input", "output", "total"))
+    category = _fixed(event.get("category"), _TRANSPORT_STATES)
+    elapsed = event.get("elapsed_seconds")
+    duration = f"{elapsed:.3f} s" if type(elapsed) in (int, float) and 0 <= elapsed < 1e8 else UNKNOWN
+    code = event.get("exit_code")
+    exit_text = f" | exit {code}" if type(code) is int and -(2**31) <= code < 2**32 else ""
+    return f"transport: {category}{exit_text} | elapsed: {duration} | finish: {finish or UNKNOWN} | tokens: {tokens}"
+
+
+def _activity(directory):
+    """Summarize one turn or run log in order. A retry starts its own row."""
+    lines = []
+    last = NOT_RETAINED
+    pending = None
+    number = 0
+    try:
+        with (Path(directory) / "events.jsonl").open("rb") as stream:
+            for line in stream:
+                event = json.loads(line)
+                if not isinstance(event, dict) or not isinstance(event.get("stage"), str):
+                    raise ValueError("Invalid event")
+                stage = event["stage"]
+                at = _timestamp(event.get("time"))
+                role = _fixed(event.get("role"), ROLES)
+                step = _LOCAL_STEPS.get(stage)
+                if stage == "model_call":
+                    number += 1
+                    prefix = f"- Model call {number} ({role}) at {at} | "
+                    pending = (len(lines), role, prefix)
+                    lines.append(prefix + "transport metadata not available")
+                    step = f"Waiting for model reply ({role})"
+                elif stage == "model_transport":
+                    if pending:
+                        index, call_role, prefix = pending
+                        if "role" not in event or role == call_role:
+                            lines[index] = prefix + _transport_line(event)
+                    step = "Model transport recorded (" + _fixed(event.get("category"), _TRANSPORT_STATES) + ")"
+                elif stage == "model_result":
+                    step = f"Model reply validated ({role})"
+                elif stage == "invalid_response":
+                    reason = _fixed(event.get("category"), ("output_limit", "likely_truncation", "malformed_json"))
+                    step = f"Model reply rejected ({reason})"
+                elif stage in ("model_failed", "temporary_failure"):
+                    step = "Local inspection failed" if event.get("operation") == "inspection" else "Model call failed"
+                if step:
+                    last = f"{step} at {at}"
+                    if stage in _LOCAL_STEPS and stage not in ("git", "git_result"):
+                        lines.append(f"- {last}")
+                # The engine may log the exception immediately before the adapter's finally block.
+                if stage not in ("model_call", "model_failed", "temporary_failure"):
+                    pending = None
+    except (OSError, ValueError, RecursionError):
+        lines.append("Event history incomplete or unavailable.")
+    return [f"Last recorded activity: {last}", *lines]
+
+
+def bundle(run, *, turn_directory=None, run_directory=None):
     """Render only typed identifiers, fixed labels, timestamps and numerical evidence."""
     runtime = run.get("runtime_identity") or {}
     release = runtime.get("rockflow", ABSENT)
     python = runtime.get("python", ABSENT)
-    status = _fixed(run.get("status"), COMPLETED)
+    status = _fixed(run.get("status"), COMPLETED + ("running", "interrupted", "needs_input", "finalizing"))
     if status == "ready" and (run.get("acceptance") or {}).get("status") == "accepted":
         status = "accepted"
     trigger = run.get("trigger") or {}
@@ -256,6 +328,9 @@ def bundle(run):
         f"Candidate commit: {NA if no_candidate else _id(run.get('commit'))} | tree: {NA if no_candidate else _id(tree)}",
         f"Retry of: {NA if retry is None else _run_id(retry)}",
     ]
+    for label, directory in (("Turn activity", turn_directory), ("Run activity", run_directory)):
+        if directory is not None:
+            lines.extend(("", label, *_activity(directory)))
     if status == "blocked":
         diagnostic = recorded_runner_failure(run)
         if diagnostic:

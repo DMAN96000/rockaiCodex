@@ -327,6 +327,13 @@ _UNITTEST_SUMMARY = re.compile(
 )
 
 
+def _last_unittest_summary(output):
+    summary = None
+    for summary in _UNITTEST_SUMMARY.finditer(output):
+        pass
+    return summary
+
+
 def _python_module(argv, module):
     """Identify the Python interpreter's module, ignoring script arguments."""
     if not isinstance(argv, (list, tuple)) or not argv or not isinstance(argv[0], str):
@@ -347,6 +354,11 @@ def _python_module(argv, module):
         if arg in ("-X", "-W", "--check-hash-based-pycs"):
             next(arguments, None)
     return False
+
+
+def _uses_pytest(check, result):
+    return any(argv and (_python_module(argv, "pytest") or Path(argv[0]).stem == "pytest")
+               for argv in (check.argv, result.executed_argv))
 
 
 TEST_COUNTS = ("passed", "failed", "errored", "skipped")
@@ -391,8 +403,7 @@ def _reported_counts(check, result, unittest_summary):
                             and progress.count("s") == counts["skipped"] and progress.count("x") == fields.get("expected failures", 0)):
                         counts["passed"] = progress.count(".")
         return {"count_source": "unittest summary", "test_counts": counts}
-    if any(argv and (_python_module(argv, "pytest") or Path(argv[0]).stem == "pytest")
-           for argv in (check.argv, result.executed_argv)):
+    if _uses_pytest(check, result):
         last_line = result.output.rstrip().rpartition("\n")[2].strip()
         match = _PYTEST_SUMMARY.fullmatch(last_line)
         fields = {}
@@ -417,9 +428,7 @@ def check_evidence(check, result):
         "tests_skipped": None,
         "evidence_error": "",
     }
-    summary = None
-    for summary in _UNITTEST_SUMMARY.finditer(result.output):
-        pass
+    summary = _last_unittest_summary(result.output)
     evidence.update(_reported_counts(check, result, summary))
     if check.kind != "behavioral":
         return evidence
@@ -429,8 +438,7 @@ def check_evidence(check, result):
             evidence["verification_evidence"] = "unittest"
             if successful:
                 evidence["evidence_error"] = "unittest exited 0 without a test summary. Check its discovery arguments or output."
-        elif any(argv and (_python_module(argv, "pytest") or Path(argv[0]).stem == "pytest")
-                 for argv in (check.argv, result.executed_argv)):
+        elif _uses_pytest(check, result):
             evidence["verification_evidence"] = "pytest"
             summaries = re.findall(r"^(?:=+ )?([^\r\n=]+) in [0-9.]+s(?: =+)?\s*$", result.output, re.M)
             counts = {}

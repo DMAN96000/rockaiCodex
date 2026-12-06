@@ -70,8 +70,11 @@ host see:
   An earlier analysis that came with a PNG screenshot is carried the same way, without the
   image: its entry adds a fixed `screenshot` sentence saying one was attached, was not kept and
   can be attached again to a new request, and its `basis` says it rested on a screenshot.
-- The analysis `system` of a follow-up ends with one fixed engine paragraph of about 1.2 KB,
-  placed before any guidance text. Earlier model output never enters `system`.
+- The analysis `system` of a follow-up includes the engine's provenance
+  instructions before any guidance text. For contract replies, a short
+  instruction after guidance asks for a direct answer to the new question
+  and only the findings and decisions it needs. Earlier model output never
+  enters `system`. The response schema and call sequence are unchanged.
 - The conversation resolves the reference after routing and only for an analysis. A numbered
   item that is missing, present in both recent analyses, or one of more than 12, becomes a
   `route_question` turn. A phrase names an analysis only where it is attached to the item
@@ -552,10 +555,17 @@ and run records stay authoritative. The home adds `projects.json`,
 | `models()`, `model_options()`, `model_choice(label)` | The model list, the picker labels and default, and the engine choice for a label |
 | `create_conversation(project)`, `conversations(project)` | Index entries; each conversation has its own engine session |
 | `send(conversation, message, model)` | One `Conversation.send` with the chosen model; blocks until RockFlow stops |
+| `send(conversation, focus, model, review=preset)` | One source-only review in a fresh conversation, using the questions model when Automatic |
 | `view(conversation)`, `turns(conversation)` | Each task with its turn, run record, earlier retries and one derived status |
 | `acceptance(project, run, include_diff=True)`, `accept(project, run, commit, preview_id=...)` | The complete destination-to-candidate diff and the confirmation bound to that preview |
 | `previews(project, run)` | HTML files read from a ready candidate's commit, unrendered |
 | `notes(project)`, `history(project)` | Read-only notes, including notes kept under earlier settings, and every task newest first |
+
+The explicit review preset keys are `simplify`, `bugs`, `ux` and `fit`.
+The conversation records the preset before running the existing analysis role.
+Its options publish as discussion or requests for evidence. RockFlow refuses
+to use a completed review as a source for a change or a follow-up in another
+chat. The review has its own clarification and retry history.
 
 `TaskRunner` runs one `send` at a time on a background thread, so a UI can poll
 the records while a task runs. When a project's settings change, its
@@ -651,6 +661,52 @@ exported data, SDK model calls, check environment, redaction and retention,
 task-ref handling, and branch naming. Then verify the scheduler trigger and any
 authorized push or PR interaction through the actual host systems. Keep
 verification statuses and logs available for human review.
+
+### Reading a slow or stopped run
+
+In Details, **Copy troubleshooting bundle** reads the selected turn and run's
+existing event logs. A turn can route via an intake model call before it
+dispatches a run. A read-only run can use another intake-role call to select
+guidance. A change run typically alternates planning and implementation calls
+with local inspection, staging and checks, then calls the independent reviewer.
+The two activity sections number calls within their own log. Retries have
+separate rows. For a run opened outside the dashboard, the same read-only
+formatter accepts `bundle(run, run_directory=directory)` with an optional
+`turn_directory` argument.
+
+Read **Last recorded activity** with the run outcome. A call-start event marks
+the start of a wait. An interrupted log ending there establishes only the last
+observed step. The live task view already measures the current wait. The
+history shows UTC event times at the writer's one-second resolution. Each
+call's elapsed time comes from its adapter when supplied and includes wrapper
+overhead. Check start and finish timestamps bracket the local check and its
+snapshot. If an event log is missing or ends mid-write, the local `run.json`
+fields `stage` and `updated` identify its most recent saved checkpoint. A
+terminal checkpoint can contain only the outcome. No duration is assigned to
+an unobserved interval.
+
+Each call shows its recognized finish reason and any reported input, output
+and total counts. Zero is a reported count. Missing values stay unavailable,
+including a total when both component counts exist. The adapter's transport
+status describes the call boundary. The engine can subsequently reject the
+reply. A known length finish can establish output exhaustion even before any
+visible answer. An incomplete reply without that signal has an uncertain
+cause. A wrapper deadline, a process exit code and a provider HTTP status are
+distinct evidence. HTTP 400 alone leaves the cause unknown, and 5xx alone
+cannot establish deployment support. No retry decision follows from this
+bundle. The new activity section includes only fixed labels, validated times
+and numbers. Event logs and run records themselves remain private.
+
+### Offline answer comparison
+
+The [offline quality benchmark](example/quality/README.md) runs a scripted
+baseline across source investigation, screenshot critique and insufficient
+evidence. Its manual collection template compares approved models and local
+guidance revisions with fixed prompts, fixtures and comparable settings.
+The local report includes the full answers and a blind pairwise judging
+workflow. Quality ratings and verdicts are recorded separately from elapsed
+time and provider-reported tokens. Synthetic results verify the comparison
+tool's behavior. Collect actual comparisons separately on the approved host.
 
 ## Continuous repository pilot
 

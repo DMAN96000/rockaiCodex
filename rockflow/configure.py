@@ -17,6 +17,7 @@ and it can be registered again with its history.
 This module never imports Streamlit.
 """
 import argparse
+from copy import deepcopy
 from hashlib import sha256
 import json
 import os
@@ -29,14 +30,15 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
-from .core import Check, Settings, Stop, load, now, object_keys, save
+from .core import Settings, Stop, load, now, object_keys, save
 from .dashboard import theme
 from .engine import CONTEXT_GROUPS, Engine
 from .git import GitRepo
 from .memory import carry_notes
 from .model import (MODEL_OPTION_FIELDS, OVERRIDE_LABELS, accepts_png, adapter_capabilities, load_model, probe_model,
                     selection_problems)
-from .onboarding import _problems, build, check_problems, detect, regression_check, scan, write_new
+from .onboarding import (_check_errors, _problems, _with_interpreter, build, check_problems, detect,
+                         regression_check, scan, write_new)
 from .workspace import AUTOMATIC, RUNNER, parse_models, task_status
 
 KEEP_BACKUPS = 20
@@ -197,6 +199,15 @@ def _new_id(ws, name):
     return key
 
 
+def _project_name(form, problems):
+    name = (form.get("name") or "").strip()
+    if not name:
+        problems.append("Name the project.")
+    elif len(name) > 80 or not name.isprintable():
+        problems.append("The project name can have at most 80 printable characters.")
+    return name
+
+
 def _patterns(value):
     items = [item.strip() for item in re.split(r"[,\n]", value or "") if item.strip()]
     return items or None
@@ -231,13 +242,7 @@ def _manual_check(command, files, tests):
 
 
 def _parse_problems(checks):
-    problems = []
-    for check in checks or ():
-        try:
-            Check.parse(check)
-        except Stop as exc:
-            problems.append(f"Test command: {exc}.")
-    return problems
+    return [f"Test command: {error}." for error in _check_errors(checks or ())]
 
 
 _INTERPRETER = re.compile(r"(?:pythonw?|pypy|py)(?:[0-9.]+)?(?:\.exe)?")
@@ -278,11 +283,7 @@ def check_project(ws, form):
     """
     problems = []
     registered = ws.projects()
-    name = (form.get("name") or "").strip()
-    if not name:
-        problems.append("Name the project.")
-    elif len(name) > 80 or not name.isprintable():
-        problems.append("The project name can have at most 80 printable characters.")
+    name = _project_name(form, problems)
     text_repo = (form.get("repo") or "").strip()
     repo = Path(text_repo).expanduser() if text_repo else None
     if repo is None:
@@ -436,12 +437,8 @@ def check_edit(ws, project_id, form):
     """
     entry = ws.project(project_id)
     problems, changes = [], []
-    name = (form.get("name") or "").strip()
-    if not name:
-        problems.append("Name the project.")
-    elif len(name) > 80 or not name.isprintable():
-        problems.append("The project name can have at most 80 printable characters.")
-    elif name != entry["name"]:
+    name = _project_name(form, problems)
+    if not problems and name != entry["name"]:
         changes.append(("Name", entry["name"], name))
     mode = form.get("checks") or "keep"
     base = (form.get("base") or "").strip()
@@ -451,7 +448,7 @@ def check_edit(ws, project_id, form):
         return {"problems": problems, "changes": changes, "raw": None, "name": name, "impact": []}
     config = entry["config"]
     old_raw = load(config)
-    raw = json.loads(json.dumps(old_raw))
+    raw = deepcopy(old_raw)
     git = GitRepo(entry["repo"])
     if not base:
         problems.append("Name the base branch.")
@@ -490,8 +487,7 @@ def check_edit(ws, project_id, form):
     elif mode not in ("keep", "reuse", "detect", "manual"):
         problems.append("Choose how to set up the regression checks.")
     if checks is not None and not problems:
-        raw["checks"] = [dict(check, argv=[str(interpreter) if arg == "{python}" else arg for arg in check["argv"]])
-                         for check in checks]
+        raw["checks"] = _with_interpreter(checks, interpreter)
         if raw["checks"] != old_raw.get("checks"):
             changes.append(("Checks", "; ".join(_describe_checks(old_raw.get("checks", []))) or "none",
                             "; ".join(_describe_checks(raw["checks"]))))

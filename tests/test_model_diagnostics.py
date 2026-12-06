@@ -193,6 +193,11 @@ class EngineTests(unittest.TestCase):
                     self.assertNotIn(marker, display)
                     if mode != "timeout":
                         self.assertNotIn("runner deadline", display)
+                report = bundle(state, run_directory=directory)
+                self.assertEqual(report.count("Model call "), len(calls))
+                self.assertIn("Last recorded activity:", report)
+                self.assertIn("transport: " + calls[-1]["category"], report)
+                self.assertNotIn(marker, report)
                 self.assertNotIn(marker, events)
                 self.assertNotIn(marker, (directory / "run.json").read_text())
 
@@ -201,6 +206,16 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual(len(model.plan_calls), 1)
         self.assertEqual(state["token_usage"], {"input_tokens": 30, "output_tokens": 8})
+
+        report = bundle(state, run_directory=self.root / "runs" / "runs" / state["id"])
+        rows = [line for line in report.splitlines() if "Model call " in line]
+        self.assertEqual(len(rows), state["model_calls"])
+        measured = next(row for row in rows if "finish: end_turn" in row)
+        self.assertIn("plan", measured)
+        self.assertIn("input 30, output 8, total not available", measured)
+        self.assertIn("input not available, output not available, total not available", rows[-1])
+        self.assertIn("review", rows[-1])
+        self.assertIn("Local source inspection", report)
 
     def test_malformed_json_after_a_normal_finish_is_not_called_truncation(self):
         state, model = self.run_plan([('{"summary": oops}', {"finish_reason": "stop"})] * 2, invalid_responses=2)
@@ -230,6 +245,10 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(state["failure_category"], "output_limit")
         self.assertIn("output token limit (finish_reason length)", model.plan_calls[1])
         self.assertIn("Ask for a smaller step", state["error"])
+        report = bundle(state, run_directory=self.root / "runs" / "runs" / state["id"])
+        self.assertIn("finish: max_tokens", report)
+        self.assertIn("Last recorded activity: Model reply rejected (output_limit)", report)
+        self.assertNotIn("timeout", report)
         self.assertEqual(state["model_diagnostic"]["finish_reason"], "MAX_TOKENS")  # As the adapter reported it.
 
     def test_an_adapter_reported_output_limit_is_not_retried(self):

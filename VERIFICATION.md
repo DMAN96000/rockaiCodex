@@ -1,5 +1,47 @@
 # Verification record
 
+## Consolidated RockFlow review candidate
+
+The application base is `19bcdaee74c0fd728ef6c699bb097a2085f46a83`.
+The newer diagnostics, benchmark, cleanup, Reviews and continuing
+conversation changes each started from this code. A remote descendant
+adds a hand-off report only. It provided no newer application code.
+
+- **Run diagnostics** uses existing turn, run and transport records in the
+  troubleshooting bundle. Missing usage stays unavailable. No collector,
+  adapter change or new data capture is required.
+- **Offline quality benchmark** includes the three synthetic cases, a data-driven
+  model and guidance matrix, and blind judging with a swap check. Its outputs
+  are simulated and can be generated without network calls.
+- **Cleanup** shares project check setup and test-evidence parsing. The launcher,
+  model adapter, model contract and dashboard theme configuration are still
+  the reviewed base files.
+- **Reviews and chat** share one answer renderer, with citations, caveats and
+  exact-repeat references in Details. Completed Reviews remain read-only in
+  their own chats. Ordinary follow-ups use their existing same-chat reference
+  and inspect current source when required. The new prompt prose adds no calls.
+- **Dashboard** incorporates the saved Claude C2 patch's project picker,
+  creation controls, long-reply folding and recorded model/step display.
+  The picker starts the Settings row at app padding and the full review and
+  conversation Details controls stay outside the prose fold. The layout smoke
+  covers mouse project switching before and after scrolling under a synthetic
+  overlay that covers the branding row. Alternative layouts were not included.
+
+The overlay intercepted the mouse target on the reviewed base. The candidate
+passed all five local Chromium tests, including the overlay regression at 680
+and 1440 pixels, Reviews at 420 and 1440 pixels, follow-ups, PNG attachment,
+and stacked acceptance. Separate Chromium checks through the module launcher
+and the generated notebook's cell exercised project switching, ordinary chat,
+linked follow-up and read-only Reviews using the scripted runner.
+
+Use a disposable synthetic project for the first host check. Open All projects
+with the mouse while the branding row is covered, then repeat after scrolling
+a long chat. Run a read-only preset and confirm its source citation and
+absence of an implementation action. In ordinary chat ask a narrow follow-up
+and use Earlier answer details to see its verified source. Compare the
+troubleshooting bundle with the actual runner's available transport fields.
+Hosted Studio, live model behavior and the private runner remain unverified.
+
 ## Integrated candidate, second review round: five further fixes
 
 Branch `review/png-tst-integrated`, on top of

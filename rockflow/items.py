@@ -65,6 +65,11 @@ at least one verification with "required":true stating an observable result. Mar
 possible, such as a test needing a tool that may be absent, "required":false with a "condition". Other intents
 may omit targets and verification. Describe changes as data, never as commands to run. RockFlow assigns
 identities and decides what each item permits. open_questions kind is question, experiment or evidence.
+Write summary as a direct answer to the user's question, in natural prose. Use findings for the specific
+evidence and its limits. In an option, use support to refer to findings and explain what to do from them.
+Use open_questions only for decisions, experiments or evidence still outstanding that are not already
+represented by an item. Give each point one place. Leave open_questions empty when there is nothing to ask,
+and omit report-wide verification when the items already say how to verify their proposals.
 For candidate explanations use candidate_patch as directly inspected code. When patch_requires_read is true the
 diff omits extended function context. Read the changed implementation using the hunk line numbers and page through
 the relevant bodies. Otherwise the patch already includes Git function context. Read additional source if
@@ -486,7 +491,7 @@ def _digest(value):
     return sha256(canonical(value).encode("ascii")).hexdigest()
 
 
-def publish(reply, scope, *, run, project, source_commit, origin=None, request="", screenshot=False):
+def publish(reply, scope, *, run, project, source_commit, origin=None, request="", screenshot=False, review=None):
     """The immutable published snapshot of a validated reply, with identities, effective actions and a digest.
 
     screenshot: the request came with a screenshot. Its answer holds implementation and says why, for good."""
@@ -519,8 +524,9 @@ def publish(reply, scope, *, run, project, source_commit, origin=None, request="
         "turn": origin.get("turn"), "run": run, "source_commit": source_commit,
         "summary": reply["summary"], "verification": reply.get("verification", ""),
         "findings": findings, "items": items, "display": display, "open_questions": questions,
-        "presentation": {"recommended": items[0]["id"], "implementation_held": held(request) or bool(screenshot),
-                         **({"screenshot": True} if screenshot else {})},
+        "presentation": {"recommended": items[0]["id"], "implementation_held": held(request) or bool(screenshot) or review is not None,
+                         **({"screenshot": True} if screenshot else {}),
+                         **({"review_preset": review} if review is not None else {})},
     }
     snapshot["digest"] = _digest(snapshot)
     return snapshot

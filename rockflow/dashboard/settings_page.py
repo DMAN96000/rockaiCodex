@@ -313,6 +313,10 @@ def unregister_dialog(ws, project_id):
 
 def projects_section(ws, projects, busy):
     form = S.get("project_form") or ""
+    if form == "add":
+        add_form(ws, projects, busy)
+    elif not form.startswith("edit:"):
+        st.button("Add project", key="project-add", type="primary", on_click=start_add, args=(ws,))
     for project in projects:
         with st.container(key=f"srow-p-{project['id']}"):
             cells = st.columns([3, 2], vertical_alignment="center")
@@ -329,10 +333,6 @@ def projects_section(ws, projects, busy):
             edit_form(ws, project, projects, busy)
     if not projects:
         st.caption("No projects are registered yet.")
-    if form == "add":
-        add_form(ws, projects, busy)
-    elif not form.startswith("edit:"):
-        st.button("Add project", key="project-add", on_click=start_add, args=(ws,))
     try:
         hidden = C.unregistered(ws)
     except Stop as exc:
@@ -487,9 +487,13 @@ def models_section(ws, project, busy):
                    "or removed. " + md(models["error"]))
         return
     found = C.connections_capabilities(ws)
+    form = S.get("model_form") or ""
+    if form == "add":
+        model_form(ws, found, busy)
+    elif not form.startswith("edit:"):
+        st.button("Add model", key="model-add", type="primary", on_click=start_model)
     st.caption(f"Model tests use the connection for {md(project['name'])}.")
     automatic_row(ws, models, busy)
-    form = S.get("model_form") or ""
     for index, entry in enumerate(models["models"]):
         with st.container(key=f"srow-m-{index}"):
             cells = st.columns([2, 5], vertical_alignment="center")
@@ -513,10 +517,6 @@ def models_section(ws, project, busy):
             st.rerun()
         if form == f"edit:{entry['name']}":
             model_form(ws, found, busy, original=entry["name"])
-    if form == "add":
-        model_form(ws, found, busy)
-    elif not form.startswith("edit:"):
-        st.button("Add model", key="model-add", on_click=start_model)
     broken = [item for item in found if item["error"]]
     for item in broken:
         st.caption(f":orange[●] The model connection of {md(item['name'])} could not be loaded: {md(item['error'])}")

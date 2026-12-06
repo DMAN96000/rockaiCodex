@@ -34,6 +34,17 @@ INSTRUCTION = (
     "the request means, return only a question asking the operator to narrow or name it."
 )
 
+# Appended to a contract follow-up after any specialist guidance, so it can narrow the reply without
+# loosening INSTRUCTION's source requirements or changing the reply schema.
+RESPONSE_FOCUS = (
+    "For this follow-up, lead with the answer to the new question or what the new evidence changes. "
+    "Refer to earlier findings by number when helpful. Do not recap the entire earlier report. "
+    "Include only findings needed to support this answer or document a meaningful change, with current citations. "
+    "Leave findings or open_questions empty when there is nothing to put there. If there is no distinct action "
+    "to suggest, use the required first item for a brief discuss_or_clarify next step, such as "
+    "'No further action needed'. Keep new uncertainty and consequential decisions explicit."
+)
+
 # How a numbered experiment starts, and the label an assumption's claim starts with. Markup and a list number
 # may come first, so "**Assumed:**", "1. Assumed:" and "- Experiment 1:" are read as what they say. "Experiment
 # 1.2" is not Experiment 1. A label ends in a colon, a dash or a closing bracket: a claim that only begins

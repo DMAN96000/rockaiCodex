@@ -185,10 +185,6 @@ def live_stage(run, run_directory, turn_directory=None):
     return "investigating", "Working"
 
 
-def _last_reviewed(run):
-    return next((a for a in reversed(run.get("attempts", [])) if "review" in a), None)
-
-
 def acceptance_detail(event, eligibility):
     branch = event["branch"].removeprefix("refs/heads/")
     contains = (eligibility or {}).get("contains_candidate")
@@ -319,7 +315,7 @@ class TaskRunner:
             with self._guard:
                 self._testing -= 1
 
-    def start(self, workspace, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None):
+    def start(self, workspace, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None, *, review=None):
         """attachment is one PNG screenshot, as bytes. It is handed to the task and is never part of the job."""
         with self._guard:
             if self._testing:
@@ -329,6 +325,8 @@ class TaskRunner:
             self.errors.pop(conversation_id, None)
             job = {"conversation": conversation_id, "message": message, "model": model, "started": now()}
             extra = {}
+            if review is not None:
+                extra["review"] = review
             if attachment is not None:
                 job["screenshot"], extra["attachment"] = True, attachment
 
@@ -588,7 +586,7 @@ class Workspace:
             changes = engine.changed_settings(turn) if engine else []
             views.append({
                 "id": directory.name, "directory": directory, "turn": turn, "run": run, "earlier": earlier,
-                "run_directory": (Path(storage) / "runs" / run["id"]) if run else None,
+                "run_directory": (Path(storage) / "runs" / turn["run"]) if run else None,
                 "message": turn.get("message", ""), "title": task_title(turn.get("message", ""), run),
                 "settings_changed": bool(changes), "settings_changes": changes,
             })
@@ -609,17 +607,26 @@ class Workspace:
                 "busy_elsewhere": bool(job) and not live}
 
     # ---------------------------------------------------------------- acting
-    def send(self, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None):
+    def send(self, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None, *, review=None):
         """Send one message. Blocks until RockFlow stops; the dashboard calls it through RUNNER.
 
         selection is the binding of the option a button showed; see rockflow.conversation.Conversation.send.
         attachment is one PNG screenshot, as bytes, for a new read-only request; see there too.
+        review is an explicit preset for a new source-only review chat. Its message is optional focus text.
         """
         conversation = self.conversation(conversation_id)
         entry = self.project(conversation["project"])
         if entry["error"]:
             raise Stop(entry["error"])
         choice = self.model_choice(model)
+        if review is not None:
+            if attachment is not None or selection is not None:
+                raise Stop("A dashboard review takes only its preset and focus.", category="review")
+            try:
+                _, state = Conversation(self.session(conversation)).review(entry["config"], review, message, model=choice)
+            finally:
+                self.refresh_index(conversation_id)
+            return state
         # "--new …" starts a separate request, as talk --new does. The previous turn and its run stay as they are.
         fresh, message = separate(message)
         if attachment is not None:

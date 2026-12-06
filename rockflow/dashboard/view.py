@@ -420,6 +420,25 @@ def open_items(view):
     return items
 
 
+def inline_options(view, items, summary):
+    """Keep action controls and held changes in the thread. Full options stay in Details."""
+    follow_up = bool(view["run"].get("follow_up"))
+    return [item for item in items if item["button"] or item["proposed"] == actions.IMPLEMENT
+            or (not follow_up and item["text"] != summary)]
+
+
+def answer_wording(summary, findings, options, questions):
+    """Reference exact repeats across sections while keeping each numbered item and its metadata."""
+    seen = {summary: "the answer"}
+    for kind, entries in (("finding", [(f[0], f[1]) for f in findings]),
+                          ("option", [(o["number"], o["text"]) for o in options]),
+                          ("open item", [(q["number"], q["text"]) for q in questions])):
+        for number, wording in entries:
+            label = f"{kind} {number}"
+            earlier = seen.setdefault(wording, label)
+            yield (kind, number), wording if earlier == label else f"Same wording as {earlier}."
+
+
 def offers_change(view):
     """True when at least one option of this answer is offered as a code change."""
     return any(item["kind"] == actions.IMPLEMENT and item["button"] for item in option_actions(view))
@@ -607,9 +626,9 @@ def summary_rows(view, diff_text, eligibility=None):
     if analysis and answer_problem(view):
         rows.append(("answer", "Answer", clip(answer_problem(view), 220)))
     elif analysis:
-        summary, findings, _ = answer_text(view)
+        _, findings, _ = answer_text(view)
         options = option_actions(view)
-        rows.append(("answer", "Findings", clip(f"{plural(len(findings), 'finding')}. {summary}")))
+        rows.append(("answer", "Findings", plural(len(findings), "finding")))
         rows.append(("answer", "Options", f"{plural(len(options), 'option')}, option 1 recommended"))
     question = run.get("question") or turn.get("question")
     if question and view["status"]["key"] == "needs_answer":

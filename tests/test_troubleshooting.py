@@ -1,5 +1,6 @@
 from hashlib import sha256
 from pathlib import Path
+import json
 import tempfile
 import unittest
 
@@ -26,6 +27,38 @@ class TroubleshootingTests(unittest.TestCase):
         call.update(role=marker, provider_code=marker, status_code=marker, elapsed_seconds=marker)
         self.assertNotIn(marker, bundle(run))
         self.assertNotIn("local logs", bundle(dict(run, error="Model runner exited with code 1 " + marker)))
+
+    def test_last_observation_survives_an_interruption_without_guessing_time_or_cause(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory, "events.jsonl")
+            run = {"status": "interrupted"}
+            def report():
+                return bundle(run, run_directory=directory)
+
+            self.assertIn("Event history incomplete or unavailable", report())
+            marker = "SENSITIVE_FIXTURE"
+            at = "2026-01-01T00:00:01+00:00"
+            def write(stage, **fields):
+                with log.open("a") as stream:
+                    stream.write(json.dumps(dict(time=at, stage=stage, **fields)) + "\n")
+
+            write("model_call", role="analysis", prompt=marker)
+            self.assertIn("Last recorded activity: Waiting for model reply (analysis) at " + at, report())
+            self.assertIn("transport metadata not available", report())
+            write("model_transport", role="analysis", elapsed_seconds=0, finish_reason=marker,
+                  category="ok", usage={"total_tokens": 0}, response=marker, thoughts=marker)
+            write("inspection", files=["/private/" + marker])
+            write("interrupted", error="timed out " + marker)
+            with log.open("a") as stream:
+                stream.write('{"stage":')
+            result = report()
+            self.assertIn("outcome: interrupted", result)
+            self.assertIn("Last recorded activity: Local source inspection at " + at, result)
+            self.assertIn("elapsed: 0.000 s | finish: not available", result)
+            self.assertIn("input not available, output not available, total 0", result)
+            self.assertIn("Event history incomplete or unavailable", result)
+            self.assertNotIn(marker, result)
+            self.assertNotIn("timeout", result)
 
     def test_source_digest_can_be_verified_across_install_locations(self):
         with tempfile.TemporaryDirectory() as directory:

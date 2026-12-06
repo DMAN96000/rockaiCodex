@@ -115,9 +115,35 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         button("settings-back").click()
         expect(drawer).to_have_count(0)
 
+        picker = page.locator(".st-key-conversation-bar").get_by_role("button", name="All projects", exact=True)
+        expect(picker).to_be_visible()
+        expect(page.locator(".st-key-topnav").get_by_role("button", name="All projects")).to_have_count(0)
+        self.assertLess(picker.bounding_box()["x"], button("open-settings").bounding_box()["x"])
+        self.assertLessEqual(picker.bounding_box()["x"], page.locator(".rf-brand").bounding_box()["x"])
+        self.assertLessEqual(abs(picker.bounding_box()["y"] - button("open-settings").bounding_box()["y"]), 2)
+        page.add_style_tag(content="""
+            .st-key-topnav::after { content: ""; position: fixed; inset: 0 0 auto;
+                z-index: 1000; height: 54px; background: var(--rf-surface); pointer-events: auto; }
+        """)
+
+        def switch(project):
+            choice = button("all-project-" + project)
+            if not choice.is_visible():
+                picker.click()
+            choice.click()
+            expect(page.locator(f'.st-key-project-tab-{project} [data-testid="stBaseButton-secondary"]')).to_be_visible()
+
+        switch("reading-room")
+        expect(page.locator(".st-key-dock")).to_contain_text("Cause unknown")
+        switch("pantry-planner")
+        expect(page.locator(".st-key-dock")).to_contain_text("Candidate ready")
+        page.set_viewport_size({"width": width, "height": 450})
+        page.locator(".st-key-timeline").hover()
+        page.mouse.wheel(0, 600)
+        page.wait_for_function("document.querySelector('.st-key-timeline').scrollTop > 0")
         opener.click()
         expect(drawer).to_be_visible()
-        button("project-tab-reading-room").click()
+        switch("reading-room")
         expect(drawer).to_have_count(0)
         expect(page.locator(".st-key-dock")).to_contain_text("Cause unknown")
         opener.click()

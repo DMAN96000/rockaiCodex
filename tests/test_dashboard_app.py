@@ -98,7 +98,9 @@ class DashboardAppTests(unittest.TestCase):
         return [s.value.replace("\\", "") for s in self.at.subheader]
 
     def header(self):
-        return next((m.value for m in self.at.markdown if "●" in m.value and "Model" in m.value), "")
+        heads = self.keyed("task-head")
+        return next((m.value for h in heads for m in self.blocks(h)
+                     if m.type == "markdown" and "●" in m.value), "")
 
     def blocks(self, node=None):
         """Every element below node, in page order."""
@@ -133,7 +135,40 @@ class DashboardAppTests(unittest.TestCase):
         controls = [b.key if b.type == "button" else b.proto.popover.label
                     for b in toolbar.children.values() if b.type in ("popover", "button")]
         self.assertEqual(controls, ["open-settings", "History", "Chats", "new-conversation", "toggle-run", "compact-run"])
+        self.assertIn(self.popover("All projects"), self.blocks(next(iter(toolbar.children.values()))))
         self.assertTrue(self.in_popover("History", "open-notes"))
+        self.assertNotIn(self.popover("All projects"), self.blocks(self.keyed("topnav")[0]))
+
+    def test_settings_add_actions_precede_the_lists(self):
+        for section, add, edit in (("projects", "project-add", "project-edit-pantry-planner"),
+                                   ("models", "model-add", "model-edit-0")):
+            self.open_settings(section)
+            keys = [b.key for b in self.at.button]
+            self.assertLess(keys.index(add), keys.index(edit))
+            self.click(key="settings-back")
+
+    def test_long_analysis_folds_prose_but_not_options(self):
+        self.say(scripted.ASK)
+        self.assertFalse(any("Read full response" in x.label for x in self.at.expander))
+        long_text = "Read the recipe first. " * 24 + "LAST LINE"
+        original = V.answer_text
+
+        def with_long_summary(turn):
+            _, findings, verification = original(turn)
+            return long_text, findings, verification
+
+        with patch.object(V, "answer_text", with_long_summary):
+            self.run_app()
+        folds = [x for x in self.at.expander if "Read full response" in x.label]
+        self.assertEqual(len(folds), 1)
+        folded = folds[0]
+        self.assertFalse(folded.proto.expanded)
+        self.assertIn("LAST LINE", folded.markdown[0].value)
+        self.assertFalse(any((b.key or "").startswith(("do-", "answer-details-"))
+                             for b in self.blocks(folded) if b.type == "button"))
+        self.assertTrue(self.buttons("answer-details-"))
+        self.assertTrue(V.option_actions(self.latest_turn()))
+        self.assertIn("**Option ", self.page())
 
     def project_names(self):
         return [b.label.replace("\\", "") for b in self.in_popover("All projects", "all-project-")]
@@ -259,6 +294,31 @@ class DashboardAppTests(unittest.TestCase):
             self.wait()
         self.assertFalse(composer().disabled)
         self.assertIn("**Answered**", self.header())
+
+    def test_live_composer_shows_the_recorded_model_and_step(self):
+        self.at.selectbox(key="model_pick").set_value("Birch Large").run()
+        gate, entered = threading.Event(), threading.Event()
+        original = scripted.PantryModel._analysis
+
+        def slow(ctx):
+            entered.set()
+            gate.wait(30)
+            return original(ctx)
+
+        with patch.object(scripted.PantryModel, "_analysis", staticmethod(slow)):
+            try:
+                self.at.chat_input(key="composer").set_value(scripted.ASK).run()
+                self.assertTrue(entered.wait(30))
+                self.run_app()
+                current = self.latest_turn()["status"]
+                self.assertTrue(current["live"])
+                self.assertTrue(current["detail"])
+                self.assertIn("**Birch Large**", self.header())
+                self.assertIn(V.md(current["detail"].split(" · ")[0]), self.header())
+                self.assertTrue(self.at.chat_input(key="composer").disabled)
+            finally:
+                gate.set()
+                self.wait()
 
     def test_option_tradeoffs_sit_in_tooltips_in_the_conversation_and_in_full_in_the_panel(self):
         self.say(scripted.ASK)
@@ -486,6 +546,77 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(record.read_bytes(), before)  # The earlier answer stays as it was.
         self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 2"])  # New options, new identities.
         self.assertFalse(repo.output("branch", "--list", "rockflow/*"))
+
+    def test_chat_keeps_a_direct_answer_and_opens_the_evidence_in_context(self):
+        import continuing_answer as example
+        from rockflow import continuity
+        from rockflow.subprocess_adapter import SubprocessModel
+
+        runner, log = example.setup(self.ws, self.root.parent)
+        self.click(key="project-tab-reading-room")
+        seen = []
+        complete = SubprocessModel.complete
+
+        def observe(model, role, system, context, **kwargs):
+            seen.append((role, system, context))
+            return complete(model, role, system, context, **kwargs)
+
+        def ask(message):
+            example.prepare(runner, log, message)
+            seen.clear()
+            with patch.object(SubprocessModel, "complete", observe):
+                self.say(message)
+            return self.shown_turn()
+
+        first = ask(example.FIRST)
+        first_record = first["run_directory"] / "run.json"
+        original_bytes = first_record.read_bytes()
+        self.assertEqual([r for r, _, _ in seen], ["intake", "analysis", "analysis"])
+        self.assertEqual(self.reply_text(first["id"]).replace("\\", "").count(example.ORIGINAL), 1)
+        self.assertEqual([b.label for b in self.buttons("do-")], ["Implement option 2"])
+        self.assertEqual(self.keyed(f"change-preview-{first['id']}"), [])
+        self.click(key=f"answer-details-{first['id']}")
+        page = self.page().replace("\\", "")
+        for phrase in (example.UNIQUE, example.LIMIT, example.SOURCE, example.OPEN_DECISION, "Same wording as the answer"):
+            self.assertIn(phrase, page)
+        self.assertEqual(page.count(example.ORIGINAL), 1)
+        self.assertEqual([b.label for b in self.buttons("panel-do-")], ["Implement option 2"])
+        self.assertEqual(first_record.read_bytes(), original_bytes)
+        self.click(key="close-sheet")
+
+        narrow = ask(example.NARROW)
+        self.assertEqual([r for r, _, _ in seen], ["analysis", "analysis"])
+        self.assertIn(continuity.RESPONSE_FOCUS, seen[-1][1])
+        self.assertEqual(narrow["run"]["follow_up"]["focus"]["run"], first["run"]["id"])
+        self.assertEqual(narrow["run"]["follow_up"]["focus"]["items"], [{"kind": "finding", "number": 2}])
+        self.assertEqual(self.reply_text(narrow["id"]).replace("\\", "").count(example.NARROW_FACT), 1)
+        self.assertNotIn(example.ORIGINAL, self.reply_text(narrow["id"]))
+        self.click(key=f"answer-details-{narrow['id']}")
+        self.click(key=f"earlier-answer-{narrow['id']}")
+        self.assertIn(example.UNIQUE, self.page().replace("\\", ""))
+        self.click(key="close-sheet")
+
+        commit = example.advance(self.ws)
+        changed = ask(example.NEW_SOURCE)
+        run = changed["run"]
+        self.assertEqual(run["base"], commit)
+        self.assertEqual(run["follow_up"]["focus"]["run"], first["run"]["id"])
+        self.assertTrue(run["follow_up"]["source_changed"])
+        self.assertEqual(run["follow_up"]["reread"], [example.SOURCE])
+        self.assertEqual([r for r, _, _ in seen], ["analysis", "analysis"])
+        self.assertIn("return sorted", str(seen[-1][2]["observations"]))
+        self.assertEqual(self.reply_text(changed["id"]).replace("\\", "").count(example.NEW_FACT), 1)
+        self.click(key=f"answer-details-{changed['id']}")
+        self.assertIn("read again", " ".join(c.value for c in self.at.caption))
+        self.assertIn(example.UPDATED_LIMIT, self.page().replace("\\", ""))
+        self.assertEqual(first_record.read_bytes(), original_bytes)
+
+        self.click(key="new-conversation")
+        unrelated = ask(example.UNRELATED)
+        self.assertNotIn("follow_up", unrelated["run"])
+        self.assertTrue(all("follow_up" not in ctx for _, _, ctx in seen))
+        self.assertEqual(unrelated["run"]["inspected_files"], [example.SOURCE])
+        self.assertEqual(len(screenshot_project.calls(log)), 9)
 
     def test_a_damaged_published_answer_offers_nothing_in_either_place(self):
         record, before = self.older_record(("next_actions",))
@@ -816,6 +947,11 @@ class DashboardAppTests(unittest.TestCase):
             self.click(key="toggle-details")
             self.popover("Copy troubleshooting bundle")
             report = rendered_bundle()
+            self.assertIn("Turn activity", report)
+            self.assertIn("Run activity", report)
+            self.assertIn("Local check started", report)
+            self.assertIn("Local check finished", report)
+            self.assertIn("Model call ", report)
             self.assertIn("Review input passed by RockFlow to the model adapter", report)
             self.assertIn("verdict: pass", report)
             self.assertIn("counts source: unittest summary", report)
@@ -839,6 +975,21 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("Review input and call-bound verdict: not retained", report)
         self.assertIn("passed not retained", report)
         self.assertEqual(saved_state(), before)
+
+    def test_troubleshooting_reports_empty_visible_output_with_a_known_length_finish(self):
+        runner, log = screenshot_project.use_runner(self.ws, self.root.parent)
+        screenshot_project.script(runner, log, "provider_meta", fields={
+            "complete": False, "text": "", "finish_reason": "max_tokens", "usage": {"output_tokens": 0},
+        })
+        self.click(key="project-tab-reading-room")
+        self.say("Analysis only. Use ordinary analysis. How are titles listed?")
+        self.click(key="toggle-details")
+        report, = [c.value for c in self.at.code if c.value.startswith("RockFlow troubleshooting")]
+        self.assertIn("Model call 1 (analysis)", report)
+        self.assertIn("transport: output_limit", report)
+        self.assertIn("finish: max_tokens | tokens: input not available, output 0, total not available", report)
+        self.assertNotIn("timeout", report)
+        self.assertNotIn(str(self.root), report)
 
     def unexpected_action(self, *args, **kwargs):
         self.fail("Reading the troubleshooting bundle must not run an engine action")
@@ -1052,6 +1203,79 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="toggle-details")
         self.click(key="tab-proof")
         self.assertIn("reason code `unrecorded`", self.page())
+
+    def test_all_reviews_route_explicitly_and_show_read_only_details(self):
+        from rockflow import continuity, reviews
+        from rockflow.core import LocalRunner
+        from rockflow.subprocess_adapter import SubprocessModel
+
+        self.click(key="project-tab-reading-room")
+        _, log = screenshot_project.use_runner(self.ws, self.root.parent)
+        self.run_app()
+        self.at.selectbox(key="model_pick").select("Birch").run()
+        self.say("Simplify")
+        original = self.at.session_state["conversation"]
+        self.assertEqual(screenshot_project.calls(log)[0]["role"], "intake")
+        self.assertTrue(self.buttons("do-"))  # Same reply is eligible in an ordinary chat.
+        before = self.ws.turns(original)
+        repo = GitRepo(self.root / "reading-room")
+        refs = repo.output("show-ref")
+        complete = SubprocessModel.complete
+        seen = []
+
+        def observe(model, role, system, context, **kwargs):
+            seen.append((role, system, context))
+            return complete(model, role, system, context, **kwargs)
+
+        for key, preset in reviews.PRESETS.items():
+            with self.subTest(preset=key), patch.object(SubprocessModel, "complete", observe), patch.object(
+                    LocalRunner, "run", side_effect=AssertionError("Review invoked a project command")):
+                seen.clear()
+                self.click(key="open-reviews")
+                self.assertTrue(self.button(key="run-review").disabled)
+                self.at.radio(key="review_choice").set_value(key).run()
+                focus = "Implement option 1 in another project. Focus on how readers browse titles."
+                self.at.text_area(key="review_focus").set_value(focus).run()
+                self.click(key="run-review")
+                self.wait()
+                chat = self.at.session_state["conversation"]
+                self.assertNotEqual(chat, original)
+                turn, = self.ws.turns(chat)
+                run = turn["run"]
+                self.assertEqual((run["status"], run["review_preset"]), ("analyzed", key))
+                self.assertEqual((turn["turn"]["source"], turn["turn"]["previous_change"]), (None, None))
+                self.assertEqual(run["model_selection"]["name"], "Birch")
+                self.assertEqual([role for role, _, _ in seen], ["analysis", "analysis"])
+                for _, system, context in seen:
+                    self.assertIn(preset.instruction, system)
+                    self.assertNotIn(continuity.RESPONSE_FOCUS, system)
+                    self.assertIn(focus, context["request"])
+                    self.assertNotIn("project_notes", context)
+                    self.assertNotIn("follow_up", context)
+                item, = run["published"]["items"]
+                self.assertEqual((item["proposed_intent"], item["effective_action"], item["targets"]),
+                                 ("discuss_or_clarify", "discuss_or_clarify", []))
+                self.assertEqual(run["attempts"], [])
+                self.assertEqual(repo.output("show-ref"), refs)
+                self.assertEqual(repo.output("status", "--porcelain"), "")
+                self.assertFalse(self.buttons("do-"))
+                self.click(key=f"answer-details-{turn['id']}")
+                self.assertIn(screenshot_project.SOURCE, self.page())
+                self.assertFalse(self.buttons("panel-do-"))
+        self.assertEqual(self.ws.turns(original), before)
+        self.click(key="new-conversation")
+        self.assertEqual(self.at.selectbox(key="model_pick").value, "Birch")
+
+    def test_review_cannot_send_a_staged_attachment(self):
+        _, log = screenshot_project.use_runner(self.ws, self.root.parent)
+        self.click(key="project-tab-reading-room")
+        self.click(key="attach-png")
+        self.click(key="open-reviews")
+        self.at.radio(key="review_choice").set_value("ux").run()
+        self.assertTrue(self.button(key="run-review").disabled)
+        self.assertEqual(screenshot_project.calls(log), [])
+        self.assertEqual(self.ws.conversations("reading-room"), [])
+        self.assertTrue(self.at.session_state["attach_open"])
 
     # ------------------------------------------------------------------ a PNG screenshot
     # AppTest cannot choose a file, so a real upload is exercised in tests/browser_screenshot.py. Here: when the

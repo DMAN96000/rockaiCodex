@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 import uuid
 
-from . import actions, continuity
+from . import actions, continuity, reviews
 from . import attachments as screenshots
 from . import guidance as specialist
 from . import items as contract
@@ -317,9 +317,19 @@ class Conversation:
         """
         engine, state = self._send(message, config, fresh=fresh, model=model, selection=selection,
                                    attachment=attachment)
-        if message is not None and state.get("request"):
+        if message is not None and state.get("request") and "review_preset" not in state:
             remember(engine, state)
         return engine, state
+
+    def review(self, config, preset, focus="", *, model=None):
+        """Start one explicit review in a fresh conversation."""
+        message = reviews.request(preset, focus)
+        config = config.resolve()
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with lock(self.directory / "conversation.lock"):
+            if self._record() is not None:
+                raise Stop("Start the review in a new review chat.", category="review")
+            return self._start_turn(config, project(config, model=True), message, None, model=model, review=preset)
 
     def _send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None):
         if attachment is not None:
@@ -349,6 +359,17 @@ class Conversation:
                 raise Stop("Select a project with --config PROJECT.json on the first turn")
             config = config.resolve()
             engine = project(config)
+            if previous and "review_preset" in previous.state:
+                if fresh or attachment is not None or selection is not None or str(config) != previous.state["config"]:
+                    raise Stop(reviews.SCOPE, category="review")
+                if not engine.matches_policy(previous.state):
+                    raise Stop("Project settings changed. Start another review with Reviews.", category="review")
+                status = self._result(previous, engine)["status"]
+                retry = message.strip().lower() in ("retry", "continue", "resume")
+                if status != "needs_input" and not (retry and status in ("dispatched", "running", "interrupted", "blocked")):
+                    raise Stop(reviews.SCOPE, category="review")
+                engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
+                return engine, self._continue(previous, engine, config, message, status, explicit_config)
             # A clarification answer settles its own request and stays with its run. It is not saved as one of the
             # project_decisions for later requests: "assume one open rule" would become a decision. A decisions file
             # written before this is still read, and never rewritten.
@@ -422,9 +443,10 @@ class Conversation:
                                     selection=selection, attachment=attachment)
 
     def _start_turn(self, config, engine, message, source, analysis=None, candidate=None, model=None, selection=None,
-                    attachment=None):
+                    attachment=None, review=None):
         choice = model_choice(model)
-        for purpose in ("questions", "changes") if choice else ():
+        purposes = ("questions",) if review is not None else ("questions", "changes")
+        for purpose in purposes if choice else ():
             # Refuse an adapter that cannot run the chosen model before anything is recorded.
             bind_model(engine.model, choice_selection(choice, purpose))
         if attachment is not None and not accepts_screenshot(engine.model, choice):
@@ -444,7 +466,11 @@ class Conversation:
             record.state["selection"] = dict(selection)
         if attachment is not None:  # That a screenshot came with it. The image itself is passed on, never saved.
             record.state["attachment"] = screenshots.marker()
-        if analysis:
+        if review is not None:
+            record.state["review_preset"] = review
+            record.state["decision"] = {"action": "analysis"}
+            record.finish("dispatched")
+        elif analysis:
             record.state["decision"] = {"action": "analysis"}
             # A refreshed assessment is a new analysis of new source. It keeps what its original was given and
             # what chose it, and takes each text at the revision registered now, which the new run records.
@@ -674,6 +700,12 @@ class Conversation:
                     state.pop("retry_of")
                     record.finish("dispatched")
                 raise
+        if "review_preset" in state:
+            reviews.preset(state["review_preset"])
+            return engine.analyze(state["message"], key=state["run"], answers=state["answers"],
+                                  model_selection=choice_selection(state.get("model_choice"), "questions"),
+                                  origin={"conversation": self.identity(), "turn": record.directory.name},
+                                  review=state["review_preset"])
         source = state["source"]
         source_engine = project(Path(source["config"])) if source else None
         decision = state.get("decision")

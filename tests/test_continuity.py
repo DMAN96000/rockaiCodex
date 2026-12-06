@@ -601,12 +601,13 @@ class EngineFollowUpTests(unittest.TestCase):
         self.assertNotIn("follow_up", context)
         self.assertNotIn("follow_up", self.review)
 
-    def test_a_follow_up_carries_the_bounded_analysis_as_data_and_one_engine_instruction(self):
+    def test_a_follow_up_carries_bounded_data_and_explicit_response_focus(self):
         state = self.follow(PHRASES[0], [{"kind": "finding", "number": 3}])
         self.assertEqual(state["status"], "analyzed", state.get("error"))
         calls = [(system, context) for role, system, context in self.model.calls
                  if role == "analysis" and context["request"] == PHRASES[0]]
-        self.assertEqual({system for system, _ in calls}, {CURRENT + "\n\n" + continuity.INSTRUCTION})
+        instructions = "\n\n" + continuity.INSTRUCTION + "\n\n" + continuity.RESPONSE_FOCUS
+        self.assertEqual({system for system, _ in calls}, {CURRENT + instructions})
         carried = calls[-1][1]["follow_up"]
         self.assertTrue(all(context["follow_up"] == carried for _, context in calls))
         self.assertEqual(carried["focus"], {"run_id": self.review["id"], "items": [{"kind": "finding", "number": 3}]})
@@ -624,7 +625,7 @@ class EngineFollowUpTests(unittest.TestCase):
         self.assertEqual(link["sources"], [{"run": self.review["id"], "commit": self.review["base"], "changed_files": []}])
         events = (self.engine.status_path(state["id"]).parent / "events.jsonl").read_text()
         self.assertIn('"stage": "follow_up_context"', events)
-        suffix = len(("\n\n" + continuity.INSTRUCTION).encode())
+        suffix = len(instructions.encode())
         self.assertIn(f'"suffix_bytes": {suffix}', events)
 
     def test_changed_source_is_recorded_and_the_cited_files_must_be_read_again(self):
