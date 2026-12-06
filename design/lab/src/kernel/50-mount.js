@@ -179,7 +179,7 @@
       '<p class="rf-pop-state">' + esc(m.note) + '</p><div class="rf-model-list">' + m.list.map(function (x) {
         var isActive = x.id === m.active.id, isNext = x.id === m.next.id, canWrite = x.roles.indexOf('implement') >= 0;
         return '<div class="rf-model-row' + (isNext ? ' is-next' : '') + '"><div><b>' + esc(x.name) + '</b>' + (isActive ? '<em>this run</em>' : '') + (x.id === m.reviewer.id ? '<em>reviewer</em>' : '') +
-          '<p>' + esc(x.blurb) + '</p><p class="rf-model-m">Speed ' + bars(x.speed) + ' Depth ' + bars(x.depth) + ' · ' + esc(x.context) + '</p></div>' +
+          '<p>' + esc(x.blurb) + '</p><p class="rf-model-m">Catalogue rating, not measured. Speed ' + bars(x.speed) + ' Depth ' + bars(x.depth) + ' · ' + esc(x.context) + '</p></div>' +
           '<button type="button" class="rf-pop-btn sm" data-act="model-pick" data-model="' + esc(x.id) + '"' + (canWrite ? '' : ' aria-disabled="true"') + '>' + (isNext ? 'Selected' : 'Use next run') + '</button></div>';
       }).join('') + '</div><p class="rf-pop-note">' + esc(m.reviewerRule) + '</p>';
     ctx.layer.appendChild(pop);
