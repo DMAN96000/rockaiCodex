@@ -58,6 +58,7 @@ RF.register({
 .c04-need { margin-left: auto; flex: 0 1 500px; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 7px 12px 7px 18px; border-radius: 24px; text-align: left; line-height: 1.2; background: var(--c04-now-bg); color: var(--c04-now-fg); transition: filter .2s; }
 .c04-need.soon { background: var(--c04-soon-bg); color: var(--c04-soon-fg); } .c04-need.done { background: var(--c04-done-bg); color: var(--c04-done-fg); }
 .c04-need:hover { filter: brightness(1.07); } .c04-need-t { flex: 1; min-width: 0; font-size: 13px; line-height: 1.28; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } .c04-need b { font-weight: 800; margin-right: 7px; }
+.c04-na2 { display: none; } .c04-need-t.alt .c04-nq { display: none; } .c04-need-t.alt .c04-na2 { display: inline; }   /* when the question needs more than two lines, the strip names the choices instead (set by fitNeed) */
 .c04-auto { flex: none; display: flex; align-items: center; gap: 10px; padding: 6px 14px 6px 8px; border-radius: 999px; background: rgba(255, 255, 255, .08); text-align: left; line-height: 1.15; }
 .c04-auto:hover { background: rgba(255, 255, 255, .16); } .c04-auto b { display: block; font-size: 13.5px; font-weight: 800; } .c04-auto small { display: block; font-size: 12px; color: var(--rf-muted); }
 .c04-sw { width: 38px; height: 22px; border-radius: 11px; background: rgba(255, 255, 255, .22); position: relative; flex: none; transition: background .25s; }
@@ -101,19 +102,21 @@ RF.register({
 .c04-b[data-cut] [data-p="1"] { display: none !important; } .c04-b[data-cut="2"] [data-p="2"], .c04-b[data-cut="3"] [data-p="2"], .c04-b[data-cut="3"] [data-p="3"] { display: none !important; }
 .c04-b.is-in { animation: c04-in .5s .14s both cubic-bezier(.2, .8, .3, 1); } @keyframes c04-in { from { opacity: 0; transform: translateY(8px); } }
 .c04-scroll > * { flex-shrink: 0; }
-.c04-moreanchor { position: sticky; bottom: 8px; height: 0; margin-top: -10px; display: flex; justify-content: center; z-index: 3; pointer-events: none; }
-.c04-more { position: absolute; bottom: 0; pointer-events: auto; display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px 4px 13px; border-radius: 999px; background: var(--c04-sand); color: var(--c04-ink); font-size: 12px; font-weight: 800; line-height: 1.3;
-  box-shadow: 0 4px 12px rgba(7, 9, 38, .35); opacity: 0; visibility: hidden; transform: translateY(6px); transition: opacity .2s, transform .2s, visibility .2s; }
-.c04-more.on { opacity: 1; visibility: visible; transform: none; }
-.c04-answers { position: relative; } .c04-more.c04-more-d { bottom: auto; top: -14px; left: 50%; transform: translate(-50%, 4px); } .c04-more.c04-more-d.on { transform: translate(-50%, 0); } .c04-more:hover { filter: brightness(1.06); } .c04-tile[data-tier="lg"] .c04-more { background: var(--c04-ink); color: var(--c04-sand); }
-.c04-scroll { flex: 1; min-height: 0; overflow: auto; margin-right: -10px; padding-right: 10px; display: flex; flex-direction: column; gap: 10px;
-  background: linear-gradient(var(--c04-bg) 30%, transparent) 0 0 / 100% 22px no-repeat local, linear-gradient(transparent, var(--c04-bg) 70%) 0 100% / 100% 22px no-repeat local,
-    radial-gradient(farthest-side at 50% 0, rgba(8, 10, 40, .26), transparent) 0 0 / 100% 9px no-repeat scroll, radial-gradient(farthest-side at 50% 100%, rgba(8, 10, 40, .26), transparent) 0 100% / 100% 9px no-repeat scroll; }
+/* Scrolling areas: the "More below" cue never floats over content. It lives in its own row under the scroll area (the row is reserved only while the content overflows),
+   and the scroll area itself fades out toward the edge that has more, so a half-visible line reads as "this continues" rather than as a cut. */
+.c04-scroll { --t1: 0px; --t2: 0px; --b1: 0px; --b2: 0px; flex: 1; min-height: 0; overflow: auto; margin-right: -10px; padding-right: 10px; display: flex; flex-direction: column; gap: 10px; }
+.c04-scroll.ft, .c04-scroll.fb { -webkit-mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, .3) var(--t1), #000 var(--t2), #000 calc(100% - var(--b2)), rgba(0, 0, 0, .3) calc(100% - var(--b1)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, .3) var(--t1), #000 var(--t2), #000 calc(100% - var(--b2)), rgba(0, 0, 0, .3) calc(100% - var(--b1)), transparent 100%); }
+.c04-scroll.ft { --t1: 8px; --t2: 18px; } .c04-scroll.fb { --b1: 8px; --b2: 22px; }
+.c04-cue { flex: none; display: none; align-items: center; justify-content: center; height: 26px; margin-top: -4px; } .c04-cue.has { display: flex; }
+.c04-more { display: inline-flex; align-items: center; padding: 3px 12px 3px 14px; border-radius: 999px; background: var(--c04-sand); color: var(--c04-ink); font-size: 12px; font-weight: 800; line-height: 1.3; transition: filter .2s; }
+.c04-more:hover { filter: brightness(1.06); } .c04-tile[data-tier="lg"] .c04-more { background: var(--c04-ink); color: var(--c04-sand); }
+.c04-dn, .c04-up { display: inline-flex; align-items: center; gap: 5px; } .c04-up, .c04-cue.end .c04-dn { display: none; } .c04-cue.end .c04-up { display: inline-flex; }
 .c04-why { flex: none; margin-top: 9px; padding-top: 9px; border-top: 1.5px dashed color-mix(in srgb, currentColor 28%, transparent); display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; line-height: 1.35; color: var(--rf-muted); }
-.c04-why svg { flex: none; margin-top: 1px; } .c04-why b { color: var(--rf-fg); font-weight: 800; } .c04-why > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; } .c04-why .s { display: none; }
+.c04-why svg { flex: none; margin-top: 1px; } .c04-why b { color: var(--rf-fg); font-weight: 800; } .c04-why > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; } .c04-why .s, .c04-why .x { display: none; }
 @container c04t (max-height: 262px) or (max-width: 255px) { .c04-why .l { display: none; } .c04-why .s { display: inline; } .c04-why > span { -webkit-line-clamp: 2; } }
 @container c04t (max-height: 122px) { .c04-why { display: none; } }
-.c04-tile[data-why="1"] .c04-why > span { -webkit-line-clamp: 1 !important; } .c04-tile[data-why="0"] .c04-why { display: none; }
+.c04-tile[data-why="1"] .c04-why > span { -webkit-line-clamp: 1 !important; } .c04-tile[data-why="1"] .c04-why .l, .c04-tile[data-why="1"] .c04-why .s { display: none; } .c04-tile[data-why="1"] .c04-why .x { display: inline; }   /* the one-line note uses its shortest form, so it is never cut with an ellipsis */ .c04-tile[data-why="0"] .c04-why { display: none; }
 @container c04t (max-height: 169px) { .c04-ifh1 { display: none !important; } } @container c04t (max-height: 259px) { .c04-ifh2 { display: none !important; } } @container c04t (max-height: 399px) { .c04-ifh3 { display: none !important; } } @container c04t (max-height: 299px) { .c04-q.c04-c4 { -webkit-line-clamp: 3; } }
 .c04-fl { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; -webkit-line-clamp: 9; } .c04-b[data-tight="1"] .c04-fl { -webkit-line-clamp: 4; } .c04-b[data-tight="2"] .c04-fl { -webkit-line-clamp: 2; } .c04-b[data-tight] .c04-fl.c04-fq { -webkit-line-clamp: 4; } .c04-b[data-tight="2"] .c04-fl.c04-fq { -webkit-line-clamp: 3; }
 .c04-cq { -webkit-line-clamp: 4; } @container c04t (max-height: 259px) { .c04-cq { -webkit-line-clamp: 3; } } @container c04t (max-height: 209px) { .c04-cq { -webkit-line-clamp: 2; } } @container c04t (max-height: 165px) { .c04-cq { -webkit-line-clamp: 1; } }
@@ -144,7 +147,7 @@ RF.register({
 .c04-hero { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; } .c04-hero .c04-clk2 b { font-size: 36px; letter-spacing: -.01em; }
 .c04-cols { display: grid; grid-template-columns: 1fr; gap: 14px 30px; } .c04-cols > section { min-width: 0; display: flex; flex-direction: column; gap: 9px; }
 @container c04t (min-width: 760px) { .c04-cols { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); } }
-.c04-steps { display: grid; gap: 0; position: relative; } .c04-steps li { position: relative; display: grid; grid-template-columns: 30px 1fr; gap: 12px; padding: 0 0 10px; }
+.c04-steps { display: grid; gap: 0; position: relative; } .c04-steps li { position: relative; display: grid; grid-template-columns: 30px 1fr; gap: 12px; padding: 0 0 5px; }
 .c04-steps li::before { content: ""; position: absolute; left: 14px; top: 28px; bottom: -2px; width: 2px; background: color-mix(in srgb, currentColor 20%, transparent); } .c04-steps li:last-child { padding-bottom: 0; } .c04-steps li:last-child::before { display: none; }
 .c04-sn { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 13px; border: 2px solid color-mix(in srgb, currentColor 28%, transparent); background: var(--rf-surface); }
 .c04-steps .s-done .c04-sn { background: var(--rf-ok); border-color: var(--rf-ok); color: #fff; } .c04-steps .s-current .c04-sn { background: var(--rf-live); border-color: var(--rf-live); color: #fff; box-shadow: 0 0 0 4px color-mix(in srgb, var(--rf-live) 28%, transparent); }
@@ -171,6 +174,7 @@ RF.register({
 .c04-ba { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .c04-ba > div { border-radius: 16px; padding: 8px 12px; display: grid; gap: 1px; background: rgba(255, 255, 255, .09); min-width: 0; }
 .c04-ba small { font-size: 12px; color: var(--rf-muted); } .c04-ba .c04-bacap { grid-column: 1 / -1; font-size: 12.5px; font-weight: 800; color: var(--rf-fg); margin-bottom: -2px; } .c04-ba b { font-size: 13.5px; font-weight: 800; line-height: 1.25; } .c04-ba .bad { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--rf-bad) 60%, transparent); } .c04-ba .good { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--rf-ok) 60%, transparent); } .c04-ba .na { border: 2px dashed var(--rf-line); background: transparent; }
 .c04-tile[data-tier="lg"] .c04-ba > div { background: var(--rf-surface); padding: 12px 14px; } .c04-ba p { font-size: 13px; line-height: 1.4; }
+@container c04t (max-width: 319px) { .c04-tile[data-tier="md"] .c04-ba { grid-template-columns: 1fr; } }
 .c04-tabs { flex: none; display: flex; gap: 6px; flex-wrap: wrap; } .c04-tab { padding: 6px 15px; border-radius: 999px; font-weight: 800; font-size: 13.5px; background: rgba(27, 33, 80, .1); } .c04-tab:hover { background: rgba(27, 33, 80, .2); }
 .c04-tab[aria-selected="true"] { background: var(--c04-ink); color: var(--c04-sand); }
 .c04-verdict { font-size: 17px; font-weight: 800; line-height: 1.3; padding-left: 14px; border-left: 5px solid var(--rf-line); } .c04-verdict.t-ok { border-color: var(--rf-ok); } .c04-verdict.t-stop { border-color: var(--rf-bad); } .c04-verdict.t-live { border-color: var(--rf-live); }
@@ -181,7 +185,7 @@ RF.register({
 .c04-tile[data-tier="lg"] .rf-diff { border-radius: 14px; } .c04-tile[data-tier="lg"] .rf-test { border-color: var(--rf-line); }
 
 /* decisions */
-.c04-q { font-size: 19px; font-weight: 800; line-height: 1.3; letter-spacing: -.005em; } .c04-tile[data-tier="md"] .c04-q { font-size: 16px; } .c04-tile[data-tier="lg"] .c04-q { font-size: 23px; max-width: 46ch; }
+.c04-q { font-size: 19px; font-weight: 800; line-height: 1.3; letter-spacing: -.005em; } .c04-tile[data-tier="md"] .c04-q { font-size: 16px; } .c04-tile[data-tier="lg"] .c04-q { font-size: 22px; max-width: 46ch; }
 .c04-q .c04-tag { vertical-align: .18em; margin-right: 10px; }
 .c04-opts { display: grid; gap: 4px; } .c04-opt { display: grid; gap: 1px; text-align: left; padding: 5px 12px; border-radius: 14px; font-weight: 800; font-size: 13.5px; line-height: 1.25; background: rgba(255, 255, 255, .12); transition: background .2s; }
 .c04-ol { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; } .c04-oh { font-size: 12.5px; font-weight: 600; line-height: 1.25; opacity: .88; }
@@ -191,17 +195,38 @@ RF.register({
 @container c04t (min-width: 430px) { .c04-opts.c04-tall { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; } }
 .c04-opts.c04-force { display: grid; }
 @container c04t (max-height: 300px) and (min-width: 250px) { .c04-opts.c04-tall { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: stretch; } .c04-opt { padding: 6px 9px; } .c04-opt .c04-oh { display: none; } }
-.c04-tile[data-tier="lg"] .rf-opt { border-radius: 16px; padding: 11px 16px; border-width: 1.5px; } .c04-tile[data-tier="lg"] .rf-opt-l { font-weight: 800; font-size: 15px; } .c04-tile[data-tier="lg"] .rf-checklist li { font-size: 13.5px; }
-/* large decisions: the question is pinned above the scroll region and the options are pinned below it, so neither can be clipped */
-.c04-dcols { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; } .c04-dl { flex: none; display: grid; gap: 8px; align-content: start; } .c04-dr { min-height: 0; }
-.c04-dwhy-w { display: none; } .c04-dcols .rf-checklist { margin: 0; gap: 6px; align-content: start; } .c04-dr .rf-answered { font-size: 14px; line-height: 1.4; color: var(--rf-fg); } .c04-dr .rf-answered b { font-weight: 800; }
-@container c04t (min-width: 700px) { .c04-dcols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0 28px; } .c04-dl { min-height: 0; overflow: hidden; } .c04-dwhy-w { display: block; } .c04-dwhy-n { display: none; } }
-@container c04t (min-width: 400px) { .c04-tile .rf-options { grid-template-columns: repeat(3, minmax(0, 1fr)); } .c04-tile .rf-opt { align-content: start; } }
-.c04-tile .rf-opt-l em { font-size: 12px; } @container c04t (max-width: 700px) { .c04-tile[data-tier="lg"] .rf-opt { position: relative; } .c04-tile[data-tier="lg"] .rf-opt-l em { position: absolute; top: -9px; right: 10px; margin: 0; padding: 0 9px; border-radius: 999px; background: var(--rf-accent); color: var(--rf-on-accent); font-weight: 800; line-height: 17px; }
-  .c04-tile[data-tier="lg"] .rf-opt.is-chosen .rf-opt-l em { background: var(--rf-on-accent); color: var(--rf-accent); } .c04-answers { padding-top: 12px; } } .c04-tile .rf-opt-h { font-size: 12.5px; line-height: 1.35; }
-@container c04t (max-width: 459px) { .c04-tile[data-tier="lg"] .c04-q { font-size: 20px; } .c04-tile[data-tier="lg"] .rf-opt { padding: 7px 11px; } .c04-answers .rf-options { gap: 5px; } .c04-tile[data-tier="lg"] .rf-opt-l { font-size: 14px; } }
-@container c04t (max-height: 440px) { .c04-tile[data-tier="lg"] .c04-b { margin-top: 6px; } .c04-tile[data-tier="lg"] .c04-why { margin-top: 6px; padding-top: 6px; } .c04-tile[data-tier="lg"] .c04-q { font-size: 20px; } .c04-answers { padding-top: 8px; } .c04-tile[data-tier="lg"] .rf-opt { padding: 8px 13px; } .c04-tile[data-tier="lg"] .rf-opt-l { font-size: 14.5px; } }
-.c04-answers { flex: none; padding-top: 10px; border-top: 1.5px dashed var(--rf-line); } .c04-answers .rf-options { margin-top: 0; }
+.c04-tile[data-tier="lg"] .rf-checklist li { font-size: 13.5px; }
+/* Large decisions: ONE column holds the question, the reason and the options together, so the choice sits right under what it answers and nothing floats apart.
+   The checklist and the older questions sit beside it (wide tile) or under it (narrow tile) and scroll. */
+.c04-dcols { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.c04-dl { flex: none; min-width: 0; display: flex; flex-direction: column; gap: 10px; } .c04-dr { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.c04-dwhy { font-size: 14px; line-height: 1.4; } .c04-dcols .rf-checklist { margin: 0; gap: 6px; align-content: start; } .c04-dcols .rf-answered { margin: 0; font-size: 14px; line-height: 1.4; color: var(--rf-fg); } .c04-dcols .rf-answered b { font-weight: 800; }
+.c04-answers { flex: none; padding-top: 8px; } .c04-answers .rf-options { margin-top: 0; gap: 8px; }
+.c04-tile[data-tier="lg"] .rf-opt { position: relative; align-content: start; gap: 3px; border-radius: 16px; padding: 12px 13px 10px; border-width: 1.5px; }
+.c04-tile[data-tier="lg"] .rf-opt-l { font-weight: 800; font-size: 14.5px; line-height: 1.25; } .c04-tile[data-tier="lg"] .rf-opt-h { font-size: 12.5px; line-height: 1.35; }
+.c04-tile[data-tier="lg"] .rf-opt-l em { position: absolute; top: -9px; right: 10px; margin: 0; padding: 0 9px; border-radius: 999px; background: var(--rf-accent); color: var(--rf-on-accent); font-size: 12px; font-weight: 800; line-height: 17px; }
+.c04-tile[data-tier="lg"] .rf-opt.is-chosen .rf-opt-l em { background: var(--rf-on-accent); color: var(--rf-accent); }
+@container c04t (min-width: 400px) { .c04-answers .rf-options { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container c04t (max-width: 459px) { .c04-tile[data-tier="lg"] .c04-q { font-size: 20px; } .c04-tile[data-tier="lg"] .rf-opt { padding: 11px 10px 9px; } }
+@container c04t (min-width: 640px) { .c04-dcols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 0 26px; } .c04-dl { min-height: 0; }
+  .c04-answers { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; } .c04-answers .rf-options { align-content: start; } }
+@container c04t (min-width: 640px) and (max-width: 811px) { .c04-tile[data-tier="lg"] .c04-q { font-size: 20px; } }
+@container c04t (min-width: 760px) { .c04-dwhy { font-size: 14.5px; } .c04-tile[data-tier="lg"] .rf-opt { padding: 15px 15px 13px; gap: 4px; } .c04-tile[data-tier="lg"] .rf-opt-l { font-size: 15.5px; } .c04-tile[data-tier="lg"] .rf-opt-h { font-size: 13px; } }
+/* a medium-wide tile (two pinned tiles side by side): three columns would squeeze each option into a sliver, so they stack */
+@container c04t (min-width: 640px) and (max-width: 899px) and (min-height: 500px) { .c04-answers .rf-options { grid-template-columns: 1fr; grid-auto-rows: 1fr; align-content: stretch; flex: 1 1 auto; min-height: 0; max-height: 330px; gap: 12px; } .c04-tile[data-tier="lg"] .rf-opt { padding: 12px 18px 10px; align-content: center; } .c04-tile[data-tier="lg"] .rf-opt-l { font-size: 17px; } .c04-tile[data-tier="lg"] .rf-opt-h { font-size: 13.5px; } }
+/* a tall (pinned) Decisions tile: the type steps up and the three options stack as equal bands that share the height left under the question, so the choice fills the tile instead of leaving it empty below */
+@container c04t (min-width: 640px) and (min-height: 600px) {
+  .c04-dcols { gap: 0 32px; } .c04-dl { gap: 14px; }
+  .c04-answers { padding-top: 4px; } .c04-answers .rf-options { grid-template-columns: 1fr; grid-auto-rows: 1fr; align-content: stretch; flex: 1 1 auto; min-height: 0; max-height: 450px; gap: 14px; }
+  .c04-tile[data-tier="lg"] .rf-opt { padding: 14px 22px 12px; align-content: center; gap: 4px; } .c04-tile[data-tier="lg"] .rf-opt-l { font-size: 20px; } .c04-tile[data-tier="lg"] .rf-opt-h { font-size: 15px; }
+  .c04-tile[data-tier="lg"] .c04-q { font-size: 28px; } .c04-dwhy { font-size: 15.5px; }
+  .c04-dr .c04-scroll { gap: 14px; } .c04-qrow { padding: 14px 18px; gap: 6px; } .c04-qrow b { font-size: 16px; } .c04-qrow .c04-sub { font-size: 14.5px; } .c04-qbtn { padding: 6px 14px; font-size: 13px; } .c04-dcols .rf-checklist { gap: 9px; } .c04-tile[data-tier="lg"] .rf-checklist li { font-size: 14.5px; }
+}
+@container c04t (max-height: 440px) { .c04-tile[data-tier="lg"] .c04-b { margin-top: 6px; } .c04-tile[data-tier="lg"] .c04-why { margin-top: 6px; padding-top: 6px; } }
+/* a tile that is both narrow and short has no room for a second region: the question, the reason and the options stay, and a button grows the tile for the rest */
+.c04-dlink { display: none; font-weight: 800; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
+@container c04t (max-width: 639px) and (max-height: 470px) { .c04-dr { display: none; } .c04-dlink { display: inline; } .c04-dcols, .c04-dl { gap: 8px; } .c04-answers { padding-top: 6px; } .c04-tile[data-tier="lg"] .rf-opt { padding: 11px 12px 9px; } .c04-tile[data-tier="lg"] .c04-q { font-size: 19px; }
+  .c04-answers .rf-opt-h { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; } }
 .c04-done { display: grid; gap: 4px; font-size: 13px; line-height: 1.4; color: var(--rf-muted); }
 .c04-qrow { display: grid; gap: 4px; padding: 10px 14px; border-radius: 16px; background: var(--rf-wash); } .c04-qrow b { font-size: 14px; line-height: 1.3; } .c04-qrow .c04-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .c04-qbtn { padding: 4px 12px; border-radius: 999px; background: rgba(27, 33, 80, .12); font-weight: 800; font-size: 12.5px; } .c04-qbtn:hover { background: rgba(27, 33, 80, .24); }
@@ -236,7 +261,7 @@ RF.register({
 .c04-nal { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; line-height: 1.35; color: var(--rf-muted); } .c04-nal .rf-na { flex: none; }
 
 @container rf (max-width: 1250px) {
-  .c04-top { gap: 10px; padding: 0 14px 2px; } .c04-brand small, .c04-auto small { display: none; } .c04-brand b { font-size: 15px; } .c04-clk b { font-size: 21px; }
+  .c04-top { gap: 9px; padding: 0 14px 2px; } .c04-brand small, .c04-auto small, .c04-logo { display: none; } .c04-auto { padding-right: 12px; } .c04-brand b { font-size: 15px; } .c04-clk b { font-size: 21px; }
   .c04-need { flex-basis: 360px; }  .c04-note-demo { display: none; } .c04-huge { font-size: 38px; }
   .c04-kl, .c04-fna .c04-fnr { display: none; } .c04-ks { display: inline; } .c04-foot { gap: 14px; }
   .c04-top .rf-model { padding: 6px 12px; } .c04-top .rf-status { padding: 6px 12px 6px 10px; }
@@ -251,7 +276,9 @@ RF.register({
     };
     var PAD = 14, GAP = 12, TOP = 76, FOOT = 36, HERO_W = 16;
     var WAVE = '<svg class="c04-wv" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M2 9c2.5-3 5-3 7.5 0s5 3 7.5 0 3-2 5-1M2 16c2.5-3 5-3 7.5 0s5 3 7.5 0 3-2 5-1"/></svg>';
-    var MORE = '<div class="c04-moreanchor"><button type="button" class="c04-more" data-c04-more tabindex="-1">More below' + icon('chevron-down', 13) + '</button></div>';   // appears only while a tile scrolls
+    var MORE = '<div class="c04-cue"><button type="button" class="c04-more" data-c04-more tabindex="-1"><span class="c04-dn">More below' + icon('chevron-down', 13) + '</span><span class="c04-up">Back to top' + icon('chevron-up', 13) + '</span></button></div>';   // its own row under a scroll area, reserved only while the area overflows
+    /* keeps "step 5" and "run #42" in one piece, and the last two words of a label together, so a wrapped label never strands a number or one word on its own line */
+    function nb(t) { return String(t).replace(/\b([Ss]tep|[Rr]un) (#?\d+)/g, '$1\u00a0$2').replace(/ (\S+)$/, '\u00a0$1'); }
     var pins = [];            // module ids the user has pinned, oldest first
     var evTab = 'checks';     // evidence tab
     var skillFocus = '';      // skill whose hunks stay lit in the diff
@@ -275,7 +302,7 @@ RF.register({
     function weights(v) {
       var sc = v.scenario, ans = !!v.decision.answered;
       if (sc === 'running') return { run: 11.6, evidence: 5.2, decisions: ans ? 2.4 : 3.3, project: 2, skills: 2.2, model: 1.5, chat: 1 };
-      if (sc === 'interrupted') return ans ? { run: 10.5, evidence: 2.6, decisions: 3.1, project: 2, skills: 2.2, model: 1.5, chat: 1 } : { run: 8.4, evidence: 2.2, decisions: 8.4, project: 2, skills: 2.2, model: 1.5, chat: 1 };
+      if (sc === 'interrupted') return ans ? { run: 10.5, evidence: 2.6, decisions: 3.1, project: 2, skills: 2.2, model: 1.5, chat: 1 } : { run: 7.8, evidence: 3, decisions: 8.2, project: 2, skills: 2.2, model: 1.3, chat: .8 };
       return ans ? { run: 2.6, evidence: 10.4, decisions: 3.1, project: 1.7, skills: 1.9, model: 1.3, chat: .9 } : { run: 2.6, evidence: 8.4, decisions: 8.6, project: 1.7, skills: 1.9, model: 1.3, chat: .9 };
     }
     function effective(v) {
@@ -332,13 +359,17 @@ RF.register({
       var sc = v.scenario, ans = !!v.decision.answered, acc = v.run.status === 'accepted';
       var small = { project: ['Small', 'The brief has not changed. Grow it to read it.', 'Unchanged.'], skills: ['Small', 'All five applied skills are in place.', 'All 5 in place.'], model: ['Small', 'Changes here apply from the next run.', 'Idle.'], chat: ['Small', 'Closed. Grow it when you want to talk.', 'Closed.'] };
       if (small[id]) return small[id];
+      if (pins.length) {   // every unpinned tile has a smaller share of the stage than it has on auto (the pinned tile takes the hero weight, the rest are halved), so say that instead of the run-state reason
+        var who = pins.map(function (p) { return META[p].label; }), names = who.length === 1 ? who[0] : who.slice(0, -1).join(', ') + ' and ' + who[who.length - 1];
+        return ['Shrank', 'You pinned ' + names + ', so this tile gave up room. Auto layout gives it back.', 'Gave room to ' + (who.length === 1 ? names : 'your pins') + '.', 'Gave room.'];
+      }
       if (sc === 'running') {
         if (id === 'run') return ['Grew', 'The run is live and the clock is moving.', 'The run is live.'];
         if (id === 'evidence') return ['Medium', 'Proof is half recorded. It grows once there is more to read.', 'Waiting on checks.'];
         return ans ? ['Shrank', 'You answered. Two older questions can wait.', 'You answered.'] : ['Small', 'One question, not blocking. It grows if that changes.', 'Not blocking.'];
       }
       if (sc === 'interrupted') {
-        if (id === 'run') return ['Grew', ans ? '\u201c' + v.decision.answeredOption.label + '\u201d is simulated. The run itself has not restarted or changed.' : 'It stopped at step 5 and needs a look.', ans ? 'Simulated. Not restarted.' : 'It stopped here.'];
+        if (id === 'run') return ['Grew', ans ? '\u201c' + nb(v.decision.answeredOption.label) + '\u201d is simulated. The run itself has not restarted or changed.' : 'It stopped at step 5 and needs a look.', ans ? 'Simulated. Not restarted.' : 'It stopped here.'];
         if (id === 'evidence') return ['Slim', 'Nothing is verified. The checks never finished.', 'Nothing verified.'];
         return ans ? ['Shrank', 'You answered. The older questions can wait.', 'You answered.'] : ['Grew', 'One blocking decision: resume, restart or discard.', 'It blocks the run.'];
       }
@@ -390,10 +421,10 @@ RF.register({
       var steps = '<ol class="c04-steps">' + v.steps.map(function (s) {
         return '<li class="s-' + s.state + '"><span class="c04-sn">' + (s.state === 'stopped' ? icon('x', 14) : s.n) + '</span><div><b>' + esc(s.label) + '</b><span>' + esc(s.note) + '</span></div></li>';
       }).join('') + '</ol>';
-      return '<div class="c04-scroll"><div class="c04-hero"><div><div class="c04-huge">' + esc(head) + '</div><p class="c04-lead" style="margin-top:10px">' + esc(lead) + '</p></div>' + clock + '</div>' + naLine(v) +
+      return '<div class="c04-scroll"><div class="c04-hero"><div><div class="c04-huge">' + esc(head) + '</div><p class="c04-lead" style="margin-top:8px">' + esc(lead) + '</p></div>' + clock + '</div>' + naLine(v) +
         '<div class="c04-cols"><section><h3>The seven steps</h3>' + steps + '</section><section><h3>Last recorded</h3>' + last2 +
         '<h3>Numbers</h3>' + numbers(v) +
-        '<h3>Older run ' + esc(o.num) + '</h3><div class="c04-older"><b>' + esc(o.title) + '</b><p>' + esc(o.statusLabel) + ' ' + esc(o.stoppedAgo) + ' at step ' + o.stepNo + ', ' + esc(o.elapsedText) + ' elapsed, written by ' + esc(o.model.name) + '.</p><p>' + esc(o.cause) + ' Half a change to <code>' + esc(o.diff.path) + '</code> (' + ctx.fmt.signed(o.diff.add, o.diff.del) + ').</p></div></section></div>' + MORE + '</div>';
+        '<h3>Older run ' + esc(o.num) + '</h3><div class="c04-older"><b>' + esc(o.title) + '</b><p>' + esc(o.statusLabel) + ' ' + esc(o.stoppedAgo) + ' at step ' + o.stepNo + ', ' + esc(o.elapsedText) + ' elapsed, written by ' + esc(o.model.name) + '.</p><p>' + esc(o.cause) + ' Half a change to <code>' + esc(o.diff.path) + '</code> (' + ctx.fmt.signed(o.diff.add, o.diff.del) + ').</p></div></section></div></div>' + MORE;
     }
 
     function evBody(v, t) {
@@ -406,7 +437,7 @@ RF.register({
       if (t === 'sm') return '<div class="c04-split c04-base"><div class="c04-big">' + esc(head) + '</div><p class="c04-sub c04-fl c04-grow" data-p="2">' + esc(sub) + '</p></div><div data-p="3">' + open + '</div>';
       if (t === 'md') {
         var ba = '<div class="c04-ba"><small class="c04-bacap">What a traveler sees</small><div class="bad"><small>On main</small><b>' + esc(e.behavior.before.headline) + '</b></div>' + (e.behavior.after ? '<div class="good"><small>On the candidate</small><b>' + esc(e.behavior.after.headline) + '</b></div>' : '<div class="na"><small>On the candidate</small><b>Not recorded</b></div>') + '</div>';
-        return '<div class="c04-evmd"><div class="c04-evh"><div class="c04-big">' + esc(head) + '</div><p class="c04-sub" data-p="3">' + esc(sub) + '</p></div><div class="c04-evg" data-p="3">' + gauge + '</div><div class="c04-evop" data-p="2">' + open + '</div><div class="c04-evba" data-p="1">' + ba + '</div></div>';
+        return '<div class="c04-evmd"><div class="c04-evh"><div class="c04-big">' + esc(head) + '</div><p class="c04-sub">' + esc(sub) + '</p></div><div class="c04-evg" data-p="2">' + gauge + '</div><div class="c04-evop" data-p="3">' + open + '</div><div class="c04-evba" data-p="1">' + ba + '</div></div>';
       }
       var tabs = [['checks', 'Checks'], ['diff', 'Diff, ' + v.diff.totals.files + ' of 6 files'], ['proof', 'Proof and review']];
       var body = '', cand = e.checks.candidate;
@@ -427,7 +458,7 @@ RF.register({
           '<h3>Safety and scope</h3><p class="c04-note">' + esc(e.safety.label) + '. ' + esc(e.scope.label) + '.</p>';
       }
       return '<div class="c04-tabs" role="tablist">' + tabs.map(function (x) { return '<button type="button" class="c04-tab" role="tab" data-c04-tab="' + x[0] + '" aria-selected="' + (evTab === x[0]) + '">' + x[1] + '</button>'; }).join('') + '</div>' +
-        '<div class="c04-scroll" data-rf="evidence-view">' + body + MORE + '</div>';
+        '<div class="c04-scroll" data-rf="evidence-view">' + body + '</div>' + MORE;
     }
 
     function decBody(v, t) {
@@ -435,25 +466,32 @@ RF.register({
       var tag = '<span class="c04-tag ' + tc + '">' + (d.answered ? 'Answered' : (d.blocking ? 'Blocking' : 'Not blocking')) + '</span>';
       var more = '<p class="c04-sub">' + (n ? n + (n === 1 ? ' older question' : ' older questions') + ' also waiting.' : 'Nothing else is waiting.') + '</p>';
       var done = d.answered ? '<div class="c04-done"><span>' + esc(d.answeredOption.consequence) + '</span><button type="button" class="c04-qbtn" style="justify-self:start" data-act="unanswer" data-decision="' + esc(d.id) + '">Undo</button></div>' : '';
-      if (t === 'xs') return '<p class="c04-sub c04-clamp c04-c3" style="color:var(--rf-fg);font-weight:700">' + esc(d.question) + '</p>';
-      if (t === 'sm') return tag + '<p class="c04-sub c04-clamp c04-cq" style="color:var(--rf-fg);font-weight:700;font-size:14.5px">' + esc(d.question) + '</p>' + (d.answered ? '<p class="c04-sub" data-p="1">' + esc(d.answeredOption.label) + ' chosen.</p>' : '<div data-p="1">' + btn('Answer' + icon('chevron-right', 14), 'data-c04-grow="decisions"') + '</div>');
+      if (t === 'xs') return '<p class="c04-sub c04-clamp c04-c3" style="color:var(--rf-fg);font-weight:700">' + esc(nb(d.question)) + '</p>';
+      if (t === 'sm') return tag + '<p class="c04-sub c04-clamp c04-cq" style="color:var(--rf-fg);font-weight:700;font-size:14.5px">' + esc(nb(d.question)) + '</p>' + (d.answered ? '<p class="c04-sub" data-p="1">' + esc(nb(d.answeredOption.label)) + ' chosen.</p>' : '<div data-p="1">' + btn('Answer' + icon('chevron-right', 14), 'data-c04-grow="decisions"') + '</div>');
       if (t === 'md') {
         // each option carries its consequence line; a pinned tile always shows them inline because the "See options" button would have nothing left to grow
         var opts = d.options.map(function (o) {
-          return '<button type="button" class="c04-opt' + (d.answered === o.id ? ' on' : '') + '" data-rf="option" data-act="answer" data-decision="' + esc(d.id) + '" data-option="' + esc(o.id) + '" aria-pressed="' + (d.answered === o.id) + '" title="' + esc(o.hint) + '"><span class="c04-ol">' + esc(o.label) + (o.recommended ? '<em>recommended</em>' : '') + '</span><span class="c04-oh" data-p="2">' + esc(o.hint) + '</span></button>';
+          return '<button type="button" class="c04-opt' + (d.answered === o.id ? ' on' : '') + '" data-rf="option" data-act="answer" data-decision="' + esc(d.id) + '" data-option="' + esc(o.id) + '" aria-pressed="' + (d.answered === o.id) + '" title="' + esc(o.hint) + '"><span class="c04-ol">' + esc(nb(o.label)) + (o.recommended ? '<em>recommended</em>' : '') + '</span><span class="c04-oh" data-p="2">' + esc(o.hint) + '</span></button>';
         }).join('');
-        return tag + '<p class="c04-q c04-fl c04-fq">' + esc(d.question) + '</p><div class="c04-opts c04-tall' + (pinned ? ' c04-force' : '') + '">' + opts + '</div>' + (pinned ? '' : '<div class="c04-short" data-p="2">' + (d.answered ? '' : btn('See ' + d.options.length + ' options' + icon('chevron-right', 14), 'data-c04-grow="decisions"')) + '</div>') + done + '<div data-p="1">' + more + '</div>';
+        return tag + '<p class="c04-q c04-fl c04-fq">' + esc(nb(d.question)) + '</p><div class="c04-opts c04-tall' + (pinned ? ' c04-force' : '') + '">' + opts + '</div>' + (pinned ? '' : '<div class="c04-short" data-p="2">' + (d.answered ? '' : btn('See ' + d.options.length + ' options' + icon('chevron-right', 14), 'data-c04-grow="decisions"')) + '</div>') + done + '<div data-p="1">' + more + '</div>';
       }
       var queue = v.decisions.filter(function (x) { return !x.primary; }).map(function (q) {
-        return '<div class="c04-qrow"><b>' + esc(q.question) + '</b><span class="c04-sub">' + esc(q.why) + '</span>' + (q.answered ? '<span class="c04-sub"><b>' + esc(q.answeredOption.label) + '.</b> ' + esc(q.answeredOption.consequence) + ' <button type="button" class="rf-linkbtn" data-act="unanswer" data-decision="' + esc(q.id) + '">Undo</button></span>'
+        return '<div class="c04-qrow"><b>' + esc(nb(q.question)) + '</b><span class="c04-sub">' + esc(q.why) + '</span>' + (q.answered ? '<span class="c04-sub"><b>' + esc(nb(q.answeredOption.label)) + '.</b> ' + esc(q.answeredOption.consequence) + ' <button type="button" class="rf-linkbtn" data-act="unanswer" data-decision="' + esc(q.id) + '">Undo</button></span>'
           : '<div class="c04-row">' + q.options.map(function (o) { return '<button type="button" class="c04-qbtn" data-act="answer" data-decision="' + esc(q.id) + '" data-option="' + esc(o.id) + '" title="' + esc(o.hint) + '">' + esc(o.label) + '</button>'; }).join('') + '</div>') + '</div>';
       }).join('');
-      var raw = ui.options(d), cut = raw.indexOf('<p class="rf-answered"'), optsOnly = cut >= 0 ? raw.slice(0, cut) : raw;
-      var ans = d.answered ? '<p class="rf-answered" data-rf="answered"><b>' + esc(d.answeredOption.label) + '.</b> ' + esc(d.answeredOption.consequence) + ' <button type="button" class="rf-linkbtn" data-act="unanswer" data-decision="' + esc(d.id) + '">Undo</button></p>' : '';
-      var why = '<b>' + esc(d.due) + '.</b> ' + esc(d.why);
-      // the question and the options are pinned; the why text, the checklist and the queue scroll between them. Wide: the question and why sit left, the checklist and queue right.
-      return '<div class="c04-dcols"><div class="c04-dl"><p class="c04-q">' + tag + esc(d.question) + '</p><p class="c04-note c04-dwhy-w" style="font-size:14px">' + why + '</p></div>' +
-        '<div class="c04-scroll c04-dr">' + ans + '<p class="c04-note c04-dwhy-n" style="font-size:14px">' + why + '</p>' + ui.checklist(d) + '<h3>Also waiting</h3>' + queue + '</div></div><div class="c04-answers"><button type="button" class="c04-more c04-more-d" data-c04-more tabindex="-1">More below' + icon('chevron-down', 13) + '</button>' + optsOnly + '</div>';
+      // the options are built here (same hooks and classes as ui.options) so the label can use non-breaking spaces and the answered note can sit with the question
+      var optsHtml = '<div class="rf-options" role="group" aria-label="Options">' + d.options.map(function (o) {
+        var chosen = d.answered === o.id;
+        return '<button type="button" class="rf-opt' + (o.recommended ? ' is-rec' : '') + (chosen ? ' is-chosen' : '') + '" data-rf="option" data-act="answer" data-decision="' + esc(d.id) + '" data-option="' + esc(o.id) + '" aria-pressed="' + chosen + '">' +
+          '<span class="rf-opt-l">' + esc(nb(o.label)) + (o.recommended ? '<em>recommended</em>' : '') + '</span><span class="rf-opt-h">' + esc(o.hint) + '</span></button>';
+      }).join('') + '</div>';
+      var rest = [d.checklist ? 'the checklist' : '', n ? n + (n === 1 ? ' older question' : ' older questions') : ''].filter(Boolean).join(' and ');
+      var link = rest && !pinned ? ' <button type="button" class="c04-dlink" data-c04-grow="decisions" title="Grow this tile and pin it as the hero">See ' + rest + '</button>' : '';   // shown only when the tile is too small for the second region
+      var ans = d.answered ? '<p class="rf-answered" data-rf="answered"><b>' + esc(nb(d.answeredOption.label)) + '.</b> ' + esc(d.answeredOption.consequence) + ' <button type="button" class="rf-linkbtn" data-act="unanswer" data-decision="' + esc(d.id) + '">Undo</button>' + link + '</p>' : '';
+      var whyText = '<b>' + esc(d.due) + '.</b> ' + esc(d.why);
+      // left (or top): the question, the reason (or your answer) and the options. Right (or below): the checklist and the older questions, which scroll.
+      return '<div class="c04-dcols"><div class="c04-dl"><p class="c04-q">' + tag + esc(nb(d.question)) + '</p>' + (d.answered ? ans : '<p class="c04-note c04-dwhy">' + whyText + link + '</p>') + '<div class="c04-answers">' + optsHtml + '</div></div>' +
+        '<div class="c04-dr"><div class="c04-scroll">' + (d.answered ? '<p class="c04-note c04-dwhy">' + whyText + '</p>' : '') + ui.checklist(d) + '<h3>Also waiting</h3>' + queue + '</div>' + MORE + '</div></div>';
     }
 
     function projBody(v, t) {
@@ -466,7 +504,7 @@ RF.register({
       var files = v.files.filter(function (f) { return f.status; }).map(function (f) { return '<div class="c04-frow"><code>' + esc(f.path) + '</code><span>' + (f.status === 'planned' ? 'planned' : (f.status === 'older' ? 'run #41' : '+' + f.add + ' −' + f.del)) + '</span></div>'; }).join('');
       var li = function (a) { return '<ul class="c04-list">' + a.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>'; };
       return '<div class="c04-scroll"><p class="c04-lead">' + esc(b.request) + '</p><div class="c04-cols"><section><h3>Goal</h3><p class="c04-note" style="font-size:14px">' + esc(b.goal) + '</p><h3>Constraints</h3>' + li(b.constraints) + '<h3>Done means</h3>' + li(b.done) + '</section>' +
-        '<section><h3>Project notes</h3>' + notes + '<h3>Files this run touches</h3>' + files + '<p class="c04-note">Base: ' + base + '. ' + esc(p.checkCommand) + '</p></section></div>' + MORE + '</div>';
+        '<section><h3>Project notes</h3>' + notes + '<h3>Files this run touches</h3>' + files + '<p class="c04-note">Base: ' + base + '. ' + esc(p.checkCommand) + '</p></section></div></div>' + MORE;
     }
 
     function monoRow(v, which, cls) {
@@ -484,7 +522,7 @@ RF.register({
           '<button type="button" class="c04-qbtn" data-act="skill-queue" data-skill="' + esc(s.id) + '">' + (s.queued ? 'In next run' : 'Add to next run') + '</button></div>';
       };
       return '<div class="c04-scroll"><h3>Applied to run ' + esc(v.run.num) + '</h3>' + v.skills.filter(function (s) { return s.applied; }).map(row).join('') + '<h3>Available</h3>' + v.skills.filter(function (s) { return !s.applied; }).map(row).join('') +
-        '<p class="c04-note">Changes here apply from the next run. Run ' + esc(v.run.num) + ' keeps the skills it started with.</p>' + MORE + '</div>';
+        '<p class="c04-note">Changes here apply from the next run. Run ' + esc(v.run.num) + ' keeps the skills it started with.</p></div>' + MORE;
     }
 
     function naLine(v, p) {
@@ -505,7 +543,7 @@ RF.register({
         var can = x.roles.indexOf('implement') >= 0;
         return '<div class="c04-mrow' + (x.id === m.next.id ? ' next' : '') + '"><div><b>' + esc(x.name) + '</b>' + (x.id === m.active.id ? '<em>writes #42</em>' : '') + (x.id === m.reviewer.id ? '<em>reviews #42</em>' : '') + '<p>' + esc(x.blurb) + ' ' + esc(x.pace) + '</p><p>Speed ' + bars(x.speed) + ' Depth ' + bars(x.depth) + ' ' + esc(x.context) + '</p></div>' +
           '<button type="button" class="c04-qbtn" style="align-self:start" data-act="model-pick" data-model="' + esc(x.id) + '"' + (can ? '' : ' aria-disabled="true"') + '>' + (x.id === m.next.id ? 'Next run uses this' : (can ? 'Use for next run' : 'Review only')) + '</button></div>';
-      }).join('') + '<p class="c04-note">' + esc(m.reviewerRule) + '</p><div class="c04-metrics">' + ui.metrics(v, ['tokens', 'cost', 'coverage']) + '</div>' + MORE + '</div>';
+      }).join('') + '<p class="c04-note">' + esc(m.reviewerRule) + '</p><div class="c04-metrics">' + ui.metrics(v, ['tokens', 'cost', 'coverage']) + '</div></div>' + MORE;
     }
 
     function chatBody(v, t) {
@@ -533,19 +571,30 @@ RF.register({
       var cand = root.querySelectorAll('button, input, a, [tabindex]'), i;
       for (i = 0; i < cand.length; i++) if (fkey(cand[i]) === key) { if (cand[i] !== root.getRootNode().activeElement) { try { cand[i].focus({ preventScroll: true }); } catch (e) { /* ignore */ } } return; }
     }
+    /* the options as one short sentence ("Waitlist, offer a refund or ask me at review?"), for the strip when the full question will not fit in two lines */
+    function choices(d) {
+      if (d.answered) return '';
+      var l = d.options.map(function (o, i) { return i ? o.label.charAt(0).toLowerCase() + o.label.slice(1) : o.label; });
+      return nb(l.length > 1 ? l.slice(0, -1).join(', ') + ' or ' + l[l.length - 1] + '?' : l[0] + '?');
+    }
+    function fitNeed() {
+      var t = top.querySelector('.c04-need-t'); if (!t) return;
+      t.classList.remove('alt');
+      if (t.scrollHeight > t.clientHeight + 1) t.classList.add('alt');
+    }
     function renderTop(v) {
       var d = v.decision, r = v.run, sc = v.scenario;
       var cls = d.answered ? 'done' : (d.priority === 'now' ? 'now' : 'soon');
-      var kind = d.answered ? 'Answered: ' + d.answeredOption.label : (d.priority === 'now' ? 'Needs you now' : 'Needs you soon');
+      var kind = d.answered ? 'Answered: ' + nb(d.answeredOption.label) : (d.priority === 'now' ? 'Needs you now' : 'Needs you soon');
       var stepHead = sc === 'interrupted' ? 'Stopped at step ' + r.stepNo + ' of 7' : 'Step ' + r.stepNo + ' of 7';
       var cap = sc === 'running' ? 'elapsed' : (sc === 'interrupted' ? 'stopped at' : 'finished in');
       var n = pins.length;
       var h = '<div class="c04-brand"><span class="c04-logo">' + WAVE + '</span><div><b>RockFlow</b><small>' + esc(v.project.name) + '</small></div></div>' + ui.statusChip(v) +
         '<div class="c04-step" data-rf="step"><b>' + esc(stepHead) + '</b><span>' + esc(r.step.short) + '</span></div><div class="c04-clk"><b data-rf="elapsed">' + esc(r.elapsedText) + '</b><small>' + cap + '</small></div>' + ui.modelChip(v) +
-        '<button type="button" class="c04-need ' + cls + '" data-rf="decision" data-c04-grow="decisions" title="Grow and pin the Decisions tile"><span class="c04-need-t"><b>' + esc(kind) + '</b>' + esc(d.question) + '</span>' + icon('chevron-right', 16) + '</button>' +
+        '<button type="button" class="c04-need ' + cls + '" data-rf="decision" data-c04-grow="decisions" title="Grow and pin the Decisions tile"><span class="c04-need-t"><b>' + esc(kind) + '</b><span class="c04-nq">' + esc(nb(d.question)) + '</span><span class="c04-na2">' + esc(choices(d)) + '</span></span>' + icon('chevron-right', 16) + '</button>' +
         '<button type="button" class="c04-auto' + (n ? '' : ' on') + '" role="switch" aria-checked="' + (!n) + '" data-c04-auto title="' + (n ? 'Release every pinned tile and let the run decide the sizes (A)' : 'The layout already follows the run. Grow a tile to pin it.') + '"><span class="c04-sw"><i></i></span><span><b>Auto layout</b><small>' + (n ? n + ' pinned' : 'following the run') + '</small></span></button>';
       var k = norm(h); if (k !== topKey) { top.innerHTML = h; topKey = k; }
-      syncClock(top, r.elapsedText);
+      syncClock(top, r.elapsedText); fitNeed();
     }
     function renderFoot(v) {
       var na = v.metrics.filter(function (x) { return !x.available && /^(tokens|cost|coverage)$/.test(x.key); });
@@ -579,12 +628,49 @@ RF.register({
       for (lvl = 2; lvl <= 3 && over(); lvl++) b.setAttribute('data-cut', lvl);
       if (over()) T.el.setAttribute('data-why', '0');   // last resort in a very small tile: the content wins over the note (its text stays in the hover title)
     }
-    /* "More below" shows only while a tile's scroll area has more under the fold */
+    /* Scroll areas. The cue row under a scroll area is reserved only while its content overflows (measured without the row, so the answer cannot flip-flop),
+       and the cue and the edge fades then follow the scroll position: "More below" while there is more, "Back to top" at the end. */
+    function cueOf(sc) { var n = sc.nextElementSibling; return n && n.classList.contains('c04-cue') ? n : null; }
+    function mark(sc) {
+      var cue = cueOf(sc), below = sc.scrollHeight - sc.clientHeight - sc.scrollTop > 6;
+      sc.classList.toggle('fb', below && sc.scrollTop > 6); sc.classList.toggle('ft', sc.scrollTop > 6);   // at the top the cut is already on a line boundary (see snap), so the fades only appear once the content has moved
+      if (cue) { cue.classList.toggle('end', !below); cue.firstChild.tabIndex = cue.classList.contains('has') ? 0 : -1; }
+    }
+    /* At the top of a scroll area, a line that would be cut by the bottom edge is moved out of view whole: the area is shortened to end just above that line, and the gap becomes
+       the padding between the content and the cue. So a half line never shows in a default view. Text lines are found from the real line boxes, so it holds for any font. */
+    function snap(sc) {
+      var edge = sc.getBoundingClientRect().bottom, e = edge, tw = ctx.doc.createTreeWalker(sc, 4), rg = ctx.doc.createRange(), n, rs, i, all = [], deco = [], els = sc.getElementsByTagName('*'), cs, br, moved = true, guard = 0;
+      while ((n = tw.nextNode())) {
+        if (!/\S/.test(n.nodeValue)) continue;
+        rg.selectNodeContents(n); rs = rg.getClientRects();
+        for (i = 0; i < rs.length; i++) if (rs[i].height > 0) all.push(rs[i]);
+      }
+      /* boxes that draw something (a border or a fill) count too: a chip whose top edge sits a pixel or two above the line would otherwise leave a sliver of its border showing */
+      for (i = 0; i < els.length; i++) {
+        br = els[i].getBoundingClientRect(); if (br.height <= 0 || br.bottom < edge - 60 || br.top >= edge) continue;
+        cs = (ctx.doc.defaultView || window).getComputedStyle(els[i]);
+        if ((parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none') || (cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent')) deco.push(br);
+      }
+      var heads = sc.getElementsByTagName('h3'), hd = [];   // a heading whose content starts below the edge would be left alone above the cue, so it goes below the edge with it
+      for (i = 0; i < heads.length; i++) { br = heads[i].getBoundingClientRect(); n = heads[i].nextElementSibling; hd.push({ top: br.top, next: n ? n.getBoundingClientRect().top : edge + 1 }); }
+      while (moved && guard++ < 12) {   // moving the edge up can put another line across it (a row of items with different baselines), so repeat until none crosses
+        moved = false;
+        for (i = 0; i < all.length; i++) if (all[i].top < e - 0.5 && all[i].bottom > e + 0.25) { e = all[i].top; moved = true; }
+        for (i = 0; i < hd.length; i++) if (hd[i].top < e - 0.5 && hd[i].next >= e - 1) { e = hd[i].top; moved = true; }
+        for (i = 0; i < deco.length; i++) if (deco[i].top < e - 0.25 && deco[i].top > e - 8 && deco[i].bottom > e + 0.5) { e = deco[i].top; moved = true; }   // only a sliver (under 8px) is hidden whole; a larger card is cut on a line as before
+      }
+      if (e < edge) sc.style.marginBottom = Math.ceil((edge - e) / (ctx.scale() || 1)) + 'px';
+    }
     function cueEl(sc) {
-      var m = sc.querySelector('.c04-more') || (sc.closest('.c04-b') && sc.closest('.c04-b').querySelector('.c04-more')); if (!m) return;
-      var more = sc.scrollHeight - sc.clientHeight - sc.scrollTop > 10;
-      if (m.classList.contains('on') !== more) m.classList.toggle('on', more);
-      m.tabIndex = more ? 0 : -1;
+      var cue = cueOf(sc), atTop = sc.scrollTop <= 2;
+      sc.style.marginBottom = '';   // measure without any earlier snap; scrolled areas rely on the edge fades instead
+      if (cue) {
+        var has = cue.classList.contains('has'), taken = has ? cue.offsetTop + cue.offsetHeight - sc.offsetTop - sc.offsetHeight : 0;
+        var over = sc.scrollHeight > sc.clientHeight + taken + 1;
+        if (over !== has) cue.classList.toggle('has', over);
+        if (over && atTop) snap(sc);
+      }
+      mark(sc);
     }
     var fitTimer = null;
     function fitAll() { ORDER.forEach(function (id) { fit(id); var sc = tiles[id].b.querySelector('.c04-scroll'); if (sc) cueEl(sc); }); }
@@ -606,7 +692,7 @@ RF.register({
       setBody(T, id, BODY[id](v, tier), tier, tier + (id === 'evidence' ? evTab : ''));
       syncClock(T.b, v.run.elapsedText);
       T.tier = tier;
-      var w = why(id, v, pinned), wh = WAVE + '<span><b>' + w[0] + '.</b> <span class="l">' + esc(w[1]) + '</span><span class="s">' + esc(w[2]) + '</span></span>';
+      var w = why(id, v, pinned), wh = WAVE + '<span><b>' + w[0] + '.</b> <span class="l">' + esc(w[1]) + '</span><span class="s">' + esc(w[2]) + '</span><span class="x">' + esc(w[3] || w[2]) + '</span></span>';
       if (T.whyHtml !== wh) { T.why.innerHTML = wh; T.whyHtml = wh; T.why.title = w[0] + '. ' + w[1]; }
     }
     function render(v) {
@@ -634,7 +720,7 @@ RF.register({
       if (tg.closest('[data-act]')) return;   // kernel actions (skills, answers, model picks, chat) must not also move tiles
       var a = tg.closest('[data-c04-pin],[data-c04-grow],[data-c04-auto],[data-c04-tab],[data-c04-focus],[data-c04-more]');
       if (a) {
-        if (a.hasAttribute('data-c04-more')) { var box = a.closest('.c04-scroll') || (a.closest('.c04-b') && a.closest('.c04-b').querySelector('.c04-scroll')); if (box) { box.scrollTop += Math.round(box.clientHeight * 0.8); cueEl(box); } }
+        if (a.hasAttribute('data-c04-more')) { var cue = a.closest('.c04-cue'), box = cue && cue.previousElementSibling; if (box) { box.scrollTop = cue.classList.contains('end') ? 0 : box.scrollTop + Math.round(box.clientHeight * 0.8); mark(box); } }
         else if (a.hasAttribute('data-c04-pin')) toggle(a.getAttribute('data-c04-pin'));
         else if (a.hasAttribute('data-c04-grow')) pin(a.getAttribute('data-c04-grow'));
         else if (a.hasAttribute('data-c04-auto')) auto();
@@ -661,7 +747,7 @@ RF.register({
       var t = e.target;
       if (t && t.classList && t.classList.contains('c04-tile') && (e.propertyName === 'width' || e.propertyName === 'height')) { var id = t.getAttribute('data-mod'); if (tiles[id]) { fit(id); var sc = tiles[id].b.querySelector('.c04-scroll'); if (sc) cueEl(sc); } }
     });
-    root.addEventListener('scroll', function (e) { var t = e.target; if (t && t.classList && t.classList.contains('c04-scroll')) cueEl(t); }, true);
+    root.addEventListener('scroll', function (e) { var t = e.target; if (t && t.classList && t.classList.contains('c04-scroll')) mark(t); }, true);
     if (typeof ResizeObserver !== 'undefined' && !ctx.static) {
       var ro = new ResizeObserver(function () { again(); }); ro.observe(root);
       ctx.onDispose(function () { ro.disconnect(); });

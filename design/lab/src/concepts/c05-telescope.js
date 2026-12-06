@@ -5,11 +5,11 @@
 RF.register({
   id: 'c05', n: 5, family: 'expand', name: 'Telescope',
   oneLine: 'Drill through columns: each click opens the next, and the path behind it telescopes into narrower strips you click to climb back.',
-  howItWorks: 'The left column is an index of the seven modules, each showing one live fact. Click a module and its column opens to the right; click an item in it and the next column opens. Every earlier column narrows a step (300px, 200px, 130px, 72px) but stays readable, and the newest column takes the room. Click any narrowed column to collapse everything deeper.',
+  howItWorks: 'The left column is an index of the seven modules, each showing one live fact. Click a module and its column opens to the right; click an item in it and the next column opens. Every earlier column narrows a step but stays readable, and the newest column takes the room. Click any narrowed column to collapse everything deeper.',
   tryThis: [
-    'Click the Steps card. The index narrows to 204px, Steps opens at 304px and the current step opens beside it. Click another step and watch the path behind it step down again.',
+    'Click the Steps card. The module index narrows, Steps opens beside it and the current step opens next to that. Click another step and watch the path behind it step down again.',
     'Click any row, then use the keys: Right goes deeper, Left or Backspace climbs back, Up and Down move through rows while the next column follows. 1 to 7 jump to a module.',
-    'Open Project, then Files, then booking/, then a file: five columns deep with the module index squeezed into a 72px rail. Click the rail, a breadcrumb or Back to climb out.',
+    'Open Project, then Files, then booking/, then a file: five columns deep with the module index squeezed into a thin rail. Click the rail, a breadcrumb or Back to climb out.',
     'In Skills, open a skill and click a hunk it shaped. The path jumps across modules to that file in the diff, with the skill highlighted.'
   ],
   bestFor: 'Following one thread from a module down to a single step, hunk or check without losing the way back.',
@@ -30,7 +30,7 @@ RF.register({
   --rf-accent: #bfe6f2; --rf-on-accent: #0a2f4e; --rf-focus: #ffffff; --rf-ok: #6fe0a8; --rf-warn: #ffb703; --rf-bad: #ff9a8b; --rf-live: #7cc4ff;
   --rf-add: rgba(79, 214, 151, .2); --rf-del: rgba(255, 128, 112, .24); --rf-warn-bg: rgba(255, 183, 3, .2); --rf-warn-fg: #ffd36b;
   --rf-font: "Avenir Next", Inter, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
-  --c05-sig: #ffb703; --c05-cy: #bfe6f2; --c05-dim: #9fc8da; --c05-rule: rgba(191, 230, 242, .3); --c05-faint: rgba(191, 230, 242, .13); --c05-deep: #09294a;
+  --c05-sig: #ffb703; --c05-cy: #bfe6f2; --c05-dim: #9fc8da; --c05-lite: #d6edf6; --c05-rule: rgba(191, 230, 242, .3); --c05-faint: rgba(191, 230, 242, .13); --c05-deep: #09294a;
   --c05-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
 .c05-app { background: var(--rf-bg); color: var(--rf-fg); }
 .c05-app button { cursor: pointer; }
@@ -46,14 +46,14 @@ RF.register({
 .c05-title { position: absolute; left: 0; right: 0; top: 0; height: 56px; display: flex; align-items: stretch; background: var(--c05-deep); border-bottom: 1px solid var(--c05-rule); z-index: 5; }
 .c05-tb { display: flex; flex-direction: column; justify-content: center; padding: 0 18px; border-right: 1px solid var(--c05-rule); min-width: 0; }
 .c05-brand { flex-direction: row; align-items: center; gap: 11px; padding-left: 16px; color: var(--c05-cy); }
-.c05-brand b { display: block; font-size: 16px; font-weight: 700; color: #fff; letter-spacing: .01em; line-height: 1.15; } .c05-brand small { display: block; font-size: 12.5px; color: var(--c05-dim); line-height: 1.2; }
-.c05-k { display: block; font: 12px/1 var(--c05-mono); color: var(--c05-dim); margin-bottom: 4px; }
+.c05-brand b { display: block; font-size: 16px; font-weight: 700; color: #fff; letter-spacing: .01em; line-height: 1.15; } .c05-brand small { display: block; font-size: 13px; color: var(--c05-lite); line-height: 1.2; }
+.c05-k { display: block; font: 13px/1 var(--c05-mono); color: var(--c05-lite); margin-bottom: 4px; white-space: nowrap; }
 .c05-pathcell { flex: 1; min-width: 0; padding-left: 14px; }
 .c05-crumbs { display: flex; align-items: center; gap: 2px; min-width: 0; white-space: nowrap; overflow: hidden; }
 .c05-crumb { font: 13px/1.2 var(--c05-mono); color: var(--c05-cy); padding: 4px 7px; border-radius: 4px; max-width: 25ch; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
 .c05-crumb:hover { background: rgba(191, 230, 242, .14); } .c05-hi { display: none; } .c05-crumb.is-here { color: var(--c05-sig); font-weight: 600; cursor: default; background: none; flex-shrink: 0; max-width: none; } .c05-crumb.is-home { padding-left: 0; flex-shrink: 3; }
 .c05-sl { color: var(--c05-dim); font: 13px var(--c05-mono); flex: none; }
-.c05-clock { font: 600 20px/1 var(--c05-mono); letter-spacing: .02em; color: #fff; font-variant-numeric: tabular-nums; } .c05-clock + small { margin-left: 8px; font-size: 12.5px; color: var(--c05-dim); }
+.c05-clock { font: 600 20px/1 var(--c05-mono); letter-spacing: .02em; color: #fff; font-variant-numeric: tabular-nums; } .c05-clock + small { margin-left: 8px; font-size: 13px; color: var(--c05-lite); }
 .c05-tb .rf-status { font-size: 15px; } .c05-tb .rf-dot { margin-right: 8px; }
 .c05-tb:last-child { border-right: 0; }
 .c05-needcell { flex: none; max-width: 340px; }
@@ -173,12 +173,7 @@ button.c05-head:hover { background: rgba(191, 230, 242, .09); }
 .c05-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; } .c05-pill.t-ok { color: var(--rf-ok); } .c05-pill.t-live { color: var(--rf-live); } .c05-pill.t-stop { color: var(--rf-bad); } .c05-pill.t-dim { color: var(--c05-dim); } .c05-pill.t-dim::before { background: none; border: 1.5px dashed currentColor; width: 9px; height: 9px; } .c05-pill.t-need { color: var(--c05-sig); }
 
 .c05-gauge { display: none; }
-.c05-col[data-mode="wide"] .c05-gauge { display: block; margin: 4px 26px 28px; padding: 14px 0 0; border-top: 1px dashed var(--c05-rule); }
-.c05-gk { font: 12.5px var(--c05-mono); color: var(--c05-dim); } .c05-gbar { display: flex; margin: 10px 0 8px; height: 46px; max-width: 560px; border: 1px solid var(--c05-rule); }
-.c05-gb { position: relative; display: flex; flex-direction: column; justify-content: center; padding: 0 8px; border-right: 1px solid var(--c05-rule); overflow: hidden; min-width: 0; background: rgba(9, 41, 74, .5); }
-.c05-gb:nth-child(1) { background: var(--c05-deep); } .c05-gb:nth-child(2) { background: rgba(9, 41, 74, .85); } .c05-gb.is-new { flex: 1; border-right: 0; border: 0; background: rgba(191, 230, 242, .1); box-shadow: inset 3px 0 0 var(--c05-sig); }
-.c05-gb em { font: normal 12px var(--c05-mono); color: var(--c05-cy); white-space: nowrap; } .c05-gb i { font: normal 12px var(--rf-font); color: var(--c05-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.c05-gauge p { margin: 0; font-size: 13px; color: var(--c05-dim); max-width: 64ch; line-height: 1.5; }
+.c05-col[data-mode="wide"] .c05-gauge { display: block; margin: 4px 26px 28px; padding: 14px 0 0; border-top: 1px dashed var(--c05-rule); font-size: 14px; line-height: 1.5; color: var(--c05-cy); max-width: 72ch; }
 
 /* leaves */
 .c05-leaf { padding: 22px 28px 40px; max-width: 980px; } .c05-leaf:focus-visible { outline: none; box-shadow: inset 3px 0 0 var(--c05-cy); border-radius: 0; } .c05-kick { font: 12.5px var(--c05-mono); color: var(--c05-dim); margin-bottom: 6px; }
@@ -206,10 +201,12 @@ button.c05-head:hover { background: rgba(191, 230, 242, .09); }
 .c05-focusrow button[aria-pressed="true"] { border-color: var(--c05-sig); background: rgba(255, 183, 3, .15); }
 .c05-app .rf-diff { border-color: var(--c05-rule); overflow-x: auto; } .c05-app .rf-diff .rf-hunk, .c05-app .rf-diff .rf-diff-head { min-width: max-content; } .c05-app .rf-hunk-why { white-space: normal; position: sticky; left: 0; } .c05-app .rf-diff-head, .c05-app .rf-hunk-head, .c05-app .rf-hunk-why { background: rgba(191, 230, 242, .07); }
 
-@container rf (max-height: 800px) { .c05-col[data-mode="row"] .c05-rowbtn { padding-top: 7px; padding-bottom: 7px; } .c05-col[data-mode="row"] .c05-r-f { -webkit-line-clamp: 2; } .c05-col[data-mode="row"] .c05-row.t-need .c05-r-f { -webkit-line-clamp: 3 !important; } .c05-col[data-mode="row"] .c05-more { padding-bottom: 8px; }
+@container rf (max-height: 800px) { .c05-col[data-mode="wide"][data-lay="cards"] .c05-rows { padding: 12px 26px 18px; gap: 10px; } .c05-col[data-mode="wide"][data-lay="cards"] .c05-rowbtn { padding: 10px 16px 6px 14px; } .c05-col[data-mode="wide"] .c05-more { padding-bottom: 11px; } .c05-col[data-mode="row"] .c05-rows { padding-bottom: 0; }
+  .c05-col[data-mode="wide"] .c05-gauge, .c05-col[data-mode="wide"] .c05-more > .c05-ev:nth-child(n+3) { display: none; } .c05-col[data-mode="wide"] .c05-lead p { margin-top: 4px; }
+  .c05-col[data-mode="row"] .c05-rowbtn { padding-top: 7px; padding-bottom: 7px; } .c05-col[data-mode="row"] .c05-r-f { -webkit-line-clamp: 2; } .c05-col[data-mode="row"] .c05-row.t-need .c05-r-f { -webkit-line-clamp: 3 !important; } .c05-col[data-mode="row"] .c05-more { padding-bottom: 8px; }
   .c05-col[data-mode="row"] .c05-mono { width: 22px; height: 22px; font-size: 12px; } .c05-col .c05-head { min-height: 50px; padding-top: 6px; padding-bottom: 6px; } .c05-mono-row { gap: 3px; } .c05-col[data-mode="row"] .c05-seg { margin-top: 5px; } .c05-col[data-mode="row"] .c05-step { margin-top: 3px; } .c05-col[data-mode="row"] .c05-r-ic { height: 20px; } }
-@container c05c (max-width: 1000px) { .c05-more .c05-stepper { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 6px; margin: 8px 0 2px; } .c05-more .c05-st { display: flex; align-items: center; justify-content: flex-start; gap: 7px; }
-  .c05-more .c05-st em { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+@container c05c (max-width: 1000px) { .c05-more .c05-stepper { gap: 8px; margin: 8px 0 2px; } .c05-more .c05-st { flex: none; } .c05-more .c05-st em { display: none; }
+  .c05-col[data-mode="wide"] .c05-lead { position: relative; grid-template-columns: minmax(0, 1fr); margin-top: 12px; padding-bottom: 12px; } .c05-col[data-mode="wide"] .c05-lead > div:last-child { position: absolute; right: 0; top: 0; } .c05-lead p { max-width: none; } }
 @container rf (max-width: 1250px) { .c05-brand small { display: none; } .c05-crumb.is-home .c05-cname { display: none; } .c05-crumb.is-home .c05-hi { display: inline-block; vertical-align: middle; } .c05-tb { padding: 0 13px; } .c05-crumb { max-width: 18ch; } .c05-foot .c05-hide { display: none; } .c05-lead h2 { font-size: 21px; } .c05-leaf { padding: 20px 22px 36px; } }
 @media (prefers-reduced-motion: reduce) { .c05-col { transition: none; } }
 `,
@@ -284,7 +281,7 @@ button.c05-head:hover { background: rgba(191, 230, 242, .09); }
         '<div><p class="c05-lead-k">Run ' + esc(r.num) + '</p><h2>' + esc(r.title) + '</h2><p>' + esc(r.sentence) + (r.cause && !/cause/i.test(r.sentence) ? ' The cause was not recorded.' : '') + '</p><p class="c05-dim">Last recorded ' + esc(r.lastRecorded.at) + ': ' + esc(r.lastRecorded.text) + '</p></div>' +
         '<div>' + '<button type="button" class="c05-go is-cta" data-rf-open="evidence" data-c05-go="evidence">' + icon('evidence', 15) + 'Open evidence' + icon('chevron-right', 13) + '</button></div>',
       rows: [
-        R('steps', 'Steps', { ic: icon('layers', 18), fact: stepSentence(v), tag: r.stepNo + ' of 7', more: '<div class="c05-stepper">' + v.steps.map(function (s) { return '<span class="c05-st' + (s.n === r.stepNo ? ' is-cur' : '') + '">' + num(s.n, s.state) + '<em>' + esc(s.short) + '</em></span>'; }).join('') + '</div>' }),
+        R('steps', 'Steps', { ic: icon('layers', 18), fact: stepSentence(v), tag: r.stepNo + ' of 7', more: '<div class="c05-stepper">' + v.steps.map(function (s) { return '<span class="c05-st' + (s.n === r.stepNo ? ' is-cur' : '') + '" title="Step ' + s.n + ': ' + esc(s.label) + ' (' + STATE[s.state][0].toLowerCase() + ')">' + num(s.n, s.state) + '<em>' + esc(s.short) + '</em></span>'; }).join('') + '</div>' }),
         R('events', 'Events', { ic: icon('history', 18), fact: r.events.length + ' recorded, newest first', tag: 'latest ' + r.events[r.events.length - 1].at, more: evs.map(function (e) { return '<div class="c05-ev"><time>' + esc(e.at) + '</time><span>' + esc(e.text) + '</span></div>'; }).join('') }),
         R('numbers', 'Numbers', { ic: icon('sliders', 18), fact: tl + ' of ' + v.metrics.length + ' reported', more: '<div class="c05-tiles">' + v.metrics.filter(function (m) { return ['files', 'lines', 'tokens', 'cost', 'coverage'].indexOf(m.key) >= 0; }).map(function (m) { return '<span class="c05-mini' + (m.available ? '' : ' is-na') + '"' + (m.available ? '' : ' title="' + esc(m.reason) + '"') + '>' + esc(m.label) + ' <b>' + (m.available ? esc(m.value) : 'n/a') + '</b></span>'; }).join('') + '</div><p class="c05-dim" style="margin-top:6px">' + naNote(v) + '</p>' }),
         R('older', 'Older run ' + o.num, { ic: icon('dashed', 18), fact: o.title + '. ' + o.statusLabel + ' ' + o.stoppedAgo + ' at step ' + o.stepNo + '.', tag: o.elapsedText, dashed: true, more: esc(o.cause) + '<br><span class="c05-dim">Last recorded: ' + esc(o.lastRecorded) + '</span>' })
@@ -579,10 +576,8 @@ button.c05-head:hover { background: rgba(191, 230, 242, .09); }
       s.rows.forEach(function (r) { if (r.group && r.group !== grp) { grp = r.group; out += '<div class="c05-grp">' + esc(grp) + '</div>'; } out += rowHtml(r, j, sel, tab); });
       return (s.lead ? '<div class="c05-lead">' + s.lead + '</div>' : '') + '<div class="c05-rows">' + out + '</div>' + (s.layout === 'cards' && !legendGone && (s.id === '' || s.id === 'run') ? gauge() : '');
     }
-    function gauge() {
-      var L = [['72', 'rail'], ['130', 'micro'], ['204', 'slim'], ['304', 'row']];
-      return '<div class="c05-gauge" aria-hidden="true"><span class="c05-gk">How the path telescopes</span><div class="c05-gbar">' + L.map(function (x) { return '<span class="c05-gb" style="flex:0 0 ' + Math.round(+x[0] * .62) + 'px"><em>' + x[0] + 'px</em><i>' + x[1] + '</i></span>'; }).join('') + '<span class="c05-gb is-new"><em>the rest</em><i>newest</i></span></div>' +
-        '<p>Click a card: this column steps down to 304px and a new one opens beside it. Click any narrowed column, or press Esc, to climb back.</p></div>';
+    function gauge() {      // one plain line for the first overview, gone after the first click
+      return '<p class="c05-gauge">Click a card to open it beside this one. Everything you open stays on the left as a narrower strip; click a strip, or press Esc, to climb back.</p>';
     }
     function headHtml(s, j, N) {
       if (j === N) return '<div class="c05-head"><div class="c05-hx"><span class="c05-ht">' + esc(s.title) + '</span><span class="c05-hs">' + esc(s.sub || '') + '</span></div>' + (j > 0 ? '<button type="button" class="c05-back" data-c05-back title="Back one column (Left, Backspace or Esc)">' + icon('chevron-left', 14) + 'Back<kbd>Esc</kbd></button>' : '') + '</div>';
