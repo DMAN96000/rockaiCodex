@@ -107,7 +107,7 @@
       { key: 'modelCalls', label: 'Model calls', value: String(calls), available: true },
       { key: 'files', label: 'Files changed', value: String(diff.totals.files), available: true },
       { key: 'lines', label: 'Lines changed', value: RF.fmt.signed(diff.totals.add, diff.totals.del), available: true },
-      { key: 'checkTime', label: 'Check time', value: sc === 'ready' ? '38 s' : null, available: sc === 'ready', reason: sc === 'running' ? 'The checks have not run yet.' : 'The checks never finished.' },
+      { key: 'checkTime', label: 'Check time', value: sc === 'ready' ? '92 s' : null, available: sc === 'ready', reason: sc === 'running' ? 'The checks have not run yet.' : 'The checks never finished.' },
       { key: 'tokens', label: 'Tokens used', value: null, available: false, reason: 'This runner does not report token usage.' },
       { key: 'cost', label: 'Estimated cost', value: null, available: false, reason: 'Needs token usage, which this runner does not report.' },
       { key: 'coverage', label: 'Test coverage', value: null, available: false, reason: 'No coverage tool is configured for this project.' }
