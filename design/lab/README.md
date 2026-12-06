@@ -24,6 +24,62 @@ Real second windows (concepts marked pop-out) need the file opened straight from
 server. Some sandboxed viewers block `window.open`; the concept then opens an in-app window that
 is labelled as simulated.
 
+## The picks
+
+How they were chosen: five independent judges, each with a different lens (daily use, ideas worth
+reacting to, brief coverage and honesty, visual craft, fit for the real product), each ranked
+their top six from screenshots of all 25 (three scenarios at 1440 x 900, plus 1100 x 720).
+Borda points, 6 for first down to 1 for sixth. The panel ran twice: once on the first build and
+again after a polish pass on the 12 concepts with visible defects, so the ranking describes the
+concepts as shipped here. The four leaders are within one point of each other, so treat the order
+below the first place as a judgement call.
+
+| Rank | Concept | Panel, first run | Panel, after polish |
+| --- | --- | --- | --- |
+| 1 | c12 Decision Inbox | 19 | 13 |
+| 2 | c16 Linked Panes | 10 | 12 |
+| 3 | c06 Satellite Window | 13 | 12 |
+| 4 | c20 Gate Line | 13 | 12 |
+| 5 | c17 Scrub Timeline | 8 | 7 |
+
+c17 tied with c04 Tides and c05 Telescope on the second run (7 each). It sits fifth because it led
+them on the two runs combined and because scrubbing is a mechanism none of the others has.
+
+**Top three**
+
+1. **c12 Decision Inbox.** Easiest: answering what needs you, with the evidence for that one
+   decision on the same screen and a deliberate confirm for accept and reject. Tradeoff: it is
+   decision-first, so reading the actual diff is a click away ("Show hunks") rather than the
+   surface you work on.
+2. **c16 Linked Panes.** Easiest: tracing a result back to the step that made it. Select a step
+   and the diff, checks and review jump to what it produced; hover a hunk and its step lights up.
+   Tradeoff: it is the densest of the five. At 1100 x 720 the diff gets about nine lines, and
+   Accept is a single click here, with no confirm step (c12 and c20 have one).
+3. **c06 Satellite Window.** Easiest: reviewing on two screens. Evidence (and the diff) opens in a
+   real second window that stays live-linked, and every applied skill shows what it contributes.
+   Tradeoff: without the second window the evidence column is summaries and a file list, and the
+   two-row skills strip costs about 110px of height on every view.
+
+**Close fourth, c20 Gate Line**: easiest is seeing exactly which acceptance gate blocks Accept
+("Locked by Checks"); the price is ceremony (a lever and railway) around a button, and at 1100
+the gate table scrolls behind cue bars. **Fifth, c17 Scrub Timeline**: easiest is answering "what
+did it know when it did that"; the price is that scrubbing back adds a note that makes the
+decision rail scroll at 1100.
+
+**Best of the other families**, if you want to look sideways: c04 Tides (expandable; the layout
+decides what is big and says why), c24 Transit Map (wildcard; the decision is a junction you ride
+to), c18 Before and After Desk (a swipe divider between what main and the candidate do).
+
+Things to know before choosing, none of which block a direction:
+
+- After Reject, Discard or Resume the kernel's status chip keeps its old text (only Accept changes
+  it). c12 explains this on screen; the other concepts do not.
+- "Undo" exists in c12 only because this is a simulation, and says so. In RockFlow accepting
+  moves main and is not casually reversible.
+- Concepts that were not polished still carry the defects the judges listed (for example
+  c13 rotated file names at 1100, c14 run below the fold, c22 orphaned "5", c15 green Evidence tile
+  in Interrupted). They are in the gallery as ideas, not as finished screens.
+
 ## Exports (no need to open anything)
 
 `exports/` holds PNGs written by `node tools/export.js`:
@@ -55,7 +111,7 @@ node tools/build.js --dev c05       build a one-concept harness page into .dev/
 node tools/check.js all             contract check: 3 scenarios x 2 sizes, static mount, live clock, pop-out
 node tools/shot.js c05 --s all      screenshot one concept (see the file header for steps)
 node tools/smoke.js                 gallery-level checks (thumbnails, routes, scenario switch)
-node tools/export.js --top c16,c14  write the PNGs into exports/
+node tools/export.js --top c12,c16,c06,c20,c17  write the PNGs into exports/
 node tools/judge-shots.js           screenshots of every concept, for side-by-side review
 ```
 
