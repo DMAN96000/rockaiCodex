@@ -302,10 +302,10 @@ class RefinementTests(unittest.TestCase):
 
     def test_baseline_import_error_does_not_count_as_a_demonstrated_fix(self):
         # The candidate's tests import `fixed`, which only the candidate defines. Neither is proof:
-        # an unstated request reads as a new feature; a fix request keeps the fail-before bar.
+        # changing existing behavior needs a comparison through its original interface.
         self.model.mode = "import_error"
         for request, status, category, reason in (
-                ("Change the classifier", "not_applicable", "new_feature", "fixed, which only the candidate defines"),
+                ("Change the classifier", "not_demonstrated", "bug_fix", "entry point the original already has"),
                 ("Fix the classifier boundary", "not_demonstrated", "bug_fix", "entry point the original already has")):
             with self.subTest(request):
                 self.cli("talk", "--new", request, code=2 if category == "bug_fix" else 0)

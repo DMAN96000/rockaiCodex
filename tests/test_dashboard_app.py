@@ -864,6 +864,48 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="new-conversation")  # The choice is kept for the next conversation too.
         self.assertEqual(self.at.selectbox(key="model_pick").value, "Birch Large")
 
+    def test_pilot_source_only_stops_before_execution_approval(self):
+        from test_studio_pilot import SourceModel, project_fixture
+        repo = project_fixture(self.ws, harness=False)
+        base = repo.head("main")
+        self.click(key="project-tab-reading-room")
+        with patch("rockflow.conversation.load_model", return_value=SourceModel()):
+            self.at.chat_input(key="composer").set_value("Collapse repeated spaces in title searches.").run()
+            self.wait(review_fixture=False)
+        run = self.ws.view(self.at.session_state["conversation"])["turns"][-1]["run"]
+        self.assertEqual(run["status"], "blocked")
+        self.assertIn("No eligible before-and-after regression case", run["error"])
+        self.assertFalse(self.buttons("test-review-"))
+        self.assertFalse(any("checks" in a for a in run["attempts"]))
+        self.assertEqual(repo.head("main"), base)
+
+    def test_pilot_source_and_owner_case_one_approval_then_acceptance(self):
+        from test_studio_pilot import SourceModel, project_fixture
+        repo = project_fixture(self.ws)
+        base = repo.head("main")
+        self.click(key="project-tab-reading-room")
+        with patch("rockflow.conversation.load_model", return_value=SourceModel()):
+            self.at.chat_input(key="composer").set_value("Fix repeated spaces in title searches.").run()
+            self.wait(review_fixture=False)
+            pending = self.ws.view(self.at.session_state["conversation"])["turns"][-1]["run"]
+            self.assertEqual(pending["status"], "needs_input", pending.get("error"))
+            self.assertFalse(any("checks" in a for a in pending["attempts"]))
+            self.assertEqual(repo.head("main"), base)
+            self.click("Approve this candidate to run checks")
+            self.wait(review_fixture=False)
+        run = self.ws.view(self.at.session_state["conversation"])["turns"][-1]["run"]
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        pair, = run["attempts"][-1]["proof"]["comparisons"]
+        self.assertEqual((pair["baseline_with_tests"]["code"], pair["candidate"]["code"]), (1, 0))
+        self.assertEqual(run["candidate_tree"], pending["test_review_tree"])
+        self.assertEqual(run["proof_of_fix"]["status"], "demonstrated")
+        self.assertEqual(repo.head("main"), base)
+        self.click(prefix="review-")
+        self.click(prefix="accept-open")
+        self.click(prefix="accept-confirm")
+        self.run_app()
+        self.assertEqual(repo.head("main"), run["commit"])
+
     def test_configured_literal_regression_needs_only_the_bug_report(self):
         from test_literal_regressions import CatalogueModel, configure_fixture
         repo = configure_fixture(self.ws)
@@ -892,7 +934,7 @@ class DashboardAppTests(unittest.TestCase):
         self.wait(review_fixture=False)
         run = self.latest_turn()["run"]
         tree = run["test_review_tree"]
-        self.assertIn("Not run", self.page())
+        self.assertIn("Candidate checks await approval", self.page())
         self.assertTrue(any("test_no_dinner_repeats" in block.value for block in self.at.code))
         self.assertEqual(run["attempts"], [])
         self.assertEqual(run["baseline_checks"]["regression"]["tree"], run["base"])

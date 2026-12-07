@@ -15,14 +15,14 @@ from . import guidance as specialist
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import (
     CHECK_OUTPUT_BYTES, Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
-    scoped, strings, text,
+    pytest_command, scoped, strings, text,
 )
 from .case_data import added_literal_cases, automatic_tree, editable_literal, literal_cases, observed_cases, record_case_comparison
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import review_input, runtime_identity
-from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, compare_tests, errors_attributed,
-                           inventory_problem, measures_inventory, missing_required_cases, proof_summary, run_counts, test_module, test_outcomes)
+from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, errors_attributed,
+                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, proof_summary, run_counts, test_module, test_outcomes)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -482,7 +482,8 @@ class Engine:
         if self.tests_only and any(not (p in case_files or test_module(p) or p.startswith("tests/")) for p in paths):
             raise Stop("Tests-only request: source edits are outside the configured turn scope", category="policy")
         if self.baseline_tests.intersection(paths):
-            raise Stop("Existing regression files are protected by check policy", category="policy")
+            raise Stop("Existing regression files are protected by check policy. Reconcile changed expectations in the "
+                       "project’s own review workflow, then start from the accepted revision.", category="policy")
         if set(paths).intersection(self.cfg.local_read):
             raise Stop("Local reference inputs are read-only", category="policy")
         for check in self.checks.values():
@@ -599,6 +600,8 @@ class Engine:
                 result = self.runner.run(check, snapshot)
             if not isinstance(result, Result) or (result.code is not None and type(result.code) is not int):
                 raise Stop("Command runner must return a Result with an integer exit code or None")
+            if type(result.output_complete) is not bool:
+                raise Stop("Command runner output_complete must be a boolean.")
             if not isinstance(result.output, str) or not isinstance(result.error, str):
                 raise Stop("Command runner output and error must be text")
             if len(result.output.encode("utf-8")) > CHECK_OUTPUT_BYTES or result.output.startswith("[earlier output omitted]"):
@@ -625,7 +628,12 @@ class Engine:
             outcome["errors_attributed"] = errors_attributed(result.output, outcomes)
             outcome["inventory_complete"] = (
                 result.output_complete is True and (result.code in (0, 1) or (result.code == 5 and evidence["tests_run"] == 0))
-                and not result.error and evidence["tests_run"] == len(outcomes) and not any(row["status"] == "ambiguous" for row in outcomes.values()))
+                and not result.error and evidence["tests_run"] == len(outcomes)
+                and evidence["tests_skipped"] == sum(row["status"].startswith("skipped") for row in outcomes.values())
+                and not any(row["status"] == "ambiguous" for row in outcomes.values()))
+            if not outcome["inventory_complete"]:
+                outcome["inventory_diagnostic"] = inventory_diagnostic(
+                    result.output, outcomes, evidence["tests_run"], result.output_complete)
             if outcome["inventory_complete"] and "passed" not in outcome.get("test_counts", {}):
                 statuses = [r["status"] for r in outcomes.values()]
                 outcome.update(count_source="unittest identities", test_counts={
@@ -1648,10 +1656,16 @@ class Engine:
             }
             baseline = state.setdefault("baseline_checks", {})
             for check in selected:
+                if check.always and check.kind == "behavioral" and pytest_command(check.argv):
+                    raise Stop(f"{check.name}: pytest coverage comparison is unsupported. Use the project’s "
+                               "trusted pytest workflow to compare collection and outcomes.", category="verification")
                 cached = baseline.get(check.name, {})
                 if (check.baseline or measures_inventory(check)) and (cached.get("tree") != state["base"] or
                         (measures_inventory(check) and "inventory_complete" not in cached)):
                     baseline[check.name] = self._run_check(repo, record, state["base"], check)
+                if check.always and baseline.get(check.name, {}).get("verification_evidence") == "pytest":
+                    raise Stop(f"{check.name}: the configured runner reported pytest. Mandatory pytest coverage "
+                               "comparison is unsupported.", category="verification")
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
             _, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             explorer = self._explorer(repo, record, request, cwd=checkout)
@@ -1725,7 +1739,50 @@ class Engine:
                 attempt["proposed_cases"] = additions
             if selected and not all(self._check_permitted(repo, record, state["base"], c) for c in selected):
                 raise Stop("The parent revision has no execution approval for these checks. Use the accepted project revision.")
-            if selected and not all(self._check_permitted(repo, record, tree, c) for c in selected):
+            base_files = repo.entries(state["base"])
+            cases = changed_cases(repo, state["base"], tree, paths, selected)
+            recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
+            intent = change_intent(request, repair=bool(state["forced_checks"]))
+            if recommendation and intent != "fix":
+                intent = change_intent(recommendation)
+            existing_source = any(p in base_files and p.endswith(".py") and not test_module(p)
+                                  and "tests" not in Path(p).parts[:-1] for p in paths)
+            needs_comparison = intent == "fix" or (intent is None and existing_source and
+                                                    any(measures_inventory(c) for c in selected))
+            for check in selected:
+                if measures_inventory(check):
+                    original = baseline[check.name]
+                    if not original.get("inventory_complete"):
+                        raise Stop(f"{check.name}: original unittest inventory is incomplete. " +
+                                   (original["error"] or original.get("inventory_diagnostic", "Check verbose discovery.")),
+                                   category="verification")
+                    assets = changed_baseline_assets(check, base_files, paths)
+                    if assets:
+                        raise Stop("Existing verification assets need project-owner reconciliation before this "
+                                   "candidate can be checked: " + ", ".join(assets[:12]), category="verification")
+
+            uncollected = sorted(label for label, (path, _, _) in cases.items() if not comparable_module(path, selected))
+            if uncollected and any(measures_inventory(c) for c in selected):
+                state.update(verification="unverified_tests")
+                raise Stop("Required tests fall outside configured unittest discovery: " + ", ".join(uncollected[:12])
+                           + ". Candidate checks have not run.", category="verification")
+            prior_assertions = {c.name: protected_failures(c, baseline.get(c.name, {}), base_files) for c in selected}
+            retained_failure = any(c.regression_cases and measures_inventory(c) and "FAIL" in
+                                   baseline[c.name].get("literal_outcomes", {}).values() for c in selected)
+            eligible_examples = any(additions.get(c.regression_cases) and measures_inventory(c) for c in selected)
+            has_evidence_plan = eligible_examples or retained_failure or any(prior_assertions.values()) or any(
+                comparable_module(path, selected) for path, _, _ in cases.values())
+            needs_approval = selected and not all(self._check_permitted(repo, record, tree, c) for c in selected)
+            if needs_comparison and not has_evidence_plan and (needs_approval or not selected):
+                if self._request_case(record, plan, selected, base_files):
+                    if attempt["edited"]:
+                        state.setdefault("staged_summaries", []).append(reply["summary"])
+                    continue
+                state.update(verification="unverified_fix")
+                raise Stop("No eligible before-and-after regression case for this candidate. Include a collected "
+                           "unittest case or an example for a registered project harness within the selected scope. "
+                           "Candidate checks have not run.", category="verification")
+            if needs_approval:
                 if diff != repo.diff(state["base"], tree, complete=True):
                     raise Stop("The displayed diff differs from the candidate. Review this change manually.")
                 if attempt["edited"]:
@@ -1735,8 +1792,8 @@ class Engine:
                 state["test_review_digest"] = sha256(diff.encode("utf-8")).hexdigest()
                 state["attempts"].pop()  # Waiting for the operator does not consume a correction.
                 return record.finish("needs_input", question=(
-                    "This candidate is outside unattended regression coverage and has not run. Review the complete diff, "
-                    "including its assertions and expected results. To allow the configured checks and "
+                    "Candidate checks have not run. Review the complete diff, including source and any test changes. "
+                    "To approve this exact candidate for the configured checks and "
                     f"baseline comparison, reply: Run reviewed tests {state['id']} {tree}"))
             if state.get("staged_summaries"):
                 attempt["staged_summaries"] = state.pop("staged_summaries")
@@ -1744,13 +1801,12 @@ class Engine:
             attempt["checks"] = results
             for check in selected:
                 result = self._run_check(repo, record, tree, check)
+                if check.always and result["verification_evidence"] == "pytest":
+                    result["error"] = "Mandatory pytest coverage comparison is unsupported."
                 if measures_inventory(check) and not result["error"]:
                     result["baseline_inventory_tree"] = baseline[check.name]["tree"]
                     result["baseline_identity_count"] = len(baseline[check.name].get("unittest_outcomes", {}))
                     result["error"] = inventory_problem(baseline[check.name], result)
-                    assets = changed_baseline_assets(check, repo.entries(state["base"]), paths)
-                    if assets:
-                        result["error"] = "Baseline verification assets changed; coverage is unverified: " + ", ".join(assets[:12])
                 if check.name in state["forced_checks"] and result["observed_failure_line"]:
                     result["failure_marker_present"] = True
                     record.note("defect_marker_present", name=check.name, marker=check.failure_line)
@@ -1767,14 +1823,15 @@ class Engine:
                 state["feedback"] = {"failed_checks": self._check_context(failures)}
                 record.note("verification_failed", names=[check["name"] for check in failures])
                 continue
-            cases = changed_cases(repo, state["base"], tree, paths)
             required = state.setdefault("required_tests", {})
             required.update(cases)
             missing = missing_required_cases(required, results, selected)
-            base_files = repo.entries(state["base"])
             planned_modules = {path for path in plan["paths"] if test_module(path) and (path in paths or path not in base_files)}
             identified_modules = {path for path, _, _ in cases.values()}
             missing.extend(sorted(planned_modules - identified_modules))
+            missing.extend(path for path in paths if path not in base_files and "tests" in Path(path).parts[:-1]
+                           and path.endswith(".py") and Path(path).name != "__init__.py"
+                           and path not in identified_modules and path not in missing)
             if self.tests_only and not (cases or additions or missing):
                 missing.append("The tests-only change has no identifiable regression case.")
             if missing:
@@ -1785,7 +1842,9 @@ class Engine:
             proof = compare_tests(self, repo, record, tree, paths, selected, cases, diff)
             for check, result in zip(selected, results):
                 path = check.regression_cases
-                if path and measures_inventory(check) and automatic_tree(repo, state["base"], tree, check):
+                if not additions and not cases and not (path and baseline.get(check.name, {}).get("literal_outcomes")):
+                    compare_protected_failures(proof, check, prior_assertions[check.name], baseline.get(check.name, {}), result)
+                if path and measures_inventory(check):
                     original = baseline[check.name]
                     previously_failing = [case for case in literal_cases(repo, state["base"], path)
                                           if original.get("literal_outcomes", {}).get(case["id"]) == "FAIL"]
@@ -1795,29 +1854,19 @@ class Engine:
                     overlay = repo.overlay_tests(state["base"], tree, [path], record.directory)
                     before = self._run_check(repo, record, overlay, check)
                     record_case_comparison(proof, check, additions[path], before, result)
-            recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
-            classify(proof, change_intent(request + "\n" + recommendation, repair=bool(state["forced_checks"])), [
+            classify(proof, intent, [
                 {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}
                 for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline],
-                paths=paths)
+                paths=paths, existing_behavior=needs_comparison)
             attempt["proof"] = proof
-            unverified_fix = proof["request_intent"] == "fix" and (
+            unverified_fix = needs_comparison and proof["category"] == "bug_fix" and (
                 proof["status"] != "demonstrated" or proof.get("incomplete"))
-            if unverified_fix and proof.get("incomplete"):
+            if unverified_fix and proof["status"] == "demonstrated" and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
                              reason="Required comparisons are incomplete: " + "; ".join(proof["incomplete"][:3]))
-            if (unverified_fix and not state.get("requested_regression_evidence")
-                    and len(state["attempts"]) <= self.cfg.corrections):
-                case_files = sorted({c.regression_cases for c in selected if c.regression_cases
-                                     and editable_literal(self.cfg, base_files, c.regression_cases)
-                                     and (self.selected_targets is None or c.regression_cases in self.selected_targets)
-                                     and (not state.get("plan_revised") or c.regression_cases in plan["paths"])})
-                if case_files and all(automatic_tree(repo, state["base"], tree, c) for c in selected):
-                    state.update(verify_checkpoint=False, requested_regression_evidence=True,
-                                 feedback={"regression_evidence": "The fix is unverified. Add an applicable case in "
-                                           + ", ".join(case_files) + ". Request a replan if its file is outside the plan."})
-                    record.note("verification_incomplete", reason=proof["reason_code"])
-                    continue
+            if (unverified_fix and not needs_approval and all(automatic_tree(repo, state["base"], tree, c) for c in selected)
+                    and self._request_case(record, plan, selected, base_files)):
+                continue
             subjects = list(cases)
             for path in paths:
                 if test_module(path) and not any(key.startswith(path + "::") for key in cases):
@@ -1918,6 +1967,22 @@ class Engine:
         if body:
             message += "\n" + "".join(f"- {item}\n" for item in body)
         return message
+
+    def _request_case(self, record, plan, selected, base_files):
+        state = record.state
+        if state.get("requested_regression_evidence") or len(state["attempts"]) > self.cfg.corrections:
+            return False
+        files = sorted({c.regression_cases for c in selected if c.regression_cases and measures_inventory(c)
+                        and editable_literal(self.cfg, base_files, c.regression_cases)
+                        and (self.selected_targets is None or c.regression_cases in self.selected_targets)
+                        and (not state.get("plan_revised") or c.regression_cases in plan["paths"])})
+        if not files:
+            return False
+        state.update(verify_checkpoint=False, requested_regression_evidence=True,
+                     feedback={"regression_evidence": "Add an applicable before-and-after case in " +
+                               ", ".join(files) + ". Request a replan if its file is outside the plan."})
+        record.note("verification_incomplete", reason="missing_regression_example", eligible_files=files)
+        return True
 
     def _revise_plan(self, repo, checkout, staged, record, shared, catalog, reason, *, clarified=False):
         state = record.state

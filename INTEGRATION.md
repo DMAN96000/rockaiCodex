@@ -1,5 +1,7 @@
 # Integrating RockFlow into a host project
 
+For the source-change regression pilot, follow the [detached dashboard port guide](STUDIO_PILOT.md).
+
 The supplied engine and sample are generic Python. Keep the host project's
 existing request entry points, model SDK, authentication, model selection,
 project configuration, job infrastructure, and version-control conventions.
@@ -790,7 +792,8 @@ readiness. Tests with unrelated identities cannot replace it. Local check eviden
 the complete UTF-8 stream up to 1 MiB; overflow, ambiguous identity or incomplete
 inventories leave verification incomplete. The displayed log is shortened independently.
 Custom check adapters must positively report `Result.output_complete` for identity
-comparison. Other check types can report their execution status without providing a
+comparison. Mandatory pytest comparison is unsupported and blocks candidate verification.
+Other custom check types can report their execution status without providing a
 unittest inventory or automatic data-case proof.
 
 Coverage is measured at method and registered-case granularity. A fixture loop within one

@@ -382,9 +382,12 @@ def _python_module(argv, module):
     return False
 
 
+def pytest_command(argv):
+    return bool(argv and (_python_module(argv, "pytest") or Path(argv[0]).stem == "pytest"))
+
+
 def _uses_pytest(check, result):
-    return any(argv and (_python_module(argv, "pytest") or Path(argv[0]).stem == "pytest")
-               for argv in (check.argv, result.executed_argv))
+    return pytest_command(check.argv) or pytest_command(result.executed_argv)
 
 
 TEST_COUNTS = ("passed", "failed", "errored", "skipped")

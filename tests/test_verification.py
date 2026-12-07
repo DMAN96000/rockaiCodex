@@ -46,7 +46,8 @@ class VerificationTests(unittest.TestCase):
         base = self.repo.head("main")
         outcome = self.make_engine(arguments).change(REQUEST)
         self.assert_no_candidate_commit(outcome, base)
-        check = outcome["attempts"][0]["checks"][0]
+        self.assertFalse(any(a.get("checks") for a in outcome["attempts"]))
+        check = outcome["baseline_checks"]["save-flow"]
         self.assertIn("Ran 0 tests", check["output"])
         self.assertEqual(check["tests_run"], 0)
         self.assertEqual(check["verification_evidence"], "unittest")
@@ -73,7 +74,8 @@ class VerificationTests(unittest.TestCase):
         )
         outcome = self.make_engine(("-m", "unittest", "discover")).change(REQUEST)
         self.assert_no_candidate_commit(outcome, self.repo.head("main"))
-        check = outcome["attempts"][0]["checks"][0]
+        self.assertFalse(any(a.get("checks") for a in outcome["attempts"]))
+        check = outcome["baseline_checks"]["save-flow"]
         self.assertEqual((check["code"], check["tests_run"], check["tests_skipped"]), (0, 1, 1))
         self.assertIn("no passing tests", check["error"])
 

@@ -2,7 +2,7 @@
 import json
 import re
 
-from .core import Stop, matches, scoped
+from .core import Stop, matches, pytest_command, scoped
 from .verification import discovery_root, measures_inventory
 
 
@@ -50,6 +50,13 @@ def record_case_comparison(proof, check, additions, before, after):
     cases = {}
     proof["comparisons"].append(dict(check=check.name, module=check.regression_cases,
                                      baseline_with_tests=before, candidate=after, cases=cases))
+    for side, run in (("original with examples", before), ("candidate", after)):
+        if not run.get("inventory_complete") or not run.get("runner_invoked"):
+            diagnostic = run.get("error") or run.get("inventory_diagnostic") or "Incomplete unittest inventory."
+            proof.setdefault("incomplete", []).append(f"{check.name} {side}: {diagnostic}")
+            if not proof["fail_to_pass"]:
+                proof.update(status="not_demonstrated", reason_code="incomplete_evidence", reason=diagnostic)
+            return
     for example in additions:
         name = check.case_test_class + ".test_" + example["id"]
         was = left.get(name, {}).get("status", "unobserved")
@@ -109,6 +116,9 @@ def regression_preflight(settings, repo, revision):
     mandatory = [c for c in settings.checks if c.always]
     if not mandatory:
         return "Regression setup: configure a mandatory project check to verify changes."
+    for check in mandatory:
+        if check.kind == "behavioral" and pytest_command(check.argv):
+            return f"Regression setup: {check.name} uses pytest. Mandatory pytest coverage comparison is unsupported."
     if not all(measures_inventory(c) for c in mandatory):
         return "Regression setup: use mandatory unittest discovery for stable coverage identities. Other checks report only their own results."
     files = repo.entries(revision)

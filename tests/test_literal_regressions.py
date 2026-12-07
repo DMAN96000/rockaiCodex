@@ -264,7 +264,7 @@ class LiteralRegressionTests(unittest.TestCase):
             engine.runner.run.assert_not_called()
 
     def test_reviewed_but_uncollected_required_method_blocks_readiness(self):
-        path = "extra/test_catalogue.py"
+        path = "tests/test_catalogue_extra.py"
 
         class WithExtra(CatalogueModel):
             def complete(self, role, system, ctx):
@@ -273,7 +273,7 @@ class LiteralRegressionTests(unittest.TestCase):
                     reply["paths"].append(path)
                 if role == "implement" and "edits" in reply:
                     reply["edits"].append(dict(path=path, old="", new="import unittest\n"
-                        "class Missing(unittest.TestCase):\n    def test_catalogue(self):\n        self.assertEqual(2 + 2, 4)\n"))
+                        "class Missing:\n    def test_catalogue(self):\n        self.assertEqual(2 + 2, 4)\n"))
                 return reply
 
         with tempfile.TemporaryDirectory() as temp:

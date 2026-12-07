@@ -151,7 +151,7 @@ def regression_check(interpreter, suite, files, tests):
     """The check `register` generates for a unittest or pytest suite."""
     argv = [str(interpreter), "-m", suite]
     if suite == "unittest":
-        argv += ["discover", "-v", "-s", "tests" if tests and all(p.startswith("tests/") for p in tests) else "."]
+        argv += ["discover", "-v", "-b", "-s", "tests" if tests and all(p.startswith("tests/") for p in tests) else "."]
     return dict(name="regression", argv=argv, kind="behavioral", baseline=True, visibility="visible",
                 purpose="Run the project's test suite.", applies_when="Every implementation change.",
                 failure_report="Report discovery count, failing test names and the failure excerpt.",

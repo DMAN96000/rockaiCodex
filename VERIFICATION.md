@@ -1,10 +1,26 @@
 # Verification record
 
-## Automatic regression examples
+## Source-change dashboard pilot
+
+The public app-file and notebook-entry Streamlit AppTests used a fictional catalogue. A source-only change with no eligible comparison stopped before execution approval. With a registered harness, the model revised its initial source-only plan once to add a literal example. The dashboard requested one execution approval for the resulting tree. The original source with that example exited 1 and the approved candidate exited 0. The original target head stayed pinned until the separate acceptance action. Git, both check runs and the target ref update were real. Model replies were scripted.
+
+A replay of the same source change recorded the following evidence for `test_title_examples.TitleExamples.test_repeat_space`.
+
+| Snapshot | Revision | Methods | Exit |
+| --- | --- | ---: | ---: |
+| Original project | `6e98cd077d79a15bb210f8e394fa0d001bf40426` | 2 | 0 |
+| Original with the new example | `4172f6138611a40c9e2ac7b18eeabc9c23c36012` | 3 | 1 |
+| Approved source and example | `18475aed14e98a14abbe109c082bdc4a78616c28` | 3 | 0 |
+
+The adapter contract tests exercised incomplete and invalid capture flags, normal logging and warnings in an existing unbuffered check, unparseable method output, unsupported mandatory pytest, and a source correction invalidating the earlier approval. A required method omitted by discovery after approval blocked readiness despite an otherwise green suite. See the [Studio pilot guide](STUDIO_PILOT.md) for reproduction, runtime files and port limits.
+
+All 737 offline tests passed on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0. This included 114 dashboard AppTests across the app-file and notebook entry points. No executed test skipped. The six pilot contract tests also passed with Python 3.12.16 and Git 2.56.1. The real server-start tests and hosted Studio were outside this offline validation. The scripted CLI change and conversation demos paused for exact-candidate approval. The weekly demo confirmed its original failure twice and blocked its proposed fix because the custom checks had no eligible paired comparison.
+
+## Earlier literal-only regression demonstration
 
 A Streamlit AppTest submitted one ordinary bug report to the fictional catalogue:
-`Fix repeated spaces in title searches.` A scripted model proposed the application edit
-and a literal case for the project-approved harness. Git, discovery, assertions, the
+`Fix repeated spaces in title searches.` A scripted model selected a registered literal setting
+and added a literal case for the project-approved harness. Git, discovery, assertions, the
 before/after comparison and subsequent rerun were real. The operator supplied no test,
 command or approval to run the example.
 

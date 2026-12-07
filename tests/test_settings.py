@@ -149,7 +149,7 @@ class ProjectTests(Base):
         self.assertEqual(set(rows), {"Name", "Repository", "Base branch", "Read and write scope", "Checks", "Regression coverage",
                                      "Model connection", "Configuration", "Run records"})
         self.assertIn("main at " + head[:12], rows["Base branch"])
-        self.assertIn("-m unittest discover -v -s tests (detected: 1 of 1 test file(s) use unittest)", rows["Checks"])
+        self.assertIn("-m unittest discover -v -b -s tests (detected: 1 of 1 test file(s) use unittest)", rows["Checks"])
         self.assertFalse(Path(rows["Configuration"]).exists())  # Previewing writes nothing.
         message = configure.register_project(self.ws, self.form())
         self.assertEqual(message, "Registered Seed tracker. It is now in the project list.")
@@ -160,7 +160,7 @@ class ProjectTests(Base):
         self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
         self.assertEqual(Path(load(config)["storage"]), Path(rows["Run records"]))
         settings = Settings.parse(load(config), config.parent)
-        self.assertEqual(settings.checks[0].argv[1:], ("-m", "unittest", "discover", "-v", "-s", "tests"))
+        self.assertEqual(settings.checks[0].argv[1:], ("-m", "unittest", "discover", "-v", "-b", "-s", "tests"))
         self.assertEqual(settings.checks[0].protected_paths, ("tests/__init__.py", "tests/test_store.py"))
         self.assertEqual((repo.head("main"), repo.output("status", "--porcelain")), (head, ""))  # Repo untouched.
         conversation = self.ws.create_conversation("seed-tracker")["id"]

@@ -99,7 +99,7 @@ class ProofOfFixTests(unittest.TestCase):
         self.root = Path(directory.name).resolve()
         self.count = 0
 
-    def change(self, model, runner=None, request="Collapse separators in slugs", expected_status="ready"):
+    def change(self, model, runner=None, request="Collapse separators in slugs", expected_status="ready", before_approval=False):
         """Register-shaped project: the check lists only the test files that existed beforehand."""
         self.count += 1
         root = self.root / f"case-{self.count}"
@@ -123,6 +123,11 @@ class ProofOfFixTests(unittest.TestCase):
         self.repo, self.base, self.settings = repo, repo.head("main"), settings
         engine = Engine(settings, model, runner or ProofRunner())
         state = engine.change(request)
+        if before_approval:
+            self.assertEqual(state["status"], "blocked")
+            self.assertFalse(any(a.get("checks") for a in state["attempts"]))
+            self.assertNotIn("test_review_tree", state)
+            return state, None
         self.assertEqual(state["status"], "needs_input", state.get("error"))
         tree = state["test_review_tree"]
         self.assertEqual(state["attempts"], [])
@@ -193,8 +198,8 @@ class ProofOfFixTests(unittest.TestCase):
         # scenario: (test source, fixed source, request, status, category, baseline status, reason)
         scenarios = {
             "unstated request importing a candidate-only API": (
-                imports_new_api, with_parts, neutral, "not_applicable", "new_feature", "not_reported",
-                "slug_parts, which only the candidate defines"),
+                imports_new_api, with_parts, neutral, "not_demonstrated", "bug_fix", "not_reported",
+                "entry point the original already has"),
             "fix request importing a candidate-only API": (
                 imports_new_api, with_parts, fix, "not_demonstrated", "bug_fix", "not_reported",
                 "entry point the original already has"),
@@ -223,7 +228,7 @@ class ProofOfFixTests(unittest.TestCase):
                 FIXED, neutral, "not_demonstrated", "bug_fix", "skipped 'separator handling missing'",
                 "No changed test was observed"),
         }
-        codes = {"unstated request importing a candidate-only API": "new_feature",
+        codes = {"unstated request importing a candidate-only API": "candidate_only_api",
                  "fix request importing a candidate-only API": "candidate_only_api",
                  "broken setUp": "baseline_errors", "broken setUpClass": "incomplete_evidence",
                  "subtest failure mixed with an error": "baseline_errors",
@@ -232,18 +237,20 @@ class ProofOfFixTests(unittest.TestCase):
         for scenario, (source, fixed, request, status, category, baseline, reason) in scenarios.items():
             with self.subTest(scenario):
                 _, proof = self.change(ScriptedModel(source, fixed), request=request,
-                                       expected_status="blocked" if request == fix else "ready")
+                                       expected_status="blocked")
                 self.assertEqual((proof["status"], proof["category"], proof["fail_to_pass"]), (status, category, []))
                 observed = proof["comparisons"][0]["cases"].get(label("test_runs"))
                 self.assertEqual(observed and observed["baseline"], baseline)
                 self.assertIn(reason, proof["reason"])
                 self.assertEqual(proof["reason_code"], codes[scenario])
-        with self.subTest("module the configured discovery does not run"):
-            state, proof = self.change(ScriptedModel(subtest_module(), module="tests/slug_edges_test.py"),
-                                       expected_status="blocked")
-            self.assertIsNone(proof)
-            self.assertIn("Required tests did not produce passing evidence", state["error"])
-            self.assertNotIn("commit", state)
+        for path in ("tests/slug_edges_test.py", "tests/catalogue_examples.py"):
+            with self.subTest(undiscovered=path):
+                state, proof = self.change(ScriptedModel(subtest_module(), module=path),
+                                           expected_status="blocked", before_approval=True)
+                self.assertIsNone(proof)
+                self.assertIn("outside configured unittest discovery", state["error"])
+                self.assertIn(path + "::SlugEdges.test_plain", state["error"])
+                self.assertNotIn("commit", state)
 
     def test_new_features_without_baseline_behavior_are_not_applicable(self):
         module = HEADER.replace("from textkit import slugs\n", "from textkit.parts import slug_parts\n") + (
@@ -309,7 +316,7 @@ class ProofOfFixTests(unittest.TestCase):
 
     def test_infrastructure_failure_is_incomplete_not_proof(self):
         runner = ProofRunner("timeout")
-        _, proof = self.change(ScriptedModel(subtest_module()), runner)
+        _, proof = self.change(ScriptedModel(subtest_module()), runner, expected_status="blocked")
         self.assertEqual((proof["status"], proof["fail_to_pass"], proof["pass_on_both"]), ("not_demonstrated", [], []))
         self.assertEqual(proof["incomplete"], [
             f"regression on {NEW_MODULE}: baseline run error: Timed out after 120 seconds"])
@@ -322,8 +329,8 @@ class ProofOfFixTests(unittest.TestCase):
         mixed = mixed.replace("    def test_b_runs", "        with self.subTest(title='parts'):\n"
                               "            self.assertEqual(slugs.slug_parts('a b'), ['a', 'b'])\n\n    def test_b_runs")
         fixed = FIXED + "\n\ndef slug_parts(title):\n    return slugify(title).split('-')\n"
-        _, proof = self.change(ScriptedModel(mixed, fixed), ProofRunner("truncate"))
-        for report in (proof, self.change(ScriptedModel(subtest_module()), ProofRunner("truncate"))[1]):
+        _, proof = self.change(ScriptedModel(mixed, fixed), ProofRunner("truncate"), expected_status="blocked")
+        for report in (proof, self.change(ScriptedModel(subtest_module()), ProofRunner("truncate"), expected_status="blocked")[1]):
             before = report["comparisons"][0]["baseline_with_tests"]
             self.assertIn("truncated", before["error"])
             self.assertEqual(before["output"], "")

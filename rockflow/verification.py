@@ -5,7 +5,7 @@ from fnmatch import fnmatch
 from pathlib import PurePosixPath
 import re
 
-from .core import Stop, _last_unittest_summary, _python_module
+from .core import Stop, _last_unittest_summary, _python_module, matches
 
 
 # A stable code for every proof outcome, beside its explanatory reason. Readers branch on the code,
@@ -48,11 +48,12 @@ def methods(repo, tree, path):
     return result
 
 
-def changed_cases(repo, base, tree, paths):
+def changed_cases(repo, base, tree, paths, checks=()):
     existing = repo.entries(base)
     cases = {}
     for path in paths:
-        if not test_module(path):
+        if not path.endswith(".py") or not (test_module(path) or "tests" in PurePosixPath(path).parts[:-1]
+                or comparable_module(path, checks)):
             continue
         try:
             old = methods(repo, base, path) if path in existing else {}
@@ -76,6 +77,9 @@ def _test_id(name, owner):
     return owner if owner.endswith("." + name) else owner + "." + name
 
 
+_DIAGNOSTIC = re.compile(r"(?:WARNING|INFO|DEBUG|ERROR|CRITICAL):[^:\n]+:|(?P<warning>.+?:\d+: [\w.]*Warning:)")
+
+
 def test_outcomes(output):
     """Aggregate unittest results per test method from verbose lines and the failure listing.
 
@@ -86,7 +90,23 @@ def test_outcomes(output):
     """
     lines, reports = {}, {}
     pending, docstring = None, False
+    noisy = None
+    warning_source = False
     for line in output.splitlines():
+        if noisy is not None:
+            if _STATUS.fullmatch(line):
+                lines.setdefault(noisy, []).append(line)
+                noisy = None
+                continue
+            diagnostic = _DIAGNOSTIC.match(line)
+            if diagnostic:
+                warning_source = bool(diagnostic["warning"])
+                continue
+            if warning_source and line.startswith("  ") and " ... " not in line:
+                warning_source = False
+                continue
+            noisy = None
+
         segments = line.split(" ... ")
         resumed = docstring
         if docstring:
@@ -100,6 +120,10 @@ def test_outcomes(output):
             description = _DESCRIPTION.fullmatch(segment)
             if description:
                 pending, docstring = _test_id(*description.groups()), last
+            elif pending and last and (index or resumed) and (diagnostic := _DIAGNOSTIC.match(segment)):
+                warning_source = bool(diagnostic["warning"])
+                noisy = pending
+                pending = None
             elif pending and last and (index or resumed) and _STATUS.fullmatch(segment):
                 lines.setdefault(pending, []).append(segment)
                 pending = None
@@ -122,6 +146,18 @@ def test_outcomes(output):
         failures = max(counts["FAIL"], 1) if status == "FAIL" else counts["FAIL"]
         results[key] = {"status": status, "failures": failures, "errors": counts["ERROR"]}
     return results
+
+
+def inventory_diagnostic(output, outcomes, total, complete):
+    if not complete:
+        return "The command runner must return output_complete=True only after capturing the complete stream."
+    named = {_test_id(*m.groups()) for line in output.splitlines()
+             for m in [_DESCRIPTION.match(line)] if m}
+    unresolved = sorted((named - outcomes.keys()) | {k for k, v in outcomes.items() if v["status"] == "ambiguous"})
+    names = ", ".join(unresolved[:8])
+    return (f"Parsed {len(outcomes)} identities; unittest reported {total}. "
+            + (f"Unresolved: {names}. " if names else "")
+            + "Check the complete verbose listing or enable unittest buffering (-b) in the project registration.")
 
 
 def outcomes(result):
@@ -181,10 +217,43 @@ def measures_inventory(check):
     return check.always and check.kind == "behavioral" and _discovery(check.argv) is not None
 
 
+def comparable_module(path, checks):
+    return any(module_command(found, path) for c in checks if c.kind == "behavioral" and c.visibility != "hidden"
+               for found in [_discovery(c.argv)] if found)
+
+
+def protected_failures(check, original, files):
+    """Named assertion failures from the pinned, owner-protected discovery modules."""
+    if (not measures_inventory(check) or check.visibility == "hidden" or original.get("code") != 1
+            or not original.get("inventory_complete") or not original.get("errors_attributed") or original.get("error")):
+        return []
+    discovery = _discovery(check.argv)
+    modules = {command[1] for path in files if path.endswith(".py") and (
+        matches(path, check.protected_paths) or (check.protect_baseline_tests and
+        (test_module(path) or path.startswith("tests/"))))
+        for command in [module_command(discovery, path)] if command}
+    return sorted(name for name, case in original["unittest_outcomes"].items()
+                  if case["status"] == "FAIL" and case["failures"] and not case["errors"]
+                  and name.rsplit(".", 2)[0] in modules)
+
+
+def compare_protected_failures(proof, check, names, before, after):
+    passed = [name for name in names if after.get("inventory_complete") and after["code"] == 0 and not after["error"]
+              and after["unittest_outcomes"].get(name, {}).get("status") == "ok"]
+    if not passed:
+        return
+    cases = {name: {"baseline": "FAIL", "candidate": "ok"} for name in passed}
+    proof["comparisons"].append(dict(check=check.name, module="protected discovery suite",
+                                     baseline_with_tests=before, candidate=after, cases=cases))
+    proof["fail_to_pass"].extend(passed)
+    proof.update(status="demonstrated", reason_code="fail_before_pass_after",
+                 reason="The same protected assertions failed on the original revision and passed on the candidate.")
+
+
 def inventory_problem(before, after):
     for side, row in (("original", before), ("candidate", after)):
         if not row.get("inventory_complete"):
-            return f"The {side} check did not report a complete inventory of unittest identities."
+            return f"The {side} check did not report a complete inventory of unittest identities. " + row.get("inventory_diagnostic", "")
     previous = before["unittest_outcomes"]
     current = after["unittest_outcomes"]
     lost = sorted(name for name, case in previous.items() if name not in current or (
@@ -338,7 +407,7 @@ def _candidate_only(text, additions):
     return sorted(found)
 
 
-def classify(report, intent, regression=(), paths=()):
+def classify(report, intent, regression=(), paths=(), *, existing_behavior=False):
     """Infer the change category from the request wording, the diff and the paired evidence.
 
     bug_fix expects fail-before/pass-after. A behavior-preserving refactor and a feature whose
@@ -349,7 +418,10 @@ def classify(report, intent, regression=(), paths=()):
     """
     report["request_intent"] = intent or "unstated"
     report["intent_source"] = "request" if intent else "none"
-    if intent is None and presentation_only(paths):
+    if intent is None and existing_behavior:
+        intent = "fix"
+        report["intent_source"] = "existing_source_diff"
+    elif intent is None and presentation_only(paths):
         intent = "feature"
         report["intent_source"] = "presentation_only_diff"
     cases = {}
@@ -428,7 +500,7 @@ def _run_problem(before, after):
         if run["code"] not in codes:
             return f"{side} run did not complete" if run["code"] is None else f"{side} run exited {run['code']}"
         if not run.get("inventory_complete"):
-            return f"{side} check did not report a complete unittest inventory"
+            return f"{side} check did not report a complete unittest inventory. " + run.get("inventory_diagnostic", "")
         if not run["tests_run"]:
             return f"{side} run reported no tests"
     return ""
@@ -440,7 +512,7 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
         report.update(reason="No identifiable new or modified unittest methods.", reason_code="no_changed_tests")
         return report
     baseline = record.state["base"]
-    modules = sorted(path for path in paths if test_module(path))
+    modules = sorted({path for path in paths if test_module(path)} | {path for path, _, _ in cases.values()})
     eligible = [(c, _discovery(c.argv)) for c in checks if c.kind == "behavioral" and c.visibility != "hidden"]
     eligible = [(check, found) for check, found in eligible if found is not None]
     if not eligible:
@@ -513,9 +585,9 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
                 if was["status"] in ("ERROR", "not_reported") and not was["failures"]:
                     # Only when every baseline error names an API the diff adds and no assertion failed.
                     bodies = blocks.get(key) or (shared if was["status"] == "not_reported" else [])
-                    found = [_candidate_only(body, additions) for body in bodies]
-                    if found and all(found):
-                        comparison["cases"][label]["candidate_only"] = sorted({name for names in found for name in names})
+                    missing_apis = [_candidate_only(body, additions) for body in bodies]
+                    if missing_apis and all(missing_apis):
+                        comparison["cases"][label]["candidate_only"] = sorted({name for names in missing_apis for name in names})
                 if was["status"] == "FAIL" and not attributed:
                     unattributed = True
                 elif application_changed and was["status"] == "FAIL" and before["code"] == 1:

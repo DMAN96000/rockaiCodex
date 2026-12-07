@@ -605,13 +605,14 @@ def main():
         elif key == "needs_answer":
             if run.get("test_review_tree") and latest:
                 tree = run["test_review_tree"]
-                st.markdown("**Review proposed test edits** · Not run")
-                st.caption("Check the assertions and expected results in this candidate. Approval runs the "
-                           "configured checks and applicable baseline comparison.")
+                st.markdown("**Candidate checks await approval**")
+                st.caption(f"Review every changed file in the diff for tree {tree}. "
+                           "Approval permits the configured checks and baseline comparison. "
+                           "Accepting the change into the target is a separate decision.")
                 diff = ws.diff(project["id"], run["id"])
                 if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
                     st.code(diff, language="diff")
-                    st.button("Run reviewed tests", key=f"test-review-{run['id']}-{tree}",
+                    st.button("Approve this candidate to run checks", key=f"test-review-{run['id']}-{tree}",
                               disabled=bool(RUNNER.active()), on_click=start,
                               args=(f"Run reviewed tests {run['id']} {tree}",))
                 else:
