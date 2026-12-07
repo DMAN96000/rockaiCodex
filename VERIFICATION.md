@@ -1,5 +1,13 @@
 # Verification record
 
+## Repairing a protected example registration
+
+Starting from `3a74fccf18c1849d4c555adbe8ea555034972313`, both the app-file and notebook Streamlit AppTests exercised a fictional project with two existing examples under protected `tests/`. Analysis completed before repair. A separate fix request explained its missing evidence and offered no execution approval. The active project offered **Repair regression setup**.
+
+The proposal contained exactly three changed paths: the removed old JSON, its byte-identical replacement in the project root, and the original harness with one pathname expression changed. The check command and protections were preserved. Exact-tree approval ran four methods on each revision. The two registered methods, ending in `test_stored_name` and `test_unknown_status`, passed in both complete inventories. Acceptance alone left the old registration in place. Activation updated the registration and granted the exact JSON destination in this fixture's read and write scopes. A later ordinary repair for the status label then recorded exit 1 on the original with the new example and exit 0 on the approved candidate.
+
+All nine focused migration tests passed. They include an interrupted activation that resumes from the old registration without rerunning checks, a stale accepted revision that cannot activate, missing or local-only data, a destination collision, an ambiguous harness, uncollected cases, incomplete output and repeated setup. The 794-test compatibility suite passed in class-preserving batches on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0. The local startup checks used loopback. The CLI change and conversation demos stopped at execution approval and the weekly repair stopped for missing eligible comparison evidence. Models were scripted and all test data were synthetic. Hosted Studio and private runners were not exercised.
+
 ## Native regression setup
 
 The setup work starts from verification-workflow commit `23b9b62d3c6abb9277cc4baa4d52aae117a99fc8`. All 785 discovered tests passed across five class-preserving batches on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0, with zero skips. This includes the two local server-start checks using a loopback-only temporary Streamlit profile. One batch was repeated with its own temporary directory because a cleanup assertion in the first run saw an attachment from a simultaneous test. The final focused native setup and settings run passed all 38 tests, including all 13 setup tests. All projects, data and model responses were synthetic. The local Git operations, unittest discovery, candidate execution, acceptance, registration write and dashboard controls were real.

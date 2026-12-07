@@ -6,8 +6,11 @@ from ..regression_setup import RegressionSetup
 def setup_panel(st, ws, project, md):
     project_id = project["id"]
     key = "regression-setup-" + project_id
+    existing = ws.evidence_setup(project)
+    repair = existing["code"] == "not_editable"
     if not st.session_state.get(key):
-        if st.button("Set up regression testing", key=key + "-open"):
+        label = "Repair regression setup" if repair else ("Regression testing" if existing["ready"] else "Set up regression testing")
+        if st.button(label, key=key + "-open"):
             st.session_state[key] = True
             st.rerun()
         return
@@ -27,8 +30,7 @@ def setup_panel(st, ws, project, md):
                     st.info("The project moved beyond the verified setup revision. This receipt shows the earlier smoke run.")
                 st.code(state["commit"] + "\n" + state["trigger"]["setup"]["method"])
                 return
-            if phase == "new":
-                existing = ws.evidence_setup(project)
+            if phase == "new" and not repair:
                 if existing["registered"]:
                     st.info("Existing registration: " + md(", ".join(existing["registered"]))
                             + ". This setup has no verified smoke receipt for it.")
@@ -40,6 +42,12 @@ def setup_panel(st, ws, project, md):
                     st.warning("Setup did not finish. Prepare a fresh proposal to review and verify.")
                 if phase == "blocked":
                     st.warning(md(state["error"]))
+                if repair:
+                    st.caption("Repair can move a tracked example file out of protected tests while keeping the existing assertions.")
+                    if st.button("Prepare repair proposal", key=key + "-prepare-repair"):
+                        service.prepare_repair()
+                        st.rerun()
+                    return
                 behavior = st.text_input("What should happen? Describe one expected behavior.", key=key + "-behavior")
                 if st.button("Prepare setup proposal", key=key + "-prepare", disabled=not behavior.strip()):
                     service.prepare(behavior)
@@ -66,12 +74,21 @@ def setup_panel(st, ws, project, md):
             info = state["trigger"]["setup"]
             st.write(md(state["request"]))
             st.caption("Existing assertion " + md(state["anchor"]) + " on start revision " + state["base"])
-            st.json(state["sample"])
-            with st.expander("Inspected project behavior"):
-                st.code(state["implementation"], language="python")
-                st.code(state["assertion"], language="python")
-            st.caption("Proposed mandatory check, protected harness and permanent write scope")
-            st.json({"check": info["registration"], "write": info["write"]})
+            if info.get("repair"):
+                migration = info["repair"]
+                st.write("Move " + md(migration["old"]) + " to " + md(migration["new"]) + ".")
+                with st.expander("Named examples to preserve"):
+                    st.code("\n".join(migration["methods"]))
+            else:
+                st.json(state["sample"])
+                with st.expander("Inspected project behavior"):
+                    st.code(state["implementation"], language="python")
+                    st.code(state["assertion"], language="python")
+            st.caption("Proposed mandatory check and permanent project scope")
+            registration = {"check": info["registration"], "write": info["write"]}
+            if "read" in info:
+                registration["read"] = info["read"]
+            st.json(registration)
             if phase == "needs_input":
                 tree = state["test_review_tree"]
                 diff = service.repo.diff(state["base"], tree, complete=True)
@@ -80,13 +97,15 @@ def setup_panel(st, ws, project, md):
                 else:
                     st.caption("The matching harness and literal example are already tracked on this exact revision.")
                     st.code(service.repo.git("cat-file", "blob", tree + ":" + info["module"]).decode(), language="python")
-                st.caption("Review the project function and its use of future literal inputs. Approval runs the "
-                           "original suite and this exact setup tree. " + tree)
+                st.caption("Approval runs the registered suite on the original revision and this exact candidate tree. " + tree)
                 if st.button("Approve this setup candidate to run checks", key=key + "-run-" + state["id"] + tree):
                     service.act(state["id"], "approve", tree)
                     st.rerun()
                 return
-            st.success("The mandatory check passed the original assertion and the named setup example.")
+            if info.get("repair"):
+                st.success("All registered examples passed on both revisions and the mandatory test inventory matched.")
+            else:
+                st.success("The mandatory check passed the original assertion and the named setup example.")
             st.code(info["method"] + "\n" + state["candidate_tree"])
             if phase == "ready":
                 if not report["eligible"]:

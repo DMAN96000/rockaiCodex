@@ -419,12 +419,11 @@ class WorkflowDashboardTests(unittest.TestCase):
         ran = [c["tree"] for a in self.run_record().get("attempts", []) for c in a.get("checks", [])]
         self.assertNotIn(tree, ran)
 
-    def test_missing_setup_is_stated_before_any_request_and_no_approval_is_offered(self):
+    def test_missing_setup_leaves_chat_open_and_reports_blocker_on_fix(self):
         self.start(AppModel(), harness=False)
         self.open(METRICS)
-        warning, = [text for kind, text in self.page() if kind == "warning"]
-        self.assertIn("Regression examples are not ready", warning)
-        self.assertIn("What is missing: the project has no registered example file", warning)
+        self.assertFalse(list(self.at.warning))
+        self.assertIn("Set up regression testing", [b.label for b in self.at.button])
         self.say(METRICS["request"])
         self.assertIn("stopped before asking for any approval. What is missing: the project has no registered example "
                       "file", self.text())
@@ -436,8 +435,7 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.start(AppModel())
         self.open(METRICS)
         self.assertEqual([kind for kind, _ in self.page() if kind == "warning"], [])
-        self.assertIn("Registered regression examples: "
-                      "team_filter_examples.json", self.text())
+        self.assertIn("Regression testing", [b.label for b in self.at.button])
 
     def test_one_approval_shows_the_assembled_example_then_the_proof_and_acceptance_stays_separate(self):
         self.start(AppModel())

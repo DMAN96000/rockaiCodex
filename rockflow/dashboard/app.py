@@ -1239,12 +1239,7 @@ def main():
                 with st.container(key="timeline"):
                     if project["error"]:
                         st.error(md(project["error"]))
-                    elif not turns:
-                        # Said before anything is asked: whether a fix can be verified here, or what is missing.
-                        setup = ws.evidence_setup(project)
-                        (st.caption if setup["ready"] else st.warning)(md(V.setup_note(setup)))
-                        st.caption(md(ws.regression_setup(project)))
-                    if not project["error"]:
+                    else:
                         setup_panel(st, ws, project, md)
                     models = ws.models()
                     if models["error"]:

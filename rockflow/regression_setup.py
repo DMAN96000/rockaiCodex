@@ -9,13 +9,14 @@ import re
 import sys
 
 from . import conversation
-from .case_data import literal_cases
+from .case_data import evidence_setup, literal_cases
 from .configure import write_json
 from .core import Check, Settings, Stop, load, lock, matches, object_keys, save, scoped, text
 from .engine import Engine
 from .git import edit
 from .onboarding import detect
 from .setup_examples import CASES, CLASS, INPUT, SMOKE, harness, seams, seed
+from .setup_repair import repair_plan, require_clean, stage_repair
 from .verification import _discovery, inventory_problem, measures_inventory, module_command
 from .workspace import RUNNER
 
@@ -79,6 +80,11 @@ class SetupEngine(Engine):
         if repo.resolve(self.cfg.base) != base:
             raise Stop("The project start revision changed. Prepare a fresh setup.")
         check = self.checks[info["check"]]
+        repair = info.get("repair")
+        if not state.get("approved_test_tree") and repair:
+            paths = stage_repair(repo, checkout, base, info["module"], repair)
+            state["anchor"] = info["method"]
+            return self._offer_setup(repo, record, paths, check)
         if not state.get("approved_test_tree"):
             options = seams(repo, base, self.cfg, check, self.hidden_paths)
             if not options:
@@ -124,48 +130,54 @@ class SetupEngine(Engine):
             self._ensure_unprotected(paths)
             if contents:
                 edit(repo, checkout, [dict(path=p, old="", new=v) for p, v in contents.items()], paths, paths)
-            tree, actual = repo.candidate(checkout, state["branch"], base, paths)
-            diff = self._record_diff(record, repo, checkout)
-            if paths != actual or diff != repo.diff(base, tree, complete=True):
-                raise Stop("The generated setup does not match its complete review diff.")
             state.update(anchor=reply["test"], test_source=seam["test"], application_source=seam["source"],
                          assertion=seam["assertion"], implementation=seam["implementation"],
-                         sample=dict(input=seam["input"], expected=str(seam["expected"])),
-                         plan=dict(paths=paths, checks=[check.name]), selected_checks=[check.contract()],
-                         test_review_tree=tree, test_review_digest=sha256(diff.encode()).hexdigest())
-            return record.finish("needs_input", question="Review the setup files and registration before running the checks.")
+                         sample=dict(input=seam["input"], expected=str(seam["expected"])))
+            return self._offer_setup(repo, record, paths, check)
 
         tree, paths = repo.candidate(checkout, state["branch"], base, state["plan"]["paths"])
         if tree != state["approved_test_tree"] or paths != state["plan"]["paths"]:
             raise Stop("The approved setup tree changed.")
+        if repair:
+            require_clean(repo, base, repair["old"], repair["new"], info["module"])
         before = self._run_check(repo, record, base, check)
         state["baseline_checks"] = {check.name: before}
         self._require_method(before, state["anchor"])
-        after = self._run_check(repo, record, tree, check)
+        candidate_check = Check.parse(info["registration"]) if repair else check
+        after = self._run_check(repo, record, tree, candidate_check)
         state["attempts"].append(dict(tree=tree, checks=[after]))
         problem = inventory_problem(before, after)
         if problem:
             raise Stop(problem)
         self._require_method(after, info["method"])
-        if info["module"] in paths and info["method"] in before["unittest_outcomes"]:
-            raise Stop("The proposed smoke identity is already present on the start revision.")
-        rows = literal_cases(repo, tree, CASES)
-        if rows != [dict(id=SMOKE, **state["sample"])]:
-            raise Stop("The approved literal example differs from the proposal.")
+        if repair:
+            for name in repair["methods"]:
+                self._require_method(before, name)
+                self._require_method(after, name)
+            if before["unittest_outcomes"] != after["unittest_outcomes"]:
+                raise Stop("The repair changed the mandatory unittest inventory or its outcomes.")
+            context = dict(original_check=check.contract(), preserved_methods=repair["methods"])
+            guidance = "Confirm that only the registered JSON location changed and that all original assertions are preserved."
+        else:
+            if info["module"] in paths and info["method"] in before["unittest_outcomes"]:
+                raise Stop("The proposed smoke identity is already present on the start revision.")
+            rows = literal_cases(repo, tree, CASES)
+            if rows != [dict(id=SMOKE, **state["sample"])]:
+                raise Stop("The approved literal example differs from the proposal.")
+            context = dict(assertion=state["assertion"], implementation=state["implementation"], example=state["sample"])
+            guidance = ("Confirm that the original project function actually exercises the requested behavior with "
+                        "ordinary fixture data. Block if the input can select commands, code, paths, network operations "
+                        "or external state, or if the smoke is unrelated.")
         diff = repo.diff(base, tree, complete=True)
         review = self._ask("review", dict(request=state["request"], diff=diff, checks=self._check_context([after]),
                                            candidate_tree=tree, target_base=base, baseline_test=state["anchor"],
-                                           registration=info["registration"], assertion=state["assertion"],
-                                           implementation=state["implementation"],
-                                           example=state["sample"]), self._explorer(repo, record, state["request"], tree=tree),
-                           record, self._review, review_tree=tree, suffix=(
-                               "For this registration, confirm that the original project function actually exercises "
-                               "the requested behavior with ordinary fixture data. Block if the input can select "
-                               "commands, code, paths, network operations or external state, or if the smoke is unrelated."))
+                                           registration=info["registration"], **context),
+                           self._explorer(repo, record, state["request"], tree=tree), record, self._review,
+                           review_tree=tree, suffix="For this registration: " + guidance)
         state["attempts"][-1]["review"] = review
         if review["verdict"] != "pass":
             raise Stop("Setup review blocked: " + review["summary"])
-        message = "Register a baseline regression example"
+        message = "Relocate protected regression examples" if repair else "Register a baseline regression example"
         if not paths:
             return record.finish("ready", candidate_tree=tree, commit=base, files_modified=[], verification="behavioral")
         commit = repo.commit(tree, base, message, checkout)
@@ -173,6 +185,17 @@ class SetupEngine(Engine):
                      commit_message=message)
         record.finish("finalizing")
         return self._finalize(record, repo)
+
+    def _offer_setup(self, repo, record, paths, check):
+        state = record.state
+        checkout, base = Path(state["checkout"]), state["base"]
+        tree, actual = repo.candidate(checkout, state["branch"], base, paths)
+        diff = self._record_diff(record, repo, checkout)
+        if paths != actual or diff != repo.diff(base, tree, complete=True):
+            raise Stop("The generated setup does not match its complete review diff.")
+        state.update(plan=dict(paths=paths, checks=[check.name]), selected_checks=[check.contract()],
+                     test_review_tree=tree, test_review_digest=sha256(diff.encode()).hexdigest())
+        return record.finish("needs_input", question="Review the setup files and registration before running the checks.")
 
     @staticmethod
     def _require_method(row, name):
@@ -217,30 +240,41 @@ class RegressionSetup:
         checks = list(cfg.checks)
         if not checks:
             checks.append(Check.parse(info["draft_check"]))
-        cfg = replace(cfg, storage=self.area, checks=tuple(checks), write=(CASES, info["module"]))
+        # Repair is a fixed migration. It needs no extra write permission in the engine's ordinary edit policy.
+        cfg = replace(cfg, storage=self.area, checks=tuple(checks),
+                      write=cfg.write if info.get("repair") else (CASES, info["module"]))
         adapter = conversation.load_model(cfg.adapter, cfg.model_options) if model else None
         return SetupEngine(cfg, adapter, self.owner.runner, self.owner.repository)
 
-    def prepare(self, behavior):
+    def prepare_repair(self):
+        return self.prepare("Relocate the registered regression examples and preserve their assertions.", repair=True)
+
+    def prepare(self, behavior, *, repair=False):
         behavior = text(behavior, "Expected behavior", 1200)
         self.area.mkdir(parents=True, exist_ok=True)
         with RUNNER.exclusive(), lock(self.area / "setup.lock"):
             self._check_binding()
             raw = load(self.config)
             cfg = Settings.parse(raw, self.config.parent)
+            current = self.current()
+            if current and self._activated(current, raw):
+                return current
             if cfg != self.owner.cfg:
                 raise Stop("Project configuration changed. Reopen setup.")
             base = self.repo.resolve(cfg.base)
             destination = cfg.base if cfg.base.startswith("refs/heads/") else "refs/heads/" + cfg.base
             if self.repo.output("symbolic-ref", "-q", "HEAD", ok=(0, 1)) != destination:
                 raise Stop("Setup requires the target checkout to be on the configured project branch.")
-            current = self.current()
-            if current and self._activated(current, raw):
+            if (current and current["status"] == "ready" and current.get("commit") == base
+                    and current["trigger"]["setup"]["original"] == digest(raw)):
                 return current
             if (current and current["status"] in ("needs_input", "finalizing", "ready") and current["base"] == base
                     and current["trigger"]["setup"]["original"] == digest(raw)):
                 return current
-            desired, idx, module = registration(raw, cfg, self.repo, base)
+            if repair:
+                desired, idx, module, migration = repair_plan(raw, cfg, self.repo, base)
+            else:
+                desired, idx, module = registration(raw, cfg, self.repo, base)
             final_check = desired["checks"][idx]
             draft_check = raw["checks"][idx] if cfg.checks else {
                 k: v for k, v in final_check.items() if k not in ("regression_cases", "case_test_class")}
@@ -250,6 +284,8 @@ class RegressionSetup:
                         module=module, index=idx, check=final_check["name"], registration=final_check,
                         write=desired["write"], draft_check=draft_check,
                         method=final_check["case_test_class"] + ".test_" + SMOKE)
+            if repair:
+                info.update(repair=migration, read=desired["read"], method=migration["methods"][0])
             engine = self._engine(raw, info, model=True)
             result = engine._start(behavior, base, trigger={"setup": info})
             save(self.pointer, {"id": result["id"]})
@@ -311,6 +347,8 @@ class RegressionSetup:
                     desired["checks"].append(info["registration"])
                 else:
                     desired["checks"][info["index"]] = info["registration"]
+                if "read" in info:
+                    desired["read"] = info["read"]
                 desired["write"] = info["write"]
                 if digest(desired) != info["desired"]:
                     raise Stop("The registration differs from the reviewed proposal.")
@@ -325,9 +363,12 @@ class RegressionSetup:
                 or digest(raw) != state["trigger"]["setup"]["desired"]):
             return False
         commit = state["commit"]
+        head = self.repo.resolve(self.owner.cfg.base)
+        if head != commit and not evidence_setup(Settings.parse(raw, self.config.parent), self.repo.entries(head))["ready"]:
+            return False
         return (load(receipt) == {"id": state["id"], "commit": commit, "tree": state["approved_test_tree"]}
                 and self.repo.head(commit + "^{tree}") == state["approved_test_tree"]
-                and self.repo.output("merge-base", commit, self.repo.resolve(self.owner.cfg.base), ok=(0, 1)) == commit)
+                and self.repo.output("merge-base", commit, head, ok=(0, 1)) == commit)
 
     def preview(self, state):
         info = state["trigger"]["setup"]

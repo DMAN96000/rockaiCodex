@@ -16,6 +16,14 @@ This pilot handles a visible mandatory direct unittest discovery check, or can p
 
 For independent review, run `python -m unittest discover -s tests -p test_regression_setup.py -v` with the supported Streamlit installed. Include the app and notebook journeys. Check that changing the draft, destination, project identity or settings denies the old action, that the named method must actually run, and that acceptance without activation leaves the old registration in place. Exercise the public synthetic workflow before considering a host port.
 
+### Repair a protected existing registration
+
+On top of `3a74fccf18c1849d4c555adbe8ea555034972313`, reconcile `rockflow/setup_repair.py` with the existing setup engine and dashboard panel. The project shows **Repair regression setup** when the registered examples are ineligible for edits. Analysis and read-only reviews remain available. A fix that needs those examples explains the blocker when requested.
+
+The supported project has one visible mandatory unittest discovery check and nonempty, tracked literal examples under `tests/`. Its registered harness reads that file with a literal pathlib expression in `json.loads(...read_text())`, directly or through one single-use module constant. The candidate moves the same Git blob to a free project-root filename and changes only that path expression in the harness. Review the complete diff and proposed registration. Only the exact JSON destination may be added to the read and write scopes. Approval runs every registered named example against the old and new locations and compares the full inventory. File acceptance and registration activation are separate actions. A new chat can use the activated settings for an ordinary fix.
+
+A matching accepted repair can finish activation with the old registration after an interrupted write. Local-only or missing examples, an occupied destination, a changed revision and ambiguous readers stop the repair. The synthetic app and notebook journeys are in `tests/test_regression_setup_repair.py`.
+
 ## Reconcile the runtime
 
 | Public path | Behavior to reconcile in the copy |
@@ -24,7 +32,7 @@ For independent review, run `python -m unittest discover -s tests -p test_regres
 | `rockflow/verification.py` | Discovery eligibility, named outcomes and diagnostics, paired evidence, protected original assertions and conservative classification for changes to existing Python behavior. |
 | `rockflow/core.py`, `rockflow/case_data.py` | Capture contract, declared pytest detection, preflight, and the pinned harness's literal-input policy. Since `820a03a`: the plain-language evidence setup (`evidence_setup`) and the statement read before approval (`evidence_statement`). |
 | `rockflow/onboarding.py` | Generate buffered verbose discovery for new unittest registrations. An existing project keeps its saved command. |
-| `rockflow/dashboard/app.py`, `rockflow/dashboard/view.py`, `rockflow/workspace.py` | On an empty conversation, say whether a fix can be verified in this project or what is missing. For the exact tree, show what the approved run can show (or that no before-and-after case exists and why) and why it replaces an earlier checked candidate, then the source and any test changes, then offer **Approve this candidate to run checks**. Offer no Continue for a stop that missing setup causes. Preserve the existing acceptance controls. |
+| `rockflow/dashboard/app.py`, `rockflow/dashboard/view.py`, `rockflow/workspace.py` | Offer compact project-level regression settings. Explain missing evidence when a fix needs it. For the exact tree, show what the approved run can show (or that no before-and-after case exists and why) and why it replaces an earlier checked candidate, then the source and any test changes, then offer **Approve this candidate to run checks**. Offer no Continue for a stop that missing setup causes. Preserve the existing acceptance controls. |
 
 The first six files contain the runtime delta from the parent; the delta from `820a03a` is in `rockflow/engine.py`, `rockflow/case_data.py`, `rockflow/workspace.py`, `rockflow/dashboard/app.py` and `rockflow/dashboard/view.py`. No new runtime dependency is needed on that base. The engine uses the standard library and Git. The dashboard tests use Streamlit 1.50.0. If the copy predates the parent, first compare the owner's literal case schema, `rockflow/git.py` snapshot/diff/overlay methods, `rockflow/items.py` option binding, `rockflow/configure.py` registration, and `rockflow/workspace.py` and `rockflow/dashboard/view.py` records and preflight. Reconcile any missing interfaces against the reviewed parent. Use the host's existing launcher, integration settings and adapter wiring. A whole-file replacement can discard host changes.
 
@@ -49,7 +57,7 @@ The fixture is in `tests/test_studio_pilot.py`. It builds a real temporary Git p
 
 | Input or decision | Expected observation |
 | --- | --- |
-| Open a project with no registered example file | A warning on the empty conversation names what is missing, before any request. |
+| Open a project with no registered example file | The project offers setup. Read-only conversations start normally. |
 | Normalize repeated spaces in existing source, with a passing original suite and no eligible example | A specific evidence blocker that names what is missing. No candidate check invocation, execution approval prompt or Continue button. |
 | A feature-worded change to existing source in the same project | The approval card states above its button that no before-and-after case covers the change, and what is missing. |
 | Same change with the owner harness and writable case file | One bounded replan adds the case. The approval card names the recorded example, its input and expected result. The complete source-plus-example diff awaits a single execution approval for its final tree. A feature-worded change to existing source is asked once for an example too, and goes on without one if the model declines. |

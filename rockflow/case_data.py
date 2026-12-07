@@ -136,7 +136,8 @@ def evidence_setup(settings, files, checks=None, targets=None):
     elif registered:
         code, missing = "not_editable", (
             f"the registered example file {registered[0]} cannot be edited by RockFlow. It must be tracked, inside "
-            "the project's read and write scope and outside the protected test paths")
+            "the project's read and write scope and outside the protected test paths. "
+            "Open Repair regression setup to inspect the registered input")
     elif not any(measures_inventory(c) for c in mandatory):
         code, missing = "unsupported_runner", (
             "no mandatory check uses unittest discovery, so individual test results cannot be compared between "

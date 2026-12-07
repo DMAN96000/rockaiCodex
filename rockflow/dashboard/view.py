@@ -556,14 +556,6 @@ def evidence_lines(run):
     return lines
 
 
-def setup_note(setup):
-    """One plain statement of what RockFlow can verify in this project, shown before any request is made."""
-    if setup["ready"]:
-        return ("Registered regression examples: " + ", ".join(setup["files"])
-                + ". Collection and outcomes are verified on each revision.")
-    return "Regression examples are not ready. What is missing: " + setup["missing"] + "."
-
-
 def approval_notes(run):
     """(replaced, lines, assembled) for a candidate awaiting approval: why it replaces an earlier checked candidate,
     what its checks can show, and whether a before-and-after case was assembled. Shown before the approve button."""
