@@ -23,6 +23,9 @@ python -m unittest discover -s tests -v
 Compare full synthetic answers across model and guidance choices, or import a
 locally collected study for blind pairwise review. See the [offline quality benchmark](example/quality/README.md).
 
+For what is runnable, what is design reference and what is held back, see the
+[source catalog](reference/rockflow/README.md). Nothing under `reference/` is loaded by the application.
+
 To get a `rockflow` command that works from any directory, install the
 checkout in editable mode into the Python environment you use for RockFlow.
 Offline, `--no-build-isolation` makes pip use the setuptools already installed
