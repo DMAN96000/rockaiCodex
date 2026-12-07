@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -252,21 +253,55 @@ class GitRepo:
         if backend.lower() not in ("", "files"):
             raise Stop("Acceptance needs a Git files ref store to lock the checked-out HEAD")
 
+    def activation_paths(self, ref):
+        self.require_checkout_locks()
+        if not ref.startswith("refs/heads/") or self.output("check-ref-format", "--normalize", ref, ok=(0, 1)) != ref:
+            raise Stop("Registration activation needs a local branch")
+        return [self.root / self.output("rev-parse", "--git-path", name) for name in ("index", "HEAD", ref)]
+
+    def require_activation_available(self, ref):
+        for path in self.activation_paths(ref):
+            if os.path.lexists(str(path) + ".lock"):
+                raise Stop(self.activation_busy(path))
+
+    @staticmethod
+    def activation_busy(path):
+        return (f"Git checkout busy or interrupted near {path.name}. Retry after the active Git operation ends. "
+                "If it persists, ask the repository owner to inspect the checkout locks before continuing.")
+
     @contextmanager
-    def locked_checkout(self, ref, *, pin_ref=False):
+    def activation_guard(self, ref):
+        if os.name != "posix":
+            raise Stop("Registration activation needs a local POSIX checkout with directory locking.")
+        paths = self.activation_paths(ref)
+        paths[-1].parent.mkdir(parents=True, exist_ok=True)
+        helper = Path(__file__).with_name("activation_guard.py")
+        with subprocess.Popen([sys.executable, "-I", str(helper), *(str(p) + ".lock" for p in paths)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True) as guard:
+            message = ("Activation could not establish or release the exact Git checkout guards. "
+                       "Retry after the active Git operation ends. If it persists, ask the repository owner "
+                       "to inspect HEAD.lock, index.lock and the destination branch lock.")
+            try:
+                if guard.stdout.readline() != b"ready\n":
+                    raise Stop(message)
+                if paths[1].read_bytes().rstrip(b"\n") != b"ref: " + os.fsencode(ref):
+                    raise Stop("Destination branch changed. Review registration again.")
+                yield
+            finally:
+                guard.stdin.close()
+                if guard.wait() != 0:
+                    detail = guard.stderr.read(512).decode("utf-8", "replace").strip()
+                    raise Stop(message + (" " + detail if detail else ""))
+
+    @contextmanager
+    def locked_checkout(self, ref):
         """Exclude Git index writers and HEAD switches until the checked-out ref and files agree."""
         self.require_checkout_locks()
         index = self.root / self.output("rev-parse", "--git-path", "index")
         head = self.root / self.output("rev-parse", "--git-path", "HEAD")
         with ExitStack() as guards:
             paths = [index, head]
-            if pin_ref:
-                # Registration is outside Git. Hold the destination ref stable across its separate atomic write.
-                if not ref.startswith("refs/heads/") or self.output("check-ref-format", "--normalize", ref, ok=(0, 1)) != ref:
-                    raise Stop("Registration activation needs a local branch")
-                ref_path = self.root / self.output("rev-parse", "--git-path", ref)
-                ref_path.parent.mkdir(parents=True, exist_ok=True)
-                paths.append(ref_path)
             for path in paths:
                 guard = Path(str(path) + ".lock")
                 try:

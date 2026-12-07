@@ -86,7 +86,7 @@ class PilotContractTests(unittest.TestCase):
                     ws.send(chat, f"Run reviewed tests {pending['id']} {stale}")
                 ready = ws.send(chat, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
             self.assertEqual(ready["status"], "ready", ready.get("error"))
-            self.assertEqual(ready["proof_of_fix"]["status"], "demonstrated")
+            self.assertEqual(ready["proof_of_fix"]["status"], "example_demonstrated")
             self.assertEqual(ready["candidate_tree"], pending["test_review_tree"])
             self.assertEqual(repo.head("main"), ready["base"])
             self.assertEqual(config.read_bytes(), original)

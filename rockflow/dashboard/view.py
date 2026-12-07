@@ -7,7 +7,7 @@ import re
 
 from rockflow import actions
 from rockflow import attachments as screenshots
-from rockflow.case_data import evidence_statement
+from rockflow.case_data import displayed_proof, evidence_statement
 from rockflow import guidance as specialist
 from rockflow import items as contract
 from rockflow.continuity import EXPERIMENT, describe as describe_follow_up
@@ -137,11 +137,13 @@ def reviewer_note(run):
 
 def proof_copy(run):
     """(label, tone, sentence) for the proof of fix, or None when the run recorded none."""
-    proof = (run or {}).get("proof_of_fix")
+    proof = displayed_proof((run or {}).get("proof_of_fix"))
     if not proof:
         return None
     status, category, code = proof.get("status"), proof.get("category"), proof.get("reason_code")
     label = CATEGORY_LABELS.get((status, category), PROOF_LABELS.get(status, "Not demonstrated"))
+    if status == "example_demonstrated":
+        return "Registered example demonstrated", "blue", proof["reason"]
     if status == "demonstrated":
         count = len(proof.get("fail_to_pass", []))
         both = len(proof.get("pass_on_both", []))
@@ -174,7 +176,7 @@ def caveats(run):
     out = []
     copy = proof_copy(run)
     proof = (run or {}).get("proof_of_fix") or {}
-    if copy and proof.get("status") not in ("demonstrated", "not_applicable"):
+    if copy and proof.get("status") not in ("demonstrated", "example_demonstrated", "not_applicable"):
         out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
     attempt = last_with(run, "checks")
     for row in (attempt or {}).get("checks", []):

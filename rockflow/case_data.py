@@ -3,6 +3,7 @@ import json
 import re
 
 from .core import Stop, matches, pytest_command, scoped
+from .setup_examples import scope_text
 from .verification import discovery_root, measures_inventory
 
 
@@ -42,6 +43,24 @@ def added_literal_cases(repo, base, tree, path):
 def observed_cases(check, rows, outcomes):
     return {row["id"]: outcomes.get(check.case_test_class + ".test_" + row["id"], {}).get("status", "unobserved")
             for row in rows}
+
+
+def example_result(scopes):
+    return dict(status="example_demonstrated", request_coverage="unverified", reason_code="example_fail_before_pass_after",
+                reason="The registered example failed before and passed after. " +
+                       " ".join(scope_text(value) for value in scopes.values()))
+
+
+def displayed_proof(proof):
+    """Narrow a historical literal comparison when its original per-example outcomes are still available."""
+    if not proof or proof.get("status") != "demonstrated":
+        return proof
+    paired = set(proof.get("fail_to_pass", ()))
+    literal = {row["module"]: None for row in proof.get("runs", ()) if isinstance(row.get("module"), str)
+               and row["module"].endswith(".json") and any(
+                   name in paired and name.startswith(row["module"] + "::") and result == {"baseline": "FAIL", "candidate": "ok"}
+                   for name, result in row.get("cases", {}).items())}
+    return dict(proof, **example_result(literal)) if literal else proof
 
 
 def record_case_comparison(proof, check, additions, before, after):
@@ -153,7 +172,7 @@ def evidence_statement(plan):
     """The sentences an operator reads before approving a candidate's checks: what the run can show, or cannot."""
     if not isinstance(plan, dict):  # A record made before evidence was described.
         return ["RockFlow did not record what these checks can show for this candidate."]
-    lines = []
+    lines = [scope_text(scope) for scope in plan.get("assertion_scopes", {}).values()]
     for row in plan.get("examples", []):
         lines.append(f"RockFlow recorded the example {row['id']} in {row['file']}: input {json.dumps(row['input'])} "
                      f"should give {json.dumps(row['expected'])}.")

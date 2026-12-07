@@ -103,7 +103,7 @@ class LiteralRegressionTests(unittest.TestCase):
                 pair, = run["attempts"][-1]["proof"]["comparisons"]
                 self.assertEqual((pair["baseline_with_tests"]["code"], pair["candidate"]["code"]), (1, 0))
                 self.assertEqual(pair["candidate"]["tree"], run["candidate_tree"])
-                self.assertEqual(run["proof_of_fix"]["status"], "demonstrated")
+                self.assertEqual(run["proof_of_fix"]["status"], "example_demonstrated")
                 with self.assertRaises(Stop):
                     ws.engine("pantry-planner").status(run["id"])
                 ws.accept("reading-room", run["id"], run["commit"])
@@ -208,7 +208,7 @@ class LiteralRegressionTests(unittest.TestCase):
                 self.assertEqual(row["literal_outcomes"][EXAMPLE["id"]], expected)
                 self.assertIn("earlier output omitted", row["output"])
                 self.assertNotIn("test_repeat_space", row["output"])
-            self.assertEqual(run["proof_of_fix"]["status"], "demonstrated")
+            self.assertEqual(run["proof_of_fix"]["status"], "example_demonstrated")
 
     def test_output_overflow_produces_explicit_incomplete_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -332,7 +332,7 @@ class LiteralRegressionTests(unittest.TestCase):
                 button, = option_actions({"run": analyzed, "turn": {}})
                 run = ws.send(chat, button["message"], selection=button["selection"])
             self.assertEqual(run["status"], "ready", run.get("error"))
-            self.assertEqual(run["proof_of_fix"]["status"], "demonstrated")
+            self.assertEqual(run["proof_of_fix"]["status"], "example_demonstrated")
             self.assertNotIn("approved_test_tree", run)
             self.assertEqual(run["trigger"]["prior_analysis"]["selected_item"]["binding"], button["selection"])
             self.assertEqual(repo.head("main"), run["base"])
@@ -372,7 +372,7 @@ class LiteralRegressionTests(unittest.TestCase):
                     run = ws.send(chat, "Fix repeated spaces in title searches.")
                 if retained:
                     self.assertEqual(run["status"], "ready", run.get("error"))
-                    self.assertEqual(run["proof_of_fix"]["status"], "demonstrated")
+                    self.assertEqual(run["proof_of_fix"]["status"], "example_demonstrated")
                 else:
                     self.assertEqual(run["status"], "blocked")
                     self.assertEqual(run["verification"], "unverified_fix")
@@ -406,7 +406,7 @@ class LiteralRegressionTests(unittest.TestCase):
             first, second = run["attempts"]
             self.assertNotEqual(first["checks"][0]["tree"], second["checks"][0]["tree"])
             self.assertEqual(first["proof"]["status"], "not_demonstrated")
-            self.assertEqual(second["proof"]["status"], "demonstrated")
+            self.assertEqual(second["proof"]["status"], "example_demonstrated")
             self.assertNotIn("approved_test_tree", run)
             self.assertEqual(repo.head("main"), run["base"])
 

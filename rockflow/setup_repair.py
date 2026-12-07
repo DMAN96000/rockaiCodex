@@ -73,7 +73,10 @@ def reader_change(source, module, old, new):
     expression = ast.get_source_segment(source, readers[0])
     if not expression or "\n" in expression or source.count(expression) != 1:
         raise Stop("The harness path expression cannot be changed independently.")
-    return expression, f"Path({new!r})"
+    if ast.dump(readers[0]) == shape(f"Path({old!r})"):
+        return expression, f"Path({new!r})"
+    depth = len(PurePosixPath(module).parts) - 1
+    return expression, f"(Path(__file__).resolve().parents[{depth}] / {new!r})"
 
 
 def repair_plan(raw, cfg, repo, base):

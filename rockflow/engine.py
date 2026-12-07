@@ -17,8 +17,9 @@ from .core import (
     CHECK_OUTPUT_BYTES, Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
     pytest_command, scoped, strings, text,
 )
-from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
+from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, example_result, literal_cases,
                         observed_cases, record_case_comparison)
+from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import review_input, runtime_identity
@@ -1781,6 +1782,26 @@ class Engine:
             wants_case = needs_comparison or (intent == "feature" and existing_source
                                               and any(measures_inventory(c) for c in selected))
             setup = evidence_setup(self.cfg, base_files, selected, self.selected_targets)
+            bindings = {}
+            for check in selected:
+                path = check.regression_cases
+                if path and measures_inventory(check):
+                    # Shared input files cannot establish which registered harness made the observation.
+                    bindings[path] = None if path in bindings else registered_scope(
+                        repo, state["base"], tree, self.cfg, check, self.hidden_paths)
+            # A native count/return assertion cannot testify for another changed operation.
+            # An independent proposed test or existing failing assertion has its own comparison path.
+            if needs_comparison and len(bindings) == 1 and not cases and not any(prior_assertions.values()):
+                path, scope = next(iter(bindings.items()))
+                if scope:
+                    outside = uncovered_operations(repo, state["base"], tree, set(paths) - {path}, scope, request + " " + recommendation)
+                    if outside:
+                        issue = ("The registered example exercises " + scope["function"] +
+                                 ". It cannot verify changes to " + ", ".join(outside) +
+                                 ". Provide a named project assertion for that operation.")
+                        state.update(verification="unverified_fix", evidence_blocker={"missing": issue},
+                                     assertion_scopes=bindings)
+                        raise Stop(issue, category="verification")
             if wants_case and not has_evidence_plan and (needs_approval or not selected):
                 if self._request_case(record, plan, selected, base_files, optional=not needs_comparison):
                     if attempt["edited"]:
@@ -1803,6 +1824,8 @@ class Engine:
                 # What the approved run can show, recorded before the operator is asked for anything.
                 state["evidence_plan"] = self._evidence_plan(state, additions, cases, selected, prior_assertions,
                                                              retained_failure, needs_comparison, intent, setup)
+                if bindings:
+                    state["evidence_plan"]["assertion_scopes"] = bindings
                 state["attempts"].pop()  # Waiting for the operator does not consume a correction.
                 earlier = next((a for a in reversed(state["attempts"]) if a.get("checks")), None)
                 state.pop("test_review_supersedes", None)
@@ -1876,10 +1899,15 @@ class Engine:
                 {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}
                 for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline],
                 paths=paths, existing_behavior=needs_comparison)
+            observed_files = {label.partition("::")[0] for label in proof["fail_to_pass"]}
+            paired_scopes = {path: scope for path, scope in bindings.items() if path in observed_files}
+            if paired_scopes and proof["status"] == "demonstrated":
+                proof["assertion_scopes"] = paired_scopes
+                proof.update(example_result(paired_scopes))
             attempt["proof"] = proof
             unverified_fix = needs_comparison and proof["category"] == "bug_fix" and (
-                proof["status"] != "demonstrated" or proof.get("incomplete"))
-            if unverified_fix and proof["status"] == "demonstrated" and proof.get("incomplete"):
+                proof["status"] not in ("demonstrated", "example_demonstrated") or proof.get("incomplete"))
+            if unverified_fix and proof["status"] in ("demonstrated", "example_demonstrated") and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
                              reason="Required comparisons are incomplete: " + "; ".join(proof["incomplete"][:3]))
             if (unverified_fix and not needs_approval and all(automatic_tree(repo, state["base"], tree, c) for c in selected)

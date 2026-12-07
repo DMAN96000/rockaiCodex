@@ -5,6 +5,7 @@ import json
 import sys
 import tempfile
 
+from .case_data import displayed_proof
 from .continuity import describe as describe_follow_up
 from .memory import notes_path
 from .core import Settings, Stop, load
@@ -27,7 +28,7 @@ CATEGORIES = {
 
 
 def show_proof(state):
-    proof = state.get("proof_of_fix")
+    proof = displayed_proof(state.get("proof_of_fix"))
     if proof:
         category = CATEGORIES.get(proof.get("category"))
         print("Proof of fix: " + proof["status"] + (f" ({category})" if category else ""))

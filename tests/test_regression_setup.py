@@ -300,6 +300,15 @@ class SetupDashboardTests(Fixture):
             self.assertEqual(load(self.entry["config"]), self.original)
             click("Activate reviewed registration")
             self.assertIn("Registration active", at.success[0].value)
+            # A receipt cannot report active on a checkout carrying an ordinary Git lock.
+            lock_path = self.repo.root / ".git/index.lock"
+            lock_path.write_bytes(b"synthetic Git owner")
+            at.run()
+            self.assertFalse(any("Registration active" in row.value for row in at.success))
+            self.assertTrue(any("repository owner" in row.value for row in at.error))
+            self.assertEqual(lock_path.read_bytes(), b"synthetic Git owner")
+            lock_path.unlink()
+            at.run()
             click("Close setup")
             at.chat_input(key="composer").set_value("Fix editing an existing key with different letter case creating a duplicate.").run()
             self.assertTrue(RUNNER.wait(60))
@@ -309,6 +318,8 @@ class SetupDashboardTests(Fixture):
             at.run()
             repair = self.ws.view(at.session_state["conversation"])["turns"][-1]["run"]
             self.assertEqual(repair["status"], "ready", repair.get("error"))
+            self.assertEqual(repair["proof_of_fix"]["status"], "example_demonstrated")
+            self.assertIn("whether edits persisted are unverified", repair["proof_of_fix"]["reason"])
             pair, = repair["attempts"][-1]["proof"]["comparisons"]
             self.assertEqual((pair["baseline_with_tests"]["tests_run"], pair["candidate"]["tests_run"]), (5, 5))
             self.assertEqual((pair["baseline_with_tests"]["code"], pair["candidate"]["code"]), (1, 0))

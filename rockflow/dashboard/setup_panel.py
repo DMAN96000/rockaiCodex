@@ -1,5 +1,6 @@
 """Project-scoped setup actions for the Streamlit dashboard."""
 from ..core import Stop
+from ..setup_examples import scope_text
 from ..regression_setup import RegressionSetup
 
 
@@ -23,6 +24,8 @@ def setup_panel(st, ws, project, md):
             service = RegressionSetup(ws, project_id)
             state = service.current()
             phase, report = service.preview(state) if state else ("new", None)
+            if state and (state.get("test_review_tree") or state.get("commit")):
+                st.info(scope_text(state.get("assertion_scope")))
             if phase in ("active", "registered"):
                 if phase == "active":
                     st.success("Registration active. The named smoke example passed on the accepted setup revision.")

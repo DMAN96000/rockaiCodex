@@ -15,7 +15,7 @@ from .core import Check, Settings, Stop, load, lock, matches, object_keys, save,
 from .engine import Engine
 from .git import edit
 from .onboarding import detect
-from .setup_examples import CASES, CLASS, INPUT, SMOKE, harness, seams, seed
+from .setup_examples import CASES, CLASS, INPUT, SMOKE, assertion_scope, harness, seams, seed
 from .setup_repair import repair_plan, require_clean, stage_repair
 from .verification import _discovery, inventory_problem, measures_inventory, module_command
 from .workspace import RUNNER
@@ -118,7 +118,8 @@ class SetupEngine(Engine):
             if "question" in reply:
                 return self._question(record, reply["question"])
             seam = dict(options[reply["test"]], **reply.get("sample", {}))
-            contents = {CASES: seed(seam), info["module"]: harness(seam)}
+            generated = harness(seam, info["module"])
+            contents = {CASES: seed(seam), info["module"]: generated}
             tracked = repo.entries(base)
             for path in list(contents):
                 if path not in tracked:
@@ -130,6 +131,8 @@ class SetupEngine(Engine):
             self._ensure_unprotected(paths)
             if contents:
                 edit(repo, checkout, [dict(path=p, old="", new=v) for p, v in contents.items()], paths, paths)
+            blob = repo.output("hash-object", "--stdin", data=generated.encode())
+            state["assertion_scope"] = assertion_scope(seam, info["module"], blob)
             state.update(anchor=reply["test"], test_source=seam["test"], application_source=seam["source"],
                          assertion=seam["assertion"], implementation=seam["implementation"],
                          sample=dict(input=seam["input"], expected=str(seam["expected"])))
@@ -190,6 +193,9 @@ class SetupEngine(Engine):
         state = record.state
         checkout, base = Path(state["checkout"]), state["base"]
         tree, actual = repo.candidate(checkout, state["branch"], base, paths)
+        scope = state.get("assertion_scope")
+        if scope and repo.head(tree + ":" + scope["module"]) != scope["blob"]:
+            raise Stop("The staged harness differs from its described assertion. Setup stopped before approval.")
         diff = self._record_diff(record, repo, checkout)
         if paths != actual or diff != repo.diff(base, tree, complete=True):
             raise Stop("The generated setup does not match its complete review diff.")
@@ -285,7 +291,7 @@ class RegressionSetup:
                         write=desired["write"], draft_check=draft_check,
                         method=final_check["case_test_class"] + ".test_" + SMOKE)
             if repair:
-                info.update(repair=migration, read=desired["read"], method=migration["methods"][0])
+                info.update(repair=migration, read=desired.get("read", list(cfg.read)), method=migration["methods"][0])
             engine = self._engine(raw, info, model=True)
             result = engine._start(behavior, base, trigger={"setup": info})
             save(self.pointer, {"id": result["id"]})
@@ -337,7 +343,7 @@ class RegressionSetup:
             # and clean destination are independently checked again under the existing checkout locks.
             ref = self.owner.cfg.base
             ref = ref if ref.startswith("refs/heads/") else "refs/heads/" + ref
-            with self.repo.locked_checkout(ref, pin_ref=True):
+            with self.repo.activation_guard(ref):
                 if (self.repo.head(ref) != token or self.repo.head(token + "^{tree}") != accepted["approved_test_tree"]
                         or self.repo.git("status", "--porcelain", "--untracked-files=all")
                         or engine._operation_in_progress(self.repo)):
@@ -347,7 +353,8 @@ class RegressionSetup:
                     desired["checks"].append(info["registration"])
                 else:
                     desired["checks"][info["index"]] = info["registration"]
-                if "read" in info:
+                # The preview shows the effective scope. Keep the original spelling when it already applies.
+                if "read" in info and info["read"] != list(engine.cfg.read):
                     desired["read"] = info["read"]
                 desired["write"] = info["write"]
                 if digest(desired) != info["desired"]:
@@ -363,6 +370,8 @@ class RegressionSetup:
                 or digest(raw) != state["trigger"]["setup"]["desired"]):
             return False
         commit = state["commit"]
+        ref = self.owner.cfg.base
+        self.repo.require_activation_available(ref if ref.startswith("refs/heads/") else "refs/heads/" + ref)
         head = self.repo.resolve(self.owner.cfg.base)
         if head != commit and not evidence_setup(Settings.parse(raw, self.config.parent), self.repo.entries(head))["ready"]:
             return False

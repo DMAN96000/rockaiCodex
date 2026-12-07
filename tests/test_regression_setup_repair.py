@@ -77,7 +77,7 @@ class RepairTests(RepairFixture):
         self.assertEqual(set(ready["files_modified"]), {OLD, NEW, MODULE})
         self.assertEqual(self.repo.git("show", commit + ":" + NEW), self.data)
         self.assertEqual(self.repo.git("show", commit + ":" + MODULE).decode(),
-                         self.source.replace(self.reader, f"Path({NEW!r})"))
+                         self.source.replace(self.reader, f"(Path(__file__).resolve().parents[1] / {NEW!r})"))
         self.assertNotIn(OLD, self.repo.entries(commit))
         self.assertEqual(self.repo.head("main"), self.base)
         self.service.act(key, "accept", self.service.preview(ready)[1]["preview_id"])
@@ -142,7 +142,7 @@ class RepairTests(RepairFixture):
         self.commit()
         verified = self.ready()
         changed = self.repo.git("show", verified["commit"] + ":" + MODULE).decode()
-        self.assertIn(f"EXAMPLES = Path({NEW!r})", changed)
+        self.assertIn(f"EXAMPLES = (Path(__file__).resolve().parents[1] / {NEW!r})", changed)
         self.assertIn("json.loads(EXAMPLES.read_text())", changed)
         path.write_text(self.source + "\nOTHER = " + self.reader + "\n")
         self.commit()
@@ -190,6 +190,40 @@ class RepairDashboardTests(RepairFixture):
     def make_app(self, AppTest):
         return AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60)
 
+    @staticmethod
+    def displayed_registration(at):
+        cards = (json.loads(element.value) for element in at.json)
+        registration, = [card for card in cards if isinstance(card, dict) and "check" in card]
+        return registration
+
+    def test_omitted_read_displays_the_default_and_stays_omitted_after_activation(self):
+        from streamlit.testing.v1 import AppTest
+        del self.raw["read"]
+        save(self.entry["config"], self.raw)
+        with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
+            at = self.make_app(AppTest).run()
+            at.button(key="project-tab-" + APP["id"]).click().run()
+
+            def click(label):
+                button, = [b for b in at.button if b.label == label]
+                button.click().run()
+                self.assertFalse(list(at.exception))
+
+            click("Repair regression setup")
+            click("Prepare repair proposal")
+            registration = self.displayed_registration(at)
+            self.assertEqual(registration["read"], ["*"])
+            self.assertEqual(registration["write"], [APP["source"], NEW])
+            click("Approve this setup candidate to run checks")
+            click("Accept verified setup files")
+            self.assertEqual(load(self.entry["config"]), self.raw)
+            click("Activate reviewed registration")
+            self.assertTrue(any("Registration active" in msg.value for msg in at.success))
+        expected = dict(self.raw, checks=[dict(self.raw["checks"][0], regression_cases=NEW)],
+                        write=[APP["source"], NEW])
+        self.assertEqual(load(self.entry["config"]), expected)
+        self.assertEqual(list(self.ws.engine(APP["id"]).cfg.read), ["*"])
+
     def test_analysis_then_repair_then_proven_fix(self):
         from streamlit.testing.v1 import AppTest
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
@@ -214,6 +248,7 @@ class RepairDashboardTests(RepairFixture):
             click("Repair regression setup")
             click("Prepare repair proposal")
             draft = self.service.current()
+            self.assertEqual(self.displayed_registration(at)["read"], [*self.raw["read"], NEW])
             self.assertEqual(draft["attempts"], [])
             self.assertFalse((self.repo.root / NEW).exists())
             click("Approve this setup candidate to run checks")

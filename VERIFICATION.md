@@ -1,5 +1,17 @@
 # Verification record
 
+## Setup pilot hardening on the protected-example repair
+
+Public, synthetic comparisons used parent `e6cfe8786759109a00d9d42c350e880f7694155f`, Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0.
+
+| Reproduction | Pinned parent | Follow-up |
+| --- | --- | --- |
+| Kill activation immediately before or after the settings write | HEAD, index and branch locks remained. A Git commit exited 128 in both cases. The post-write panel reported active. | With Chromium driving each local Streamlit app, the test killed its server at the write. Reopening offered activation before the write, or showed its receipt after the write. An ordinary Git commit succeeded in both checkouts. Foreign, replaced or orphaned lock ownership blocks activation. |
+| Run the file-relative reader from an unrelated working directory | Original passed. Migrated reader and newly generated harness both failed to find their JSON. | Original and migrated readers passed the named case from that directory. The generated baseline passed there too. Migration retained the literal bytes and its exact scope. |
+| Use an editing-count example to verify a status filter | The unrelated editing comparison earned a ready fix, including when the candidate changed both functions. A silently dropped edit also earned a demonstrated fix. | The status change stops before approval and names the uncovered operation. The dropped edit can still pass the count example, but the stored result and UI limit proof to the returned count; persistence remains unverified. |
+
+All 811 discovered tests passed with zero skips in six batches. Chromium 131.0.6778.0 drove the real local dashboard. The positive browser journey used separate setup execution approval, file acceptance, registration activation and the ordinary candidate's exact-tree execution approval. Its registered example actually failed on the original and passed on the candidate. Older custom registrations retain named outcomes with unknown request coverage. The tests use scripted model replies. Hosted Studio, private runners and shared storage were outside this verification. Long-check UI responsiveness, stale chat after activation, broader unsupported-case guidance, skipped anchors and superseded drafts remain separate review items.
+
 ## Repairing a protected example registration
 
 Starting from `3a74fccf18c1849d4c555adbe8ea555034972313`, both the app-file and notebook Streamlit AppTests exercised a fictional project with two existing examples under protected `tests/`. Analysis completed before repair. A separate fix request explained its missing evidence and offered no execution approval. The active project offered **Repair regression setup**.
@@ -7,6 +19,8 @@ Starting from `3a74fccf18c1849d4c555adbe8ea555034972313`, both the app-file and 
 The proposal contained exactly three changed paths: the removed old JSON, its byte-identical replacement in the project root, and the original harness with one pathname expression changed. The check command and protections were preserved. Exact-tree approval ran four methods on each revision. The two registered methods, ending in `test_stored_name` and `test_unknown_status`, passed in both complete inventories. Acceptance alone left the old registration in place. Activation updated the registration and granted the exact JSON destination in this fixture's read and write scopes. A later ordinary repair for the status label then recorded exit 1 on the original with the new example and exit 0 on the approved candidate.
 
 All nine focused migration tests passed. They include an interrupted activation that resumes from the old registration without rerunning checks, a stale accepted revision that cannot activate, missing or local-only data, a destination collision, an ambiguous harness, uncollected cases, incomplete output and repeated setup. The 794-test compatibility suite passed in class-preserving batches on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0. The local startup checks used loopback. The CLI change and conversation demos stopped at execution approval and the weekly repair stopped for missing eligible comparison evidence. Models were scripted and all test data were synthetic. Hosted Studio and private runners were not exercised.
+
+On `e6cfe8786759109a00d9d42c350e880f7694155f`, removing the optional `read` field from the synthetic repair registration produced an effective scope of `["*"]`, then `prepare_repair()` raised `KeyError: 'read'`. The app and notebook tests now verify that the proposal displays that default, the original configuration survives file acceptance, and activation preserves the omitted field. With explicit narrow scope, both previews include the exact destination and activation persists it. All 11 repair tests passed on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0.
 
 ## Native regression setup
 

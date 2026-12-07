@@ -2,6 +2,7 @@
 import ast
 import json
 import re
+from pathlib import PurePosixPath
 
 from .core import matches, scoped
 from .verification import _discovery, module_command, test_module
@@ -125,7 +126,7 @@ def seams(repo, base, cfg, check, hidden):
     return result
 
 
-def harness(seam):
+def harness(seam, module):
     expected_type = "int" if type(seam["expected"]) is int else "str"
     return f'''"""Project-owned regression examples for {seam["origin"]}.{seam["function"]}."""
 import json
@@ -135,12 +136,15 @@ import unittest
 
 from {seam["origin"]} import {seam["function"]} as operation
 
+ASSERTION_SCOPE = {(seam["origin"], seam["function"], seam["expression"], expected_type)!r}
+PROJECT_ROOT = Path(__file__).resolve().parents[{len(PurePosixPath(module).parts) - 1}]
+
 
 def example(row):
     def check(self):
         value = row["input"]
         self.assertIsNotNone(re.fullmatch({INPUT!r}, value))
-        self.assertEqual(Path(operation.__code__.co_filename).resolve(), Path({seam["source"]!r}).resolve())
+        self.assertEqual(Path(operation.__code__.co_filename).resolve(), (PROJECT_ROOT / {seam["source"]!r}).resolve())
         actual = {seam["expression"]}
         self.assertIs(type(actual), {expected_type})
         self.assertEqual(str(actual), row["expected"])
@@ -151,10 +155,101 @@ class {CLASS}(unittest.TestCase):
     pass
 
 
-for row in json.loads(Path({CASES!r}).read_text(encoding="utf-8")):
+for row in json.loads((PROJECT_ROOT / {CASES!r}).read_text(encoding="utf-8")):
     setattr({CLASS}, "test_" + row["id"], example(row))
 '''
 
 
 def seed(seam):
     return json.dumps([dict(id=SMOKE, input=seam["input"], expected=str(seam["expected"]))], indent=2) + "\n"
+
+def scope_text(scope):
+    if not scope:
+        return ("The registered harness has no verified assertion description. Only the collected example's "
+                "own outcome is recorded; its coverage of the request is unknown.")
+    return scope["assertion"] + " " + scope["limit"]
+
+
+def assertion_scope(seam, module, blob):
+    expression = seam["expression"].replace("operation(", seam["origin"] + "." + seam["function"] + "(", 1)
+    return dict(module=module, blob=blob, source=seam["source"], function=seam["function"],
+                assertion=f"Compares {expression} with the example's expected value.",
+                limit=("Only the returned count is compared. Item values and whether edits persisted are unverified."
+                       if expression.startswith("len(") else
+                       "Only the returned scalar is compared. Side effects and other operations are unverified."))
+
+
+def registered_scope(repo, base, tree, cfg, check, hidden):
+    """Recognize the exact native harness bytes on both revisions, without loading any project module."""
+    if check.regression_cases != CASES or check.visibility != "visible":
+        return
+    discovery = _discovery(check.argv)
+    if not discovery:
+        return
+    module = str(PurePosixPath(discovery["start"]) / "test_rockflow_examples.py")
+    target = module_command(discovery, module)
+    if (not target or target[1] + "." + CLASS != check.case_test_class or module in cfg.local_read
+            or not scoped(module, cfg.read) or matches(module, hidden) or not matches(module, check.protected_paths)):
+        return
+    if module not in repo.entries(base) or module not in repo.entries(tree):
+        return
+    blob = repo.head(base + ":" + module)
+    if blob != repo.head(tree + ":" + module):
+        return
+    if int(repo.output("cat-file", "-s", blob)) > 8192:
+        return
+    raw = repo.git("cat-file", "blob", blob)
+    try:
+        parsed = ast.parse(raw.decode("utf-8"))
+        declaration, = [n for n in parsed.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+                        and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "ASSERTION_SCOPE"]
+        origin, function, expression, result = ast.literal_eval(declaration.value)
+        if (not all(isinstance(x, str) for x in (origin, function, expression, result))
+                or not all(x.isidentifier() for x in origin.split("."))
+                or not function.isidentifier() or result not in ("str", "int")):
+            return
+        call = ast.parse(expression, mode="eval").body
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "len":
+            if call.keywords or len(call.args) != 1:
+                return
+            call = call.args[0]
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "operation"
+                and not call.keywords and call.args and isinstance(call.args[-1], ast.Name) and call.args[-1].id == "value"):
+            return
+        for arg in call.args[:-1]:
+            ast.literal_eval(arg)
+        seam = dict(origin=origin, source=origin.replace(".", "/") + ".py", function=function, expression=expression,
+                    expected=0 if result == "int" else "")
+        if (raw == harness(seam, module).encode() and scoped(seam["source"], cfg.read)
+                and seam["source"] not in cfg.local_read and not matches(seam["source"], hidden)):
+            return dict(assertion_scope(seam, module, blob), baseline=base, candidate=tree)
+    except (SyntaxError, UnicodeError, ValueError, TypeError, RecursionError):
+        return
+
+
+def uncovered_operations(repo, base, tree, paths, scope, request):
+    """Ignore only the body of the registered function. Report any other source change conservatively."""
+    outside = set(paths) - {scope["source"]}
+    if scope["source"] in paths:
+        if scope["source"] not in repo.entries(base) or scope["source"] not in repo.entries(tree):
+            return sorted(outside | {scope["source"]})
+
+        def structure(revision):
+            module = _source(repo, revision, scope["source"])
+            found = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == scope["function"]]
+            if len(found) != 1:
+                raise ValueError
+            found[0].body = []
+            return ast.dump(module), {n.name: ast.dump(n) for n in module.body if isinstance(n, ast.FunctionDef)}
+
+        try:
+            left, old = structure(base)
+            right, new = structure(tree)
+            # An exact operation name in the request is independent of the model's chosen edit.
+            outside.update(name for name in old if name != scope["function"] and
+                           re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", request))
+            if left != right:
+                outside.update([k for k in old.keys() | new.keys() if old.get(k) != new.get(k)] or [scope["source"]])
+        except (ValueError, SyntaxError, UnicodeError, RecursionError):
+            outside.add(scope["source"])
+    return sorted(outside)

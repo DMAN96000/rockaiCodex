@@ -898,7 +898,7 @@ class DashboardAppTests(unittest.TestCase):
         pair, = run["attempts"][-1]["proof"]["comparisons"]
         self.assertEqual((pair["baseline_with_tests"]["code"], pair["candidate"]["code"]), (1, 0))
         self.assertEqual(run["candidate_tree"], pending["test_review_tree"])
-        self.assertEqual(run["proof_of_fix"]["status"], "demonstrated")
+        self.assertEqual(run["proof_of_fix"]["status"], "example_demonstrated")
         self.assertEqual(repo.head("main"), base)
         self.click(prefix="review-")
         self.click(prefix="accept-open")
@@ -916,7 +916,7 @@ class DashboardAppTests(unittest.TestCase):
             self.wait(review_fixture=False)
         run = self.ws.view(self.at.session_state["conversation"])["turns"][-1]["run"]
         self.assertEqual(run["status"], "ready", run.get("error"))
-        self.assertEqual(run["proof_of_fix"]["status"], "demonstrated")
+        self.assertEqual(run["proof_of_fix"]["status"], "example_demonstrated")
         self.assertEqual(repo.head("main"), base)
         self.assertEqual(self.buttons("test-review-"), [])
         self.click(key="toggle-details")

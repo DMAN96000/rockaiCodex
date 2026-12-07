@@ -74,7 +74,8 @@ class EvidenceBeforeApprovalTests(unittest.TestCase):
         """The same example failed on the original source and passed on the approved candidate, and nothing else did."""
         self.assertEqual(ready["status"], "ready", ready.get("error"))
         self.assertEqual(ready["candidate_tree"], pending["test_review_tree"])
-        self.assertEqual(ready["proof_of_fix"]["status"], "demonstrated")
+        self.assertEqual(ready["proof_of_fix"]["status"], "example_demonstrated")
+        self.assertIn("coverage of the request is unknown", ready["proof_of_fix"]["reason"])
         pair, = ready["attempts"][-1]["proof"]["comparisons"]
         label = f"{project.app['cases']}::{project.app['klass']}.test_{example['id']}"
         self.assertEqual(pair["cases"], {label: {"baseline": "FAIL", "candidate": "ok"}})
@@ -456,7 +457,7 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.assertEqual(self.buttons("test-review-"), [])  # One approval, and no second request.
         pair, = ready["attempts"][-1]["proof"]["comparisons"]
         self.assertEqual((pair["baseline_with_tests"]["code"], pair["candidate"]["code"]), (1, 0))
-        self.assertIn("Fix demonstrated", self.text())
+        self.assertIn("Registered example demonstrated", self.text())
         self.assertEqual(self.repo.head("main"), self.base)
         self.click(prefix="review-")
         self.click(prefix="accept-open")
@@ -474,7 +475,7 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.click(prefix="test-review-")
         ready = self.run_record()
         self.assertEqual((ready["status"], ready["candidate_tree"]), ("ready", pending["test_review_tree"]))
-        self.assertEqual(ready["proof_of_fix"]["status"], "demonstrated")
+        self.assertEqual(ready["proof_of_fix"]["status"], "example_demonstrated")
         self.assertEqual(self.buttons("test-review-"), [])
         self.assertEqual(self.repo.head("main"), self.base)
 
