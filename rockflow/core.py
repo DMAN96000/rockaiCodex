@@ -179,6 +179,8 @@ class Check:
     baseline: bool = False
     failure_report: str = ""
     protect_baseline_tests: bool = False
+    regression_cases: str = ""
+    case_test_class: str = ""
 
     def contract(self, forced=()):
         visibility = self.visibility or ("visible" if self.protected_paths else "contract-only")
@@ -190,6 +192,8 @@ class Check:
             visibility=visibility, exclusive_group=self.exclusive_group,
             source_patterns=list(self.protected_paths) if visibility == "visible" else [],
         )
+        if self.regression_cases:
+            contract["regression_cases"] = self.regression_cases
         if visibility == "visible":
             contract["argv"] = list(self.argv)
         return contract
@@ -199,7 +203,7 @@ class Check:
         object_keys(
             raw, ("name", "argv", "kind"),
             ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths",
-             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests"),
+             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class"),
         )
         name = text(raw["name"], "Check name", 80)
         raw_argv = raw["argv"]
@@ -220,6 +224,16 @@ class Check:
             raise Stop(f"Invalid visibility or baseline flag for {name}")
         if type(raw.get("protect_baseline_tests", False)) is not bool:
             raise Stop("protect_baseline_tests must be boolean")
+        cases = raw.get("regression_cases", "")
+        if cases and (not isinstance(cases, str) or not portable_path(cases) or not cases.endswith(".json")
+                      or kind != "behavioral" or not always or visibility != "visible" or not raw.get("baseline")):
+            raise Stop("regression_cases needs a portable JSON path and a mandatory visible baseline behavioral check")
+        case_class = raw.get("case_test_class", "")
+        if not isinstance(case_class, str) or bool(cases) != bool(case_class) or (cases and
+                not re.fullmatch(r"(?:[A-Za-z_]\w*\.)+[A-Za-z_]\w*", case_class)):
+            raise Stop("A regression_cases check needs its trusted, fully qualified unittest case_test_class")
+        if not isinstance(cases, str):
+            raise Stop("regression_cases must be a path")
         if always and "exclusive_group" in raw:
             raise Stop("Exclusive groups apply only to optional acceptance checks")
         if paths or line:
@@ -234,7 +248,7 @@ class Check:
             visibility, text(raw["exclusive_group"], "Exclusive group", 80) if "exclusive_group" in raw else "",
             raw.get("baseline", False),
             text(raw["failure_report"], "Failure reporting", 1000) if "failure_report" in raw else "",
-            raw.get("protect_baseline_tests", False),
+            raw.get("protect_baseline_tests", False), cases, case_class,
         )
 
 

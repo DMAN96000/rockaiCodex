@@ -9,6 +9,7 @@ rockflow.workspace, and acceptance happens only in the confirmation dialog.
 """
 from contextlib import nullcontext
 from datetime import datetime
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 from uuid import uuid4
@@ -602,6 +603,20 @@ def main():
                           on_click=open_sheet, args=("task", turn["id"], "answer"))
             options_block(turn, latest, cards=True, summary=summary)
         elif key == "needs_answer":
+            if run.get("test_review_tree") and latest:
+                tree = run["test_review_tree"]
+                st.markdown("**Review proposed test edits** · Not run")
+                st.caption("Check the assertions and expected results in this candidate. Approval runs the "
+                           "configured checks and applicable baseline comparison.")
+                diff = ws.diff(project["id"], run["id"])
+                if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
+                    st.code(diff, language="diff")
+                    st.button("Run reviewed tests", key=f"test-review-{run['id']}-{tree}",
+                              disabled=bool(RUNNER.active()), on_click=start,
+                              args=(f"Run reviewed tests {run['id']} {tree}",))
+                else:
+                    st.warning("The recorded review diff is unavailable. Start a fresh request.")
+                return
             response_text(status.get("question") or "", question=True)
             if latest:
                 st.caption("Answer in the box below.")
@@ -822,19 +837,23 @@ def main():
         if not attempts:
             st.markdown("No checks have run yet.")
             return
-        rows = ["| Check | Result | Tests |", "| --- | --- | --- |"]
+        rows = ["| Check | Result | Tests | Tested revision |", "| --- | --- | --- | --- |"]
         for row in attempts[-1]["checks"]:
             count = "–" if row.get("tests_run") is None else V.plural(row["tests_run"], "test") + (
                 f", {row['tests_skipped']} skipped" if row.get("tests_skipped") else "")
-            rows.append(f"| `{row['name']}` | {V.check_outcome(row)} | {count} |")
+            rows.append(f"| `{row['name']}` | {V.check_outcome(row)} | {count} | `{row.get('tree') or 'unrecorded'}` |")
         st.markdown("\n".join(rows))
         baseline = list((run.get("baseline_checks") or {}).values())
         if baseline:
             st.caption("On the original code: " + "; ".join(
-                f"{b['name']} {V.check_outcome(b).lower()}"
+                f"{b['name']} {V.check_outcome(b).lower()} at {b.get('tree') or 'unrecorded'}"
                 + (f", {V.plural(b['tests_run'], 'test')}" if b.get("tests_run") is not None else "")
                 for b in baseline))
         for row in attempts[-1]["checks"]:
+            if row.get("literal_outcomes"):
+                with st.expander("Regression examples · " + row["name"]):
+                    for name, outcome in row["literal_outcomes"].items():
+                        st.text(f"{name}: {outcome}")
             if V.check_outcome(row) != "Passed":
                 with st.expander(f"Output of {row['name']}", expanded=True):
                     st.code((row.get("error", "") + "\n" + row.get("output", "")).strip(), language=None)
@@ -877,6 +896,15 @@ def main():
         if proof.get("fail_to_pass"):
             label("Failed before, pass now")
             st.markdown("\n".join(f"- `{name.split('::')[-1]}`" for name in proof["fail_to_pass"]))
+        attempt = V.last_with(run, "proof") or {}
+        for comparison in attempt.get("proof", {}).get("comparisons", []):
+            if comparison.get("module") not in attempt.get("proposed_cases", {}):
+                continue
+            before, after = comparison["baseline_with_tests"], comparison["candidate"]
+            st.caption(f"Original source with proposed examples: {before['tree']} · "
+                       f"Candidate: {after['tree']}")
+            for name, statuses in comparison["cases"].items():
+                st.text(f"{name.split('::')[-1]}: {statuses['baseline']} → {statuses['candidate']}")
         if proof.get("pass_on_both"):
             label("Passed on both")
             st.markdown("\n".join(f"- `{name.split('::')[-1]}`" for name in proof["pass_on_both"]))

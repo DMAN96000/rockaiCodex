@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+
+from fixture_review import approve_scripted_candidates
 from unittest.mock import patch
 
 from rockflow import items
@@ -31,6 +33,7 @@ class OptionsJourneyTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        approve_scripted_candidates(self, self.root)
         self.config = options.setup(self.root)
         self.repo = GitRepo(self.root / "rulebook")
         self.base = self.repo.head("main")

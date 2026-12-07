@@ -89,6 +89,8 @@ def show_change(engine, state):
                 print(f"  {result['name']} ran {result['tests_run']} tests ({result['tests_skipped']} skipped)")
             if result.get("evidence_error"):
                 print(f"  {result['name']}: {result['evidence_error']}")
+    if state.get("test_review_tree"):
+        print(f"Proposed diff: {engine.status_path(state['id']).parent / 'candidate.diff'}")
     if state.get("question"):
         print(f"Product question: {state['question']}")
     if state.get("error"):

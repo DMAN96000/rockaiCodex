@@ -8,6 +8,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from fixture_review import approve_scripted_candidates
+
 from example.dashboard import fixture, scripted
 from rockflow import configure
 from rockflow.conversation import Conversation, project as open_project
@@ -25,6 +27,7 @@ class ProjectIdentityTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        approve_scripted_candidates(self, self.root)
         self.home = fixture.create(self.root / "demo")
         self.ws = Workspace(self.home)
         self.config = Path(self.ws.project("pantry-planner")["config"])

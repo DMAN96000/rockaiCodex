@@ -191,6 +191,19 @@ def module_command(found, path):
     return found["prefix"] + directories + found["options"] + ("-p", module.name.replace("[", "[[]"), "-v"), name
 
 
+def changes_test_inputs(paths, checks):
+    """Recognize test/support files and the module patterns of configured unittest discovery."""
+    for path in paths:
+        parts = PurePosixPath(path).parts
+        if test_module(path) or any(part.lower() in ("test", "tests", "spec", "specs", "__tests__")
+                                    for part in parts[:-1]):
+            return True
+        if re.search(r"(?:^conftest\.py$|[._-](?:test|spec)\.)", parts[-1], re.I):
+            return True
+    discoveries = [_discovery(check.argv) for check in checks]
+    return any(module_command(found, path) for found in discoveries if found for path in paths)
+
+
 _FIX = re.compile(r"\b(?:fix\w*|bugs?|broken|defects?|regressions?|incorrect(?:ly)?|wrong(?:ly)?|crash\w*|repair\w*|correct"
                   r"|(?:doesn'?t|does not|isn'?t|is not|no longer|stopped) work(?:s|ing)?|not working)\b", re.I)
 _PRESERVE = re.compile(r"\bwithout chang\w* (?:\w+ ){0,2}(?:behaviou?r|output|results?|functionality)\b"

@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+
+from fixture_review import approve_scripted_candidates
 from unittest.mock import patch
 
 from rockflow.__main__ import main
@@ -114,6 +116,7 @@ class ModelSelectionTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        approve_scripted_candidates(self, self.root)
         app = self.root / "app"
         app.mkdir()
         self.repo = GitRepo(app)

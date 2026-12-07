@@ -17,10 +17,11 @@ from .core import (
     Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
     scoped, strings, text,
 )
+from .case_data import added_literal_cases, literal_cases, observed_cases, record_case_comparison
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import review_input, runtime_identity
-from .verification import change_intent, changed_cases, classify, compare_tests, proof_summary, run_counts, test_module
+from .verification import change_intent, changed_cases, changes_test_inputs, classify, compare_tests, proof_summary, run_counts, test_module
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -66,7 +67,8 @@ class Engine:
         # Keep old run policy hashes valid when a project uses the original schema.
         for check in policy["checks"]:
             for field, default in (("purpose", ""), ("applies_when", ""), ("visibility", ""),
-                                   ("exclusive_group", ""), ("baseline", False), ("failure_report", ""), ("protect_baseline_tests", False)):
+                                   ("regression_cases", ""), ("case_test_class", ""), ("exclusive_group", ""),
+                                   ("baseline", False), ("failure_report", ""), ("protect_baseline_tests", False)):
                 if check[field] == default:
                     del check[field]
         # The built-in runner's api_types only declares which API types its runner accepts for a named model
@@ -475,7 +477,8 @@ class Engine:
         return {"summary": summary, "steps": steps, "paths": paths, "checks": checks}
 
     def _ensure_unprotected(self, paths):
-        if self.tests_only and any(not (test_module(p) or p.startswith("tests/")) for p in paths):
+        case_files = {c.regression_cases for c in self.checks.values() if c.regression_cases}
+        if self.tests_only and any(not (p in case_files or test_module(p) or p.startswith("tests/")) for p in paths):
             raise Stop("Tests-only request: source edits are outside the configured turn scope", category="policy")
         if self.baseline_tests.intersection(paths):
             raise Stop("Existing regression files are protected by check policy", category="policy")
@@ -562,7 +565,10 @@ class Engine:
     def _run_check(self, repo, record, tree, check):
         record.note("check_start", tree=tree, name=check.name, kind=check.kind, argv=check.argv, timeout=check.timeout)
         invoked = False
+        examples = []
         try:
+            if check.regression_cases:
+                examples = literal_cases(repo, tree, check.regression_cases)
             with repo.snapshot(tree, record.directory) as snapshot:
                 invoked = True
                 result = self.runner.run(check, snapshot)
@@ -585,6 +591,12 @@ class Engine:
             "executed_argv": result.executed_argv,
             **evidence,
         }
+        if check.regression_cases:
+            statuses = observed_cases(check, examples, output)
+            outcome["literal_outcomes"] = statuses
+            gaps = [name for name, status in statuses.items() if status != "ok"]
+            if result.code == 0 and gaps:
+                outcome["error"] = "Missing passing evidence for regression examples: " + ", ".join(gaps)
         record.note("check_result", **outcome)
         return outcome
 
@@ -1401,7 +1413,22 @@ class Engine:
             if state["status"] != "needs_input" or answer is None:
                 raise Stop("Supply an answer for needs_input, or use retry to start from a preserved base")
             reply = text(answer, "Product answer")
-            state["answers"].append({"question": state.pop("question"), "answer": reply})
+            pending = state.get("test_review_tree")
+            if pending:
+                if reply != f"Run reviewed tests {state['id']} {pending}":
+                    raise Stop("Review the candidate diff and confirm the exact tree shown in the question.")
+                tree, _ = repo.candidate(Path(state["checkout"]), state["branch"], state["base"], state["plan"]["paths"])
+                shown = (directory / "candidate.diff").read_bytes()
+                actual = repo.diff(state["base"], tree, complete=True).encode("utf-8")
+                if tree != pending or shown != actual:
+                    raise Stop("The candidate changed since the test review. Start a fresh request.")
+                state["approved_test_tree"] = pending
+                del state["test_review_tree"]
+                state.pop("test_review_digest", None)
+                state.pop("question")
+                record.note("test_execution_approved", tree=pending)
+            else:
+                state["answers"].append({"question": state.pop("question"), "answer": reply})
             if state.get("pending_test_conflicts"):
                 conflicts = state.pop("pending_test_conflicts")
                 if reply.strip().casefold() == "keep characterization":
@@ -1411,7 +1438,7 @@ class Engine:
                     state["verify_checkpoint"] = False
                     self._remember_findings(state, state["attempts"][-1])
                     state["clarified_correction"] = True
-            if state.get("plan") and state.get("feedback", {}).get("failed_checks"):
+            if not pending and state.get("plan") and state.get("feedback", {}).get("failed_checks"):
                 state["clarified_plan"] = True
             record.finish("running", error="")
             return self._analyze(record, repo) if state.get("kind") == "analysis" else self._advance(record, repo)
@@ -1475,7 +1502,7 @@ class Engine:
                                             origin=state.get("origin"), review=state.get("review_preset"))
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
-                "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests",
+                "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests", "required_literal_cases",
             ) if field in state}
             # Recover older records too. Only adopt trees previously captured by candidate().
             for attempt in state["attempts"]:
@@ -1581,7 +1608,8 @@ class Engine:
             allow_replan = not state.get("plan_revised")
             partial = bool((state.get("feedback") or {}).get("continue_edits"))
             if state.get("verify_checkpoint"):
-                reply = {"summary": "Repeat verification of the recorded candidate.", "edits": []}
+                reply = {"summary": state.pop("test_review_summary", "Repeat verification of the recorded candidate."),
+                         "edits": []}
             else:
                 reply = self._ask("implement", {
                     **shared, "check_contracts": check_catalog, "plan": plan, "repository": explorer.overview(),
@@ -1631,10 +1659,44 @@ class Engine:
                 self._record_diff(record, repo, checkout)
                 record.note("partial_edits", tree=tree, paths=paths)
                 continue
-            if state.get("staged_summaries"):
-                attempt["staged_summaries"] = state.pop("staged_summaries")
             diff = self._record_diff(record, repo, checkout)
             record.note("candidate", tree=tree, paths=paths)
+            additions = {}
+            for check in selected:
+                if check.regression_cases in paths:
+                    additions[check.regression_cases] = added_literal_cases(repo, state["base"], tree, check.regression_cases)
+            for path, required in state.get("required_literal_cases", {}).items():
+                if additions.get(path, [])[:len(required)] != required:
+                    raise Stop("The revised candidate dropped or changed a proposed regression example. "
+                               "Its previous results cannot verify this revision.")
+            if additions:
+                state["required_literal_cases"] = additions
+                attempt["proposed_cases"] = additions
+            other_paths = [p for p in paths if p not in additions]
+            needs_review = (self.tests_only and other_paths) or changes_test_inputs(other_paths, selected)
+            if any(check.regression_cases for check in selected) and other_paths:
+                # The automatic lane covers literal data plus existing application paths explicitly
+                # trusted in project configuration. Wildcards cannot authorize new executable inputs.
+                existing = repo.entries(state["base"])
+                needs_review = needs_review or any(p not in self.cfg.write or p not in existing for p in other_paths)
+            if needs_review and state.get("approved_test_tree") != tree:
+                if not selected:
+                    raise Stop("Proposed test edits are in candidate.diff. No project check was selected. "
+                               "Review the test and configure an applicable check before running it.")
+                if diff != repo.diff(state["base"], tree, complete=True):
+                    raise Stop("The displayed diff differs from the candidate. Review this change manually.")
+                if attempt["edited"]:
+                    state.setdefault("staged_summaries", []).append(reply["summary"])
+                state["test_review_summary"] = reply["summary"]
+                state["test_review_tree"] = tree
+                state["test_review_digest"] = sha256(diff.encode("utf-8")).hexdigest()
+                state["attempts"].pop()  # Waiting for the operator does not consume a correction.
+                return record.finish("needs_input", question=(
+                    "This candidate is outside unattended regression coverage and has not run. Review the complete diff, "
+                    "including its assertions and expected results. To allow the configured checks and "
+                    f"baseline comparison, reply: Run reviewed tests {state['id']} {tree}"))
+            if state.get("staged_summaries"):
+                attempt["staged_summaries"] = state.pop("staged_summaries")
             results = []
             attempt["checks"] = results
             for check in selected:
@@ -1657,6 +1719,12 @@ class Engine:
                 continue
             cases = changed_cases(repo, state["base"], tree, paths)
             proof = compare_tests(self, repo, record, tree, paths, selected, cases, diff)
+            for check, result in zip(selected, results):
+                path = check.regression_cases
+                if path in additions:
+                    overlay = repo.overlay_tests(state["base"], tree, [path], record.directory)
+                    before = self._run_check(repo, record, overlay, check)
+                    record_case_comparison(proof, check, additions[path], before, result)
             recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
             classify(proof, change_intent(request + "\n" + recommendation, repair=bool(state["forced_checks"])), [
                 {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}

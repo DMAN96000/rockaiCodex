@@ -9,7 +9,7 @@ import unittest
 
 from rockflow import verification
 from rockflow.__main__ import show_proof
-from rockflow.core import LocalRunner, Result, Settings
+from rockflow.core import LocalRunner, Result, Settings, Stop
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
 
@@ -121,7 +121,15 @@ class ProofOfFixTests(unittest.TestCase):
         settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*.py"],
                                    "corrections": 0, "checks": [check]}, root)
         self.repo, self.base, self.settings = repo, repo.head("main"), settings
-        state = Engine(settings, model, runner or ProofRunner()).change(request)
+        engine = Engine(settings, model, runner or ProofRunner())
+        state = engine.change(request)
+        self.assertEqual(state["status"], "needs_input", state.get("error"))
+        tree = state["test_review_tree"]
+        self.assertEqual(state["attempts"], [])
+        self.assertEqual(repo.head("main"), self.base)
+        with self.assertRaisesRegex(Stop, "exact tree"):
+            engine.resume(state["id"], "yes")
+        state = engine.resume(state["id"], f"Run reviewed tests {state['id']} {tree}")
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual(self.repo.head("main"), self.base)
         return state, state["attempts"][-1]["proof"]

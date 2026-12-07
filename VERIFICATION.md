@@ -1,5 +1,45 @@
 # Verification record
 
+## Automatic regression examples
+
+A Streamlit AppTest submitted one ordinary bug report to the fictional catalogue:
+`Fix repeated spaces in title searches.` A scripted model proposed the application edit
+and a literal case for the project-approved harness. Git, discovery, assertions, the
+before/after comparison and subsequent rerun were real. The operator supplied no test,
+command or approval to run the example.
+
+| Synthetic check | Revision tested | Result |
+| --- | --- | --- |
+| Original configured suite | Original project commit | 2 tests passed |
+| Original source with the new example | Tree `2f47f11f6670ba0f168861c9132030ef61711e65` | 3 tests ran, `repeat_space` failed |
+| Candidate with the same example | Tree `c790cf9031de2f9e0d42ce090c388b3a22392cef` | All 3 passed |
+| Later candidate reintroducing the bug | Tree `2f47f11f6670ba0f168861c9132030ef61711e65` | The retained example failed again and blocked the candidate |
+
+The later candidate produced the same content tree as the original source with the new
+example. Its run recorded a fresh command invocation. Project acceptance was exercised
+only in the temporary synthetic checkout.
+
+The final full suite passed all 719 tests on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0
+with zero errors, failures or skips. The Python 3.12.16, Git 2.56.1 and Streamlit 1.50.0
+discovery run finished with 715 passes,
+3 packaging-environment skips and zero failures. The subsequent four-test literal-case
+suite also covered a correction attempting to drop a failing example. Both offline demos
+and all seven scripted conversation journeys completed.
+
+### Review reproduction
+
+Run `PYTHONPATH=tests python -m unittest test_literal_regressions -v` for the retained
+case, unrelated project, invalid JSON shape, skipped/unobserved assertions and correction
+that drops a failure. With Streamlit 1.50.0 installed, run
+`PYTHONPATH=tests python -m unittest test_dashboard_app.DashboardAppTests.test_configured_literal_regression_needs_only_the_bug_report test_dashboard_app.DashboardAppTests.test_regression_review_runs_only_after_the_displayed_candidate_is_approved -v`.
+The first dashboard test allows no approval clicks. The second exercises the separate
+review path for executable test source.
+
+Live model selection of appropriate examples, hosted Studio and private integrations
+remain unverified. Evaluate data-driven coverage on an authorized project with its own
+trusted harness. Confirm that the displayed case ID and revision match the actual
+assertion, and that target-branch acceptance remains a separate decision.
+
 ## Consolidated RockFlow review candidate
 
 The application base is `19bcdaee74c0fd728ef6c699bb097a2085f46a83`.

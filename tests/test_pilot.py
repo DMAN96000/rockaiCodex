@@ -87,7 +87,9 @@ class PilotTests(unittest.TestCase):
                 cli(first, "talk", "Characterize invoice totals", code=2)
                 self.assertIn("outside the configured", state(first)["error"])
                 phase = "characterize"
-                cli(first, "talk", "--new", "Add characterization tests only")
+                cli(first, "talk", "--new", "Add characterization tests only", code=2)
+                pending = state(first)
+                cli(first, "talk", f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
                 candidate = state(first)
                 self.assertIn("no tests discovered", cli(first, "talk", "show"))
                 self.assertEqual(catalog[-1]["failure_report"], contract["failure_report"])
@@ -107,7 +109,9 @@ class PilotTests(unittest.TestCase):
                 cli(second, "talk", "--new", "Revise invoice behavior", code=2)
                 self.assertIn("protected by check", state(second)["error"])
                 phase = "implement"
-                cli(second, "talk", "--new", "Floor negative invoices and add a targeted test")
+                cli(second, "talk", "--new", "Floor negative invoices and add a targeted test", code=2)
+                pending = state(second)
+                cli(second, "talk", f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
                 updated = state(second)
                 self.assertEqual(updated["base"], candidate["commit"])
                 self.assertEqual(updated["baseline_checks"]["regression"]["tests_run"], 1)

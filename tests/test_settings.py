@@ -380,7 +380,8 @@ class ModelTests(Base):
                                        "timeout": "300"}, original="Birch")
         pending = self.ws.view(conversation)["turns"][-1]
         self.assertIn("changed in Settings after this task started", V.model_note(pending, self.ws.models()["models"]))
-        self.ws.send(conversation, "Only the same recipe counts.", "Birch")
+        pending = self.ws.send(conversation, "Only the same recipe counts.", "Birch")
+        self.ws.send(conversation, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
         run = self.ws.view(conversation)["turns"][-1]["run"]
         self.assertEqual((run["status"], run["model_selection"]["deployment"]), ("ready", "birch-std-r4"))
         self.assertNotIn("timeout", run["model_selection"])

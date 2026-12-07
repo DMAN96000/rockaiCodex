@@ -93,7 +93,12 @@ results as recorded evidence. The primary recommendation is number 1 and alterna
 When designing tests, compare prior_analysis findings with the intended change. Characterize stable
 behavior and distinguish desired behavior from currently defective behavior. Do not freeze a known bug as a requirement.
 Plan regressions through existing public entry points so the same test runs on the baseline.
-Inspect local conventions and existing regression tests. State concrete steps and identify
+Inspect affected coverage. For a missing functional regression, plan the smallest test using synthetic input,
+name the expected result. When a check declares regression_cases, inspect its trusted test convention and
+append a literal {"id":"case_name","input":"example","expected":"result"} to that JSON list instead of writing
+test code. The project check owns the operation. Keep existing cases. Where an existing configured check covers the behavior, reuse it. Where coverage
+is missing and the project has no suitable data harness, describe the missing input and expected result in the plan.
+Propose executable test edits only if they are part of the requested change; they require a separate review. State concrete steps and identify
 the relevant configured checks and the behavior they should establish.
 Return {"summary":"proposed behavior","steps":["specific implementation step"],
 "paths":["exact existing or new paths that may change"],"checks":["configured check name"]}.

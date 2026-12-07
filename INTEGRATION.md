@@ -753,6 +753,36 @@ checks protect test files present in each pinned baseline, including tests added
 by an accepted candidate. Custom registrations retain their own protection
 policy. For unrelated projects use distinct session directories.
 
+### Automatic functional regression examples
+
+A registered project's mandatory checks run on every candidate revision. A project with a
+trusted, data-driven unittest suite can also let RockFlow add missing cases during ordinary
+changes. The project owner supplies the harness and a tracked JSON list, initially `[]`.
+In its existing visible, mandatory, baseline behavioral check, set `regression_cases` to
+that JSON file and `case_test_class` to the fully qualified unittest class name printed by
+verbose discovery. Keep the harness and its dependencies protected and the input file in
+the permitted edit scope. Name existing application files individually in the project's
+write patterns for unattended changes alongside the data. Other paths in a candidate with
+this check go through tree-bound review. The harness must treat the strings as literal data for a fixed,
+local operation. It must never interpret input as code, a command, a file path or a URL.
+Use a project-approved check that reports verbose unittest results.
+
+For example, a catalogue harness can search a fixed synthetic catalogue using each input
+and compare the returned title with the expected string. Each case has the form
+`{"id":"repeat_space","input":"blue  moon","expected":"Blue Moon"}`.
+The harness exposes one unittest method named `test_<id>` per example. RockFlow preserves
+existing rows, validates appended rows and records each method's outcome. A green suite
+with a missing or skipped expected method leaves verification blocked. The supported
+format allows up to 128 cases, 256 characters per string and 64 KiB per file.
+
+Dylan's entry point is the ordinary change request. The engine runs the configured
+checks and compares the same new examples on the original source and candidate. Details
+records the actual revisions. Once the project change is accepted, subsequent candidates
+run the retained cases automatically. A project without the data contract still runs its
+configured checks. New executable test edits are shown in the candidate diff for explicit
+tree-bound review before discovery or proof can execute them. Acceptance remains a
+separate action. A missing applicable check leaves the proposed edits unrun.
+
 **Characterization and proof.** A direct change following a same-project
 analysis carries its findings into planning, implementation and review. With
 conventional Python test changes the reviewer must compare each identified

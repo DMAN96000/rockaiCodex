@@ -9,6 +9,8 @@ import sys
 import tempfile
 import threading
 import unittest
+
+from fixture_review import approve_scripted_candidates
 from unittest.mock import patch
 
 from example.dashboard import fixture, scripted
@@ -24,6 +26,7 @@ class WorkspaceTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        approve_scripted_candidates(self, self.root)
         self.home = fixture.create(self.root / "demo")
         self.ws = Workspace(self.home)
         scripted.LOG.clear()

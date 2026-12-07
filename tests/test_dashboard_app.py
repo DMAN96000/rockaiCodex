@@ -70,9 +70,14 @@ class DashboardAppTests(unittest.TestCase):
         self.at.run()
         self.assertEqual([e.value for e in self.at.exception], [])
 
-    def wait(self):
+    def wait(self, review_fixture=True):
         self.assertTrue(RUNNER.wait(120), "task did not finish")
         self.run_app()
+        while review_fixture and self.buttons("test-review-"):
+            self.assertTrue(any("diff --git" in block.value for block in self.at.code))
+            self.click(prefix="test-review-")
+            self.assertTrue(RUNNER.wait(120), "fixture check did not finish")
+            self.run_app()
 
     def say(self, text):
         self.at.chat_input(key="composer").set_value(text).run()
@@ -780,7 +785,8 @@ class DashboardAppTests(unittest.TestCase):
         project = "pantry-planner"
         conversation = self.ws.create_conversation(project)["id"]
         self.ws.send(conversation, scripted.MOCKUPS)
-        self.ws.send(conversation, "Continue with design/recipe-card/b-compact.html")
+        pending = self.ws.send(conversation, "Continue with design/recipe-card/b-compact.html")
+        self.ws.send(conversation, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
         first, revised = (turn["run"] for turn in self.ws.view(conversation)["turns"])
         repo = GitRepo(self.root / project)
         a, b, c = repo.head("main"), first["commit"], revised["commit"]
@@ -856,6 +862,40 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.at.selectbox(key="model_pick").value, "Birch Large")
         self.click(key="new-conversation")  # The choice is kept for the next conversation too.
         self.assertEqual(self.at.selectbox(key="model_pick").value, "Birch Large")
+
+    def test_configured_literal_regression_needs_only_the_bug_report(self):
+        from test_literal_regressions import CatalogueModel, configure_fixture
+        repo = configure_fixture(self.ws)
+        base = repo.head("main")
+        self.click(key="project-tab-reading-room")
+        with patch("rockflow.conversation.load_model", return_value=CatalogueModel()):
+            self.at.chat_input(key="composer").set_value("Fix repeated spaces in title searches.").run()
+            self.wait(review_fixture=False)
+        run = self.ws.view(self.at.session_state["conversation"])["turns"][-1]["run"]
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(run["proof_of_fix"]["status"], "demonstrated")
+        self.assertEqual(repo.head("main"), base)
+        self.assertEqual(self.buttons("test-review-"), [])
+        self.click(key="toggle-details")
+        self.click(key="tab-checks")
+        self.assertIn(run["candidate_tree"], self.page())
+
+    def test_regression_review_runs_only_after_the_displayed_candidate_is_approved(self):
+        self.say(scripted.REPEATS)
+        self.at.chat_input(key="composer").set_value("Only the same recipe counts.").run()
+        self.wait(review_fixture=False)
+        run = self.latest_turn()["run"]
+        tree = run["test_review_tree"]
+        self.assertIn("Not run", self.page())
+        self.assertTrue(any("test_no_dinner_repeats" in block.value for block in self.at.code))
+        self.assertEqual(run["attempts"], [])
+        self.assertEqual(run["baseline_checks"]["regression"]["tree"], run["base"])
+        self.click(key=f"test-review-{run['id']}-{tree}")
+        self.wait(review_fixture=False)
+        ready = self.latest_turn()["run"]
+        self.assertEqual(ready["proof_of_fix"]["reason_code"], "fail_before_pass_after")
+        self.assertEqual(ready["attempts"][-1]["checks"][0]["tree"], tree)
+        self.assertEqual(GitRepo(self.root / "pantry-planner").head("main"), run["base"])
 
     def test_review_blocked_then_continue_recovers(self):
         self.say(scripted.CRASH)
@@ -1014,7 +1054,8 @@ class DashboardAppTests(unittest.TestCase):
         first, second = (self.ws.create_conversation("pantry-planner")["id"] for _ in range(2))
         self.ws.send(first, scripted.MOCKUPS)
         self.ws.send(second, scripted.ASK)
-        self.ws.send(second, "Implement recommendation 2")  # A different candidate on the same base.
+        pending = self.ws.send(second, "Implement recommendation 2")
+        self.ws.send(second, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")  # A different candidate on the same base.
         run = self.ws.view(first)["turns"][-1]["run"]
         self.ws.accept("pantry-planner", run["id"], run["commit"])
         self.at.session_state["conversation"] = second

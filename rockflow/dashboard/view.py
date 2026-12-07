@@ -61,10 +61,12 @@ def last_with(run, key):
 
 def check_outcome(row):
     """Mirrors the CLI's inspect view."""
-    if row.get("code") is None:
+    if row.get("runner_invoked") is False or row.get("code") is None:
         return "Could not run"
     if row.get("tests_run") == 0:
         return "No tests found"
+    if row.get("tests_run") and row.get("tests_skipped") == row["tests_run"] and row.get("code") == 0:
+        return "Skipped"
     if row.get("error") or row.get("code") or row.get("failure_marker_present"):
         return "Failed"
     return "Passed"
@@ -72,9 +74,14 @@ def check_outcome(row):
 
 def checks_summary(run):
     attempt = last_with(run, "checks")
-    if not attempt:
+    if (not attempt or not attempt["checks"] or run.get("test_review_tree")
+            or (run.get("checkpoint") and attempt.get("tree") != run["checkpoint"])):
         return "Not run yet"
     rows = attempt["checks"]
+    if any(row.get("tree") and attempt.get("tree") and row["tree"] != attempt["tree"] for row in rows):
+        return "No matching check result for this revision"
+    if all(check_outcome(row) == "Skipped" for row in rows):
+        return "All tests skipped"
     failed = [row for row in rows if check_outcome(row) != "Passed"]
     if failed:
         return f"{plural(len(failed), 'check')} failed: " + ", ".join(row["name"] for row in failed)
@@ -154,7 +161,11 @@ def proof_copy(run):
         return PROOF_LABELS[status], "gray", ("This is new behavior, so there is no earlier version to compare with. "
                                               "Its tests run on the new code, and they pass.")
     sentence = _NOT_DEMONSTRATED.get(code, _NOT_DEMONSTRATED["insufficient_behavioral_evidence"])
-    return label, "orange", sentence + " The checks themselves pass."
+    attempt = last_with(run, "checks") or {}
+    rows = attempt.get("checks") or []
+    verified = (rows and all(check_outcome(row) == "Passed" for row in rows)
+                and (not run.get("checkpoint") or run["checkpoint"] == attempt.get("tree")))
+    return label, "orange", sentence + (" The checks themselves pass." if verified else "")
 
 
 def caveats(run):

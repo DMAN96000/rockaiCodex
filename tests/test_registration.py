@@ -63,9 +63,9 @@ class RegistrationTests(unittest.TestCase):
             args = [sys.executable, "-m", "rockflow", "--session", str(root / "chat"), "--config", str(config)]
             env = {**os.environ, "PYTHONPATH": str(Path(__file__).parent.resolve())}
 
-            def cli(*cmd):
+            def cli(*cmd, code=0):
                 proc = subprocess.run(args + list(cmd), capture_output=True, text=True, env=env)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
                 return proc.stdout
 
             register = ["register", str(app), "--model-config", str(approved), "--python", str(interpreter)]
@@ -74,7 +74,10 @@ class RegistrationTests(unittest.TestCase):
             self.assertFalse(config.exists())
             cli(*register)
             self.assertEqual(load(config)["checks"][0]["protected_paths"], ["tests/test_price.py"])
-            summary = cli("talk", "Floor negative invoice totals and show me it works.")
+            pending = cli("talk", "Floor negative invoice totals and show me it works.", code=2)
+            approval = pending.split("reply: ")[1].splitlines()[0]
+            self.assertTrue(approval.startswith("Run reviewed tests "))
+            summary = cli("talk", approval)
             self.assertIn("regression ran 2 tests", summary)
             self.assertIn("baseline passed", cli("talk"))
             self.assertEqual(repo.head("trunk"), base)
