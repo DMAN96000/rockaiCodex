@@ -27,7 +27,7 @@ The same 33 tests on a clean export of `820a03a`: 2 passed (the unverified-fix i
 
 A real-browser pass (Chromium through Playwright against `python -m rockflow.dashboard --home` on the same synthetic homes) showed the setup note before any request, the evidence statement above the approval button, one approval leading to "Fix demonstrated", and the missing-setup stop with no approval button. It covered the direct request with and without an example file, not every scenario.
 
-FINAL_COUNTS
+Results for commit `8fb0bbd`, each from a clean export. Python 3.9.25, Git 2.25.1 (isolated `HOME`) and Streamlit 1.50.0: 772 tests passed, none skipped. Python 3.13.18, Git 2.43.0 and Streamlit 1.50.0: 772 ran, 769 passed and 3 skipped; the three are packaging tests in `test_usability` that need `wheel` or `setuptools` in the interpreter. No failures or errors in either run. The unchanged base `820a03a` ran 739 tests, all passing, in the first environment. On Python 3.9.25 with Git 2.25.1 the standard demo, the weekly demo and the conversation replay exited 2, `./offline_smoke.sh --check` exited 0 and `./offline_smoke.sh` exited 1, the same codes as on `820a03a`: they pause at the exact-candidate approval or block for want of a paired comparison, and now say which.
 
 Not changed here, and left as decisions: running the independent review before the execution approval (it would remove the second approval when a review blocks, at the cost of reviewing unexecuted code); allowing a registered example file to join a selected option's files; whether a feature-worded change may be ready without a demonstrated case; treating text typed at an approval as a revision. A missing-setup stop still spends one plan and one implementation call before it is reached.
 
