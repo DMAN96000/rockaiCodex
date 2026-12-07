@@ -1,10 +1,97 @@
 # RockFlow source catalog
 
-The working application is the tested tree at `fd4b099c3f95b5552589c6318eff962ada4c10f8`. This directory contains design references for comparison and selective porting. The application does not load these files.
+One place to see what exists, what runs, and what could be ported later. The application does not load
+anything under `reference/`.
 
-## Claude dashboard concepts
+Snapshot of 2026-12-07. This branch, `review/rockflow-consolidation-sonnet`, starts from
+`review/rockflow-public-export` at `c5b8d42f9044c7de74189348645f89f90f74a40d`. Everything the application
+runs (`rockflow/`, `example/`, `scripts/`, the launcher, the smoke scripts) is the base's, unchanged. This branch
+adds this catalog, an [inventory](inventory.md), a [held-work note](held/README.md) and two guard tests.
+Nothing was merged from another branch, and no two layout concepts were combined into one app.
 
-The [interactive dashboard prototype](claude/c2-layouts/prototype.html) is the exact offline HTML from `review/c2-dashboard-prototype` at `01c5a63321a2ac3425b5805d0abbaba11fc825c4`. Open the HTML in a browser to switch between variants using fictional projects, chats and run states. The public source also contains the original walkthroughs. [Prototype source and notes](https://github.com/DMAN96000/rockaiCodex/tree/01c5a63321a2ac3425b5805d0abbaba11fc825c4/design/dashboard/layouts)
+| Class | Meaning |
+| --- | --- |
+| **Already present** | In this tree, shown by content and not by ancestry. |
+| **Safe to integrate** | Not in the base, stable, compatible, verified together. See [section 2](#2-integrated-on-this-branch). |
+| **Reference only** | To compare or port by hand later. Never loaded. See [section 4](#4-reference-only). |
+| **Hold for review** | Not integrated until the owner decides. See [held](held/README.md). |
+
+## 1. Runnable now
+
+Everything below runs offline with scripted models, except the dashboard, which also needs Streamlit.
+The exact results of the last run are in [VERIFICATION.md](../../VERIFICATION.md).
+
+| What | Command | Needs |
+| --- | --- | --- |
+| Engine and dashboard tests | `python -m unittest discover -s tests -v` | Python 3.9 or later, Git. Dashboard tests skip without Streamlit. |
+| Lifecycle demos | `python -m rockflow demo` and `python -m rockflow demo --weekly` | Nothing more. |
+| Conversation, memory and acceptance replay | `python -m example.conversations.demo` | Nothing more. |
+| Subprocess-adapter smoke | `./offline_smoke.sh --check`, then `./offline_smoke.sh` | A POSIX shell. |
+| Offline quality benchmark (simulated) | `python -m example.quality.benchmark demo DIR --swap` | Nothing more. |
+| Dashboard on two fictional projects | `python -m pip install streamlit==1.50.0`, then `python -m rockflow.dashboard --demo DIR` | Streamlit 1.50.0. Served at `127.0.0.1:8501` with no sign-in. |
+| Dashboard smoke in a real browser | `python -m unittest discover -s tests -p browser_dashboard.py -v`, and the same for `browser_accept.py`, `browser_reviews.py`, `browser_continuity.py`, `browser_screenshot.py` | Streamlit, Playwright for Python and a `chromium` on `PATH`. |
+| Static layout prototype | Open [`claude/c2-layouts/prototype.html`](claude/c2-layouts/prototype.html) in a browser | A browser. No server, no network. |
+
+`python -m rockflow demo --live-codex` needs a live model and is not offline.
+
+### Features that are active
+
+A feature counts as active when code reaches it and a test exercises it. The README was not used as proof.
+
+| Feature | Code | Reached from | Tests |
+| --- | --- | --- | --- |
+| Manual PNG screenshot feedback, read-only | `rockflow/attachments.py` | engine, conversation, workspace, subprocess adapter, dashboard view | `test_attachments.py`, `test_screenshot.py`, `browser_screenshot.py` |
+| Read-only Reviews | `rockflow/reviews.py` | dashboard app, conversation, engine | `test_reviews.py`, `browser_reviews.py` |
+| Continuing conversation | `rockflow/continuity.py` | engine, conversation, memory, dashboard view, CLI | `test_continuity.py`, `browser_continuity.py` |
+| Specialist guidance | `rockflow/guidance.py` | engine, conversation, dashboard view, CLI | `test_guidance.py` |
+| Run diagnostics | `rockflow/troubleshooting.py` | dashboard app, engine, subprocess adapter, workspace | `test_troubleshooting.py`, `test_model_diagnostics.py` |
+| Proof of fix and categories | `rockflow/verification.py` | engine | `test_proof_of_fix.py`, `test_proof_category.py`, `test_proof_reasons.py`, `test_verification.py` |
+| Project registration and check setup | `rockflow/onboarding.py` | CLI, settings layer | `test_registration.py`, `test_usability.py` |
+| Installable `rockflow` command | `setup.cfg`, `setup.py` | `pip install -e .` | `test_usability.py` (packaging tests) |
+| Acceptance bound to the previewed branch and commit | `rockflow/engine.py` | CLI, dashboard | `test_acceptance.py`, `browser_accept.py` |
+| Settings: Appearance, Projects, Models | `rockflow/configure.py`, `rockflow/dashboard/settings_page.py`, `theme.py` | dashboard app | `test_settings.py`, `test_model_settings.py`, `test_dashboard_app.py` |
+| C2 toolbar, run rail and Details drawer | `rockflow/dashboard/app.py`, `view.py`, `style.css` | `python -m rockflow.dashboard` | `test_dashboard_view.py`, `test_dashboard_app.py`, `browser_dashboard.py` |
+| Offline quality benchmark | `example/quality/` | its own command | `test_quality_benchmark.py` |
+
+## 2. Integrated on this branch
+
+Two guard tests and this catalog. Nothing from another branch changes what the application does.
+
+- [`tests/test_layout_prototypes.py`](../../tests/test_layout_prototypes.py), from
+  `review/c2-dashboard-prototype`. Keeps the prototype below offline, stateless and fictional, and its palettes
+  and status wording equal to `theme.py` and `workspace.STATUS_LABELS`. Only the path was changed.
+- [`tests/test_reference_catalog.py`](../../tests/test_reference_catalog.py), new. Keeps this catalog's local links,
+  the recorded patch digest and the catalog's wording generic.
+
+Why no more: the [inventory](inventory.md) found nothing else that was both missing from the runtime and
+outside the held work.
+
+## 3. Already present
+
+All of these are in the application, by content. Per-branch evidence is in the [inventory](inventory.md).
+
+- Every feature in the table above, back to the stage-1 and stage-2 dashboard work.
+- The PNG screenshot feature, in its hardened form. The original commit on `feature/png-screenshot-feedback` is
+  the same change before the base's two hardening commits.
+- The installable command, summary-based commits, proof categories and all-problems-at-once `register`
+  validation from `claude/vigilant-rubin-kil1bw`, in extended form.
+- The C2 port, [`ui/c2-integrated`](https://github.com/DMAN96000/rockaiCodex/commit/37808203bb56ece1cebc0312bd633e685d389b8c)
+  at `37808203bb56ece1cebc0312bd633e685d389b8c`, and the earlier
+  [`ui/conversation-finish`](https://github.com/DMAN96000/rockaiCodex/commit/ee5d0141dc68e164ea2e8cbb0b74ff33248ed430)
+  at `ee5d0141dc68e164ea2e8cbb0b74ff33248ed430`, which sit in the base's history.
+
+## 4. Reference only
+
+### Claude dashboard concepts
+
+The [interactive dashboard prototype](claude/c2-layouts/prototype.html) is the exact offline HTML from
+`review/c2-dashboard-prototype` at `01c5a63321a2ac3425b5805d0abbaba11fc825c4`; it is byte-identical to that commit's
+`design/dashboard/layouts/index.html`. Open it in a browser to switch between variants with fictional projects,
+chats and run states. The branch also holds the original notes and two Node walkthrough scripts, which stay
+there. [Prototype source and notes](https://github.com/DMAN96000/rockaiCodex/tree/01c5a63321a2ac3425b5805d0abbaba11fc825c4/design/dashboard/layouts)
+
+The variants are mutually exclusive concepts. At most one can be the application's layout, and the runtime
+implements C2.
 
 | Variant | Status | What to compare or port |
 | --- | --- | --- |
@@ -17,30 +104,76 @@ The [interactive dashboard prototype](claude/c2-layouts/prototype.html) is the e
 | [C4 · Separate Settings page](claude/c2-layouts/prototype.html#layout=c4) | Alternate mockup | Full-page Settings and a run-only sidebar. |
 | [C5 · Evidence tiles](claude/c2-layouts/prototype.html#layout=c5) | Alternate mockup | Expandable evidence tiles, pinned next action and an Appearance matrix. |
 
-The original application port, `ui/c2-integrated` at `37808203bb56ece1cebc0312bd633e685d389b8c`, is already an ancestor of the tested app. The earlier `ui/conversation-finish` at `ee5d0141dc68e164ea2e8cbb0b74ff33248ed430` is also in its history. The checkout includes the [earlier dashboard mockup](../../design/dashboard/dashboard.html) and [C2 screenshots](../../design/dashboard/c2-integrated/). [C2 application port](https://github.com/DMAN96000/rockaiCodex/commit/37808203bb56ece1cebc0312bd633e685d389b8c)
+The checkout also holds the [earlier dashboard mockup](../../design/dashboard/dashboard.html) and the
+[C2 screenshots](../../design/dashboard/c2-integrated/). The static mockup predates the toolbar alignment that the
+runtime now has.
 
-The saved Claude export `rockflow-c2-ui.patch`, Library version 0, has SHA-256 `06d41a7449b00c36b6984990241ae1667710c43d6491b0008140568ecadc9675`. Its compatible polish is integrated in the [dashboard](../../rockflow/dashboard/app.py), [Settings](../../rockflow/dashboard/settings_page.py) and [layout styles](../../rockflow/dashboard/style.css). The app puts **All projects** at the start of the Settings row, puts the Add project and Add model controls before their lists, folds long prose while leaving actions and Details visible, and shows the recorded model and step. The catalog keeps a single application implementation. The static C2 mockup predates this toolbar alignment.
+### Claude C2 Steady Polish, an unapplied patch
 
-The later [Claude C2 Steady Polish reference](claude/c2-steady-polish/README.md) includes a [sanitized source patch](claude/c2-steady-polish/rockflow-c2-steady-polish-public.patch) for the Quiet and Basalt appearance workflow. The patch targets its original base. Use the compatibility notes to port selected behavior to the current app.
+The [Steady Polish reference](claude/c2-steady-polish/README.md) holds a
+[sanitized source patch](claude/c2-steady-polish/rockflow-c2-steady-polish-public.patch) for the Quiet and Basalt
+appearance workflow. It is not applied. On 2026-12-07 it applied cleanly to its original base `19bcdae…` and
+produced tree `ac76a16578f905e45e64ec97df86b3e7498f2a8b` (14 files, +671 −137), as its notes state. Against the
+current base `git apply --check` fails in the same seven paths: `README.md`, `VERIFICATION.md`,
+`rockflow/dashboard/app.py`, `rockflow/dashboard/settings_page.py`, `rockflow/dashboard/style.css`,
+`tests/browser_dashboard.py` and `tests/test_dashboard_app.py`. Port its Appearance behavior by hand, comparing the
+preview state, the theme mappings and the CSS together.
 
-## Claude diagnosis concept
+The saved Claude export `rockflow-c2-ui.patch` (Library version 0, SHA-256
+`06d41a7449b00c36b6984990241ae1667710c43d6491b0008140568ecadc9675`) is not in this repository, so its digest cannot be
+checked here. Its compatible polish is in the runtime, as the root README's dashboard section describes: **All projects**
+starts the Settings row, Add project and Add model lead their lists, long prose folds with actions and Details
+outside the fold, and the composer shows the recorded model and step.
 
-The [Step 3 brief](claude/step-3-diagnosis/BRIEF.md) is the exact public brief from `claude/fervent-darwin-7hix6c` at `6a5f42ba33b86705ab917162aa31e3c58975713d`. It proposes evidence that distinguishes competing explanations and describes two fictional fixtures. The source branch contains the fixtures, grader and probe. There is no Step 3 engine implementation in that branch. Compare its separation criteria with the current evidence rules before deciding whether to port it. [Diagnosis fixtures and probe](https://github.com/DMAN96000/rockaiCodex/tree/6a5f42ba33b86705ab917162aa31e3c58975713d/example/diagnosis)
+### Claude diagnosis concept
 
-## Codex work in the application
+The [Step 3 brief](claude/step-3-diagnosis/BRIEF.md) is the exact public brief from `claude/fervent-darwin-7hix6c`
+at `6a5f42ba33b86705ab917162aa31e3c58975713d` (the same Git blob). It proposes evidence that distinguishes
+competing explanations. The fixtures, grader and probe from that branch are [held](held/README.md#step-3-diagnosis-fixtures-and-probe).
 
-| Source commit | Status | Inspect or reuse |
+### Hand-off report
+
+`review/png-tst-integrated` at `6a60c60ea12233bcf6508e6d8178fff28eb87152` adds one report file over the reviewed
+base and no code. [Report-only commit](https://github.com/DMAN96000/rockaiCodex/commit/6a60c60ea12233bcf6508e6d8178fff28eb87152)
+
+## 5. Held for review
+
+Not integrated, and linked separately: the [regression pilot](held/README.md#regression-pilot) (three stacked branches),
+the [Step 3 fixtures and probe](held/README.md#step-3-diagnosis-fixtures-and-probe), other in-flight work, and older hand-off
+bundles. Each entry says why it waits.
+
+## 6. Overlaps and conflicting implementations
+
+| Overlap | What exists | What this branch does |
 | --- | --- | --- |
-| `e3f82bc34a9466604ab6b96bb97e426bf25ad54e` | Integrated | [Run diagnostics](../../rockflow/troubleshooting.py) for recorded activity, timing and transport evidence in the existing bundle. |
-| `434cc8f15f19e8aa87050b034e0a45d60646453d` | Integrated as an offline tool | [Quality benchmark](../../example/quality/README.md) for source and screenshot cases, data-driven comparisons and blind judging. Regenerate the simulated report with the documented demo. |
-| `626fa50d101cc1113cd4d6304a57fe33a204ff3d` | Integrated | [Project check setup](../../rockflow/onboarding.py) and [check evidence](../../rockflow/verification.py) share existing behaviors. |
-| `af78e525c02a777640caf2355118f50c121c3cd0` | Integrated | [Read-only Reviews](../../rockflow/reviews.py) has four presets and uses the same answer renderer as ordinary chat. |
-| `67a21bf3d25e750222756cf8efb01132ac974107` | Integrated | [Continuing conversation](../../rockflow/continuity.py) and [synthetic replay](../../tests/browser_continuity.py) cover a narrow follow-up, changed evidence and older chats. |
+| Screenshot feedback | `dd0c55c` on `feature/png-screenshot-feedback`, and the base's `91b3e63`, `21f1451`, `19bcdae`. The first is the same change before two hardening commits. | The base's. Re-taking `dd0c55c` would drop the hardening. |
+| Command, proof categories and register checks | `502891d` and its two predecessors, and the base's extended versions. | The base's. |
+| Dashboard layout | Seven prototype variants (A, B, C, C1–C5), the earlier static mockup, the runtime's C2 port and the Steady Polish patch. Only one layout can be the application. | The runtime's C2 stays. Every other concept is reference. |
+| Appearance and navigation | The Steady Polish patch against the runtime's `theme.py`, `appearance.css`, Settings and folding. They edit the same files and the patch fails in seven paths. | Not applied. Port by hand. |
+| Regression evidence | The pilot against the base's proof and check-output code. | Held. |
+| Guidance | The Step 3 brief proposes a second guidance text and one structural rule. `guidance.py` already holds `methodology-review`. | Held. The brief itself says the rule needs a decision. |
 
-The standalone Codex patches describe the same five inputs. The saved `rockflow-consolidated-review.patch` reproduces the working app commit above. The saved `rockflow-consolidation-inventory.md` records the ref comparison and verification. `review/png-tst-integrated` at `6a60c60ea12233bcf6508e6d8178fff28eb87152` is a handoff report over the reviewed base. [Report-only commit](https://github.com/DMAN96000/rockaiCodex/commit/6a60c60ea12233bcf6508e6d8178fff28eb87152)
+## 7. Corrections to the earlier catalog
+
+The earlier catalog could not be checked end to end from this repository. Checked on 2026-12-07:
+
+- **Confirmed.** The prototype page and the Step 3 brief are byte-identical to their source commits. The Steady
+  Polish patch's SHA-256 is `bb466fa0…`, as stated, and it reproduces tree `ac76a16…` on `19bcdae`.
+- **Not in this repository.** `fd4b099c3f95b5552589c6318eff962ada4c10f8`, which the earlier catalog called the
+  tested tree, and the five source commits it listed as Codex work (`e3f82bc3…`, `434cc8f1…`, `626fa50d…`,
+  `af78e525…`, `67a21bf3…`) do not exist here. Neither do the patch `rockflow-consolidated-review.patch` and the
+  inventory it cited. They are provenance only. Section 1 gives in-repo evidence for the same five features: the module,
+  what calls it and its tests.
+- **Reworded.** The "tested tree" is now the base commit above. A prompt addressed to a named person was reworded
+  to address the owner.
 
 ## Requested variants without an obtainable implementation
 
-The GitHub refs, coding checkout and available RockFlow exports did not identify exact deliverables for the later `ui/modular-workspace` or `ui/design-playground` requests. The Steady Polish implementation is available as the separate reference above.
+None of the 30 remote branches is named for the later `ui/modular-workspace` or `ui/design-playground` requests, and none of
+the eight that go beyond the base carries them (see the [inventory](inventory.md)). This was rechecked on 2026-12-07. The Steady
+Polish implementation is available as the reference above.
 
-> Identify the exact commit, branch, or files for each later RockFlow UI variant you implemented. Compare them with this checkout and list the missing behaviors or artifacts. Leave work-side configuration, model wiring, company data and credentials out. If Dylan separately authorizes publication, put only the approved generic missing work on a new review branch. Keep the working application and main intact.
+> Identify the exact commit, branch, or files for each later RockFlow UI variant you implemented. Compare them with
+> this checkout and list the missing behaviors or artifacts. Leave work-side configuration, model wiring, company
+> data and credentials out. If the owner separately authorizes publication, put only the approved generic missing
+> work on a new review branch. Keep the working application and main intact.
