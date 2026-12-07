@@ -21,6 +21,7 @@ from rockflow import reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import settings_page, theme
+from rockflow.dashboard.setup_panel import setup_panel
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
 from rockflow.troubleshooting import COMPLETED, bundle
@@ -1243,6 +1244,8 @@ def main():
                         setup = ws.evidence_setup(project)
                         (st.caption if setup["ready"] else st.warning)(md(V.setup_note(setup)))
                         st.caption(md(ws.regression_setup(project)))
+                    if not project["error"]:
+                        setup_panel(st, ws, project, md)
                     models = ws.models()
                     if models["error"]:
                         st.warning("The model list could not be read, so only Automatic is offered. " + md(models["error"]))

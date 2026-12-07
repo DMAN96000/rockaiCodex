@@ -341,7 +341,7 @@ class LiteralRegressionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             ws = Workspace(fixture.create(Path(temp) / "demo"))
             project = ws.project("reading-room")
-            self.assertIn("Configure a shared literal case file", ws.regression_setup(project))
+            self.assertIn("Use Set up regression testing", ws.regression_setup(project))
             configure_fixture(ws)
             self.assertIn("Approved setting changes: " + SOURCE, ws.regression_setup(project))
             config = Path(project["config"])

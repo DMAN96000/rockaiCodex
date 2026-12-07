@@ -423,7 +423,7 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.start(AppModel(), harness=False)
         self.open(METRICS)
         warning, = [text for kind, text in self.page() if kind == "warning"]
-        self.assertIn("RockFlow cannot yet show a fix failing before and passing after in this project", warning)
+        self.assertIn("Regression examples are not ready", warning)
         self.assertIn("What is missing: the project has no registered example file", warning)
         self.say(METRICS["request"])
         self.assertIn("stopped before asking for any approval. What is missing: the project has no registered example "
@@ -436,7 +436,7 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.start(AppModel())
         self.open(METRICS)
         self.assertEqual([kind for kind, _ in self.page() if kind == "warning"], [])
-        self.assertIn("RockFlow can verify a fix here on its own: it records the input you describe as an example in "
+        self.assertIn("Registered regression examples: "
                       "team_filter_examples.json", self.text())
 
     def test_one_approval_shows_the_assembled_example_then_the_proof_and_acceptance_stays_separate(self):

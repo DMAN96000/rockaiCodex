@@ -253,13 +253,21 @@ class GitRepo:
             raise Stop("Acceptance needs a Git files ref store to lock the checked-out HEAD")
 
     @contextmanager
-    def locked_checkout(self, ref):
+    def locked_checkout(self, ref, *, pin_ref=False):
         """Exclude Git index writers and HEAD switches until the checked-out ref and files agree."""
         self.require_checkout_locks()
         index = self.root / self.output("rev-parse", "--git-path", "index")
         head = self.root / self.output("rev-parse", "--git-path", "HEAD")
         with ExitStack() as guards:
-            for path in (index, head):
+            paths = [index, head]
+            if pin_ref:
+                # Registration is outside Git. Hold the destination ref stable across its separate atomic write.
+                if not ref.startswith("refs/heads/") or self.output("check-ref-format", "--normalize", ref, ok=(0, 1)) != ref:
+                    raise Stop("Registration activation needs a local branch")
+                ref_path = self.root / self.output("rev-parse", "--git-path", ref)
+                ref_path.parent.mkdir(parents=True, exist_ok=True)
+                paths.append(ref_path)
+            for path in paths:
                 guard = Path(str(path) + ".lock")
                 try:
                     guard.open("xb").close()

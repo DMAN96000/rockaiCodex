@@ -17,6 +17,7 @@ and it can be registered again with its history.
 This module never imports Streamlit.
 """
 import argparse
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -75,7 +76,39 @@ def backup(home, path):
     return target
 
 
-def write_json(home, path, value):
+@contextmanager
+def settings_guard(paths, *, required):
+    """POSIX directory locks survive atomic file replacement and disappear when the writer exits."""
+    if os.name != "posix":
+        if required:
+            raise Stop("Regression setup activation needs POSIX directory locks.")
+        yield
+        return
+    import fcntl
+    with ExitStack() as stack:
+        for directory in sorted({path.parent.resolve() for path in paths}):
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            stack.callback(os.close, fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise Stop("Project settings are being updated. Retry when the write finishes.") from exc
+        yield
+
+
+def write_json(home, path, value, *, expected=None, validate_project=None):
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    paths = [path, Path(home) / "projects.json"] if validate_project else [path]
+    with settings_guard(paths, required=expected is not None):
+        if validate_project:
+            validate_project()
+        if expected is not None and (not path.exists() or load(path) != expected):
+            raise Stop("The registration changed since it was reviewed.")
+        return _write_json(home, path, value)
+
+
+def _write_json(home, path, value):
     """Back up path, then replace it atomically with value. Returns (changed, backup)."""
     path = Path(path)
     if path.exists():

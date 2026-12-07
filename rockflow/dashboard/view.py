@@ -559,11 +559,9 @@ def evidence_lines(run):
 def setup_note(setup):
     """One plain statement of what RockFlow can verify in this project, shown before any request is made."""
     if setup["ready"]:
-        return ("RockFlow can verify a fix here on its own: it records the input you describe as an example in "
-                + ", ".join(setup["files"]) + " and shows it failing before and passing after. It asks once before "
-                "running a candidate.")
-    return ("RockFlow cannot yet show a fix failing before and passing after in this project, so a fix request stops "
-            "before any approval is asked. What is missing: " + setup["missing"] + ".")
+        return ("Registered regression examples: " + ", ".join(setup["files"])
+                + ". Collection and outcomes are verified on each revision.")
+    return "Regression examples are not ready. What is missing: " + setup["missing"] + "."
 
 
 def approval_notes(run):

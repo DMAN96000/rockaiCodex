@@ -123,7 +123,10 @@ def evidence_setup(settings, files, checks=None, targets=None):
     registered = sorted({c.regression_cases for c in mandatory if c.regression_cases and measures_inventory(c)})
     editable = [path for path in registered if editable_literal(settings, files, path)]
     usable = [path for path in editable if targets is None or path in targets]
-    if usable:
+    if any(c.kind == "behavioral" and pytest_command(c.argv) for c in mandatory):
+        usable = []
+        code, missing = "unsupported_runner", "the project runs pytest as a mandatory check, which has no supported coverage comparison"
+    elif usable:
         code, missing = "", ""
     elif editable:
         code, missing = "outside_selection", (
@@ -134,19 +137,14 @@ def evidence_setup(settings, files, checks=None, targets=None):
         code, missing = "not_editable", (
             f"the registered example file {registered[0]} cannot be edited by RockFlow. It must be tracked, inside "
             "the project's read and write scope and outside the protected test paths")
-    elif any(c.kind == "behavioral" and pytest_command(c.argv) for c in mandatory):
-        code, missing = "unsupported_runner", (
-            "the project's mandatory check runs pytest, and before-and-after comparison supports unittest "
-            "discovery only")
     elif not any(measures_inventory(c) for c in mandatory):
         code, missing = "unsupported_runner", (
             "no mandatory check uses unittest discovery, so individual test results cannot be compared between "
             "the original and the candidate")
     else:
         code, missing = "no_example_file", (
-            "the project has no registered example file. Its owner registers one once: a JSON list of examples "
-            "(regression_cases) and the project's own test class that reads it (case_test_class) on the "
-            "mandatory unittest check, with the file inside the write scope")
+            "the project has no registered example file. Use Set up regression testing to propose and verify an "
+            "example for this project")
     return dict(ready=bool(usable), files=usable, registered=registered, code=code, missing=missing)
 
 
@@ -187,7 +185,7 @@ def evidence_statement(plan):
 def regression_preflight(settings, repo, revision):
     mandatory = [c for c in settings.checks if c.always]
     if not mandatory:
-        return "Regression setup: configure a mandatory project check to verify changes."
+        return "Regression setup: use Set up regression testing to detect a mandatory project check."
     for check in mandatory:
         if check.kind == "behavioral" and pytest_command(check.argv):
             return f"Regression setup: {check.name} uses pytest. Mandatory pytest coverage comparison is unsupported."
@@ -200,7 +198,7 @@ def regression_preflight(settings, repo, revision):
             return f"Regression setup: {check.name} needs a tracked discovery directory at {root}."
     case_files = {c.regression_cases for c in mandatory}
     if len(case_files) != 1 or not all(case_files):
-        return "Regression setup: suite identities are checked. Configure a shared literal case file for unattended examples; other edits need execution review."
+        return "Regression setup: suite identities are checked. Use Set up regression testing to prepare a named example for this project."
     path = next(iter(case_files))
     if not editable_literal(settings, files, path):
         return "Regression setup: register a tracked, readable and writable case file outside protected test assets."

@@ -1,5 +1,17 @@
 # Verification record
 
+## Native regression setup
+
+The setup work starts from verification-workflow commit `23b9b62d3c6abb9277cc4baa4d52aae117a99fc8`. All 785 discovered tests passed across five class-preserving batches on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0, with zero skips. This includes the two local server-start checks using a loopback-only temporary Streamlit profile. One batch was repeated with its own temporary directory because a cleanup assertion in the first run saw an attachment from a simultaneous test. The final focused native setup and settings run passed all 38 tests, including all 13 setup tests. All projects, data and model responses were synthetic. The local Git operations, unittest discovery, candidate execution, acceptance, registration write and dashboard controls were real.
+
+Both the app-file and notebook AppTests began with an unregistered fictional tracker. An existing-record edit should leave one record. Preparing setup displayed the chosen project operation, reviewed harness, literal input and proposed registration. No check ran during preparation. After exact-tree execution approval, the original suite passed three methods, including `test_edits.EditTests.test_existing_key`. The setup candidate passed four, including `test_rockflow_examples.ProjectExamples.test_baseline_example`. The target moved only after separate Git acceptance and the registration changed only after activation.
+
+Both entry points then requested a repair for the uppercase form of the same record key. The appended case expected one record. On the original source plus that example the mandatory suite ran five tests and exited 1. The same named case passed on the approved source candidate, with five tests and exit 0. The repair was ready while the target still pointed at the accepted setup commit.
+
+The service tests also cover an explicitly requested different literal and count, a clarification, proposing a check when none exists, reusing an exact tracked harness, refused file collisions and unsupported operations, replacement of a changed draft, wrong project or revision, a shared registration, empty or incomplete discovery, skipped and missing smoke methods, target ref locking, and retrying a settings write after acceptance. The settings suite checks that normal CLI registration directories and unregister history keep their existing file layout.
+
+The direct CLI demo and conversation replay stopped at their execution-approval gates. The weekly demo confirmed its synthetic baseline failure twice and stopped because the proposed repair lacked a supported comparison. Hosted Studio, production models and private command adapters were outside this run.
+
 ## Verification workflow audit
 
 Two fictional apps (`tests/workflow_apps.py`): a Metrics board whose team filter ignores lowercase input, and an Initiatives tracker whose status view is empty for the label people see. `python tests/workflow_audit.py` drives both through the public dashboard and prints every human step and what the page shows. Model replies were scripted. Git, discovery, both check runs and the target ref update were real and ran on the public local runner. The page was a Streamlit AppTest, plus one real-browser pass noted below. No live model, hosted Studio or private adapter was involved.
