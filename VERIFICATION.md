@@ -1,5 +1,38 @@
 # Verification record
 
+## Verification workflow audit
+
+Two fictional apps (`tests/workflow_apps.py`): a Metrics board whose team filter ignores lowercase input, and an Initiatives tracker whose status view is empty for the label people see. `python tests/workflow_audit.py` drives both through the public dashboard and prints every human step and what the page shows. Model replies were scripted. Git, discovery, both check runs and the target ref update were real and ran on the public local runner. The page was a Streamlit AppTest, plus one real-browser pass noted below. No live model, hosted Studio or private adapter was involved.
+
+Audit of `820a03a86571ddfbe9c0ed92890c768dc16a69c1` before any change, and the same script afterwards:
+
+| Scenario | Human steps and outcome on `820a03a` | After this change |
+| --- | --- | --- |
+| Direct fix request, example file registered | Request, one execution approval, three acceptance clicks. Original with the example exited 1, candidate exited 0 | Same steps. The approval card now states the recorded example and what the run will show |
+| Selected recommendation, example file registered | Question, select option 1, one execution approval. Ready | Same steps, same statement on the card |
+| Selected recommendation whose files omit the example file | Blocked after planning with a message addressed to a test author | Blocked at the same point. The message names the file and the two ways forward. Candidate scope is unchanged |
+| Fix request, no example file registered | Nothing shown beforehand. Blocked after planning with "Include a collected unittest case". Continue was offered and reached the same stop | The empty conversation names what is missing before anything is typed. The stop repeats it, says no approval was asked and offers no Continue |
+| Feature-worded request, no example file registered | One execution approval with no notice. Ready with "New behavior not demonstrated" | The approval card warns, before the click, that no case can fail before and pass after, and why. Outcome unchanged |
+| Feature-worded request, example file registered | No example assembled. Ready with "New behavior not demonstrated" | RockFlow asks the model once for an example. Original with it exited 1, candidate exited 0. Ready with "New behavior demonstrated" |
+| First candidate wrong, corrected | Two execution approvals. The second card was identical to the first | Two approvals. The second card names the replaced tree and the check and example that did not pass |
+| Change never fixes the defect | Two approvals, then "Correction limit reached" with no failure named | Two approvals. The stop names the check, its exit code and the example. Still blocked |
+| Unclear request | One question, one answer, one execution approval. Ready | Unchanged |
+| Text typed at the approval | Refused with "confirm the exact tree shown in the question" | Refused. The message says the candidate is waiting, nothing can be added, and how to ask for something else |
+| Approved check passes, independent review blocks once | Two execution approvals | Unchanged |
+| Recorded example never failed on the original | Blocked as an unverified fix | Unchanged |
+
+Properties that held before and still hold, each asserted in `tests/test_verification_workflow.py`: the same example fails on the original and passes on the candidate; an unverified fix stays blocked; a changed candidate needs a new approval and the earlier tree is not runnable; the target is unchanged until the separate acceptance; typed text never approves.
+
+The same 33 tests on a clean export of `820a03a`: 2 passed (the unverified-fix invariant and the source-only runner pair) and 31 did not. Those 31 include assertion failures on displayed text and errors where the record or the setup query does not exist there; the transcripts above are the behavioral before and after.
+
+A real-browser pass (Chromium through Playwright against `python -m rockflow.dashboard --home` on the same synthetic homes) showed the setup note before any request, the evidence statement above the approval button, one approval leading to "Fix demonstrated", and the missing-setup stop with no approval button. It covered the direct request with and without an example file, not every scenario.
+
+FINAL_COUNTS
+
+Not changed here, and left as decisions: running the independent review before the execution approval (it would remove the second approval when a review blocks, at the cost of reviewing unexecuted code); allowing a registered example file to join a selected option's files; whether a feature-worded change may be ready without a demonstrated case; treating text typed at an approval as a revision. A missing-setup stop still spends one plan and one implementation call before it is reached.
+
+Unverified: live model behavior for every step above, including whether a live model supplies a usable example when asked; hosted Studio; any private adapter or isolated job runner. `STUDIO_PILOT.md` describes what an unattended source check would need and the smallest proof.
+
 ## Source-change dashboard pilot
 
 The public app-file and notebook-entry Streamlit AppTests used a fictional catalogue. A source-only change with no eligible comparison stopped before execution approval. With a registered harness, the model revised its initial source-only plan once to add a literal example. The dashboard requested one execution approval for the resulting tree. The original source with that example exited 1 and the approved candidate exited 0. The original target head stayed pinned until the separate acceptance action. Git, both check runs and the target ref update were real. Model replies were scripted.

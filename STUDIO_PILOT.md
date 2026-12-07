@@ -1,6 +1,6 @@
 # Piloting regression verification in a detached dashboard copy
 
-Start with a disposable copy and the synthetic reading-room project. Resolve the review commit supplied with the handoff and record its Git tree. The pilot is a small delta from `ef5c24f03ceb261ad90b0a452168c6501d87888f`. Compare that parent with the detached copy before porting.
+Start with a disposable copy and the synthetic reading-room project. Resolve the review commit supplied with the handoff and record its Git tree. The pilot is a small delta from `ef5c24f03ceb261ad90b0a452168c6501d87888f`. Compare that parent with the detached copy before porting. The evidence statement described below is a further delta from `820a03a86571ddfbe9c0ed92890c768dc16a69c1`.
 
 ## Reconcile the runtime
 
@@ -8,11 +8,11 @@ Start with a disposable copy and the synthetic reading-room project. Resolve the
 | --- | --- |
 | `rockflow/engine.py` | Evidence eligibility, one bounded request for an example, exact-tree approval, verification and separate acceptance. Preserve the selected item's authorized paths and the complete diff check. |
 | `rockflow/verification.py` | Discovery eligibility, named outcomes and diagnostics, paired evidence, protected original assertions and conservative classification for changes to existing Python behavior. |
-| `rockflow/core.py`, `rockflow/case_data.py` | Capture contract, declared pytest detection, preflight, and the pinned harness's literal-input policy. |
+| `rockflow/core.py`, `rockflow/case_data.py` | Capture contract, declared pytest detection, preflight, and the pinned harness's literal-input policy. Since `820a03a`: the plain-language evidence setup (`evidence_setup`) and the statement read before approval (`evidence_statement`). |
 | `rockflow/onboarding.py` | Generate buffered verbose discovery for new unittest registrations. An existing project keeps its saved command. |
-| `rockflow/dashboard/app.py` | Show the source and any test changes for the exact tree, then offer **Approve this candidate to run checks**. Preserve the existing acceptance controls. |
+| `rockflow/dashboard/app.py`, `rockflow/dashboard/view.py`, `rockflow/workspace.py` | On an empty conversation, say whether a fix can be verified in this project or what is missing. For the exact tree, show what the approved run can show (or that no before-and-after case exists and why) and why it replaces an earlier checked candidate, then the source and any test changes, then offer **Approve this candidate to run checks**. Offer no Continue for a stop that missing setup causes. Preserve the existing acceptance controls. |
 
-These six files contain the runtime delta from the parent. No new runtime dependency is needed on that base. The engine uses the standard library and Git. The dashboard tests use Streamlit 1.50.0. If the copy predates the parent, first compare the owner's literal case schema, `rockflow/git.py` snapshot/diff/overlay methods, `rockflow/items.py` option binding, `rockflow/configure.py` registration, and `rockflow/workspace.py` and `rockflow/dashboard/view.py` records and preflight. Reconcile any missing interfaces against the reviewed parent. Use the host's existing launcher, integration settings and adapter wiring. A whole-file replacement can discard host changes.
+The first six files contain the runtime delta from the parent; the delta from `820a03a` is in `rockflow/engine.py`, `rockflow/case_data.py`, `rockflow/workspace.py`, `rockflow/dashboard/app.py` and `rockflow/dashboard/view.py`. No new runtime dependency is needed on that base. The engine uses the standard library and Git. The dashboard tests use Streamlit 1.50.0. If the copy predates the parent, first compare the owner's literal case schema, `rockflow/git.py` snapshot/diff/overlay methods, `rockflow/items.py` option binding, `rockflow/configure.py` registration, and `rockflow/workspace.py` and `rockflow/dashboard/view.py` records and preflight. Reconcile any missing interfaces against the reviewed parent. Use the host's existing launcher, integration settings and adapter wiring. A whole-file replacement can discard host changes.
 
 ## First check in Studio
 
@@ -25,16 +25,24 @@ From the reviewed checkout, using an existing approved environment:
 ```sh
 python -m unittest discover -s tests -p test_studio_pilot.py -v
 python -m unittest discover -s tests -p test_dashboard_app.py -k test_pilot -v
+python -m unittest discover -s tests -p test_verification_workflow.py -v
+python tests/workflow_audit.py
 ```
 
 The fixture is in `tests/test_studio_pilot.py`. It builds a real temporary Git project using `example/dashboard/fixture.py`, a scripted model, and the owner harness in `tests/test_literal_regressions.py`. The catalogue example expects `blue  moon` to match `Blue Moon`. Streamlit AppTest exercises both public entry wrappers. Confirm test discovery and inspect the counts for skips.
 
+`tests/test_verification_workflow.py` repeats the workflow on two other fictional projects built by `tests/workflow_apps.py`: a metrics board whose team filter is case-sensitive, and an initiatives tracker whose status view does not accept the label people see. One change starts from a direct request and one from a selected recommendation. `tests/workflow_audit.py` prints each human step and the text the dashboard then shows; it asserts nothing and needs Streamlit.
+
 | Input or decision | Expected observation |
 | --- | --- |
-| Normalize repeated spaces in existing source, with a passing original suite and no eligible example | A specific evidence blocker. No candidate check invocation or execution approval prompt. |
-| Same change with the owner harness and writable case file | One bounded replan adds the case. The complete source-plus-example diff awaits a single execution approval for its final tree. |
+| Open a project with no registered example file | A warning on the empty conversation names what is missing, before any request. |
+| Normalize repeated spaces in existing source, with a passing original suite and no eligible example | A specific evidence blocker that names what is missing. No candidate check invocation, execution approval prompt or Continue button. |
+| A feature-worded change to existing source in the same project | The approval card states above its button that no before-and-after case covers the change, and what is missing. |
+| Same change with the owner harness and writable case file | One bounded replan adds the case. The approval card names the recorded example, its input and expected result. The complete source-plus-example diff awaits a single execution approval for its final tree. A feature-worded change to existing source is asked once for an example too, and goes on without one if the model declines. |
 | Approve that tree | The original source plus the example fails the named assertion. The same case passes on the candidate. Ready records the compared revisions. The target head still equals the original. |
-| Change executable source after a failed approved check | A fresh tree requires fresh approval. The previous decision cannot authorize it. |
+| Change executable source after a failed approved check | A fresh tree requires fresh approval. The previous decision cannot authorize it. The new card names the earlier tree and the example that did not pass. |
+| No revision passes its approved check | The run stops and names the check, its exit code and the example that did not pass. No commit, and nothing to accept. |
+| Type text at an approval | Refused with the way forward. The candidate keeps waiting for its exact tree. |
 | Accept a ready candidate | The separate acceptance action updates the synthetic target to the reviewed commit. |
 
 ## Coverage boundaries
@@ -44,3 +52,13 @@ Mandatory direct unittest discovery supports per-method continuity. A required n
 For an ambiguous request changing existing Python source under supported mandatory discovery, the pilot requires repair evidence. Explicit feature and refactor requests retain their own evidence rules. Identity comparisons cannot detect every fixture row or weaker assertion hidden inside an unchanged method. Registered literal examples each have their own identity. A mandatory pytest suite has no stable comparison implementation in this pilot. Custom checks can report their own results and need a supported comparison to demonstrate a repair. Existing protected baseline expectations that legitimately need to change go through the project's own review, followed by a new run on the accepted revision.
 
 Unattended execution remains limited to pinned project code and registered literal inputs. Unattended execution of ordinary source would need a separately company-approved isolated job with pinned tooling and input/output attestation, no inherited credentials or network access, restricted filesystem access and enforced resource limits. That capability and hosted Studio behavior require independent validation.
+
+## What an unattended source check would need
+
+Nothing in this repository shows what a hosted Studio can run. The public dashboard path has no command-runner setting: `rockflow/conversation.py:project` builds `Engine` without one, so every check goes to `LocalRunner` under the dashboard's own account. Three things are missing, in order, and only the first is a question about the host.
+
+1. **A host capability.** A company-approved job that the dashboard's process can start by program and wait for, which takes a directory of files and a fixed argument list, runs it with no inherited credentials or environment, no network, a filesystem limited to that directory and scratch space, enforced time and memory limits and a pinned interpreter image, and returns the exit code, the complete combined output and a digest of the input it ran.
+2. **A command adapter outside this repository** that wraps the job as `run(check, cwd) -> Result`, with `Result.output_complete=True` only after the whole output arrived, and a host entry point that passes it to `Engine(settings, model, runner=...)`.
+3. **A decision about the execution gate.** `Engine._check_permitted` asks for the exact tree's approval whatever the runner is. Letting an attested isolated runner stand in for that approval changes a safeguard and is the project owner's decision. This branch does not make it.
+
+The smallest proof of the first two is the metrics change in `tests/workflow_apps.py`: one changed line in `metrics_board/filters.py` and one example, `{"id": "lowercase_team", "input": "growth", "expected": "Signups, Activation"}`. `python tests/workflow_audit.py --proof DIR` writes it as two plain directories and runs nothing. Run the registered argv (`python -m unittest discover -v -b -s tests`) through the adapter in each. The original source with the example must exit 1 and report the method `test_team_filter_examples.TeamFilterExamples.test_lowercase_team` as `FAIL`. The changed source with the same example must exit 0 and report it as `ok`. Both must report complete output. `RunnerProofTests` asserts that pair of exit codes and outcomes for the same two directories on the public local runner, and `test_direct_request_assembles_the_example_and_asks_once` asserts it through the engine. The files are fictional and use only the standard library.

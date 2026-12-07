@@ -17,7 +17,8 @@ from .core import (
     CHECK_OUTPUT_BYTES, Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
     pytest_command, scoped, strings, text,
 )
-from .case_data import added_literal_cases, automatic_tree, editable_literal, literal_cases, observed_cases, record_case_comparison
+from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
+                        observed_cases, record_case_comparison)
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import review_input, runtime_identity
@@ -1472,7 +1473,9 @@ class Engine:
             pending = state.get("test_review_tree")
             if pending:
                 if reply != f"Run reviewed tests {state['id']} {pending}":
-                    raise Stop("Review the candidate diff and confirm the exact tree shown in the question.")
+                    raise Stop("This candidate is waiting for approval to run its checks, so nothing else can be added "
+                               "to it. Review the candidate diff and approve the exact tree shown in the question, or "
+                               "start a separate request for a different change.")
                 tree, _ = repo.candidate(Path(state["checkout"]), state["branch"], state["base"], state["plan"]["paths"])
                 shown = (directory / "candidate.diff").read_bytes()
                 actual = repo.diff(state["base"], tree, complete=True).encode("utf-8")
@@ -1773,15 +1776,22 @@ class Engine:
             has_evidence_plan = eligible_examples or retained_failure or any(prior_assertions.values()) or any(
                 comparable_module(path, selected) for path, _, _ in cases.values())
             needs_approval = selected and not all(self._check_permitted(repo, record, tree, c) for c in selected)
-            if needs_comparison and not has_evidence_plan and (needs_approval or not selected):
-                if self._request_case(record, plan, selected, base_files):
+            # A request worded as a feature that changes existing source is asked once for an example too. It keeps
+            # its own evidence rule: without one it goes on, and says so before anything is approved.
+            wants_case = needs_comparison or (intent == "feature" and existing_source
+                                              and any(measures_inventory(c) for c in selected))
+            setup = evidence_setup(self.cfg, base_files, selected, self.selected_targets)
+            if wants_case and not has_evidence_plan and (needs_approval or not selected):
+                if self._request_case(record, plan, selected, base_files, optional=not needs_comparison):
                     if attempt["edited"]:
                         state.setdefault("staged_summaries", []).append(reply["summary"])
                     continue
-                state.update(verification="unverified_fix")
-                raise Stop("No eligible before-and-after regression case for this candidate. Include a collected "
-                           "unittest case or an example for a registered project harness within the selected scope. "
-                           "Candidate checks have not run.", category="verification")
+                if needs_comparison:
+                    blocker = self._evidence_blocker(state, setup)
+                    state.update(verification="unverified_fix", evidence_blocker=blocker)
+                    raise Stop("No eligible before-and-after regression case for this candidate, so RockFlow stopped "
+                               "before asking for any approval. What is missing: " + blocker["missing"]
+                               + ". Candidate checks have not run.", category="verification")
             if needs_approval:
                 if diff != repo.diff(state["base"], tree, complete=True):
                     raise Stop("The displayed diff differs from the candidate. Review this change manually.")
@@ -1790,9 +1800,17 @@ class Engine:
                 state["test_review_summary"] = reply["summary"]
                 state["test_review_tree"] = tree
                 state["test_review_digest"] = sha256(diff.encode("utf-8")).hexdigest()
+                # What the approved run can show, recorded before the operator is asked for anything.
+                state["evidence_plan"] = self._evidence_plan(state, additions, cases, selected, prior_assertions,
+                                                             retained_failure, needs_comparison, intent, setup)
                 state["attempts"].pop()  # Waiting for the operator does not consume a correction.
+                earlier = next((a for a in reversed(state["attempts"]) if a.get("checks")), None)
+                state.pop("test_review_supersedes", None)
+                if earlier:
+                    state["test_review_supersedes"] = {"tree": earlier["tree"], "reason": self._superseded(earlier)}
                 return record.finish("needs_input", question=(
-                    "Candidate checks have not run. Review the complete diff, including source and any test changes. "
+                    "Candidate checks have not run. " + " ".join(evidence_statement(state["evidence_plan"]))
+                    + " Review the complete diff, including source and any test changes. "
                     "To approve this exact candidate for the configured checks and "
                     f"baseline comparison, reply: Run reviewed tests {state['id']} {tree}"))
             if state.get("staged_summaries"):
@@ -1934,7 +1952,9 @@ class Engine:
             if row.get("error"):
                 detail = row["error"] if self.checks[row["name"]].visibility != "hidden" else "Evidence unavailable."
                 raise Stop(f"{row['name']} verification incomplete. {detail}", category="verification")
-        raise Stop("Correction limit reached. See the last verification or review in the run record.", category="budget")
+        failed = self._failed_checks(verified_attempt.get("checks", []))
+        raise Stop("Correction limit reached. " + (f"The last checked candidate did not pass: {failed}. " if failed else "")
+                   + "See the last verification or review in the run record.", category="budget")
 
     @staticmethod
     def _commit_message(state):
@@ -1968,7 +1988,65 @@ class Engine:
             message += "\n" + "".join(f"- {item}\n" for item in body)
         return message
 
-    def _request_case(self, record, plan, selected, base_files):
+    def _failed_checks(self, rows):
+        """Which configured checks a candidate did not pass, naming the examples or tests a visible check reported."""
+        parts = []
+        for row in rows:
+            if row["code"] == 0 and not row["error"] and not row.get("failure_marker_present"):
+                continue
+            part = f"{row['name']} " + ("did not complete" if row["code"] is None else f"exited {row['code']}")
+            if self.checks[row["name"]].visibility != "hidden":
+                examples = sorted(name for name, status in row.get("literal_outcomes", {}).items() if status != "ok")
+                tests = sorted(name for name, case in row.get("unittest_outcomes", {}).items()
+                               if case["status"] in ("FAIL", "ERROR"))
+                if examples:
+                    part += " with " + ("example " if len(examples) == 1 else "examples ") + ", ".join(examples[:6]) + " not passing"
+                elif tests:
+                    part += " with " + ", ".join(tests[:6]) + " not passing"
+                elif row["error"]:
+                    part += f" ({row['error'][:300].rstrip('.')})"
+            parts.append(part)
+        return "; ".join(parts)
+
+    def _superseded(self, attempt):
+        """Why an earlier checked candidate was replaced, so a second approval request explains itself."""
+        failed = self._failed_checks(attempt.get("checks", []))
+        if failed:
+            return "its checks did not pass: " + failed
+        if attempt.get("missing_required_tests"):
+            return "its required tests did not produce passing evidence"
+        if attempt.get("review", {}).get("verdict") == "block":
+            return "the independent review asked for a correction: " + attempt["review"]["summary"][:300].rstrip(".")
+        return "it was corrected"
+
+    @staticmethod
+    def _evidence_blocker(state, setup):
+        """Why no before-and-after case could be assembled: a stable code, and the sentence shown to the operator."""
+        if not setup["ready"]:
+            return dict(code=setup["code"], missing=setup["missing"], files=setup["registered"])
+        files = ", ".join(setup["files"])
+        return dict(code="not_supplied", files=setup["files"], missing=(
+            f"the project is set up for examples in {files}, and RockFlow asked the model for one, but the candidate "
+            "still records none that applies" if state.get("requested_regression_evidence")
+            else f"the project is set up for examples in {files}, but this run had no correction or plan revision "
+            "left to ask the model for one"))
+
+    @staticmethod
+    def _evidence_plan(state, additions, cases, selected, prior_assertions, retained_failure, required, intent, setup):
+        """What an approved run of this exact candidate can show. Built from the candidate; nothing has run."""
+        files = sorted({check.regression_cases for check in selected if check.regression_cases and measures_inventory(check)})
+        examples = [dict(file=path, **row) for path in files for row in additions.get(path, [])]
+        tests = sorted(label for label, (path, _, _) in cases.items() if comparable_module(path, selected))
+        failing = sorted({name for names in prior_assertions.values() for name in names})
+        plan = dict(status="assembled" if examples or tests or failing or retained_failure else "none",
+                    required=bool(required), intent=intent or "unstated", examples=examples, tests=tests,
+                    existing_failures=failing, retained_failure=bool(retained_failure))
+        if plan["status"] == "none":
+            plan["setup"] = dict(ready=setup["ready"], code=setup["code"], missing=setup["missing"],
+                                 files=setup["files"], asked=bool(state.get("requested_regression_evidence")))
+        return plan
+
+    def _request_case(self, record, plan, selected, base_files, *, optional=False):
         state = record.state
         if state.get("requested_regression_evidence") or len(state["attempts"]) > self.cfg.corrections:
             return False
@@ -1980,7 +2058,9 @@ class Engine:
             return False
         state.update(verify_checkpoint=False, requested_regression_evidence=True,
                      feedback={"regression_evidence": "Add an applicable before-and-after case in " +
-                               ", ".join(files) + ". Request a replan if its file is outside the plan."})
+                               ", ".join(files) + ". Request a replan if its file is outside the plan." + (
+                                   " If the registered harness cannot exercise the changed behavior, return the "
+                                   "summary with no edits." if optional else "")})
         record.note("verification_incomplete", reason="missing_regression_example", eligible_files=files)
         return True
 

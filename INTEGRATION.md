@@ -784,6 +784,18 @@ unknown inputs require review even when the write patterns list their paths. Gen
 test code never runs unattended. An approval of a candidate and its comparison covers
 the displayed diffs only. A revised candidate must meet the boundary again.
 
+Before a candidate waits for that review, its run record gains `evidence_plan`: the
+examples, changed tests or existing failures an approved run can compare, or `status`
+`none` with the setup that is missing. `rockflow.case_data.evidence_statement` turns it
+into the sentences the question and the dashboard show above the approval. A candidate
+that replaces an earlier checked one records `test_review_supersedes` with that tree and
+why it was replaced. A fix that stops for want of a comparison records `evidence_blocker`
+with a stable `code` (`no_example_file`, `not_editable`, `unsupported_runner`,
+`outside_selection` or `not_supplied`) beside the sentence. A host reads these fields;
+none of them grants or widens an approval. A request worded as a feature that changes
+existing Python source is asked once for a registered example as well. Its own evidence
+rule is unchanged when the model supplies none.
+
 For mandatory direct unittest discovery, RockFlow compares original and candidate
 identities and outcomes, checks required changed methods actually ran, and flags changes
 to existing assets in the known discovery directory. A known skip already on the original

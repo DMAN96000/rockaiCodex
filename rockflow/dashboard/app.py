@@ -606,6 +606,11 @@ def main():
             if run.get("test_review_tree") and latest:
                 tree = run["test_review_tree"]
                 st.markdown("**Candidate checks await approval**")
+                # Before the button: why this is asked again, and what an approved run can and cannot show.
+                replaced, shows, assembled = V.approval_notes(run)
+                if replaced:
+                    st.markdown(":orange[●] " + md(replaced))
+                (st.markdown if assembled else st.warning)("**What these checks can show**  \n" + "  \n".join(map(md, shows)))
                 st.caption(f"Review every changed file in the diff for tree {tree}. "
                            "Approval permits the configured checks and baseline comparison. "
                            "Accepting the change into the target is a separate decision.")
@@ -704,8 +709,12 @@ def main():
             placeholder = "This conversation started under earlier settings. Start a new conversation to continue."
         elif not turn:
             placeholder = f"What would you like to do in {project['name']}?"
+        elif status.get("approval"):
+            placeholder = "Approve above to run the checks, or start with --new for a different request…"
         elif status["key"] == "needs_answer":
             placeholder = "Answer RockFlow's question…"
+        elif status.get("evidence_missing"):
+            placeholder = "RockFlow stopped before any approval; what is missing is above. Start with --new for a different request…"
         elif status.get("screenshot_gone"):
             placeholder = "Attach the screenshot and send the request again, or start with --new…"
         elif status["key"] == "stopped" and V.separate_request_needed(turn["turn"]):
@@ -1230,6 +1239,9 @@ def main():
                     if project["error"]:
                         st.error(md(project["error"]))
                     elif not turns:
+                        # Said before anything is asked: whether a fix can be verified here, or what is missing.
+                        setup = ws.evidence_setup(project)
+                        (st.caption if setup["ready"] else st.warning)(md(V.setup_note(setup)))
                         st.caption(md(ws.regression_setup(project)))
                     models = ws.models()
                     if models["error"]:

@@ -7,6 +7,7 @@ import re
 
 from rockflow import actions
 from rockflow import attachments as screenshots
+from rockflow.case_data import evidence_statement
 from rockflow import guidance as specialist
 from rockflow import items as contract
 from rockflow.continuity import EXPERIMENT, describe as describe_follow_up
@@ -553,6 +554,26 @@ def evidence_lines(run):
     if copy:
         lines.append(("Proof", copy[0], copy[1]))
     return lines
+
+
+def setup_note(setup):
+    """One plain statement of what RockFlow can verify in this project, shown before any request is made."""
+    if setup["ready"]:
+        return ("RockFlow can verify a fix here on its own: it records the input you describe as an example in "
+                + ", ".join(setup["files"]) + " and shows it failing before and passing after. It asks once before "
+                "running a candidate.")
+    return ("RockFlow cannot yet show a fix failing before and passing after in this project, so a fix request stops "
+            "before any approval is asked. What is missing: " + setup["missing"] + ".")
+
+
+def approval_notes(run):
+    """(replaced, lines, assembled) for a candidate awaiting approval: why it replaces an earlier checked candidate,
+    what its checks can show, and whether a before-and-after case was assembled. Shown before the approve button."""
+    replaced = run.get("test_review_supersedes")
+    note = (f"This replaces the candidate checked earlier ({replaced['tree'][:12]}): {replaced['reason']}. "
+            "That approval does not cover this revision.") if replaced else ""
+    plan = run.get("evidence_plan")
+    return note, evidence_statement(plan), isinstance(plan, dict) and plan.get("status") == "assembled"
 
 
 def caveat_hint(run):

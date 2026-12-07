@@ -32,7 +32,7 @@ from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_sc
                            separate, smaller_step)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
 from .git import GitRepo
-from .case_data import regression_preflight
+from .case_data import evidence_setup, regression_preflight
 from .memory import FIELDS, notes_path, read_notes
 from .model import load_model, model_entry
 from .troubleshooting import recorded_runner_failure
@@ -229,6 +229,10 @@ def task_status(view, *, live=False, eligibility=None):
                 or (state or turn).get("error") or view.get("worker_error") or "The request stopped")
         return result("stopped", said + ("" if said.endswith((".", "?", "!")) else ".") + " " + screenshots.NOT_KEPT,
                       screenshot_gone=True)
+    if status == "needs_input" and state and state.get("test_review_tree"):
+        # Not a question: the candidate is built and described, and nothing runs until its exact tree is approved.
+        return result("needs_answer", "Approve the shown candidate to run its checks. Nothing has run",
+                      question=state.get("question", ""), approval=True)
     if status == "route_question" or status == "needs_input":
         return result("needs_answer", "One question before RockFlow can continue",
                       question=(state or turn).get("question", ""))
@@ -260,7 +264,11 @@ def task_status(view, *, live=False, eligibility=None):
             return result("stopped", detail or f"The model provider asked RockFlow to wait until {retry_at or 'later'}",
                           continuable=True, retry_at=retry_at)
         hint = smaller_step(state)
-        return result("stopped", (detail or state.get("error") or "The task stopped") + (" " + hint if hint else ""), continuable=True)
+        # Missing evidence setup stops the same way every time: Continue would spend model calls to arrive here again.
+        missing = state.get("verification") == "unverified_fix" and (state.get("evidence_blocker") or {}).get(
+            "code") not in (None, "not_supplied")
+        return result("stopped", (detail or state.get("error") or "The task stopped") + (" " + hint if hint else ""),
+                      continuable=not missing, evidence_missing=bool(missing))
     if status in ("interrupted", "running"):
         return result("stopped", "The task was interrupted. Use Continue to retry or start a separate request "
                                  "with --new.", continuable=True)
@@ -406,6 +414,19 @@ class Workspace:
             return regression_preflight(settings, repo, repo.resolve(settings.base))
         except (Stop, OSError, ValueError) as exc:
             return f"Regression setup: correct the project registration. {exc}"
+
+    def evidence_setup(self, entry):
+        """Whether this project can show a change failing before and passing after, or what is missing.
+
+        Read from the registration and the tracked files of its base. Nothing runs.
+        """
+        try:
+            settings = Settings.parse(load(entry["config"]), entry["config"].parent)
+            repo = GitRepo(settings.repo)
+            return evidence_setup(settings, repo.entries(repo.resolve(settings.base)))
+        except (Stop, OSError, ValueError) as exc:
+            return dict(ready=False, files=[], registered=[], code="registration",
+                        missing=f"the project registration needs correcting ({str(exc).rstrip('.')})")
 
     def engine(self, project_id):
         """A read-only engine for a project: records, notes and acceptance checks. No model is loaded."""

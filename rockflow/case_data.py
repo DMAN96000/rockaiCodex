@@ -112,6 +112,78 @@ def editable_literal(settings, files, path):
             and not (path.startswith("tests/") and any(c.protect_baseline_tests for c in settings.checks)))
 
 
+def evidence_setup(settings, files, checks=None, targets=None):
+    """Where a before-and-after example can be recorded for this project, or what is missing, in plain words.
+
+    files are the tracked entries of the revision a change starts from. checks defaults to every configured
+    check; targets, when a selected option bounds the candidate, are the only files it may edit. Nothing runs.
+    Returns {"ready", "files", "registered", "code", "missing"}: code and missing say why no file is usable.
+    """
+    mandatory = [c for c in (settings.checks if checks is None else checks) if c.always]
+    registered = sorted({c.regression_cases for c in mandatory if c.regression_cases and measures_inventory(c)})
+    editable = [path for path in registered if editable_literal(settings, files, path)]
+    usable = [path for path in editable if targets is None or path in targets]
+    if usable:
+        code, missing = "", ""
+    elif editable:
+        code, missing = "outside_selection", (
+            f"the option you selected does not list the registered example file {editable[0]} among its files, and "
+            "RockFlow never edits beyond a selected option's files. Ask for the change directly in a new chat, or "
+            "refresh the answer so its option includes that file")
+    elif registered:
+        code, missing = "not_editable", (
+            f"the registered example file {registered[0]} cannot be edited by RockFlow. It must be tracked, inside "
+            "the project's read and write scope and outside the protected test paths")
+    elif any(c.kind == "behavioral" and pytest_command(c.argv) for c in mandatory):
+        code, missing = "unsupported_runner", (
+            "the project's mandatory check runs pytest, and before-and-after comparison supports unittest "
+            "discovery only")
+    elif not any(measures_inventory(c) for c in mandatory):
+        code, missing = "unsupported_runner", (
+            "no mandatory check uses unittest discovery, so individual test results cannot be compared between "
+            "the original and the candidate")
+    else:
+        code, missing = "no_example_file", (
+            "the project has no registered example file. Its owner registers one once: a JSON list of examples "
+            "(regression_cases) and the project's own test class that reads it (case_test_class) on the "
+            "mandatory unittest check, with the file inside the write scope")
+    return dict(ready=bool(usable), files=usable, registered=registered, code=code, missing=missing)
+
+
+def evidence_statement(plan):
+    """The sentences an operator reads before approving a candidate's checks: what the run can show, or cannot."""
+    if not isinstance(plan, dict):  # A record made before evidence was described.
+        return ["RockFlow did not record what these checks can show for this candidate."]
+    lines = []
+    for row in plan.get("examples", []):
+        lines.append(f"RockFlow recorded the example {row['id']} in {row['file']}: input {json.dumps(row['input'])} "
+                     f"should give {json.dumps(row['expected'])}.")
+    tests = plan.get("tests", [])
+    if tests:
+        lines.append("The candidate adds or changes " + ("this test" if len(tests) == 1 else "these tests") + ": "
+                     + ", ".join(name.split("::")[-1] for name in tests[:8]) + ("." if len(tests) <= 8 else ", and more."))
+    failing = plan.get("existing_failures", [])
+    if failing or plan.get("retained_failure"):
+        lines.append("The original project already fails " + (", ".join(failing[:8]) if failing else "a recorded example")
+                     + ", which the candidate is expected to pass.")
+    if plan.get("status") == "assembled":
+        lines.append("With approval, RockFlow runs the configured checks on the original with this evidence and on "
+                     "this exact candidate, and reports whether the same case failed before and passes after.")
+        return lines
+    setup = plan.get("setup") or {}
+    lines.append("No before-and-after case covers this change. With approval, RockFlow runs the project's configured "
+                 "checks on this exact candidate and reports their results, but it cannot show the same case failing "
+                 "before and passing after.")
+    if not setup.get("ready") and setup.get("missing"):
+        lines.append("What is missing: " + setup["missing"] + ".")
+    elif setup.get("asked"):
+        lines.append("RockFlow asked the model for an example in " + ", ".join(setup.get("files", []))
+                     + " and none was supplied.")
+    elif plan.get("intent") == "refactor":
+        lines.append("A behavior-preserving change is not expected to fail before.")
+    return lines
+
+
 def regression_preflight(settings, repo, revision):
     mandatory = [c for c in settings.checks if c.always]
     if not mandatory:
