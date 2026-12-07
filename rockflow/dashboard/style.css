@@ -28,7 +28,7 @@
 
 /* Conversation surfaces use the active appearance preset. */
 [class*="st-key-you-"], [class*="st-key-analysis-summary-"], [class*="st-key-option-card-"],
-[class*="st-key-change-preview-"], [class*="st-key-candidate-review-"] {
+[class*="st-key-change-preview-"], [class*="st-key-candidate-review-"], [class*="st-key-regression-card-"] {
   background: var(--rf-surface); border: 1px solid var(--rf-rule);
   border-radius: 12px; padding: .65rem 1rem; gap: .45rem;
 }
@@ -39,6 +39,8 @@
 [class*="st-key-option-card-blocked-"] [data-testid="stCaptionContainer"] { color: var(--rf-attn); }
 [class*="st-key-option-card-"] button { min-height: 2.125rem; }
 [class*="st-key-change-preview-"] p, [class*="st-key-change-preview-"] li { overflow-wrap: anywhere; }
+[class*="st-key-regression-card-"] p, [class*="st-key-regression-card-"] button p { overflow-wrap: anywhere; }
+[class*="st-key-regression-card-"] button { justify-content: flex-start; text-align: start; }
 .rf-preview-files, .rf-review-stages { display: flex; flex-wrap: wrap; gap: .35rem .5rem; padding: 0; margin: 0; list-style: none; }
 .rf-preview-files li, .rf-review-stages li {
   border-radius: 6px; background: var(--rf-paper2); color: var(--rf-ink2); padding: .15rem .45rem;

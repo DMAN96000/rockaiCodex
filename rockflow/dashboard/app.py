@@ -17,14 +17,14 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import reviews
+from rockflow import regression_lab, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import settings_page, theme
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
 from rockflow.troubleshooting import COMPLETED, bundle
-from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, acceptance_detail, task_status
+from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, acceptance_detail, task_status
 
 S = st.session_state  # A proxy: each browser session reads its own state.
 DETAILS = {"answer": "Answer", "question": "Question", "previews": "Previews", "plan": "Plan", "changes": "Changes",
@@ -226,7 +226,8 @@ def main():
     session; nothing session-specific is kept at module level.
     """
     st.set_page_config(page_title="RockFlow", layout="wide", initial_sidebar_state="collapsed")
-    ws = Workspace()
+    ws = regression_lab.workspace()  # The pilot's Workspace unless the regression lab is on for this home.
+    lab_on = regression_lab.enabled(ws.home)
     # st.html sanitizes away <style> and <iframe>; markdown with unsafe_allow_html is Streamlit's way to add CSS.
     # The saved appearance is read on every run, so a change in Settings applies on the next rerun.
     look = appearance(ws.home)
@@ -389,6 +390,11 @@ def main():
         run = turn.get("run") or {}
         if status["key"] in ("ready", "accepted") and run.get("status") == "ready" and not view["live"]:
             status = task_status(turn, eligibility=eligibility or ws.acceptance(project["id"], run["id"]))
+        if lab_on and status.get("approval") and not view["live"]:
+            card = regression_lab.card_for(ws, project, turn, latest=True)  # The card the page draws for this turn.
+            if card:  # The lab has run the unchanged project; the header must not offer an approval the card holds.
+                status = dict(status, detail=("Approve the shown candidate to run its checks" if card["approval"] else
+                                              regression_lab.plain(card["headline"])) + ". The candidate has not run")
         return status
 
     def header(view):
@@ -408,9 +414,9 @@ def main():
             else:
                 st.markdown(status_line(status) + f" · :gray[Model: {md(V.model_used(turn))}]")
 
-    def you(text, key, note=""):
+    def you(text, key, note="", who="You"):
         with st.container(key=f"you-{key}"):
-            with st.expander("**You** · " + md(nav_title(text, 105)) + (f" · :gray[{md(note)}]" if note else "")):
+            with st.expander(f"**{who}** · " + md(nav_title(text, 105)) + (f" · :gray[{md(note)}]" if note else "")):
                 st.markdown(md(text))
 
     def response_text(text, *, question=False):
@@ -581,11 +587,60 @@ def main():
                           key=f"review-{turn['id']}", on_click=open_sheet,
                           args=("task", turn["id"], "previews" if previews else "decision"))
 
+    def lab_decide(choice, shown, field=None):
+        """Record an answer given on the regression card. One that goes on starts a separate request.
+
+        shown is the token of the card the button was drawn on: an answer from a page that is no longer current
+        is refused. While the attach control is open a button starts nothing (see start), so nothing is decided."""
+        if S.get("attach_open"):
+            flash(V.ATTACH_OPEN)
+            return
+        if RUNNER.active():  # The answer could start nothing now. Its button is disabled; this is the same rule.
+            flash("RockFlow is still working. Answer when it has finished.")
+            return
+        try:
+            result = regression_lab.decide(ws, S["conversation"], choice, S.get(field) if field else None, shown=shown)
+        except Stop as exc:
+            flash(str(exc))
+            return
+        if result["send"]:
+            start(result["send"])
+
+    def lab_card(turn, latest):
+        """The regression lab's one card for a task, drawn only when the lab is on for this dashboard home.
+
+        Returns False when the card holds the pilot's approval back: it then carries the question itself."""
+        card = regression_lab.card_for(ws, project, turn, latest=latest) if lab_on else None
+        if not card:
+            return True
+
+        def show(text):
+            return regression_lab.markdown(text, md)
+
+        with st.container(key=f"regression-card-{turn['id']}", gap="small"):
+            label("Regression check")
+            st.markdown(f":{card['tone']}[●] **{show(card['headline'])}**")
+            st.markdown("  \n".join(f"**{md(name)}** {show(text)}" for name, text in card["rows"]))
+            decision = card["decision"]
+            if decision and latest:
+                for choice in decision["choices"]:
+                    st.button(show(choice["label"]), key=f"lab-{turn['id']}-{choice['key']}",
+                              disabled=bool(RUNNER.active()), on_click=lab_decide, args=(choice["key"], decision["token"]))
+                if decision["free_text"]:
+                    field = f"lab-other-{turn['id']}"
+                    st.text_input(decision["label"], key=field, max_chars=256)
+                    st.button("Use this result", key=f"lab-{turn['id']}-other", disabled=bool(RUNNER.active()),
+                              on_click=lab_decide, args=("other", decision["token"], field))
+            with st.expander("Details"):
+                st.markdown("  \n".join(f"**{md(name)}** {show(text)}" for name, text in card["details"]))
+        return card["approval"]
+
     def reply(turn, latest, live, current=None):
         """RockFlow's side of one task, from its records."""
         run, status = turn.get("run") or {}, turn["status"]
         if live and latest:
             return
+        offered = lab_card(turn, latest)
         key = status["key"]
         if key == "answered" and run.get("analysis"):
             if V.answer_problem(turn):  # A damaged published answer: nothing of it is shown or offered.
@@ -603,6 +658,8 @@ def main():
                           on_click=open_sheet, args=("task", turn["id"], "answer"))
             options_block(turn, latest, cards=True, summary=summary)
         elif key == "needs_answer":
+            if run.get("test_review_tree") and latest and not offered:
+                return  # The regression card holds this candidate and carries the question.
             if run.get("test_review_tree") and latest:
                 tree = run["test_review_tree"]
                 st.markdown("**Candidate checks await approval**")
@@ -649,7 +706,12 @@ def main():
             response_text(run.get("summary") or "Nothing to change.")
 
     def messages(turn, latest, live, current=None):
-        you(turn["message"], turn["id"], V.sent_note(turn["turn"]))
+        words, added = regression_lab.sent_by_lab(turn["message"]) if lab_on else (turn["message"], "")
+        if added:  # The regression check asked again: the operator's own words, and what the check added to them.
+            you(words, turn["id"], "your request, sent again by the regression check", who="RockFlow")
+            st.caption("Added by the regression check: " + md(added))
+        else:
+            you(turn["message"], turn["id"], V.sent_note(turn["turn"]))
         run = turn.get("run") or {}
         for number, pair in enumerate(turn["turn"].get("answers", []) + run.get("answers", [])):
             with st.container(key=f"rfq-{turn['id']}-{number}"):
@@ -710,7 +772,10 @@ def main():
         elif not turn:
             placeholder = f"What would you like to do in {project['name']}?"
         elif status.get("approval"):
-            placeholder = "Approve above to run the checks, or start with --new for a different request…"
+            card = regression_lab.card_for(ws, project, turn, latest=True) if lab_on else None
+            placeholder = ("Approve above to run the checks, or start with --new for a different request…"
+                           if not card or card["approval"] else
+                           "The regression check above says what it needs, or start with --new for a different request…")
         elif status["key"] == "needs_answer":
             placeholder = "Answer RockFlow's question…"
         elif status.get("evidence_missing"):

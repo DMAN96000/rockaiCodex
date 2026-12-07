@@ -24,6 +24,8 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` and `settings_page.py` are the only Streamlit imports; `app.main()` is the entry point), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags, `.streamlit/config.toml` and the live presets), `style.css` and `appearance.css` |
 | `example/dashboard/` | Fictional dashboard projects and the scripted model used by its tests and `--demo` |
 | `example/conversations/options.py` | The two-option fixture: two eligible changes to the same UI file, a scripted implementer that can write the wrong one and a reviewer that reads the diff; `tests/test_options_journey.py` drives it |
+| `rockflow/regression_lab/` | Review prototype, off unless a dashboard home holds `regression-lab.json`: reproduces a recorded example on the unchanged project before the approval, asks one question when the expected result is unsettled, and builds the regression card. It reads the pilot's records and never writes them; the engine and `workspace.py` do not import it |
+| `example/regression_lab/` | The fictional Initiatives board, its scripted model, the checked demo and the attack matrix; `tests/test_regression_lab.py` drives them. Start with its `README.md` |
 
 ## Rules
 
