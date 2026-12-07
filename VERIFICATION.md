@@ -1,5 +1,65 @@
 # Verification record
 
+## Consolidation reference branch (`review/rockflow-consolidation-sonnet`)
+
+Started from `review/rockflow-public-export` at `c5b8d42f9044c7de74189348645f89f90f74a40d`, read with `git ls-remote` on
+2026-12-07. The branch changes no application, example, script, launcher, runner, adapter, Studio or smoke-script file:
+`git diff --stat` of those paths against the base is empty. It adds a catalog under `reference/rockflow/`, one sentence in
+`README.md`, and two stdlib test files. Nothing was merged or cherry-picked from another branch. All inputs were
+synthetic or the repository's own fictional fixtures.
+
+Environment: Python 3.9.25, Streamlit 1.50.0, Playwright for Python with the container's Chromium, `wheel` 0.48.0, system
+Git 2.43.0, an isolated `HOME`. Python 3.12.3 and 3.13.18, which have no Streamlit, ran only the two new test files.
+
+**Not run: Git 2.25.1.** It could not be obtained here (the Ubuntu focal package, kernel.org and the GitHub source archive
+were unreachable, and neither conda-forge nor the Anaconda defaults channel carries 2.25.1). Nothing on this branch touches Git
+invocation, but Git 2.25.1 compatibility is not established by this record.
+
+| Check | Result |
+| --- | --- |
+| Untouched base, `python -m unittest discover -s tests -v` | Ran 711 tests, **OK (skipped=2)**. Both skips are packaging tests that need the `wheel` distribution. With `wheel` installed, `test_usability.py` ran 14 tests, OK. |
+| This branch at `338411c`, same command, `wheel` installed | Ran 724 tests in 494 s, **OK, 0 skipped**, exit 0. 724 = the 711 above plus 8 and 5 new tests. |
+| `tests/test_layout_prototypes.py` (8 tests) | OK on Python 3.9.25, 3.12.3 and 3.13.18. Against copies of the prototype with a `fetch()` call, an external URL, an e-mail address or a changed palette value added, each failed only the test meant to catch it. |
+| `tests/test_reference_catalog.py` (5 tests) | OK on Python 3.9.25, 3.12.3 and 3.13.18. A broken file link, a broken anchor, an edited patch, dropped index links, an e-mail and a local path each failed only the intended test. A first scratch harness copied too little, so its control failed. It was fixed and the control rerun clean before the result was used. |
+| `python -m rockflow demo`; `python -m rockflow demo --weekly` | Both exit 0. Each ends `save-flow ran 3 tests (0 skipped)`. |
+| `python -m example.conversations.demo` | Exit 0. Ends `Seven journeys completed. Source branches remained at their initial commits.` |
+| `./offline_smoke.sh --check`; `./offline_smoke.sh` | Both exit 0. `Prerequisites passed. No inference was attempted.` and `Offline smoke passed with scripted replies.` |
+| `python -m example.quality.benchmark demo DIR --swap` | Exit 0. It prints nothing and wrote `report.html`, `study.json`, `judge.json`, `simulated-verdicts.json` and `completion.png`. |
+| Dashboard in a real browser, at `462b4d0`: `browser_dashboard`, `browser_accept`, `browser_continuity`, `browser_screenshot` | Each 1 test, OK. |
+| Dashboard in a real browser: `browser_reviews` | **First run FAILED** (`failures=1, errors=1`): at 420 px, **Run review** stayed disabled until the 8 s click timeout. Reruns: 3 of 3 OK on this branch and 3 of 3 OK on the untouched base. See the next section. |
+
+The demos and the full suite ran at `338411c`. The two commits after it change only the catalog documents (`git diff --stat
+338411c 462b4d0` lists two files under `reference/rockflow/`), and the browser tests ran at `462b4d0`. The commit that adds this
+record changes only this file.
+
+### `browser_reviews` is load-sensitive on the base
+
+The same failure reproduces on the **untouched base** `c5b8d42`. With every CPU busy, 2 of 4 runs failed with the same
+signature (420 px subtest, `Locator.click: Timeout 8000ms exceeded`, `element is not enabled`, and `['analysis', 'analysis'] !=
+['analysis'] * 4`). Without load it passed 3 of 3. The code under test is identical on both, so this branch neither causes nor
+changes it. The likely mechanism, not separately proven, is the PNG removal and drawer reopen at 420 px: the test does not wait for
+Streamlit's rerun to finish, so the drawer can render once with the screenshot still held, which keeps **Run review**
+disabled. `browser_screenshot.py` documents the same kind of race above and waits for the page to report that no run is in
+progress. This branch leaves the test alone. A fix belongs in its own change.
+
+### Checks that are not part of the suite
+
+These ran in scratch copies. Nothing from them is on the branch.
+
+| Check | Result |
+| --- | --- |
+| Catalog's prototype page, 8 layouts at 1440 and 680 px, in Chromium | 16 of 16 loads with no page error, console error or request outside the file. At 680 px layouts `c` and `c1` to `c5` render text of identical length, so this smoke does not show that they differ at that width. |
+| Prototype page and Step 3 brief against their source commits | Byte-identical Git blobs (`23a29d5…`, `f5fb1a9…`). |
+| Steady Polish patch | SHA-256 matches `bb466fa0…`. Applies to `19bcdae` and gives tree `ac76a165…` (14 files, +671 −137). On the base, `git apply --check` fails in the seven paths its notes list. |
+| Step 3 fixtures and tests, copied unchanged onto the base | 8 tests OK. Not included on the branch. |
+| Design Lab at `f09a28f` | Rebuilding `index.html` from `src/` is byte-identical to the committed file. Its own `node tools/smoke.js` passed (25 of 25 concepts and thumbnails, all routes, no console errors). Not included on the branch. |
+
+### Not verified
+
+Git 2.25.1; hosted Studio and its Preview; live model behavior; the regression pilot's own reported test counts, which were
+not re-run; the prototype's own Node walkthroughs; Windows. The classification in `reference/rockflow/inventory.md` rests on
+line presence, patch comparison and code wiring. It read the unmatched lines for two branches only.
+
 ## Consolidated RockFlow review candidate
 
 The application base is `19bcdaee74c0fd728ef6c699bb097a2085f46a83`.
