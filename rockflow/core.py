@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Optional, Protocol
 import uuid
 
@@ -181,6 +182,7 @@ class Check:
     protect_baseline_tests: bool = False
     regression_cases: str = ""
     case_test_class: str = ""
+    literal_choices: tuple = ()
 
     def contract(self, forced=()):
         visibility = self.visibility or ("visible" if self.protected_paths else "contract-only")
@@ -194,6 +196,7 @@ class Check:
         )
         if self.regression_cases:
             contract["regression_cases"] = self.regression_cases
+            contract["literal_choices"] = dict(self.literal_choices)
         if visibility == "visible":
             contract["argv"] = list(self.argv)
         return contract
@@ -203,7 +206,7 @@ class Check:
         object_keys(
             raw, ("name", "argv", "kind"),
             ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths",
-             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class"),
+             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class", "literal_choices"),
         )
         name = text(raw["name"], "Check name", 80)
         raw_argv = raw["argv"]
@@ -234,6 +237,14 @@ class Check:
             raise Stop("A regression_cases check needs its trusted, fully qualified unittest case_test_class")
         if not isinstance(cases, str):
             raise Stop("regression_cases must be a path")
+        choices = raw.get("literal_choices", {})
+        if not isinstance(choices, dict) or len(choices) > 16 or (choices and not cases):
+            raise Stop("literal_choices requires a regression case harness and at most 16 JSON settings.")
+        for path, options in choices.items():
+            if (not scoped(path, ["*.json"]) or path == cases or not isinstance(options, list)
+                    or not 1 <= len(options) <= 32 or not all(isinstance(v, str)
+                    and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", v) for v in options)):
+                raise Stop("Each literal choice must name a separate JSON file and a bounded list of setting names.")
         if always and "exclusive_group" in raw:
             raise Stop("Exclusive groups apply only to optional acceptance checks")
         if paths or line:
@@ -248,7 +259,7 @@ class Check:
             visibility, text(raw["exclusive_group"], "Exclusive group", 80) if "exclusive_group" in raw else "",
             raw.get("baseline", False),
             text(raw["failure_report"], "Failure reporting", 1000) if "failure_report" in raw else "",
-            raw.get("protect_baseline_tests", False), cases, case_class,
+            raw.get("protect_baseline_tests", False), cases, case_class, tuple((p, tuple(v)) for p, v in sorted(choices.items())),
         )
 
 
@@ -331,6 +342,7 @@ class Result:
     error: str = ""
     executed_argv: tuple[str, ...] = ()
     test_counts: Optional[dict] = None
+    output_complete: bool = False
 
 
 _UNITTEST_SUMMARY = re.compile(
@@ -376,7 +388,7 @@ def _uses_pytest(check, result):
 
 
 TEST_COUNTS = ("passed", "failed", "errored", "skipped")
-CHECK_COUNT_SOURCES = ("structured runner result", "pytest summary", "unittest summary")
+CHECK_COUNT_SOURCES = ("structured runner result", "pytest summary", "unittest summary", "unittest identities")
 _PYTEST_SUMMARY = re.compile(
     r"(?:=+ )?([0-9]{1,9} [a-z]+(?:, [0-9]{1,9} [a-z]+)*) in [0-9.]+s(?: =+)?"
 )
@@ -484,6 +496,58 @@ class CommandRunner(Protocol):
     def run(self, check: Check, cwd: Path) -> Result: ...
 
 
+CHECK_OUTPUT_BYTES = 1024 * 1024
+
+
+def capture_check(argv, cwd, timeout, env):
+    """Drain the complete combined check stream up to the evidence limit; stop on overflow."""
+    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=os.name == "posix")
+
+    def stop():
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            elif proc.poll() is None:
+                proc.kill()
+        except ProcessLookupError:
+            pass
+
+    data = bytearray()
+    errors = []
+
+    def collect():
+        try:
+            with proc.stdout as stream:
+                while len(data) <= CHECK_OUTPUT_BYTES:
+                    chunk = stream.read(min(65536, CHECK_OUTPUT_BYTES + 1 - len(data)))
+                    if not chunk:
+                        return
+                    data.extend(chunk)
+                errors.append(f"Check output exceeded {CHECK_OUTPUT_BYTES} bytes; verification evidence is incomplete.")
+        except OSError:
+            errors.append("The complete check output could not be read.")
+        stop()
+
+    reader = threading.Thread(target=collect, daemon=True)
+    reader.start()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        errors.append(f"Timed out after {timeout} seconds")
+    finally:
+        stop()
+        proc.wait()
+        reader.join(timeout=2)
+    if reader.is_alive() or errors:
+        return Result(None, "", errors[0] if errors else "Incomplete check output.", tuple(argv))
+    try:
+        report = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return Result(None, "", "The check did not produce complete UTF-8 text.", tuple(argv))
+    return Result(proc.returncode, report, executed_argv=tuple(argv), output_complete=True)
+
+
 def capture(argv, cwd, timeout, env, *, input_text=None, limit=12000):
     """Spool output to disk and tear down a POSIX process group on exit."""
     with tempfile.TemporaryFile() as output:
@@ -511,7 +575,7 @@ def capture(argv, cwd, timeout, env, *, input_text=None, limit=12000):
         if size > limit:
             # Discard the partial first line so it cannot become a false evidence marker.
             report = "[earlier output omitted]\n" + report.partition("\n")[2]
-        return Result(None if error else proc.returncode, report, error, tuple(argv))
+        return Result(None if error else proc.returncode, report, error, tuple(argv), output_complete=size <= limit and not error)
 
 
 class LocalRunner:
@@ -535,6 +599,6 @@ class LocalRunner:
             if not executable or Path(executable).suffix.lower() in (".bat", ".cmd"):
                 return Result(None, "", "Executable missing or requires a shell wrapper")
             try:
-                return capture((str(Path(executable).absolute()), *argv[1:]), cwd, check.timeout, env)
+                return capture_check((str(Path(executable).absolute()), *argv[1:]), cwd, check.timeout, env)
             except OSError as exc:
                 return Result(None, "", str(exc))

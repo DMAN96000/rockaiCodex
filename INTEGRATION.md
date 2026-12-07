@@ -755,33 +755,49 @@ policy. For unrelated projects use distinct session directories.
 
 ### Automatic functional regression examples
 
-A registered project's mandatory checks run on every candidate revision. A project with a
-trusted, data-driven unittest suite can also let RockFlow add missing cases during ordinary
-changes. The project owner supplies the harness and a tracked JSON list, initially `[]`.
-In its existing visible, mandatory, baseline behavioral check, set `regression_cases` to
-that JSON file and `case_test_class` to the fully qualified unittest class name printed by
-verbose discovery. Keep the harness and its dependencies protected and the input file in
-the permitted edit scope. Name existing application files individually in the project's
-write patterns for unattended changes alongside the data. Other paths in a candidate with
-this check go through tree-bound review. The harness must treat the strings as literal data for a fixed,
-local operation. It must never interpret input as code, a command, a file path or a URL.
-Use a project-approved check that reports verbose unittest results.
+RockFlow preflights the selected project's registration before the first dashboard message
+and in the CLI registration preview. A generated unittest registration supports per-method
+coverage comparison. For unattended changes, the owner registers a trusted, fixed local
+unittest harness with a visible, mandatory baseline discovery check. Set `regression_cases`
+to a tracked JSON file and `case_test_class` to its full unittest class name. To let the
+same candidate change a data setting, declare its literal JSON string values once,
+for example `"literal_choices": {"title_matching.json": ["literal", "words"]}`.
+The paths must be readable and writable under the selected project policy. The harness
+must treat input as data for one fixed local operation. The enum selects between
+already reviewed behaviors. The owner must review that interpretation before registration.
 
-For example, a catalogue harness can search a fixed synthetic catalogue using each input
-and compare the returned title with the expected string. Each case has the form
-`{"id":"repeat_space","input":"blue  moon","expected":"Blue Moon"}`.
-The harness exposes one unittest method named `test_<id>` per example. RockFlow preserves
-existing rows, validates appended rows and records each method's outcome. A green suite
-with a missing or skipped expected method leaves verification blocked. The supported
-format allows up to 128 cases, 256 characters per string and 64 KiB per file.
+A catalogue example is `{"id":"repeat_space","input":"blue  moon","expected":"Blue Moon"}`.
+The harness exposes a method named `test_<id>` for each case. RockFlow validates
+append-only case data (up to 128 cases, 256 characters per string and 64 KiB per file).
+The normal change and selected-recommendation paths rerun configured checks at the exact
+candidate and can compare the same literal example on original and changed behavior.
+Existing failing registered cases can supply the comparison. The original project
+branch changes only through explicit change acceptance. Future changes rerun the
+accepted cases. Analysis can propose the case file in an option's targets; choosing
+that option cannot widen its recorded scope.
 
-Dylan's entry point is the ordinary change request. The engine runs the configured
-checks and compares the same new examples on the original source and candidate. Details
-records the actual revisions. Once the project change is accepted, subsequent candidates
-run the retained cases automatically. A project without the data contract still runs its
-configured checks. New executable test edits are shown in the candidate diff for explicit
-tree-bound review before discovery or proof can execute them. Acceptance remains a
-separate action. A missing applicable check leaves the proposed edits unrun.
+All check dispatches require the pinned project snapshot, this check's approved literal
+delta, or execution review tied to the exact candidate and checks. Source, helpers and
+unknown inputs require review even when the write patterns list their paths. Generated
+test code never runs unattended. An approval of a candidate and its comparison covers
+the displayed diffs only. A revised candidate must meet the boundary again.
+
+For mandatory direct unittest discovery, RockFlow compares original and candidate
+identities and outcomes, checks required changed methods actually ran, and flags changes
+to existing assets in the known discovery directory. A known skip already on the original
+remains visible. A previously passing method that disappears or starts skipping blocks
+readiness. Tests with unrelated identities cannot replace it. Local check evidence uses
+the complete UTF-8 stream up to 1 MiB; overflow, ambiguous identity or incomplete
+inventories leave verification incomplete. The displayed log is shortened independently.
+Custom check adapters must positively report `Result.output_complete` for identity
+comparison. Other check types can report their execution status without providing a
+unittest inventory or automatic data-case proof.
+
+Coverage is measured at method and registered-case granularity. A fixture loop within one
+method can run fewer inputs with an unchanged identity. Put each required input in the
+registered data harness or identify and protect its source under `protected_paths`.
+Root discovery and custom commands cannot identify every helper or data dependency by
+name. A green suite alone supplies no fail-before/pass-after evidence for a fix.
 
 **Characterization and proof.** A direct change following a same-project
 analysis carries its findings into planning, implementation and review. With

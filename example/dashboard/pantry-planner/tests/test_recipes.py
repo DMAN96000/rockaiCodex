@@ -15,3 +15,7 @@ class RecipeTest(unittest.TestCase):
 
     def test_shopping_list_adds_matching_ingredients(self):
         self.assertEqual(build_list([stew(), stew()])[0], {"name": "chickpeas", "unit": "can", "qty": 4})
+
+    @unittest.skip("Unicode fractions such as 1/2 written as a single character are not parsed yet")
+    def test_unicode_fraction_amounts(self):
+        pass

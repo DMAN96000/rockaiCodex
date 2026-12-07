@@ -30,6 +30,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+from .case_data import regression_preflight
 from .core import Settings, Stop, load, now, object_keys, save
 from .dashboard import theme
 from .engine import CONTEXT_GROUPS, Engine
@@ -361,10 +362,15 @@ def check_project(ws, form):
         return {"problems": ["The reused project has no checks. Choose another source for the checks."]}
     source = {"reuse": f"reused from {next(p['name'] for p in registered if p['config'] == checks_from)}"
               if checks_from else "", "detect": f"detected: {evidence}", "manual": "entered here"}[mode]
+    try:
+        coverage = regression_preflight(Settings.parse(raw, output.parent), GitRepo(info["root"]), info["head"])
+    except Stop as exc:
+        coverage = f"Regression setup: {exc}"
     rows = [("Name", name), ("Repository", f"{info['root']} — read, and changed only on RockFlow's own task branches"),
             ("Base branch", f"{info['base']} at {info['head'][:12]}"),
             ("Read and write scope", f"read {', '.join(raw['read'])}; write {', '.join(raw['write'])}"),
             ("Checks", "; ".join(_describe_checks(raw["checks"])) + f" ({source})"),
+            ("Regression coverage", coverage),
             ("Model connection", raw["adapter"] + (f", from {model_config}" if connection == "file" else
                                                    f", same as {connection[8:]}")),
             ("Configuration", str(output)), ("Run records", raw["storage"])]

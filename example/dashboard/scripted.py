@@ -75,10 +75,6 @@ class ScaleRecipeTest(unittest.TestCase):
     def test_rejects_zero_servings(self):
         with self.assertRaises(ValueError):
             scale_recipe(stew(4), 0)
-
-    @unittest.skip("Unicode fractions such as 1/2 written as a single character are not parsed yet")
-    def test_unicode_fraction_amounts(self):
-        pass
 '''
 PLANNER_OLD = '''def plan_week(recipes, days=7, rng=None):
     """Pick a dinner for each day."""

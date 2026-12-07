@@ -281,9 +281,9 @@ class PackagingTests(unittest.TestCase):
             env.update(PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
             if subprocess.run([str(python), "-c", "import setuptools"], env=env, capture_output=True).returncode:
                 self.skipTest("A fresh venv has no setuptools for an offline editable install (Python 3.12+ ensurepip)")
-            def run(*argv):
+            def run(*argv, code=0):
                 result = subprocess.run([str(a) for a in argv], cwd=caller, env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
                 return result.stdout
 
             # The documented command, then the PEP 517 path as newer pip uses. Setuptools 64+ installs it
@@ -304,8 +304,15 @@ class PackagingTests(unittest.TestCase):
                     self.assertIn("usage: python -m rockflow ", run(python, "-m", "rockflow", "--help"))
                     config = run(python, "-c", "from pathlib import Path\nfrom rockflow.demo import create_demo\n"
                                  f"print(create_demo(Path({str(tmp / str(number))!r}), 'private_probe:Probe'))").strip()
-                    changed = run(bin_dir / "rockflow", "--config", config, "change", REQUEST)
-                    self.assertIn("ready", changed.splitlines()[0])
+                    pending = run(bin_dir / "rockflow", "--config", config, "change", REQUEST, code=2)
+                    self.assertIn("needs_input", pending.splitlines()[0])
+                    approval = pending.split("reply: ", 1)[1].splitlines()[0]
+                    checked = run(bin_dir / "rockflow", "--config", config, "resume", approval.split()[-2],
+                                  "--answer", approval, code=2)
+                    self.assertIn("needs_input", checked.splitlines()[0])  # The scripted correction changed the tree.
+                    second = checked.split("reply: ", 1)[1].splitlines()[0]
+                    self.assertIn("ready", run(bin_dir / "rockflow", "--config", config, "resume", second.split()[-2],
+                                               "--answer", second).splitlines()[0])
 
 
 class CommitMessageTests(unittest.TestCase):
@@ -339,6 +346,8 @@ class CommitMessageTests(unittest.TestCase):
     def test_commit_uses_the_implementation_summary_and_record_keeps_the_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = create_demo(Path(tmp).resolve(), "rockflow.demo:DemoModel")
+            from fixture_review import approve_scripted_candidates
+            approve_scripted_candidates(self, Path(tmp).resolve())
             state = Engine(Settings.parse(load(config), config.parent), DemoModel()).change(REQUEST)
             self.assertEqual(state["status"], "ready")
             repo = GitRepo(Path(tmp).resolve() / "sample-app")

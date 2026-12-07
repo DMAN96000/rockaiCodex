@@ -146,10 +146,10 @@ class ProjectTests(Base):
         checked = configure.check_project(self.ws, self.form())
         self.assertEqual(checked["problems"], [])
         rows = dict(checked["preview"])
-        self.assertEqual(set(rows), {"Name", "Repository", "Base branch", "Read and write scope", "Checks",
+        self.assertEqual(set(rows), {"Name", "Repository", "Base branch", "Read and write scope", "Checks", "Regression coverage",
                                      "Model connection", "Configuration", "Run records"})
         self.assertIn("main at " + head[:12], rows["Base branch"])
-        self.assertIn("-m unittest discover -s tests (detected: 1 of 1 test file(s) use unittest)", rows["Checks"])
+        self.assertIn("-m unittest discover -v -s tests (detected: 1 of 1 test file(s) use unittest)", rows["Checks"])
         self.assertFalse(Path(rows["Configuration"]).exists())  # Previewing writes nothing.
         message = configure.register_project(self.ws, self.form())
         self.assertEqual(message, "Registered Seed tracker. It is now in the project list.")
@@ -160,7 +160,7 @@ class ProjectTests(Base):
         self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
         self.assertEqual(Path(load(config)["storage"]), Path(rows["Run records"]))
         settings = Settings.parse(load(config), config.parent)
-        self.assertEqual(settings.checks[0].argv[1:], ("-m", "unittest", "discover", "-s", "tests"))
+        self.assertEqual(settings.checks[0].argv[1:], ("-m", "unittest", "discover", "-v", "-s", "tests"))
         self.assertEqual(settings.checks[0].protected_paths, ("tests/__init__.py", "tests/test_store.py"))
         self.assertEqual((repo.head("main"), repo.output("status", "--porcelain")), (head, ""))  # Repo untouched.
         conversation = self.ws.create_conversation("seed-tracker")["id"]
@@ -263,7 +263,8 @@ class ProjectTests(Base):
 
     def test_unregister_keeps_everything_and_registering_again_restores_the_history(self):
         conversation = self.ws.create_conversation("pantry-planner")["id"]
-        self.ws.send(conversation, scripted.MOCKUPS)
+        pending = self.ws.send(conversation, scripted.MOCKUPS)
+        self.ws.send(conversation, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
         run = self.ws.view(conversation)["turns"][-1]["run"]
         entry = self.ws.project("pantry-planner")
         repo = GitRepo(entry["repo"])
@@ -358,7 +359,8 @@ class ModelTests(Base):
 
     def test_a_removed_model_keeps_its_name_in_history_and_its_waiting_task(self):
         done = self.ws.create_conversation("pantry-planner")["id"]
-        self.ws.send(done, scripted.MOCKUPS, "Birch Large")
+        pending = self.ws.send(done, scripted.MOCKUPS, "Birch Large")
+        self.ws.send(done, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
         waiting = self.ws.create_conversation("pantry-planner")["id"]
         self.ws.send(waiting, scripted.REPEATS, "Birch Large")
         self.assertEqual([c["id"] for c in configure.model_uses(self.ws, "Birch Large")], [waiting])

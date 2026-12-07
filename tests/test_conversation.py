@@ -19,11 +19,15 @@ REMOVE_ASSUMED = "Assuming leads read the list every day (finding 2), remove the
 OWNER = "Add an owner column to view() in tracker.py."
 
 
+from fixture_review import approve_scripted_candidates
+
+
 class ConversationTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        approve_scripted_candidates(self, self.root)
         self.configs = setup(self.root)
 
     def talk(self, message=None, name=None, *, code=0, fresh=False):
@@ -832,12 +836,13 @@ class ConversationTests(unittest.TestCase):
             self.talk(ASSESS, "tracker")
             self.talk(IMPLEMENT)
             first = current(self.root)
-            self.talk(revise)
+            self.talk(revise, code=2)
         new = current(self.root)
         self.assertEqual(new["base"], first["commit"])
-        self.assertEqual(new["baseline_checks"].keys(), {"missing-only"})
-        self.assertEqual([c["name"] for c in new["selected_checks"]], ["missing-only"])
-        self.assertEqual(GitRepo(self.root / "tracker").head("main"), first["base"])
+        self.assertEqual(new["status"], "blocked")
+        self.assertIn("no execution approval", new["error"])
+        self.assertFalse(new["baseline_checks"]["missing-only"]["runner_invoked"])
+        self.assertNotIn("commit", new)
 
 
 class StabilizationTests(unittest.TestCase):
@@ -847,6 +852,7 @@ class StabilizationTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        approve_scripted_candidates(self, self.root)
         self.configs = setup(self.root)
         self.calls = []
 

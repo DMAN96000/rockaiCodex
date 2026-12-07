@@ -65,11 +65,15 @@ def review_labels(context):
                               for expectation, met in zip(subject["required_verification"], [not problems, protected])]}}
 
 
+from fixture_review import approve_scripted_candidates
+
+
 class RevisionReviewTests(unittest.TestCase):
     def revise(self, request, edits):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
+        approve_scripted_candidates(self, root)
         labels = "\n".join(old for old, new in (FIRST, SECOND, THIRD, EXTRA))
         panel = options.PANEL.replace("parts = []", 'parts = [f"<nav>{SAVE} | {CLOSE} | {HELP} | {OPEN}</nav>"]')
         with patch.object(options, "PANEL", panel + "\n" + labels + "\n"):

@@ -99,7 +99,7 @@ class ProofOfFixTests(unittest.TestCase):
         self.root = Path(directory.name).resolve()
         self.count = 0
 
-    def change(self, model, runner=None, request="Collapse separators in slugs"):
+    def change(self, model, runner=None, request="Collapse separators in slugs", expected_status="ready"):
         """Register-shaped project: the check lists only the test files that existed beforehand."""
         self.count += 1
         root = self.root / f"case-{self.count}"
@@ -130,9 +130,9 @@ class ProofOfFixTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "exact tree"):
             engine.resume(state["id"], "yes")
         state = engine.resume(state["id"], f"Run reviewed tests {state['id']} {tree}")
-        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(state["status"], expected_status, state.get("error"))
         self.assertEqual(self.repo.head("main"), self.base)
-        return state, state["attempts"][-1]["proof"]
+        return state, state["attempts"][-1].get("proof")
 
     def test_subtest_regressions_in_an_unlisted_module_demonstrate_the_fix(self):
         model, runner = ScriptedModel(subtest_module()), ProofRunner()
@@ -231,18 +231,19 @@ class ProofOfFixTests(unittest.TestCase):
                  "baseline cannot import a name the diff does not visibly define": "baseline_import_failure"}
         for scenario, (source, fixed, request, status, category, baseline, reason) in scenarios.items():
             with self.subTest(scenario):
-                _, proof = self.change(ScriptedModel(source, fixed), request=request)
+                _, proof = self.change(ScriptedModel(source, fixed), request=request,
+                                       expected_status="blocked" if request == fix else "ready")
                 self.assertEqual((proof["status"], proof["category"], proof["fail_to_pass"]), (status, category, []))
                 observed = proof["comparisons"][0]["cases"].get(label("test_runs"))
                 self.assertEqual(observed and observed["baseline"], baseline)
                 self.assertIn(reason, proof["reason"])
                 self.assertEqual(proof["reason_code"], codes[scenario])
         with self.subTest("module the configured discovery does not run"):
-            _, proof = self.change(ScriptedModel(subtest_module(), module="tests/slug_edges_test.py"))
-            self.assertEqual((proof["status"], proof["fail_to_pass"], proof["comparisons"]), ("not_demonstrated", [], []))
-            self.assertEqual(proof["not_discovered"], ["tests/slug_edges_test.py"])
-            self.assertIn("No selected unittest discovery runs", proof["reason"])
-            self.assertEqual(proof["reason_code"], "not_discovered")
+            state, proof = self.change(ScriptedModel(subtest_module(), module="tests/slug_edges_test.py"),
+                                       expected_status="blocked")
+            self.assertIsNone(proof)
+            self.assertIn("Required tests did not produce passing evidence", state["error"])
+            self.assertNotIn("commit", state)
 
     def test_new_features_without_baseline_behavior_are_not_applicable(self):
         module = HEADER.replace("from textkit import slugs\n", "from textkit.parts import slug_parts\n") + (
@@ -322,18 +323,13 @@ class ProofOfFixTests(unittest.TestCase):
                               "            self.assertEqual(slugs.slug_parts('a b'), ['a', 'b'])\n\n    def test_b_runs")
         fixed = FIXED + "\n\ndef slug_parts(title):\n    return slugify(title).split('-')\n"
         _, proof = self.change(ScriptedModel(mixed, fixed), ProofRunner("truncate"))
-        before = proof["comparisons"][0]["baseline_with_tests"]["output"]
-        self.assertNotIn("ERROR:", before)
-        self.assertIn("errors=1", before)
-        self.assertEqual(proof["status"], "not_demonstrated")
-        self.assertEqual(proof["fail_to_pass"], [])
-        self.assertIn("did not attribute every reported error", proof["reason"])
-        self.assertEqual(proof["reason_code"], "unattributed_errors")
-        # Without errors, the failure listing alone still proves the fix after truncation.
-        _, proof = self.change(ScriptedModel(subtest_module()), ProofRunner("truncate"))
-        self.assertTrue(proof["comparisons"][0]["baseline_with_tests"]["output"].startswith("[earlier output omitted]"))
-        self.assertEqual(proof["fail_to_pass"], sorted(label(name) for name in SUBTEST_CASES))
-        self.assertEqual(proof["comparisons"][0]["cases"][label("test_plain")]["baseline"], "not_reported")
+        for report in (proof, self.change(ScriptedModel(subtest_module()), ProofRunner("truncate"))[1]):
+            before = report["comparisons"][0]["baseline_with_tests"]
+            self.assertIn("truncated", before["error"])
+            self.assertEqual(before["output"], "")
+            self.assertEqual(report["status"], "not_demonstrated")
+            self.assertEqual(report["fail_to_pass"], [])
+            self.assertEqual(report["reason_code"], "incomplete_evidence")
 
 
 # Real verbose transcripts of the same module; traceback frames are omitted.

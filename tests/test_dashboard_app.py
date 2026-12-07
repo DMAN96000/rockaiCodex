@@ -784,7 +784,8 @@ class DashboardAppTests(unittest.TestCase):
     def test_stacked_dialog_binds_the_displayed_range_and_preserves_history(self):
         project = "pantry-planner"
         conversation = self.ws.create_conversation(project)["id"]
-        self.ws.send(conversation, scripted.MOCKUPS)
+        pending = self.ws.send(conversation, scripted.MOCKUPS)
+        self.ws.send(conversation, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
         pending = self.ws.send(conversation, "Continue with design/recipe-card/b-compact.html")
         self.ws.send(conversation, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
         first, revised = (turn["run"] for turn in self.ws.view(conversation)["turns"])
@@ -879,6 +880,11 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="toggle-details")
         self.click(key="tab-checks")
         self.assertIn(run["candidate_tree"], self.page())
+        self.click(key="tab-proof")
+        comparison, = run["attempts"][-1]["proof"]["comparisons"]
+        captions = " ".join(c.value for c in self.at.caption)
+        self.assertIn(comparison["baseline_with_tests"]["tree"], captions)
+        self.assertIn(comparison["candidate"]["tree"], captions)
 
     def test_regression_review_runs_only_after_the_displayed_candidate_is_approved(self):
         self.say(scripted.REPEATS)
@@ -903,13 +909,12 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("returning an empty list would pass", self.page())
         self.click("Continue")
         self.wait()
-        self.assertIn("**Candidate ready**", self.header())
+        self.assertIn("**Stopped**", self.header())
+        self.assertIn("Required tests did not produce passing evidence", self.page())
         self.click(key="toggle-details")
         self.click(key="tab-process")
         self.assertIn("**Continued**", self.page())
-        self.click(key="tab-proof")
-        self.assertIn("**Not demonstrated**", self.page())
-        self.assertIn("crashed on the original code", self.page())
+        self.assertNotIn("commit", self.latest_turn()["run"])
 
     def test_continue_shows_the_interrupted_analysis_in_details(self):
         complete = scripted.PantryModel.complete
@@ -1052,7 +1057,8 @@ class DashboardAppTests(unittest.TestCase):
 
     def test_moved_target_blocks_acceptance_with_an_explanation(self):
         first, second = (self.ws.create_conversation("pantry-planner")["id"] for _ in range(2))
-        self.ws.send(first, scripted.MOCKUPS)
+        pending = self.ws.send(first, scripted.MOCKUPS)
+        self.ws.send(first, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
         self.ws.send(second, scripted.ASK)
         pending = self.ws.send(second, "Implement recommendation 2")
         self.ws.send(second, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")  # A different candidate on the same base.
@@ -1231,7 +1237,8 @@ class DashboardAppTests(unittest.TestCase):
 
     def test_records_from_before_these_additions_still_display(self):
         conversation = self.ws.create_conversation("pantry-planner")["id"]
-        self.ws.send(conversation, scripted.MOCKUPS)
+        pending = self.ws.send(conversation, scripted.MOCKUPS)
+        self.ws.send(conversation, f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
         turn = self.ws.view(conversation)["turns"][-1]
         record = turn["run_directory"] / "run.json"
         legacy = {k: v for k, v in load(record).items() if k not in ("model_selection",)}

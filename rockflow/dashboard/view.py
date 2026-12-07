@@ -181,7 +181,9 @@ def caveats(run):
             out.append(f"{plural(row['tests_skipped'], 'test')} skipped in {row['name']}.")
         if row.get("evidence_error"):
             out.append(f"{row['name']}: {row['evidence_error']}")
-    if run.get("verification") and run["verification"] != "behavioral":
+    if run.get("verification") == "unverified_fix":
+        out.append("The checks did not demonstrate this fix on the tested revision.")
+    elif run.get("verification") and run["verification"] != "behavioral":
         out.append("Behavior is unverified: no behavioral check ran.")
     out.extend((run.get("proof_of_fix") or {}).get("warnings", []))
     return out

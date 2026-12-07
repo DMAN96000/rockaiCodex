@@ -118,7 +118,9 @@ class EngineTests(unittest.TestCase):
                      "argv": ["{python}", "-m", "unittest", "discover", "-s", "tests"]}
             settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*"],
                                        "corrections": 0, "checks": [check]}, root)
-            state = Engine(settings, ScriptedStyleModel(), LocalRunner()).change("Make the order summary easier to scan")
+            engine = Engine(settings, ScriptedStyleModel(), LocalRunner())
+            pending = engine.change("Make the order summary easier to scan")
+            state = engine.resume(pending["id"], f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
             self.assertEqual(state["status"], "ready", state.get("error"))
             proof = state["proof_of_fix"]
             self.assertEqual((proof["category"], proof["status"], proof["reason_code"], proof["intent_source"]),

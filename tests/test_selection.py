@@ -49,11 +49,15 @@ def mixed_answer():
             "open_questions": [], "verification": "Run the tracker checks."}
 
 
+from fixture_review import approve_scripted_candidates
+
+
 class SelectionTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        approve_scripted_candidates(self, self.root)
         self.configs = setup(self.root)
         self.calls = []
         self.routes = {f"Implement {word} {n}": {"action": "followup", "target": "tracker", "recommendation": n}

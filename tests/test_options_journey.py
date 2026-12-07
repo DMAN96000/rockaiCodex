@@ -402,9 +402,8 @@ class OptionsJourneyTests(unittest.TestCase):
         self.assert_never_acceptable(run)
         first = run["attempts"][0]
         self.assertEqual(first["target_changes"], {"rulebook/panel.py": True, "tests/test_panel_summary.py": False})
-        self.assertIn({"path": "tests/test_panel_summary.py",
-                       "issue": "A target of the selected option that the candidate does not change."},
-                      first["review"]["findings"])
+        self.assertIn("tests/test_panel_summary.py", first["missing_required_tests"])
+        self.assertNotIn("review", first)
 
 
 if __name__ == "__main__":

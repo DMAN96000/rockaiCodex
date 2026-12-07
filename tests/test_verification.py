@@ -9,11 +9,15 @@ from rockflow.engine import Engine
 from rockflow.git import GitRepo
 
 
+from fixture_review import approve_scripted_candidates
+
+
 class VerificationTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
+        approve_scripted_candidates(self, self.root)
         self.config = load(create_demo(self.root, "rockflow.demo:DemoModel"))
         self.source = self.root / "sample-app"
         self.repo = GitRepo(self.source)

@@ -44,11 +44,15 @@ def replacement(old, new, path="records.py"):
     return {"path": path, "old": old, "new": new}
 
 
+from fixture_review import approve_scripted_candidates
+
+
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name).resolve()
+        approve_scripted_candidates(self, self.directory)
         path = create_demo(self.directory, "rockflow.demo:DemoModel")
         self.raw = load(path)
         self.config = Settings.parse(self.raw, self.directory)
@@ -455,13 +459,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(reproduction["confirmed"])
         self.assertEqual([result["code"] for result in reproduction["runs"]], [1, 1])
         self.assertEqual(len(audit["repairs"]), 1)
-        state = engine.status(audit["repairs"][0]["id"])
-        self.assertEqual(state["status"], "ready")
+        pending = engine.status(audit["repairs"][0]["id"])
+        self.assertEqual(pending["status"], "needs_input")
+        state = engine.resume(pending["id"], f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
+        self.assertEqual(state["status"], "blocked")
+        self.assertEqual(state["verification"], "unverified_fix")
         self.assertEqual(state["base"], self.base)
         self.assertEqual(state["forced_checks"], ["empty-username-repro"])
         self.assertEqual([run["code"] for run in state["attempts"][-1]["checks"]], [0, 0])
         self.assertEqual(self.repo.head("main"), self.base)
-        self.assertEqual(engine.weekly()["repairs"], audit["repairs"])
+        self.assertEqual(engine.weekly()["repairs"][0]["status"], "blocked")
         self.assertEqual(len(list((self.config.storage / "runs").iterdir())), 1)
 
     def test_weekly_does_not_route_setup_error_even_with_matching_exit_code(self):
@@ -516,6 +523,7 @@ class WorkflowTests(unittest.TestCase):
         engine = self.engine(runner=Runner(run), config=replace(self.config, corrections=0))
         weekly = engine.weekly()
         repair = engine.status(weekly["repairs"][0]["id"])
+        repair = engine.resume(repair["id"], f"Run reviewed tests {repair['id']} {repair['test_review_tree']}")
         self.assertTrue(repair["attempts"][0]["checks"][1]["failure_marker_present"])
         self.assertEqual(repair["status"], "blocked")
         self.assert_no_commit(repair)
@@ -552,7 +560,11 @@ class GenericRepositoryTest(unittest.TestCase):
             repo.init("trunk")
             repo.git("config", "user.name", "Test")
             repo.git("config", "user.email", "test@example.invalid")
-            repo.git("add", "--", "services/invoice.py", "AGENTS.md")
+            (root / "tests").mkdir()
+            (root / "tests/test_positive.py").write_text(
+                "import unittest\nfrom services.invoice import total_cents\nclass Positive(unittest.TestCase):\n"
+                "    def test_sum(self):\n        self.assertEqual(total_cents([2, 3]), 5)\n")
+            repo.git("add", "--", "services/invoice.py", "AGENTS.md", "tests/test_positive.py")
             repo.git("commit", "-m", "Create invoice service")
             config = Settings.parse({
                 "repo": "billing", "storage": "runs", "base": "trunk", "write": ["*.py"],

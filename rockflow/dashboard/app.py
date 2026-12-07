@@ -850,6 +850,11 @@ def main():
                 + (f", {V.plural(b['tests_run'], 'test')}" if b.get("tests_run") is not None else "")
                 for b in baseline))
         for row in attempts[-1]["checks"]:
+            if row.get("baseline_inventory_tree"):
+                st.caption(f"{row['name']} compared {row['baseline_identity_count']} original unittest identities "
+                           f"at {row['baseline_inventory_tree']}. Coverage within each method is unmeasured.")
+            elif row.get("runner_invoked") and row.get("kind") == "behavioral" and "inventory_complete" not in row:
+                st.caption(f"{row['name']} reported its check result. Per-test coverage was not compared.")
             if row.get("literal_outcomes"):
                 with st.expander("Regression examples · " + row["name"]):
                     for name, outcome in row["literal_outcomes"].items():
@@ -898,12 +903,12 @@ def main():
             st.markdown("\n".join(f"- `{name.split('::')[-1]}`" for name in proof["fail_to_pass"]))
         attempt = V.last_with(run, "proof") or {}
         for comparison in attempt.get("proof", {}).get("comparisons", []):
-            if comparison.get("module") not in attempt.get("proposed_cases", {}):
+            before, after = comparison.get("baseline_with_tests", {}), comparison.get("candidate", {})
+            if not before.get("tree") or not after.get("tree"):
                 continue
-            before, after = comparison["baseline_with_tests"], comparison["candidate"]
-            st.caption(f"Original source with proposed examples: {before['tree']} · "
+            st.caption(f"{comparison.get('check', 'Check')} · Original comparison tree: {before['tree']} · "
                        f"Candidate: {after['tree']}")
-            for name, statuses in comparison["cases"].items():
+            for name, statuses in comparison.get("cases", {}).items():
                 st.text(f"{name.split('::')[-1]}: {statuses['baseline']} → {statuses['candidate']}")
         if proof.get("pass_on_both"):
             label("Passed on both")
@@ -1223,6 +1228,8 @@ def main():
                 with st.container(key="timeline"):
                     if project["error"]:
                         st.error(md(project["error"]))
+                    elif not turns:
+                        st.caption(md(ws.regression_setup(project)))
                     models = ws.models()
                     if models["error"]:
                         st.warning("The model list could not be read, so only Automatic is offered. " + md(models["error"]))

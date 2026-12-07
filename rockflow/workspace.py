@@ -32,6 +32,7 @@ from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_sc
                            separate, smaller_step)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
 from .git import GitRepo
+from .case_data import regression_preflight
 from .memory import FIELDS, notes_path, read_notes
 from .model import load_model, model_entry
 from .troubleshooting import recorded_runner_failure
@@ -397,6 +398,14 @@ class Workspace:
             if entry["id"] == project_id:
                 return entry
         raise Stop(f"Unknown project {project_id}")
+
+    def regression_setup(self, entry):
+        try:
+            settings = Settings.parse(load(entry["config"]), entry["config"].parent)
+            repo = GitRepo(settings.repo)
+            return regression_preflight(settings, repo, repo.resolve(settings.base))
+        except (Stop, OSError, ValueError) as exc:
+            return f"Regression setup: correct the project registration. {exc}"
 
     def engine(self, project_id):
         """A read-only engine for a project: records, notes and acceptance checks. No model is loaded."""

@@ -18,11 +18,15 @@ class ContractModel(Model):
         return answer_for(reply, system) if role == "analysis" else reply
 
 
+from fixture_review import approve_scripted_candidates
+
+
 class AnalysisTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        approve_scripted_candidates(self, self.root)
         self.config = Settings.parse(load(create_demo(self.root, "rockflow.demo:DemoModel")), self.root)
         self.git = GitRepo(self.config.repo)
         self.base = self.git.head("main")

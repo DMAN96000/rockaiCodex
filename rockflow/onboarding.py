@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 
+from .case_data import regression_preflight
 from .core import Check, Settings, Stop, load, scoped
 from .git import GitRepo
 
@@ -150,7 +151,7 @@ def regression_check(interpreter, suite, files, tests):
     """The check `register` generates for a unittest or pytest suite."""
     argv = [str(interpreter), "-m", suite]
     if suite == "unittest":
-        argv += ["discover", "-s", "tests" if tests and all(p.startswith("tests/") for p in tests) else "."]
+        argv += ["discover", "-v", "-s", "tests" if tests and all(p.startswith("tests/") for p in tests) else "."]
     return dict(name="regression", argv=argv, kind="behavioral", baseline=True, visibility="visible",
                 purpose="Run the project's test suite.", applies_when="Every implementation change.",
                 failure_report="Report discovery count, failing test names and the failure excerpt.",
@@ -242,6 +243,10 @@ def register(args):
         print(check["name"], json.dumps(check["argv"]))
     if not checks:
         print("No behavioral check discovered. Use --checks-from to supply project checks.")
+    try:
+        print(regression_preflight(Settings.parse(raw, output.parent), GitRepo(Path(found["root"])), found["head"]))
+    except Stop as exc:
+        print(f"Regression setup: {exc}")
     if args.preview:
         return 0
     # Do not replace an existing registration or expose adapter settings during creation.

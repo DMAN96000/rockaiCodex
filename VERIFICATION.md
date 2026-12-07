@@ -1918,3 +1918,38 @@ scheduled operation, and Windows/macOS execution were outside these runs.
 The trusted local command adapter still runs with the invoking account's
 filesystem and network access. A host integration needs its approved
 execution sandbox for stronger isolation.
+
+### Regression hardening on the public synthetic fixtures
+
+Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0 ran 727 offline tests in
+five groups (258, 97, 151, 107 and 114). The dashboard group includes
+both AppTest entry points. No tests skipped in those groups. Two real
+Streamlit server-start tests were excluded. An unfiltered discovery run
+was stopped when a dependency attempted an external IP lookup. The
+offline AppTests used in-process network test doubles. Hosted deployment,
+external model services and interactive browser operation were unverified.
+
+The catalogue test suite runs with
+`python -m unittest discover -s tests -p test_literal_regressions.py -v`.
+Its fixed source reads an owner-registered literal setting and search
+examples. A single request exercised a repeated space, expecting `Blue Moon`.
+The same case failed (exit 1) at synthetic tree
+`a0bcbfa94b026b41316213fa7933a8ac26e3029e` and passed (exit 0) at
+`22444f50d880e30d36399cca9b8c8ff5fa076db7`. The project ref was
+unchanged until acceptance. Restoring the old setting produced the first
+tree again and a fresh failing run. The chosen recommendation and a
+bounded model replan also reached proof without an execution-approval
+turn. The suite exercises a 128-example file with the first example
+outside the displayed output, overflow, missing or skipped identities,
+a reviewed but uncollected method, and a mock check that receives no
+call for an unapproved snapshot.
+
+The CLI direct and weekly demos, the conversation replay and the offline
+arithmetic smoke example propose executable changes. All stopped at
+execution review. The weekly baseline really failed twice. These scripts
+did not demonstrate unattended source-code verification. Lifecycle
+tests for unrelated features use a scripted operator on temporary
+repositories and exercise real tree-bound approvals. Only the catalogue
+data path demonstrates unattended candidate checking. Existing checks
+can report individual results without establishing full fixture coverage
+or proof of a requested fix.

@@ -308,7 +308,7 @@ class RefinementTests(unittest.TestCase):
                 ("Change the classifier", "not_applicable", "new_feature", "fixed, which only the candidate defines"),
                 ("Fix the classifier boundary", "not_demonstrated", "bug_fix", "entry point the original already has")):
             with self.subTest(request):
-                self.cli("talk", "--new", request)
+                self.cli("talk", "--new", request, code=2 if category == "bug_fix" else 0)
                 _, ready = self.state()
                 proof = ready["attempts"][-1]["proof"]
                 self.assertEqual((proof["status"], proof["category"], proof["fail_to_pass"]), (status, category, []))

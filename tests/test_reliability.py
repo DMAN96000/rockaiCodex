@@ -12,11 +12,15 @@ from rockflow.git import GitRepo
 from test_workflow import Model, replacement
 
 
+from fixture_review import approve_scripted_candidates
+
+
 class ReliabilityTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
+        approve_scripted_candidates(self, self.root)
         self.config = Settings.parse(load(create_demo(self.root, "rockflow.demo:DemoModel")), self.root)
         self.repo = GitRepo(self.config.repo)
 
@@ -195,7 +199,7 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual(model.calls.count("plan"), 2)
         events = self.events(state)
         self.assertEqual([e["operation"] for e in events if e["stage"] == "temporary_failure"],
-                         ["inspection", "model"])
+                         ["inspection", "model", "inspection"])  # Execution review creates a fresh repository adapter.
         self.assertFalse(any(event["stage"] == "invalid_response" for event in events))
 
     def test_review_rejection_can_revise_plan_and_keep_staged_work(self):

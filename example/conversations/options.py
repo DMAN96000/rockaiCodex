@@ -47,7 +47,8 @@ def render(rules):
     return "".join(parts)
 '''
 
-BASE_TEST = '''import unittest
+BASE_TEST = '''import shutil
+import unittest
 
 from rulebook.panel import breakdown, render
 
@@ -62,6 +63,10 @@ class PanelTest(unittest.TestCase):
 
     def test_each_rule_is_one_row(self):
         self.assertEqual(render(RULES).count('<li class="rule">'), 3)
+
+    @unittest.skipUnless(shutil.which("rulebook-js-runner"), "the optional JavaScript runner is not installed")
+    def test_header_script_in_a_browser_runner(self):
+        self.fail("not reached without the runner")
 '''
 
 # Option 1: a reason under every row.
@@ -101,8 +106,7 @@ def why_summary(members):
 HEADER_OLD = '''        parts.append(f'<section class="group"><h3>{escape(kind)}</h3><ul>')'''
 HEADER_NEW = '''        parts.append(f'<section class="group"><h3>{escape(kind)}'
                      f'<span class="why-summary">{escape(why_summary(members))}</span></h3><ul>')'''
-HEADER_TEST = '''import shutil
-import unittest
+HEADER_TEST = '''import unittest
 
 from rulebook.panel import render, why_summary
 
@@ -119,10 +123,6 @@ class WhySummaryTest(unittest.TestCase):
         html = render(RULES)
         self.assertEqual(html.count('class="why-summary"'), 2)
         self.assertNotIn("why-grouped", html)
-
-    @unittest.skipUnless(shutil.which("rulebook-js-runner"), "the optional JavaScript runner is not installed")
-    def test_header_script_in_a_browser_runner(self):
-        self.fail("not reached without the runner")
 '''
 
 EDITS = {

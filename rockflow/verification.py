@@ -172,9 +172,56 @@ def _discovery(argv):
     return found
 
 
-def discovery_root(argv):
+def discovery_root(argv, *, start=False):
     found = _discovery(argv)
-    return None if found is None else PurePosixPath(found["top"] or found["start"])
+    return None if found is None else PurePosixPath(found["start"] if start else (found["top"] or found["start"]))
+
+
+def measures_inventory(check):
+    return check.always and check.kind == "behavioral" and _discovery(check.argv) is not None
+
+
+def inventory_problem(before, after):
+    for side, row in (("original", before), ("candidate", after)):
+        if not row.get("inventory_complete"):
+            return f"The {side} check did not report a complete inventory of unittest identities."
+    previous = before["unittest_outcomes"]
+    current = after["unittest_outcomes"]
+    lost = sorted(name for name, case in previous.items() if name not in current or (
+        current[name]["status"] != case["status"] and current[name]["status"] != "ok"))
+    if lost:
+        return "Previously collected tests are missing or no longer pass: " + ", ".join(lost[:12])
+    new_skips = sorted(name for name in current.keys() - previous.keys()
+                       if current[name]["status"].startswith(("skipped", "expected failure")))
+    return "Newly collected tests did not pass: " + ", ".join(new_skips[:12]) if new_skips else ""
+
+
+def changed_baseline_assets(check, base_files, paths):
+    """Identify changes to existing assets within the registered discovery scope."""
+    discovery = _discovery(check.argv)
+    if not discovery:
+        return []
+    start = PurePosixPath(discovery["start"])
+    exempt = {check.regression_cases, *dict(check.literal_choices)}
+    # Root discovery can include application code. Match the registered module pattern
+    # there, and include assets kept under a tests directory anywhere in the project.
+    return sorted(p for p in paths if p in base_files and p not in exempt and (
+        (start != PurePosixPath(".") and start in PurePosixPath(p).parents)
+        or "tests" in PurePosixPath(p).parts[:-1]
+        or module_command(discovery, p) is not None))
+
+
+def missing_required_cases(cases, results, selected):
+    missing = set(cases)
+    for check, result in zip(selected, results):
+        discovery = _discovery(check.argv)
+        if not discovery or not result.get("inventory_complete"):
+            continue
+        for label, (path, cls, name) in cases.items():
+            target = module_command(discovery, path)
+            if target and result["unittest_outcomes"].get(f"{target[1]}.{cls}.{name}", {}).get("status") == "ok":
+                missing.discard(label)
+    return sorted(missing)
 
 
 def module_command(found, path):
@@ -189,19 +236,6 @@ def module_command(found, path):
         return None
     directories = ("-s", found["start"]) + (("-t", found["top"]) if found["top"] else ())
     return found["prefix"] + directories + found["options"] + ("-p", module.name.replace("[", "[[]"), "-v"), name
-
-
-def changes_test_inputs(paths, checks):
-    """Recognize test/support files and the module patterns of configured unittest discovery."""
-    for path in paths:
-        parts = PurePosixPath(path).parts
-        if test_module(path) or any(part.lower() in ("test", "tests", "spec", "specs", "__tests__")
-                                    for part in parts[:-1]):
-            return True
-        if re.search(r"(?:^conftest\.py$|[._-](?:test|spec)\.)", parts[-1], re.I):
-            return True
-    discoveries = [_discovery(check.argv) for check in checks]
-    return any(module_command(found, path) for found in discoveries if found for path in paths)
 
 
 _FIX = re.compile(r"\b(?:fix\w*|bugs?|broken|defects?|regressions?|incorrect(?:ly)?|wrong(?:ly)?|crash\w*|repair\w*|correct"
@@ -393,6 +427,8 @@ def _run_problem(before, after):
             return f"{side} run error: {error[:300]}"
         if run["code"] not in codes:
             return f"{side} run did not complete" if run["code"] is None else f"{side} run exited {run['code']}"
+        if not run.get("inventory_complete"):
+            return f"{side} check did not report a complete unittest inventory"
         if not run["tests_run"]:
             return f"{side} run reported no tests"
     return ""
@@ -444,7 +480,7 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
             compared.add(path)
             # Identical narrowed discovery on both trees keeps output proportional to the changed tests.
             narrowed = replace(check, argv=argv)
-            before = engine._run_check(repo, record, overlay, narrowed)
+            before = engine._run_check(repo, record, overlay, narrowed, reviewed_paths=modules + initializers)
             after = engine._run_check(repo, record, tree, narrowed)
             comparison = {"check": check.name, "module": path, "baseline_with_tests": before,
                           "candidate": after, "cases": {}}
@@ -453,10 +489,10 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
             if problem:
                 incomplete.append(f"{check.name} on {path}: {problem}")
                 continue
-            previous, current = test_outcomes(before["output"]), test_outcomes(after["output"])
+            previous, current = (row["unittest_outcomes"] for row in (before, after))
             if "Failed to import test module" in before["output"]:
                 baseline_import_error = True
-            attributed = errors_attributed(before["output"], previous)
+            attributed = before["errors_attributed"]
             blocks = {}
             for name, owner, body in _BLOCK.findall(before["output"]):
                 blocks.setdefault(_test_id(name, owner), []).append(body)

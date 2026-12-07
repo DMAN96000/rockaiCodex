@@ -70,6 +70,8 @@ evidence and its limits. In an option, use support to refer to findings and expl
 Use open_questions only for decisions, experiments or evidence still outstanding that are not already
 represented by an item. Give each point one place. Leave open_questions empty when there is nothing to ask,
 and omit report-wide verification when the items already say how to verify their proposals.
+When regression_inputs are supplied, inspect the relevant harness and case file. If an option requires a new
+example, name that case file in its targets and specify its input and expected result before selection.
 For candidate explanations use candidate_patch as directly inspected code. When patch_requires_read is true the
 diff omits extended function context. Read the changed implementation using the hunk line numbers and page through
 the relevant bodies. Otherwise the patch already includes Git function context. Read additional source if
