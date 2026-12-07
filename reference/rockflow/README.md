@@ -7,7 +7,8 @@ Snapshot of 2026-12-07. This branch, `review/rockflow-consolidation-sonnet`, sta
 `review/rockflow-public-export` at `c5b8d42f9044c7de74189348645f89f90f74a40d`. Everything the application
 runs (`rockflow/`, `example/`, `scripts/`, the launcher, the smoke scripts) is the base's, unchanged. This branch
 adds this catalog, an [inventory](inventory.md), a [held-work note](held/README.md) and two guard tests.
-Nothing was merged from another branch, and no two layout concepts were combined into one app.
+Nothing was merged from another branch, and no two layout concepts were combined into one app. The inventory
+covers all 32 remote branches (30 when the review began, plus two that appeared during it).
 
 | Class | Meaning |
 | --- | --- |
@@ -31,6 +32,7 @@ The exact results of the last run are in [VERIFICATION.md](../../VERIFICATION.md
 | Dashboard on two fictional projects | `python -m pip install streamlit==1.50.0`, then `python -m rockflow.dashboard --demo DIR` | Streamlit 1.50.0. Served at `127.0.0.1:8501` with no sign-in. |
 | Dashboard smoke in a real browser | `python -m unittest discover -s tests -p browser_dashboard.py -v`, and the same for `browser_accept.py`, `browser_reviews.py`, `browser_continuity.py`, `browser_screenshot.py` | Streamlit, Playwright for Python and a `chromium` on `PATH`. |
 | Static layout prototype | Open [`claude/c2-layouts/prototype.html`](claude/c2-layouts/prototype.html) in a browser | A browser. No server, no network. |
+| Design Lab gallery (on its own branch, not in this tree) | Fetch `claude/design-lab-review-17966201654498`, open `design/lab/index.html`, or run `node design/lab/tools/smoke.js` | A browser, or Node with Playwright for the smoke. |
 
 `python -m rockflow demo --live-codex` needs a live model and is not offline.
 
@@ -131,10 +133,30 @@ The [Step 3 brief](claude/step-3-diagnosis/BRIEF.md) is the exact public brief f
 at `6a5f42ba33b86705ab917162aa31e3c58975713d` (the same Git blob). It proposes evidence that distinguishes
 competing explanations. The fixtures, grader and probe from that branch are [held](held/README.md#step-3-diagnosis-fixtures-and-probe).
 
+### Claude Design Lab
+
+`claude/design-lab-review-17966201654498` at
+[`f09a28f028702cb8b492a0949e67ad2bd6e1bf59`](https://github.com/DMAN96000/rockaiCodex/commit/f09a28f028702cb8b492a0949e67ad2bd6e1bf59)
+holds twenty-five fictional dashboard concepts in one offline page, under `design/lab/` only. They are alternatives to each
+other and to the layouts above, so none is active and none is copied into this tree (about 4.8 MB).
+[Lab guide](https://github.com/DMAN96000/rockaiCodex/blob/f09a28f028702cb8b492a0949e67ad2bd6e1bf59/design/lab/README.md),
+[gallery page](https://github.com/DMAN96000/rockaiCodex/blob/f09a28f028702cb8b492a0949e67ad2bd6e1bf59/design/lab/index.html)
+(download the HTML to view it locally). Checked for this catalog: the page rebuilds from its source byte for byte, its own gallery
+smoke passes, and its text holds no e-mail address, local path or company-style identifier. Pick a behavior and write real
+acceptance criteria before porting anything from it.
+
 ### Hand-off report
 
 `review/png-tst-integrated` at `6a60c60ea12233bcf6508e6d8178fff28eb87152` adds one report file over the reviewed
 base and no code. [Report-only commit](https://github.com/DMAN96000/rockaiCodex/commit/6a60c60ea12233bcf6508e6d8178fff28eb87152)
+
+### The owner's update index
+
+`review/rockflow-update-index` at
+[`55bc789e66ee8901dc17c2c949888310178d8354`](https://github.com/DMAN96000/rockaiCodex/commit/55bc789e66ee8901dc17c2c949888310178d8354)
+adds an update index and a Studio implementation checklist beside this catalog, and is not merged here. It edits this
+file too, so combining the two needs a manual step: keep this README and add that branch's one-sentence pointer to
+`UPDATE_INDEX.md` and `STUDIO_CHECKLIST.md` under the opening paragraph.
 
 ## 5. Held for review
 
@@ -148,7 +170,8 @@ bundles. Each entry says why it waits.
 | --- | --- | --- |
 | Screenshot feedback | `dd0c55c` on `feature/png-screenshot-feedback`, and the base's `91b3e63`, `21f1451`, `19bcdae`. The first is the same change before two hardening commits. | The base's. Re-taking `dd0c55c` would drop the hardening. |
 | Command, proof categories and register checks | `502891d` and its two predecessors, and the base's extended versions. | The base's. |
-| Dashboard layout | Seven prototype variants (A, B, C, C1–C5), the earlier static mockup, the runtime's C2 port and the Steady Polish patch. Only one layout can be the application. | The runtime's C2 stays. Every other concept is reference. |
+| Dashboard layout | Eight prototype variants (A, B, C, C1–C5), twenty-five Design Lab concepts, the earlier static mockup, the runtime's C2 port and the Steady Polish patch. Only one layout can be the application. | The runtime's C2 stays. Every other concept is reference. |
+| This catalog and the owner's index | This README and `UPDATE_INDEX.md` on `review/rockflow-update-index`, both under `reference/rockflow/`. They agree where they overlap, and both edit this README. | Neither is merged into the other. Combining them is a manual step (see above). |
 | Appearance and navigation | The Steady Polish patch against the runtime's `theme.py`, `appearance.css`, Settings and folding. They edit the same files and the patch fails in seven paths. | Not applied. Port by hand. |
 | Regression evidence | The pilot against the base's proof and check-output code. | Held. |
 | Guidance | The Step 3 brief proposes a second guidance text and one structural rule. `guidance.py` already holds `methodology-review`. | Held. The brief itself says the rule needs a decision. |
@@ -169,9 +192,10 @@ The earlier catalog could not be checked end to end from this repository. Checke
 
 ## Requested variants without an obtainable implementation
 
-None of the 30 remote branches is named for the later `ui/modular-workspace` or `ui/design-playground` requests, and none of
-the eight that go beyond the base carries them (see the [inventory](inventory.md)). This was rechecked on 2026-12-07. The Steady
-Polish implementation is available as the reference above.
+None of the 32 remote branches is named for the later `ui/modular-workspace` or `ui/design-playground` requests. The Design
+Lab branch appeared during this review, and whether it answers the design-playground request is for the owner to say. The Steady
+Polish implementation is available as the reference above. See the [inventory](inventory.md) for what each of the ten branches
+beyond the base carries.
 
 > Identify the exact commit, branch, or files for each later RockFlow UI variant you implemented. Compare them with
 > this checkout and list the missing behaviors or artifacts. Leave work-side configuration, model wiring, company

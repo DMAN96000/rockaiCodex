@@ -13,7 +13,10 @@ evidence; [the catalog](README.md) is the summary.
 ## Snapshot and method
 
 - Base: `review/rockflow-public-export` at `c5b8d42f9044c7de74189348645f89f90f74a40d`. It was read with
-  `git ls-remote` on 2026-12-07 and was unchanged when this branch was created.
+  `git ls-remote` on 2026-12-07 and was unchanged when this branch was created and again at the end.
+- Branch list: 30 heads when the review began. Two more appeared while it ran
+  (`claude/design-lab-review-17966201654498` and `review/rockflow-update-index`), so the inventory covers 32.
+  No existing head moved. Branches created after the final listing are not covered.
 - Ancestry says where to look and is never the evidence. For each branch the evidence is the share of its
   added lines that still appear in the base's copy of the same file (stripped lines, so re-indentation
   does not count as a change). Where a commit was re-landed under another SHA, patches were compared directly.
@@ -27,7 +30,7 @@ evidence; [the catalog](README.md) is the summary.
 
 ## Not ancestors of the base
 
-These eight tips carry commits the base does not have. Only they could add something.
+These ten tips carry commits the base does not have. Only they could add something.
 
 | Branch | Tip | Class | What the content shows |
 | --- | --- | --- | --- |
@@ -36,6 +39,8 @@ These eight tips carry commits the base does not have. Only they could add somet
 | `review/c2-dashboard-prototype` | [`01c5a63`](https://github.com/DMAN96000/rockaiCodex/commit/01c5a63321a2ac3425b5805d0abbaba11fc825c4) | Reference only; one guard integrated | `design/dashboard/layouts/index.html` is byte-identical (same Git blob, `23a29d5`) to the catalog's [`prototype.html`](claude/c2-layouts/prototype.html). Its notes, two Node walkthrough scripts and the stdlib guard test are not in the base. The guard test passed unchanged against the current base once repointed, so it is integrated as [`tests/test_layout_prototypes.py`](../../tests/test_layout_prototypes.py). The notes and walkthroughs stay at the pinned commit. |
 | `review/png-tst-integrated` | [`6a60c60`](https://github.com/DMAN96000/rockaiCodex/commit/6a60c60ea12233bcf6508e6d8178fff28eb87152) | Reference only | One commit adding `REVIEW_ROUND_2.md`, a six-section hand-off report (changes, tests, results, limitations, live validation, integration notes) for the second review round. It adds no code, and the code and records it sits on are in the base (99%). The base's `VERIFICATION.md` carries the same round as "Integrated candidate, second review round: five further fixes". |
 | `claude/fervent-darwin-7hix6c` | [`6a5f42b`](https://github.com/DMAN96000/rockaiCodex/commit/6a5f42ba33b86705ab917162aa31e3c58975713d) | Brief: reference only. Fixtures, grader, probe, test: hold | `design/step3/BRIEF.md` is byte-identical to the catalog's [Step 3 brief](claude/step-3-diagnosis/BRIEF.md). The two fixtures, `fixture.py`, `probe.py` and `tests/test_diagnosis_fixtures.py` are absent from the base. Of the commit's added lines, 8% are found: the brief (49 of 49, at its catalog path) and 12 generic lines that happen to match an unrelated `example/dashboard/fixture.py`. The brief says itself that there is no engine change and that its second part needs a decision. See [held](held/README.md#step-3-diagnosis-fixtures-and-probe). |
+| `claude/design-lab-review-17966201654498` | [`f09a28f`](https://github.com/DMAN96000/rockaiCodex/commit/f09a28f028702cb8b492a0949e67ad2bd6e1bf59) | Reference only | The Design Lab: twenty-five fictional dashboard concepts in one offline page, from 15 commits since `main` (70 files, +41,701 lines). Every changed path is under `design/lab/`; no runtime, test, example, script or launcher file changes. It is a set of mutually exclusive concepts, so it is linked at the pinned commit and not copied into this tree (about 4.8 MB). Checked here: no e-mail address, local path or company-style identifier in any of its text files, and no network API in its shipped source or page (its two `http://` strings are the SVG namespace); rebuilding `index.html` from `src/` reproduces the committed file byte for byte; its own `node tools/smoke.js` passes (25 of 25 concepts registered, 25 of 25 thumbnails drew, preview, A/B and contact-sheet routes load, no console errors). |
+| `review/rockflow-update-index` | [`55bc789`](https://github.com/DMAN96000/rockaiCodex/commit/55bc789e66ee8901dc17c2c949888310178d8354) | Reference only | One commit by the owner, on top of the base: `UPDATE_INDEX.md` and `STUDIO_CHECKLIST.md` (+72 lines) and a two-line pointer in `reference/rockflow/README.md`. Documentation only. It is not merged here because it edits the same README that this branch rewrites, so a merge would conflict. Its facts agree with this inventory where they overlap (the Steady Polish apply failure, the Codex source SHAs as local provenance, the C2 port in the base's ancestry). It lists the regression pilot as a candidate for selective integration; this branch holds it. It lists this consolidation as pending. |
 | `review/rockflow-regression-testing` | [`0ce10df`](https://github.com/DMAN96000/rockaiCodex/commit/0ce10df241c4a7c80b8a5836ab24fea4c5247351) | Hold for review | The regression pilot. First of three stacked branches. See [held](held/README.md#regression-pilot). |
 | `review/rockflow-regression-hardening` | [`ef5c24f`](https://github.com/DMAN96000/rockaiCodex/commit/ef5c24f03ceb261ad90b0a452168c6501d87888f) | Hold for review | The regression pilot, second of three. Contains the first. |
 | `review/rockflow-regression-studio-pilot` | [`820a03a`](https://github.com/DMAN96000/rockaiCodex/commit/820a03a86571ddfbe9c0ed92890c768dc16a69c1) | Hold for review | The regression pilot, third of three. Contains both earlier ones. |
@@ -75,9 +80,10 @@ No other branch holds runtime behavior that the base lacks, apart from the held 
 
 - For the ancestors, a line that is missing from the base was changed by a later commit on the base's own
   history. That is evolution, not an omission.
-- For the eight tips that are not ancestors, the table above accounts for what each one adds: two are already
-  present in re-landed form, one is a report, one is a prototype whose page the catalog already holds, and the
-  remaining four (the Step 3 fixtures and the three regression-pilot tips) are held.
+- For the ten tips that are not ancestors, the table above accounts for what each one adds: two are already
+  present in re-landed form, one is a report, two are layout concept sets (the prototype whose page the catalog
+  already holds, and the Design Lab), one is the owner's index document, and the remaining four (the Step 3
+  fixtures and the three regression-pilot tips) are held.
 
 Integration on this branch is therefore limited to the reference guard test and the catalog itself. Nothing was
 merged, cherry-picked or rebased from another branch.
