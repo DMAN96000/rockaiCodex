@@ -80,9 +80,10 @@ Things to know before choosing, none of which block a direction:
   c13 rotated file names at 1100, c14 run below the fold, c22 orphaned "5", c15 green Evidence tile
   in Interrupted). They are in the gallery as ideas, not as finished screens.
 
-## Exports (no need to open anything)
+## Exports
 
-`exports/` holds PNGs written by `node tools/export.js`:
+The PNGs are not committed on this branch (about 36 MB). `node tools/export.js --top c12,c16,c06,c20,c17`
+writes them to `exports/` (git-ignored), about a minute on a laptop:
 
 | File | What it is |
 | --- | --- |
@@ -126,8 +127,8 @@ simulated. `CONTRACT.md` has the full list and `tools/check.js` enforces the hoo
 
 ## Notes and limits
 
-- Fonts are system fonts, so spacing differs slightly between machines. The PNGs in `exports/`
-  were rendered with the fallback sans (Inter) because the named condensed and humanist faces are
+- Fonts are system fonts, so spacing differs slightly between machines. The PNGs the author
+  rendered used the fallback sans (Inter) because the named condensed and humanist faces were
   not installed in the build environment.
 - "C3 Expand" and "C5 Evidence Tiles" were not found in this repository or its history. The only
   earlier dashboard design is `design/dashboard/` (a conversation plus artifact sheet, "Concept
