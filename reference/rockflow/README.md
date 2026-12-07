@@ -1,5 +1,7 @@
 # RockFlow source catalog
 
+Start with the [verified update index](UPDATE_INDEX.md) and the [Studio implementation checklist](STUDIO_CHECKLIST.md) to compare candidates and record work in a disposable copy.
+
 The working application is the tested tree at `fd4b099c3f95b5552589c6318eff962ada4c10f8`. This directory contains design references for comparison and selective porting. The application does not load these files.
 
 ## Claude dashboard concepts
