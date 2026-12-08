@@ -17,8 +17,9 @@ from .core import (
     CHECK_OUTPUT_BYTES, Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
     pytest_command, scoped, strings, text,
 )
-from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, example_result, literal_cases,
+from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
                         observed_cases, record_case_comparison)
+from .named_proof import assertion_sites, registered_proof
 from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
@@ -586,14 +587,18 @@ class Engine:
         # The explicit review also covered the named test blobs over this pinned base.
         return bool(reviewed_paths and tree == repo.overlay_tests(base, approved, reviewed_paths, record.directory))
 
-    def _run_check(self, repo, record, tree, check, *, reviewed_paths=()):
+    def _run_check(self, repo, record, tree, check, *, reviewed_paths=(), module_argv=None):
+        admission = check
+        if module_argv is not None:
+            # A narrowed comparison collects this one module. Admission still uses the owner's full policy.
+            check = replace(check, argv=module_argv, regression_cases="", case_test_class="", literal_choices=())
         if measures_inventory(check) and not any(arg in ("-v", "--verbose") for arg in check.argv):
             check = replace(check, argv=(*check.argv, "-v"))
         record.note("check_start", tree=tree, name=check.name, kind=check.kind, argv=check.argv, timeout=check.timeout)
         invoked = False
         examples = []
         try:
-            if not self._check_permitted(repo, record, tree, check, reviewed_paths):
+            if not self._check_permitted(repo, record, tree, admission, reviewed_paths):
                 raise Stop("This snapshot contains material outside this check's approved inputs.", category="policy")
             if check.regression_cases:
                 examples = literal_cases(repo, tree, check.regression_cases)
@@ -636,6 +641,9 @@ class Engine:
             if not outcome["inventory_complete"]:
                 outcome["inventory_diagnostic"] = inventory_diagnostic(
                     result.output, outcomes, evidence["tests_run"], result.output_complete)
+            if (outcome["inventory_complete"] and invoked and result.code == 1 and check.visibility != "hidden"
+                    and any(c.regression_cases for c in self.cfg.checks)):
+                outcome["assertion_sites"] = assertion_sites(result.output, snapshot, self.cfg, self.hidden_paths)
             if outcome["inventory_complete"] and "passed" not in outcome.get("test_counts", {}):
                 statuses = [r["status"] for r in outcomes.values()]
                 outcome.update(count_source="unittest identities", test_counts={
@@ -1883,8 +1891,11 @@ class Engine:
             proof = compare_tests(self, repo, record, tree, paths, selected, cases, diff)
             for check, result in zip(selected, results):
                 path = check.regression_cases
-                if not additions and not cases and not (path and baseline.get(check.name, {}).get("literal_outcomes")):
-                    compare_protected_failures(proof, check, prior_assertions[check.name], baseline.get(check.name, {}), result)
+                # Dynamic literal methods have their own paired comparison below.
+                literal_names = {check.case_test_class + ".test_" + key
+                                 for key in baseline.get(check.name, {}).get("literal_outcomes", {})}
+                owner_names = [name for name in prior_assertions[check.name] if name not in literal_names]
+                compare_protected_failures(proof, check, owner_names, baseline.get(check.name, {}), result)
                 if path and measures_inventory(check):
                     original = baseline[check.name]
                     previously_failing = [case for case in literal_cases(repo, state["base"], path)
@@ -1899,15 +1910,12 @@ class Engine:
                 {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}
                 for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline],
                 paths=paths, existing_behavior=needs_comparison)
-            observed_files = {label.partition("::")[0] for label in proof["fail_to_pass"]}
-            paired_scopes = {path: scope for path, scope in bindings.items() if path in observed_files}
-            if paired_scopes and proof["status"] == "demonstrated":
-                proof["assertion_scopes"] = paired_scopes
-                proof.update(example_result(paired_scopes))
+            registered_proof(repo, state, tree, paths, selected, bindings, proof,
+                             request + " " + recommendation, self.cfg, self.hidden_paths)
             attempt["proof"] = proof
             unverified_fix = needs_comparison and proof["category"] == "bug_fix" and (
-                proof["status"] not in ("demonstrated", "example_demonstrated") or proof.get("incomplete"))
-            if unverified_fix and proof["status"] in ("demonstrated", "example_demonstrated") and proof.get("incomplete"):
+                proof["status"] not in ("demonstrated", "example_demonstrated", "assertion_demonstrated") or proof.get("incomplete"))
+            if unverified_fix and proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated") and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
                              reason="Required comparisons are incomplete: " + "; ".join(proof["incomplete"][:3]))
             if (unverified_fix and not needs_approval and all(automatic_tree(repo, state["base"], tree, c) for c in selected)

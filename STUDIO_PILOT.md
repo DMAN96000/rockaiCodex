@@ -1,5 +1,14 @@
 # Piloting regression verification in a detached dashboard copy
 
+## Named assertions with an active registration
+
+The full configured unittest check still collects its registered examples. A narrowed comparison runs the reviewed test module on the pinned original source and the exact candidate. An existing protected owner assertion can also supply evidence when its original failure becomes a pass, even when the suite has registered examples. Approval to execute a candidate and acceptance into the project remain separate.
+
+For the supported comparison, RockFlow reads the actual failing assertion location from complete runner output and the corresponding tracked source. It can trace simple `self.assertEqual` observations to a directly imported project function. Proof identifies the observation and the Accept dialog displays its limits. A passing incidental test, an unrelated failure or an unrecognized observation cannot establish a registered project's bug fix. A count assertion compares counts. A feature may proceed with an explicit coverage gap, and a behavior-preserving refactor with a changed assertion shows an orange warning. Complex helpers, ambiguous request language and legacy harnesses can leave coverage unverified. A custom runner without trustworthy, complete unittest identities and snapshot-local traceback locations cannot supply this attribution.
+
+Activation uses a local POSIX helper. TERM, HUP, INT or closure of its owner pipe allow it to release guards it still owns. Once a settings transaction begins, the helper keeps the checkout pinned until its owner finishes or exits. A killed helper or disputed lock leaves the checkout blocked. Ask the repository owner to inspect the paths shown and compare the destination ref, index and working files. An interrupted **Accept** can advance the ref before updating the checkout. An interrupted **Activate** can leave the registration already saved. A saved registration and a usable checkout are separate observations.
+
+
 Start with a disposable copy and the synthetic reading-room project. Resolve the review commit supplied with the handoff and record its Git tree. The pilot is a small delta from `ef5c24f03ceb261ad90b0a452168c6501d87888f`. Compare that parent with the detached copy before porting. The evidence statement described below is a further delta from `820a03a86571ddfbe9c0ed92890c768dc16a69c1`.
 
 ## Native regression setup

@@ -1,5 +1,25 @@
 # Verification record
 
+## Named-test proof and activation signals
+
+Compared with `ef3dd8a53c6a549613832a401104632e23000f3d` on Python 3.9.25, Git 2.25.1 (local files transport), Streamlit 1.50.0 and Linux. The tests use synthetic projects, scripted model replies, disposable Git repositories and actual unittest discovery.
+
+| Scenario | On the parent | On this change |
+| --- | --- | --- |
+| Add an in-scope status assertion alongside an active edit-example registration | Narrowed run demanded the unrelated passing `baseline_example`. | The full suite collects the literal examples. The narrowed module supplies its own named assertion failure on the original and pass on the candidate. The same comparison works for a changed test in an explicitly editable optional suite. |
+| Fix a protected owner assertion while the registered examples pass | The original owner failure and candidate pass appeared in the inventories but were omitted from proof. | The owner comparison survives independently, including when a literal example also changes from failure to pass. Existing protected methods remain protected against editing. |
+| Ask for a status fix and present only edit-count evidence | Plain-language and duplicate reports could reach ready. Adding a passing incidental test or a second check did not establish relevance. | The status operation stays unverified. Count-only proof cannot establish that a title persisted. Recognizable registered or legacy tests report only the observed assertion. |
+| Request a feature or a behavior-preserving refactor | The feature confirmation omitted the coverage gap. A changed refactor example could display blue. | The actual Chromium 131 confirmation on the synthetic feature showed five tests passed, edit count observed, persistence unverified and `status_view` unverified. The target remained unchanged. A changed refactor displays the orange warning. |
+| Signal the helper on separate fresh Git checkouts | TERM and HUP each left all three guards; Git commit returned 128. INT released the guards and Git commit succeeded. | TERM, HUP and INT each released the helper's own guards and a real Git commit succeeded. During the settings transaction the helper holds the pin until its owner closes the pipe. |
+| Interrupt activation or lose ownership | Parent exit and ambiguous guards had distinct recovery requirements. | Tests terminate the real activation parent before and after saving. A killed guardian or replacement lock stays untouched. Post-write cleanup failure reports saved settings, and a mismatched accepted index or busy checkout suppresses a healthy receipt. |
+
+All 832 discovered tests passed in six isolated groups on the compatibility stack above. The expanded focused run passed all 46 tests, including the native app, notebook, long-output and activation recovery cases. Neither run reported skips. The command-line change and conversation demos stopped for exact-candidate approval; the weekly demo stopped because its mandatory command supplied no eligible comparison. All three returned 2. They exercise those gates only.
+
+Independent retest: use the synthetic cases in `tests/test_named_registration.py`, `tests/test_pilot_recovery.py` and the dashboard and notebook journeys in `tests/test_regression_setup.py`. Check a second configured suite and compare actual paired identities, then open the feature's Accept confirmation. Repeat TERM and HUP on fresh local checkouts, verify a real Git commit, and confirm a killed helper is reported busy with repository-owner guidance.
+
+Unsupported or pending: arbitrary custom helper logic, complex assertions or opaque runner output can leave request coverage unknown. The code attributes observed inputs and assertions, not every consequence of a change. Shared operators, hosted models, the private adapter, Studio storage semantics and a hosted launch were not exercised. The wider setup freeze, stale chat, skipped setup anchor, superseded drafts and onboarding another operation remain outside this revision.
+
+
 ## Setup pilot hardening on the protected-example repair
 
 Public, synthetic comparisons used parent `e6cfe8786759109a00d9d42c350e880f7694155f`, Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0.

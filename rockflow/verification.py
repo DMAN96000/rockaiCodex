@@ -1,6 +1,5 @@
 """Compare identifiable unittest cases on two isolated Git trees."""
 import ast
-from dataclasses import replace
 from fnmatch import fnmatch
 from pathlib import PurePosixPath
 import re
@@ -342,6 +341,13 @@ def change_intent(request, *, repair=False):
     """
     if repair:
         return "fix"
+    duplicate = re.search(r"\b(?:creates?|produces?|leaves?) (?:an? )?(?:unwanted |unexpected )?duplicates?\b", request, re.I)
+    requested_feature = re.search(
+        r"(?:^\s*(?:please |can (?:you|we) )?(?:add|allow|build|implement|enable|support|create|introduce)\b"
+        r"|\b(?:I(?:'d| would) like|I want|a (?:button|feature) (?:that|which)|should (?:create|produce)|to create)\b)",
+        request, re.I)
+    if duplicate and not requested_feature and not _PRESERVE.search(request):
+        return "fix"
     if _PRESERVE.search(request):
         return "refactor"
     for intent, pattern in (("fix", _FIX), ("refactor", _REFACTOR), ("feature", _IMPROVE), ("refactor", _CLEANUP),
@@ -551,9 +557,8 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
             argv, module = command
             compared.add(path)
             # Identical narrowed discovery on both trees keeps output proportional to the changed tests.
-            narrowed = replace(check, argv=argv)
-            before = engine._run_check(repo, record, overlay, narrowed, reviewed_paths=modules + initializers)
-            after = engine._run_check(repo, record, tree, narrowed)
+            before = engine._run_check(repo, record, overlay, check, reviewed_paths=modules + initializers, module_argv=argv)
+            after = engine._run_check(repo, record, tree, check, module_argv=argv)
             comparison = {"check": check.name, "module": path, "baseline_with_tests": before,
                           "candidate": after, "cases": {}}
             report["comparisons"].append(comparison)

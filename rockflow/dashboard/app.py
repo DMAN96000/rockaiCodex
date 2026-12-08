@@ -978,7 +978,7 @@ def main():
         st.markdown(f"From `{preview['target_head']}`  \nTo exactly `{commit}`")
         copy = V.proof_copy(run)
         st.markdown("  \n".join([f"**Tests** {md(V.checks_summary(run))}", f"**Review** {md(V.review_summary(run))}"]
-                                + ([f"**Proof** :{copy[1]}[●] {md(copy[0])}"] if copy else [])))
+                                + ([f"**Proof** :{copy[1]}[●] {md(copy[0])}. {md(copy[2])}"] if copy else [])))
         note, caveats = V.reviewer_note(run), V.caveats(run)
         if note or caveats:
             label("Caveats")

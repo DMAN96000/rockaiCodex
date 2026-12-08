@@ -318,6 +318,13 @@ class SetupDashboardTests(Fixture):
             at.run()
             repair = self.ws.view(at.session_state["conversation"])["turns"][-1]["run"]
             self.assertEqual(repair["status"], "ready", repair.get("error"))
+            review, = [b for b in at.button if (b.key or "").startswith("review-")]
+            review.click().run()
+            decision, = [b for b in at.button if (b.key or "").startswith("accept-open-")]
+            decision.click().run()
+            self.assertTrue(any(b.key and b.key.startswith("accept-confirm") for b in at.button))
+            dialog_proof, = [row.value for row in at.markdown if "**Proof**" in row.value and "**Tests**" in row.value]
+            self.assertIn("whether edits persisted are unverified", dialog_proof)
             self.assertEqual(repair["proof_of_fix"]["status"], "example_demonstrated")
             self.assertIn("whether edits persisted are unverified", repair["proof_of_fix"]["reason"])
             pair, = repair["attempts"][-1]["proof"]["comparisons"]

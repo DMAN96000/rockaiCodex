@@ -4,6 +4,7 @@ import fcntl
 import os
 from pathlib import Path
 import secrets
+import signal
 import sys
 
 
@@ -28,6 +29,17 @@ def release(parent, name, owner, marker):
 
 
 def hold(paths):
+    # Block termination during acquisition and release. Once the parent starts its
+    # settings transaction, its pipe is the lease: keep Git pinned until EOF even
+    # if a supervisor signals the helper separately during the atomic write.
+    signals = {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+
+    def terminate(signum, frame):
+        raise SystemExit(0)
+
+    for sig in signals:
+        signal.signal(sig, terminate)
     flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
     with ExitStack() as stack:
         parents = {}
@@ -53,7 +65,15 @@ def hold(paths):
             os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=owner))
             stack.callback(release, parent, name, owner, marker)
         print("ready", flush=True)
-        sys.stdin.buffer.read(1)
+        try:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
+            begin = sys.stdin.buffer.read(1)
+        finally:
+            signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        if begin == b"B":
+            print("pinned", flush=True)
+            sys.stdin.buffer.read(1)
+    signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 if __name__ == "__main__":

@@ -343,26 +343,44 @@ class RegressionSetup:
             # and clean destination are independently checked again under the existing checkout locks.
             ref = self.owner.cfg.base
             ref = ref if ref.startswith("refs/heads/") else "refs/heads/" + ref
-            with self.repo.activation_guard(ref):
-                if (self.repo.head(ref) != token or self.repo.head(token + "^{tree}") != accepted["approved_test_tree"]
-                        or self.repo.git("status", "--porcelain", "--untracked-files=all")
-                        or engine._operation_in_progress(self.repo)):
-                    raise Stop("The accepted setup checkout changed. Activation stopped.")
-                desired = deepcopy(raw)
-                if not desired["checks"]:
-                    desired["checks"].append(info["registration"])
-                else:
-                    desired["checks"][info["index"]] = info["registration"]
-                # The preview shows the effective scope. Keep the original spelling when it already applies.
-                if "read" in info and info["read"] != list(engine.cfg.read):
-                    desired["read"] = info["read"]
-                desired["write"] = info["write"]
-                if digest(desired) != info["desired"]:
-                    raise Stop("The registration differs from the reviewed proposal.")
-                Settings.parse(desired, self.config.parent)
-                save(self.area / "activation.json", {"id": key, "commit": token, "tree": accepted["approved_test_tree"]})
-                write_json(self.ws.home, self.config, desired, expected=raw, validate_project=self._check_binding)
+            persisted = False
+            try:
+                with self.repo.activation_guard(ref):
+                    if (self.repo.head(ref) != token or self.repo.head(token + "^{tree}") != accepted["approved_test_tree"]
+                            or self.repo.git("status", "--porcelain", "--untracked-files=all")
+                            or engine._operation_in_progress(self.repo)):
+                        raise Stop("The accepted setup checkout changed. Activation stopped.")
+                    desired = deepcopy(raw)
+                    if not desired["checks"]:
+                        desired["checks"].append(info["registration"])
+                    else:
+                        desired["checks"][info["index"]] = info["registration"]
+                    # The preview shows the effective scope. Keep the original spelling when it already applies.
+                    if "read" in info and info["read"] != list(engine.cfg.read):
+                        desired["read"] = info["read"]
+                    desired["write"] = info["write"]
+                    if digest(desired) != info["desired"]:
+                        raise Stop("The registration differs from the reviewed proposal.")
+                    Settings.parse(desired, self.config.parent)
+                    save(self.area / "activation.json", {"id": key, "commit": token, "tree": accepted["approved_test_tree"]})
+                    write_json(self.ws.home, self.config, desired, expected=raw, validate_project=self._check_binding)
+                    persisted = True
+            except Stop as exc:
+                if persisted:
+                    raise Stop("Registration settings were saved, but Git guard cleanup could not be confirmed. "
+                               + str(exc)) from exc
+                raise
             return accepted
+
+    def _accepted_checkout(self, ref):
+        destination = ref if ref.startswith("refs/heads/") else "refs/heads/" + ref
+        self.repo.require_activation_available(destination)
+        if self.repo.output("symbolic-ref", "-q", "HEAD", ok=(0, 1)) != destination:
+            raise Stop("The accepted setup branch is not checked out. Review the destination checkout.")
+        if self.repo.git("status", "--porcelain", "--untracked-files=no"):
+            raise Stop("The branch contains the accepted setup commit, but the index or working files differ. "
+                       "This can be local work or an interrupted Accept. Ask the repository owner to inspect "
+                       "the branch, index and working files before activating.")
 
     def _activated(self, state, raw):
         receipt = self.area / "activation.json"
@@ -371,10 +389,13 @@ class RegressionSetup:
             return False
         commit = state["commit"]
         ref = self.owner.cfg.base
-        self.repo.require_activation_available(ref if ref.startswith("refs/heads/") else "refs/heads/" + ref)
-        head = self.repo.resolve(self.owner.cfg.base)
-        if head != commit and not evidence_setup(Settings.parse(raw, self.config.parent), self.repo.entries(head))["ready"]:
-            return False
+        head = self.repo.resolve(ref)
+        if head == commit:
+            self._accepted_checkout(ref)
+        else:
+            self.repo.require_activation_available(ref if ref.startswith("refs/heads/") else "refs/heads/" + ref)
+            if not evidence_setup(Settings.parse(raw, self.config.parent), self.repo.entries(head))["ready"]:
+                return False
         return (load(receipt) == {"id": state["id"], "commit": commit, "tree": state["approved_test_tree"]}
                 and self.repo.head(commit + "^{tree}") == state["approved_test_tree"]
                 and self.repo.output("merge-base", commit, head, ok=(0, 1)) == commit)
@@ -391,7 +412,10 @@ class RegressionSetup:
         if state["status"] == "ready":
             report = engine.acceptance_status(state["id"], include_diff=True)
             if report["state"] == "accepted":
-                return ("accepted" if report["target_head"] == state["commit"] else "stale"), report
+                if report["target_head"] != state["commit"]:
+                    return "stale", report
+                self._accepted_checkout(engine.cfg.base)
+                return "accepted", report
             if any(b["code"] == "target_moved" for b in report["blockers"]):
                 return "stale", report
             return "ready", report

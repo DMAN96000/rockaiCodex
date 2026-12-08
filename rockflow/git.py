@@ -260,14 +260,17 @@ class GitRepo:
         return [self.root / self.output("rev-parse", "--git-path", name) for name in ("index", "HEAD", ref)]
 
     def require_activation_available(self, ref):
-        for path in self.activation_paths(ref):
-            if os.path.lexists(str(path) + ".lock"):
-                raise Stop(self.activation_busy(path))
+        guards = [Path(str(path) + ".lock") for path in self.activation_paths(ref)]
+        busy = [guard for guard in guards if os.path.lexists(guard)]
+        if busy:
+            raise Stop(self.checkout_recovery(busy))
 
     @staticmethod
-    def activation_busy(path):
-        return (f"Git checkout busy or interrupted near {path.name}. Retry after the active Git operation ends. "
-                "If it persists, ask the repository owner to inspect the checkout locks before continuing.")
+    def checkout_recovery(guards):
+        return ("Git checkout busy or interrupted. Inspect " + ", ".join(str(p) for p in guards) +
+                ". Retry after the active Git operation ends. If it persists, ask the repository owner to inspect "
+                "lock ownership and checkout consistency. Activation writes registration after file acceptance. "
+                "An interrupted Accept may have advanced the branch before the index and working files were updated.")
 
     @contextmanager
     def activation_guard(self, ref):
@@ -279,17 +282,25 @@ class GitRepo:
         with subprocess.Popen([sys.executable, "-I", str(helper), *(str(p) + ".lock" for p in paths)],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               start_new_session=True) as guard:
-            message = ("Activation could not establish or release the exact Git checkout guards. "
-                       "Retry after the active Git operation ends. If it persists, ask the repository owner "
-                       "to inspect HEAD.lock, index.lock and the destination branch lock.")
+            message = self.checkout_recovery([Path(str(p) + ".lock") for p in paths])
             try:
                 if guard.stdout.readline() != b"ready\n":
+                    raise Stop(message)
+                try:
+                    guard.stdin.write(b"B")
+                    guard.stdin.flush()
+                except BrokenPipeError as exc:
+                    raise Stop(message) from exc
+                if guard.stdout.readline() != b"pinned\n":
                     raise Stop(message)
                 if paths[1].read_bytes().rstrip(b"\n") != b"ref: " + os.fsencode(ref):
                     raise Stop("Destination branch changed. Review registration again.")
                 yield
             finally:
-                guard.stdin.close()
+                try:
+                    guard.stdin.close()
+                except BrokenPipeError:
+                    pass
                 if guard.wait() != 0:
                     detail = guard.stderr.read(512).decode("utf-8", "replace").strip()
                     raise Stop(message + (" " + detail if detail else ""))
@@ -307,7 +318,7 @@ class GitRepo:
                 try:
                     guard.open("xb").close()
                 except FileExistsError as exc:
-                    raise Stop("Destination checkout is busy. Review a fresh preview before accepting") from exc
+                    raise Stop(self.checkout_recovery([guard])) from exc
                 guards.callback(guard.unlink)
             # Git 2.25 symbolic-ref recursively resolves aliases. Verify the immediate HEAD itself.
             if head.read_bytes().rstrip(b"\n") != b"ref: " + os.fsencode(ref):

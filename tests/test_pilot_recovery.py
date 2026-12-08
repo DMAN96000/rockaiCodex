@@ -1,5 +1,6 @@
 """Interrupt registration in a real process on either side of the atomic settings write."""
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -34,7 +35,7 @@ with patch('rockflow.regression_setup.write_json', pause):
 
 
 class ActivationRecovery(RepairFixture):
-    def interrupt(self, when):
+    def interrupt(self, when, sig=signal.SIGKILL):
         ready = self.ready()
         key, commit = ready["id"], ready["commit"]
         self.service.act(key, "accept", self.service.preview(ready)[1]["preview_id"])
@@ -48,7 +49,7 @@ class ActivationRecovery(RepairFixture):
                 with self.assertRaises(Stop):
                     self.service.act(key, "activate", commit)
             finally:
-                child.kill()
+                child.send_signal(sig)
                 child.wait(timeout=15)
         deadline = time.monotonic() + 3
         while any(p.exists() for p in paths) and time.monotonic() < deadline:
@@ -83,6 +84,69 @@ class ActivationRecovery(RepairFixture):
         with self.assertRaisesRegex(Stop, "repository owner"):
             self.service.act(key, "activate", commit)
         self.assertEqual(foreign.read_bytes(), b"ordinary Git lock")
+
+    def test_term_parent_before_write(self):
+        self.interrupt("before", signal.SIGTERM)
+
+    def test_hup_parent_after_write(self):
+        self.interrupt("after", signal.SIGHUP)
+
+    def test_signal_during_settings_transaction_preserves_pin_until_pipe_closes(self):
+        from rockflow import activation_guard
+        paths = [Path(str(path) + ".lock") for path in self.repo.activation_paths("refs/heads/main")]
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            with subprocess.Popen([sys.executable, "-I", activation_guard.__file__, *map(str, paths)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guardian:
+                self.assertEqual(guardian.stdout.readline(), b"ready\n")
+                guardian.stdin.write(b"B")
+                guardian.stdin.flush()
+                self.assertEqual(guardian.stdout.readline(), b"pinned\n")
+                guardian.send_signal(sig)
+                with self.assertRaises(Stop):
+                    self.repo.git("commit", "--allow-empty", "-m", "Registration still pinned")
+                guardian.stdin.close()
+                self.assertEqual(guardian.wait(timeout=8), 0)
+                self.repo.git("commit", "--allow-empty", "-m", "Usable after registration")
+
+    def test_saved_settings_and_cleanup_failure_have_distinct_diagnostic(self):
+        from rockflow.configure import write_json
+        state = self.ready()
+        self.service.act(state["id"], "accept", self.service.preview(state)[1]["preview_id"])
+        index = self.repo.root / ".git/index.lock"
+        def displaced_after_save(*args, **kwargs):
+            write_json(*args, **kwargs)
+            index.rename(index.with_suffix(".displaced"))
+            index.write_bytes(b"foreign owner")
+        with patch("rockflow.regression_setup.write_json", displaced_after_save):
+            with self.assertRaisesRegex(Stop, "settings were saved") as failure:
+                self.service.act(state["id"], "activate", state["commit"])
+        self.assertIn(str(index), str(failure.exception))
+        with self.assertRaisesRegex(Stop, "interrupted Accept"):
+            self.service.preview(state)
+        self.assertEqual(index.read_bytes(), b"foreign owner")
+
+    def test_accepted_receipt_cannot_mask_inconsistent_index(self):
+        state = self.ready()
+        self.service.act(state["id"], "accept", self.service.preview(state)[1]["preview_id"])
+        self.service.act(state["id"], "activate", state["commit"])
+        self.repo.git("read-tree", state["base"])
+        with self.assertRaisesRegex(Stop, "interrupted Accept"):
+            self.service.preview(state)
+        self.assertEqual(self.repo.head("main"), state["commit"])
+        self.assertEqual(self.repo.output("write-tree"), self.repo.head(state["base"] + "^{tree}"))
+
+    def test_graceful_guardian_signals_release_owned_locks(self):
+        from rockflow import activation_guard
+        paths = [Path(str(path) + ".lock") for path in self.repo.activation_paths("refs/heads/main")]
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(sig=sig), subprocess.Popen(
+                    [sys.executable, "-I", activation_guard.__file__, *map(str, paths)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as guardian:
+                self.assertEqual(guardian.stdout.readline(), b"ready\n")
+                guardian.send_signal(sig)
+                guardian.wait(timeout=8)
+                self.assertFalse([p for p in paths if p.exists()])
+                self.repo.git("commit", "--allow-empty", "-m", "Usable after signal")
 
     def test_killed_guardian_leaves_ambiguous_locks_for_owner(self):
         from rockflow import activation_guard
