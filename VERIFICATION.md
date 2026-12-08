@@ -1,5 +1,22 @@
 # Verification record
 
+## Unregistered status-filter proof
+
+The successor starts at public commit `98c403376db5ae12366e74cf861e4f2f0a58c07d` (tree `9c72cd3401a9b9f9e2d1d45060208bb4c247d39e`). A synthetic unregistered tracker had a mandatory unittest check and a protected owner assertion about record count after editing. Each candidate changed the status filter and incidentally fixed editing. The owner assertion failed on the original and passed on both candidates. Only the proposed status test differed.
+
+| Status test on original → candidate | Earlier `ef3dd8a` | Published `98c4033` | Local successor |
+| --- | --- | --- | --- |
+| Unknown status returns an empty list, pass → pass | Blocked | Ready on the unrelated owner assertion | Blocked. The status test is recorded as passing on both. |
+| Uppercase status returns the expected records, fail → pass | Ready, status test credited | Ready, status and owner tests credited | Ready, only the status test credited. |
+
+The same conversation fixture, exact-candidate execution approval, local Git and real unittest discovery exercised all three revisions. In the successor the full suite still records the owner assertion's outcome. For an unregistered project with changed test cases, only the changed-test comparison contributes fix proof. Registered named and owner assertions continue through the existing relevance check.
+
+On Linux with Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0, all 833 discovered tests passed across six groups, and a separate run of 114 focused proof, registration, activation recovery, setup and workflow tests passed. Both runs reported zero skips. Test homes were isolated and local commits used disabled signing. Streamlit AppTest recorded the paired outcomes above. In Chromium 131, the real dashboard showed “Fix unverified” for the passing-on-both test and offered “Review and accept…” for the failing-then-passing test after exact-candidate execution approval. Both browser runs used a scripted model and real local checks.
+
+Independent retest: run `test_unregistered_fix_needs_its_changed_status_test_to_fail_first` in `tests/test_named_registration.py` and inspect both the full check inventory and the proof. The two candidates leave the target branch at its starting commit. The direct CLI demo stopped at execution approval and the weekly demo stopped for missing eligible evidence; both returned 2.
+
+Separate findings remain open: owner-only proof relevance when an unregistered project has no new or changed test, the feature headline, false blocks from request matching, and recovery after an interrupted Accept. Shared or hosted Studio storage, the private runner and a hosted model were outside this local check.
+
 ## Named-test proof and activation signals
 
 Compared with `ef3dd8a53c6a549613832a401104632e23000f3d` on Python 3.9.25, Git 2.25.1 (local files transport), Streamlit 1.50.0 and Linux. The tests use synthetic projects, scripted model replies, disposable Git repositories and actual unittest discovery.

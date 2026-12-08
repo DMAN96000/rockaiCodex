@@ -90,6 +90,36 @@ class NamedRegistrationTests(Fixture):
         self.assertTrue(any("test_result" in label for label in proof["fail_to_pass"]))
         self.assertIn("status_view", proof_copy(run)[2])
 
+    def test_unregistered_fix_needs_its_changed_status_test_to_fail_first(self):
+        owner_path = "tests/test_owner_result.py"
+        config = load(self.entry["config"])
+        check = config["checks"][0]
+        self.assertFalse(check.get("regression_cases"))
+        check["protected_paths"].append(owner_path)
+        config["write"].append(NEW)
+        save(self.entry["config"], config)
+        (self.repo.root / owner_path).write_text(EDIT)
+        self.repo.git("add", owner_path)
+        self.repo.git("commit", "-m", "Pin the owner's unrelated edit-count assertion")
+
+        owner = "test_owner_result.EditResult.test_result"
+        case = NEW + "::MixedStatus.test_result"
+        for test, expected in ((INCIDENTAL, "blocked"), (STATUS, "ready")):
+            with self.subTest(expected=expected):
+                run = self.attempt(NamedModel(test, editing=True), REQUEST)
+                name = check["name"]
+                self.assertEqual(run["baseline_checks"][name]["unittest_outcomes"][owner]["status"], "FAIL")
+                checks = run["attempts"][-1]["checks"]
+                result, = [r for r in checks if r["name"] == name]
+                self.assertEqual(result["unittest_outcomes"][owner]["status"], "ok")
+                proof = run["proof_of_fix"]
+                self.assertEqual(run["status"], expected, proof["fail_to_pass"])
+                if expected == "blocked":
+                    self.assertIn(case, proof["pass_on_both"])
+                    self.assertEqual(proof["fail_to_pass"], [])
+                else:
+                    self.assertEqual(proof["fail_to_pass"], [case])
+
     def test_added_named_assertion(self):
         self.setup_registration()
         self.assert_named(self.attempt(NamedModel(STATUS), REQUEST))

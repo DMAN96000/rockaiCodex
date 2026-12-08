@@ -1891,11 +1891,13 @@ class Engine:
             proof = compare_tests(self, repo, record, tree, paths, selected, cases, diff)
             for check, result in zip(selected, results):
                 path = check.regression_cases
-                # Dynamic literal methods have their own paired comparison below.
-                literal_names = {check.case_test_class + ".test_" + key
-                                 for key in baseline.get(check.name, {}).get("literal_outcomes", {})}
-                owner_names = [name for name in prior_assertions[check.name] if name not in literal_names]
-                compare_protected_failures(proof, check, owner_names, baseline.get(check.name, {}), result)
+                # Registered proof checks relevance below. Otherwise, changed tests must supply their own proof.
+                if bindings or not (cases or additions):
+                    # Dynamic literal methods have their own paired comparison below.
+                    literal_names = {check.case_test_class + ".test_" + key
+                                     for key in baseline.get(check.name, {}).get("literal_outcomes", {})}
+                    owner_names = [name for name in prior_assertions[check.name] if name not in literal_names]
+                    compare_protected_failures(proof, check, owner_names, baseline.get(check.name, {}), result)
                 if path and measures_inventory(check):
                     original = baseline[check.name]
                     previously_failing = [case for case in literal_cases(repo, state["base"], path)
