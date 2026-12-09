@@ -19,7 +19,7 @@ from .core import (
 )
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
                         observed_cases, record_case_comparison)
-from .named_proof import assertion_sites, registered_proof
+from .named_proof import assertion_sites, attribute_proof
 from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
@@ -641,8 +641,7 @@ class Engine:
             if not outcome["inventory_complete"]:
                 outcome["inventory_diagnostic"] = inventory_diagnostic(
                     result.output, outcomes, evidence["tests_run"], result.output_complete)
-            if (outcome["inventory_complete"] and invoked and result.code == 1 and check.visibility != "hidden"
-                    and any(c.regression_cases for c in self.cfg.checks)):
+            if outcome["inventory_complete"] and invoked and result.code == 1 and check.visibility != "hidden":
                 outcome["assertion_sites"] = assertion_sites(result.output, snapshot, self.cfg, self.hidden_paths)
             if outcome["inventory_complete"] and "passed" not in outcome.get("test_counts", {}):
                 statuses = [r["status"] for r in outcomes.values()]
@@ -1912,8 +1911,12 @@ class Engine:
                 {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}
                 for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline],
                 paths=paths, existing_behavior=needs_comparison)
-            registered_proof(repo, state, tree, paths, selected, bindings, proof,
-                             request + " " + recommendation, self.cfg, self.hidden_paths)
+            proof_request = request + " " + recommendation
+            if not bindings and self.selected_targets is not None:
+                chosen = trigger["prior_analysis"]["selected_item"]["item"]
+                proof_request += " " + " ".join(row["expectation"] for row in chosen["verification"] if row["required"])
+            attribute_proof(repo, state, tree, paths, selected, bindings, proof,
+                            proof_request, self.cfg, self.hidden_paths)
             attempt["proof"] = proof
             unverified_fix = needs_comparison and proof["category"] == "bug_fix" and (
                 proof["status"] not in ("demonstrated", "example_demonstrated", "assertion_demonstrated") or proof.get("incomplete"))

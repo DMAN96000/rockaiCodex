@@ -1,5 +1,22 @@
 # Verification record
 
+## Unregistered assertion scope in the Accept dialog
+
+Compared with public parent `f7f7415dae3ee266c5440a3cd0fe2a6595a8544b` (tree `431ad813d8defa01903074fec951565e3e4e20ef`). The synthetic request was “The status filter is wrong for uppercase input.” Each candidate changed both `status_view` and `edit_title`. Each of the four assertions below failed on the original source and passed on the approved candidate.
+
+| Assertion used as evidence | Parent | Local successor |
+| --- | --- | --- |
+| Existing owner test counts records after an edit | Ready | Blocked. The observed count leaves `status_view` unverified. |
+| Newly proposed test counts records after an edit | Ready | Blocked for the same reason. |
+| Existing owner test checks the records returned for uppercase status | Ready with only a test count in confirmation | Ready. Confirmation credits `test_owner_result.MixedStatus.test_result`. |
+| Newly proposed test checks the same status result | Ready with only a test count in confirmation | Ready. Confirmation credits `tests/test_status_result.py::MixedStatus.test_result`. |
+
+On the parent, the four targeted checks reproduced both false approvals and both missing credits. On the successor, Chromium 131 opened each pending conversation prepared through the workspace API. The browser approved the exact candidate and the real local runner performed the paired checks. Both blocked conversations asked for a named assertion on the requested operation and offered no acceptance action. Both positive confirmation dialogs displayed `initiatives/status.py::status_view` and the observed comparison of `status_view(PORTFOLIO, 'AT_RISK')` with `['Billing migration', 'Search relevance']` before opening Full diff. They identified `edit_title` as outside those assertions. The browser stopped before accepting, and each target branch still pointed at its original commit. A separate Streamlit AppTest entered the positive request through the chat composer.
+
+Unregistered bug-fix credit uses the failing traceback, test identity, inspected assertion and changed operation in the pinned source and candidate. A test name alone supplies no credit. The record retains the raw paired results even when the request cannot be attributed. The previous passing-on-both test still cannot borrow an owner failure. Attribution supports a bounded set of direct Python unittest assertions. Indirect helpers, opaque expressions and ambiguous request wording can leave a genuine fix unverified. The evidence shows the recorded inputs and comparison. General behavioral coverage, hosted models, private runners, shared Studio storage and interrupted acceptance were outside this local verification.
+
+On Linux with Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0, all 839 discovered tests passed across six groups. The separate focused run passed all 91 proof, model-selection, recovery and compatibility tests. Both runs reported zero skips. The direct demo and conversation replay stopped at exact-candidate execution approval. The weekly demo stopped for missing eligible evidence. Each returned 2. All model responses in these checks were scripted.
+
 ## Unregistered status-filter proof
 
 The successor starts at public commit `98c403376db5ae12366e74cf861e4f2f0a58c07d` (tree `9c72cd3401a9b9f9e2d1d45060208bb4c247d39e`). A synthetic unregistered tracker had a mandatory unittest check and a protected owner assertion about record count after editing. Each candidate changed the status filter and incidentally fixed editing. The owner assertion failed on the original and passed on both candidates. Only the proposed status test differed.
@@ -15,7 +32,7 @@ On Linux with Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0, all 833 discovered
 
 Independent retest: run `test_unregistered_fix_needs_its_changed_status_test_to_fail_first` in `tests/test_named_registration.py` and inspect both the full check inventory and the proof. The two candidates leave the target branch at its starting commit. The direct CLI demo stopped at execution approval and the weekly demo stopped for missing eligible evidence; both returned 2.
 
-Separate findings remain open: owner-only proof relevance when an unregistered project has no new or changed test, the feature headline, false blocks from request matching, and recovery after an interrupted Accept. Shared or hosted Studio storage, the private runner and a hosted model were outside this local check.
+At that revision, separate findings remained open: owner-only proof relevance when an unregistered project has no new or changed test, the feature headline, false blocks from request matching, and recovery after an interrupted Accept. Shared or hosted Studio storage, the private runner and a hosted model were outside this local check.
 
 ## Named-test proof and activation signals
 

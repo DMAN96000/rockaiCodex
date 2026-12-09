@@ -979,6 +979,16 @@ def main():
         copy = V.proof_copy(run)
         st.markdown("  \n".join([f"**Tests** {md(V.checks_summary(run))}", f"**Review** {md(V.review_summary(run))}"]
                                 + ([f"**Proof** :{copy[1]}[●] {md(copy[0])}. {md(copy[2])}"] if copy else [])))
+        proof = run.get("proof_of_fix") or {}
+        if proof.get("credited_assertions"):
+            label("Credited assertions")
+            for row in proof["credited_assertions"]:
+                st.markdown(md(row["case"]) + " · " + md(row["operation"]))
+                st.code(row["assertion"], language="python")
+                if row.get("count_only"):
+                    st.caption("This assertion checked the returned count.")
+            if proof.get("other_changes"):
+                st.caption("Other changes outside these assertions: " + ", ".join(proof["other_changes"]))
         note, caveats = V.reviewer_note(run), V.caveats(run)
         if note or caveats:
             label("Caveats")

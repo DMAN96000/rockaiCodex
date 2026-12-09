@@ -90,18 +90,22 @@ class NamedRegistrationTests(Fixture):
         self.assertTrue(any("test_result" in label for label in proof["fail_to_pass"]))
         self.assertIn("status_view", proof_copy(run)[2])
 
-    def test_unregistered_fix_needs_its_changed_status_test_to_fail_first(self):
-        owner_path = "tests/test_owner_result.py"
+    def unregistered_project(self, owner=""):
         config = load(self.entry["config"])
         check = config["checks"][0]
         self.assertFalse(check.get("regression_cases"))
-        check["protected_paths"].append(owner_path)
         config["write"].append(NEW)
+        if owner:
+            path = "tests/test_owner_result.py"
+            check["protected_paths"].append(path)
+            (self.repo.root / path).write_text(owner)
+            self.repo.git("add", path)
+            self.repo.git("commit", "-m", "Pin a synthetic owner assertion")
         save(self.entry["config"], config)
-        (self.repo.root / owner_path).write_text(EDIT)
-        self.repo.git("add", owner_path)
-        self.repo.git("commit", "-m", "Pin the owner's unrelated edit-count assertion")
+        return check
 
+    def test_unregistered_fix_needs_its_changed_status_test_to_fail_first(self):
+        check = self.unregistered_project(EDIT)
         owner = "test_owner_result.EditResult.test_result"
         case = NEW + "::MixedStatus.test_result"
         for test, expected in ((INCIDENTAL, "blocked"), (STATUS, "ready")):
@@ -119,6 +123,48 @@ class NamedRegistrationTests(Fixture):
                     self.assertEqual(proof["fail_to_pass"], [])
                 else:
                     self.assertEqual(proof["fail_to_pass"], [case])
+
+    def check_unregistered_scope(self, owner, proposed, relevant):
+        self.unregistered_project(owner)
+        base = self.repo.head("main")
+        run = self.attempt(NamedModel(proposed, editing=True), REQUEST)
+        proof = run["proof_of_fix"]
+        case = ("test_owner_result." if owner else NEW + "::") + (
+            "MixedStatus.test_result" if relevant else "EditResult.test_result")
+        self.assertIn(case, proof["fail_to_pass"])
+        if relevant:
+            self.assertEqual(run["status"], "ready", run.get("error"))
+            credit, = proof["credited_assertions"]
+            self.assertEqual(credit["case"], case)
+            self.assertEqual(credit["operation"], SOURCE + "::status_view")
+            for detail in ("assertEqual", "AT_RISK", "Billing migration"):
+                self.assertIn(detail, credit["assertion"])
+        else:
+            self.assertEqual(run["status"], "blocked")
+            self.assertIn("status_view", run["error"])
+            self.assertIn("assertion", run["error"])
+        self.assertEqual(self.repo.head("main"), base)
+
+    def test_unregistered_unrelated_owner(self):
+        self.check_unregistered_scope(EDIT, "", False)
+
+    def test_unregistered_unrelated_new_test(self):
+        self.check_unregistered_scope("", EDIT, False)
+
+    def test_unregistered_relevant_owner_scope(self):
+        self.check_unregistered_scope(STATUS, "", True)
+
+    def test_unregistered_relevant_new_scope(self):
+        self.check_unregistered_scope("", STATUS, True)
+
+    def test_unregistered_unknown_operation_keeps_pair_but_has_no_credit(self):
+        self.unregistered_project()
+        run = self.attempt(NamedModel(STATUS), "Fix PDF column alignment.")
+        proof = run["proof_of_fix"]
+        self.assertEqual(run["status"], "blocked")
+        self.assertEqual(proof["fail_to_pass"], [NEW + "::MixedStatus.test_result"])
+        self.assertNotIn("credited_assertions", proof)
+        self.assertIn("Supply a named assertion", proof["reason"])
 
     def test_added_named_assertion(self):
         self.setup_registration()
@@ -206,15 +252,13 @@ class NamedRegistrationTests(Fixture):
         self.assertIn("status_view", proof_copy(run)[2])
         self.assertIn("unverified", proof_copy(run)[2].lower())
 
-    @unittest.skipUnless(HAS_STREAMLIT, "dashboard requires Streamlit")
-    def test_partial_feature_in_accept_dialog(self):
+    def open_accept_dialog(self, request, model):
         from streamlit.testing.v1 import AppTest
-        self.setup_registration()
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}), patch(
-                "rockflow.conversation.load_model", return_value=NamedModel(literal=True, editing=True)):
+                "rockflow.conversation.load_model", return_value=model):
             at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
             at.button(key="project-tab-" + self.project).click().run()
-            at.chat_input(key="composer").set_value("Add a new status display feature.").run()
+            at.chat_input(key="composer").set_value(request).run()
             self.assertTrue(RUNNER.wait(60))
             at.run()
             approval_button, = [b for b in at.button if b.label == "Approve this candidate to run checks"]
@@ -225,10 +269,25 @@ class NamedRegistrationTests(Fixture):
                 decision, = [b for b in at.button if (b.key or "").startswith(prefix)]
                 decision.click().run()
             self.assertFalse(list(at.exception))
-            proof, = [m.value for m in at.markdown if "**Proof**" in m.value and "**Tests**" in m.value]
-            self.assertIn("Unverified", proof)
-            self.assertIn("status_view", proof.replace(chr(92), ""))
             self.assertTrue(any((b.key or "").startswith("accept-confirm-") for b in at.button))
+            return at
+
+    @unittest.skipUnless(HAS_STREAMLIT, "dashboard requires Streamlit")
+    def test_partial_feature_in_accept_dialog(self):
+        self.setup_registration()
+        at = self.open_accept_dialog("Add a new status display feature.", NamedModel(literal=True, editing=True))
+        proof, = [m.value for m in at.markdown if "**Proof**" in m.value and "**Tests**" in m.value]
+        self.assertIn("Unverified", proof)
+        self.assertIn("status_view", proof.replace(chr(92), ""))
+
+    @unittest.skipUnless(HAS_STREAMLIT, "dashboard requires Streamlit")
+    def test_unregistered_accept_dialog_identifies_credited_assertion(self):
+        self.unregistered_project()
+        at = self.open_accept_dialog(REQUEST, NamedModel(STATUS, editing=True))
+        self.assertTrue(any(NEW + "::MixedStatus.test_result" in m.value.replace(chr(92), "")
+                            and "status_view" in m.value.replace(chr(92), "") for m in at.markdown))
+        self.assertTrue(any(c.value.startswith("self.assertEqual(status_view(") and "AT_RISK" in c.value
+                            and "Billing migration" in c.value for c in at.code))
 
     def test_distinct_owner_and_literal_assertions_survive_together(self):
         self.setup_registration(owner=STATUS)
