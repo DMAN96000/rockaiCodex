@@ -148,15 +148,12 @@ def proof_copy(run):
         return "Named assertion demonstrated", "blue", proof["reason"]
     if status == "example_demonstrated":
         return "Registered example demonstrated", "blue", proof["reason"]
-    if status == "demonstrated":
-        count = len(proof.get("fail_to_pass", []))
-        both = len(proof.get("pass_on_both", []))
-        sentence = f"{plural(count, 'test')} failed on the original code and pass with the change."
-        if both:
-            sentence += f" {plural(both, 'other changed test')} passed on both."
-        if category == "refactor":  # Asked to keep behavior, but the tests show it changed.
-            return label, "orange", sentence + " The request asked to keep behavior the same."
-        return label, "green", sentence
+    if status == "confirmed_example":
+        return "Expected example verified", "blue", proof["reason"]
+    if status in ("demonstrated", "observed_pair"):
+        if category == "refactor":
+            return "Behavior changed", "orange", "A named test changed from failure to pass during a behavior-preserving refactor."
+        return "Observed change", "orange", "A named test failed before and passed after. Coverage of this request is unconfirmed."
     if status == "not_applicable":
         if category == "refactor" or code == "behavior_preserving_refactor":
             runs = proof.get("regression") or []
@@ -182,7 +179,7 @@ def caveats(run):
     out = []
     copy = proof_copy(run)
     proof = (run or {}).get("proof_of_fix") or {}
-    if copy and proof.get("status") not in ("demonstrated", "example_demonstrated", "assertion_demonstrated", "not_applicable"):
+    if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "not_applicable"):
         out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
     attempt = last_with(run, "checks")
     for row in (attempt or {}).get("checks", []):

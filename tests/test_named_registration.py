@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from rockflow.core import load, save
+from rockflow.core import Stop, load, save
 from rockflow.verification import change_intent
 from rockflow.dashboard.view import proof_copy
 from test_regression_setup import CASES, Fixture, Model, SOURCE
@@ -28,6 +28,10 @@ class EditResult(unittest.TestCase):
     def test_result(self):
         self.assertEqual(len(edit_title([{"id": "row-1"}], "ROW-1")), 1)
 '''
+
+
+EDIT_TITLE = EDIT.replace('len(edit_title([{"id": "row-1"}], "ROW-1")), 1',
+                          'edit_title([{"id": "row-1"}], "ROW-1"), [{"id": "row-1", "title": "Revised"}]')
 
 
 class NamedModel(Model):
@@ -84,6 +88,11 @@ class NamedRegistrationTests(Fixture):
             run = self.ws.send(chat, request)
             return self.ws.send(chat, approval(run)) if run.get("test_review_tree") else run
 
+    def confirm(self, run, index=1):
+        engine = self.ws.engine(self.project)
+        binding = run["example_review"]["binding"]
+        return engine.resume(run["id"], f"Use example {index} {binding}")
+
     def assert_named(self, run):
         self.assertEqual(run["status"], "ready", run.get("error"))
         proof = run["proof_of_fix"]
@@ -108,7 +117,7 @@ class NamedRegistrationTests(Fixture):
         check = self.unregistered_project(EDIT)
         owner = "test_owner_result.EditResult.test_result"
         case = NEW + "::MixedStatus.test_result"
-        for test, expected in ((INCIDENTAL, "blocked"), (STATUS, "ready")):
+        for test, expected in ((INCIDENTAL, "blocked"), (STATUS, "needs_input")):
             with self.subTest(expected=expected):
                 run = self.attempt(NamedModel(test, editing=True), REQUEST)
                 name = check["name"]
@@ -127,29 +136,35 @@ class NamedRegistrationTests(Fixture):
     def check_unregistered_scope(self, owner, proposed, relevant):
         self.unregistered_project(owner)
         base = self.repo.head("main")
-        run = self.attempt(NamedModel(proposed, editing=True), REQUEST)
+        run = self.attempt(NamedModel(proposed, editing=True), "Filtering by AT_RISK returns no titles. Fix it.")
         proof = run["proof_of_fix"]
         case = ("test_owner_result." if owner else NEW + "::") + (
             "MixedStatus.test_result" if relevant else "EditResult.test_result")
         self.assertIn(case, proof["fail_to_pass"])
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+        self.assertEqual(proof["request_coverage"], "unverified")
+        self.assertFalse(self.ws.acceptance(self.project, run["id"])["eligible"])
+        observed, = proof["observed_examples"]
+        self.assertEqual(observed["case"], case)
         if relevant:
+            self.assertEqual(observed["operation"], SOURCE + "::status_view")
+            self.assertIn("AT_RISK", observed["input"])
+            self.assertIn("Billing migration", observed["expected"])
+            with self.assertRaises(Stop):
+                self.ws.engine(self.project).resume(run["id"], "Use example 1 " + "0"*64)
+            run = self.confirm(run)
             self.assertEqual(run["status"], "ready", run.get("error"))
-            credit, = proof["credited_assertions"]
-            self.assertEqual(credit["case"], case)
-            self.assertEqual(credit["operation"], SOURCE + "::status_view")
-            for detail in ("assertEqual", "AT_RISK", "Billing migration"):
-                self.assertIn(detail, credit["assertion"])
+            self.assertEqual(run["proof_of_fix"]["confirmed_example"], observed)
         else:
-            self.assertEqual(run["status"], "blocked")
-            self.assertIn("status_view", run["error"])
-            self.assertIn("assertion", run["error"])
+            self.assertIn("edit_title", observed["input"])
+            self.assertNotIn("confirmed_example", proof)
         self.assertEqual(self.repo.head("main"), base)
 
     def test_unregistered_unrelated_owner(self):
-        self.check_unregistered_scope(EDIT, "", False)
+        self.check_unregistered_scope(EDIT_TITLE, "", False)
 
     def test_unregistered_unrelated_new_test(self):
-        self.check_unregistered_scope("", EDIT, False)
+        self.check_unregistered_scope("", EDIT_TITLE, False)
 
     def test_unregistered_relevant_owner_scope(self):
         self.check_unregistered_scope(STATUS, "", True)
@@ -161,10 +176,129 @@ class NamedRegistrationTests(Fixture):
         self.unregistered_project()
         run = self.attempt(NamedModel(STATUS), "Fix PDF column alignment.")
         proof = run["proof_of_fix"]
-        self.assertEqual(run["status"], "blocked")
+        self.assertEqual(run["status"], "needs_input")
         self.assertEqual(proof["fail_to_pass"], [NEW + "::MixedStatus.test_result"])
         self.assertNotIn("credited_assertions", proof)
-        self.assertIn("Supply a named assertion", proof["reason"])
+        self.assertIn("expected result", run["question"])
+
+    def status_case(self, test, old, new, request="Filtering by AT_RISK returns no titles. Fix it."):
+        class Change(NamedModel):
+            def complete(self, role, system, ctx):
+                result = super().complete(role, system, ctx)
+                if role == "implement" and "edits" in result:
+                    result["edits"].insert(0, dict(path=SOURCE, old=old, new=new))
+                return result
+        return self.attempt(Change(test, status=False), request)
+
+    def test_sibling_function_can_only_offer_its_own_observation(self):
+        self.unregistered_project()
+        file = self.repo.root / SOURCE
+        file.write_text(file.read_text() + "\ndef status_label(value):\n    return value.lower()\n")
+        self.repo.git("add", SOURCE)
+        self.repo.git("commit", "-m", "Add a fictional label formatter")
+        case = STATUS.replace("from initiatives.status import status_view, PORTFOLIO",
+                              "from initiatives.status import status_label").replace(
+            'status_view(PORTFOLIO, "AT_RISK"), ["Billing migration", "Search relevance"]',
+            'status_label("AT_RISK"), "At risk"')
+        run = self.status_case(case, "value.lower()", 'value.capitalize().replace("_", " ")')
+        self.assertEqual(run["status"], "needs_input")
+        row, = run["proof_of_fix"]["observed_examples"]
+        self.assertEqual(row["operation"], SOURCE + "::status_label")
+        self.assertEqual(run["proof_of_fix"]["request_coverage"], "unverified")
+
+    def test_plain_language_correction_stays_on_original_request_and_requires_fresh_approval(self):
+        self.unregistered_project()
+        class Correct(NamedModel):
+            def complete(self, role, system, ctx):
+                result = super().complete(role, system, ctx)
+                if role == "implement" and "edits" in result and ctx.get("answers"):
+                    result["edits"] = [dict(path=NEW, old=EDIT, new=EDIT + "\n" + STATUS)]
+                return result
+        model = Correct(EDIT, editing=True)
+        chat = self.ws.create_conversation(self.project)["id"]
+        with patch("rockflow.conversation.load_model", return_value=model):
+            request = "Filtering by AT_RISK returns no titles. Fix it."
+            first = self.ws.send(chat, request)
+            observed = self.ws.send(chat, approval(first))
+            self.assertNotIn("confirmed_example", observed["proof_of_fix"])
+            revised = self.ws.send(chat, "For AT_RISK return Billing migration and Search relevance.")
+            self.assertEqual(revised["request"], request)
+            self.assertNotEqual(revised.get("test_review_tree"), first["test_review_tree"])
+            self.assertTrue(revised.get("test_review_tree"), revised.get("error"))
+            observed = self.ws.send(chat, approval(revised))
+            facts = observed["proof_of_fix"]["observed_examples"]
+            index = next(i for i, row in enumerate(facts, 1) if row["operation"].endswith("::status_view"))
+            ready = self.ws.send(chat, f"Use example {index} {observed['example_review']['binding']}")
+            self.assertEqual(ready["status"], "ready", ready.get("error"))
+            self.assertEqual(ready["proof_of_fix"]["confirmed_example"]["case"], NEW + "::MixedStatus.test_result")
+            self.assertEqual(self.repo.head("main"), first["base"])
+
+    def test_composed_input_and_docstring_change_supply_no_example(self):
+        self.unregistered_project()
+        case = STATUS.replace("status_view, PORTFOLIO", "status_view, PORTFOLIO, edit_title").replace(
+            'status_view(PORTFOLIO, "AT_RISK"), ["Billing migration", "Search relevance"]',
+            'status_view(PORTFOLIO, "done" if len(edit_title([{"id":"row-1"}], "ROW-1")) == 1 else "?"), ["Archive tooling"]')
+        class Compose(NamedModel):
+            def complete(self, role, system, ctx):
+                result = super().complete(role, system, ctx)
+                if role == "implement" and "edits" in result:
+                    result["edits"].append(dict(path=SOURCE, old="Titles of the initiatives", new="Names of the initiatives"))
+                return result
+        run = self.attempt(Compose(case, editing=True, status=False), REQUEST)
+        proof = run["proof_of_fix"]
+        self.assertTrue(proof["fail_to_pass"])
+        self.assertEqual(run["status"], "needs_input")
+        self.assertEqual(proof["observed_examples"], [])
+        self.assertIn("direct comparison", run["question"])
+
+    def test_same_function_different_input_remains_unconfirmed(self):
+        self.unregistered_project()
+        wrong = STATUS.replace('"AT_RISK"', '" at_risk "')
+        run = self.status_case(wrong, "item.status == status", "item.status == status.strip()")
+        row, = run["proof_of_fix"]["observed_examples"]
+        self.assertIn("' at_risk '", row["input"])
+        self.assertEqual(run["status"], "needs_input")
+        self.assertFalse(self.ws.acceptance(self.project, run["id"])["eligible"])
+
+    def test_mixed_table_cannot_credit_a_passing_uppercase_row(self):
+        self.unregistered_project()
+        table = STATUS[:STATUS.index("        self.assertEqual")] + (
+            '        for value, expected in [("AT_RISK", []), (" done ", ["Archive tooling"])]:\n'
+            '            with self.subTest(value=value):\n'
+            '                self.assertEqual(status_view(PORTFOLIO, value), expected)\n')
+        run = self.status_case(table, "item.status == status", "item.status == status.strip()")
+        self.assertTrue(run["proof_of_fix"]["fail_to_pass"])
+        self.assertEqual(run["proof_of_fix"]["observed_examples"], [])
+        self.assertIn("mixed table", run["question"])
+
+    def test_feature_with_unrelated_pair_has_no_claim_of_request_coverage(self):
+        self.unregistered_project()
+        run = self.attempt(NamedModel(EDIT, editing=True), "Add support for uppercase input in the status filter.")
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(proof_copy(run)[:2], ("Observed change", "orange"))
+        self.assertEqual(run["proof_of_fix"]["request_coverage"], "unverified")
+
+    def test_old_unregistered_proof_cannot_authorize_an_accept_or_revision(self):
+        self.unregistered_project()
+        run = self.confirm(self.attempt(NamedModel(STATUS), REQUEST))
+        engine = self.ws.engine(self.project)
+        original = self.repo.head("main")
+        record = engine.cfg.storage / "runs" / run["id"] / "run.json"
+        old = load(record)
+        old["proof_of_fix"] = {"category":"bug_fix", "status":"demonstrated",
+                               "fail_to_pass": [NEW + "::MixedStatus.test_result"]}
+        save(record, old)
+        self.assertEqual(proof_copy(old)[0], "Observed change")
+        self.assertFalse(engine.acceptance_status(run["id"])["eligible"])
+        with self.assertRaisesRegex(Stop, "predates"):
+            engine.accept(run["id"], run["commit"])
+        self.assertEqual(self.repo.head("main"), original)
+
+    def test_deep_or_oversized_assertions_stop_before_serialization(self):
+        from rockflow.verification import bounded_parse
+        for expr in ("a+" * 300 + "a", "x = 0\n" * 51000):
+            with self.assertRaises(ValueError):
+                bounded_parse(expr)
 
     def test_added_named_assertion(self):
         self.setup_registration()
@@ -265,6 +399,12 @@ class NamedRegistrationTests(Fixture):
             approval_button.click().run()
             self.assertTrue(RUNNER.wait(60))
             at.run()
+            examples = [b for b in at.button if (b.key or "").startswith("expected-")]
+            if examples:
+                self.assertIn("AT_RISK", " ".join(c.value for c in at.code))
+                examples[0].click().run()
+                self.assertTrue(RUNNER.wait(60))
+                at.run()
             for prefix in ("review-", "accept-open-"):
                 decision, = [b for b in at.button if (b.key or "").startswith(prefix)]
                 decision.click().run()
@@ -285,8 +425,8 @@ class NamedRegistrationTests(Fixture):
         self.unregistered_project()
         at = self.open_accept_dialog(REQUEST, NamedModel(STATUS, editing=True))
         self.assertTrue(any(NEW + "::MixedStatus.test_result" in m.value.replace(chr(92), "")
-                            and "status_view" in m.value.replace(chr(92), "") for m in at.markdown))
-        self.assertTrue(any(c.value.startswith("self.assertEqual(status_view(") and "AT_RISK" in c.value
+                            and "status_view" in m.value.replace(chr(92), "") for m in at.caption))
+        self.assertTrue(any(c.value.startswith("status_view(") and "AT_RISK" in c.value
                             and "Billing migration" in c.value for c in at.code))
 
     def test_distinct_owner_and_literal_assertions_survive_together(self):

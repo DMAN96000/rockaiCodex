@@ -596,6 +596,8 @@ class GenericRepositoryTest(unittest.TestCase):
             engine = Engine(config, Model(respond))
             pending = engine.change("Floor invoice totals at zero cents.")
             state = engine.resume(pending["id"], f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
+            self.assertEqual(state["proof_of_fix"]["observed_examples"][0]["expected"], "0")
+            state = engine.resume(state["id"], "Use example 1 " + state["example_review"]["binding"])
             self.assertEqual(state["status"], "ready")
             self.assertEqual(state["files_modified"], ["services/invoice.py", "tests/test_invoice.py"])
 

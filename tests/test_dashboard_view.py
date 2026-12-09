@@ -137,7 +137,7 @@ class StatusTests(unittest.TestCase):
 class WordingTests(unittest.TestCase):
     def test_proof_wording_comes_from_status_category_and_code_only(self):
         demonstrated = V.proof_copy(ready_run())
-        self.assertEqual(demonstrated[:2], ("Fix demonstrated", "green"))
+        self.assertEqual(demonstrated[:2], ("Observed change", "orange"))
         feature = V.proof_copy(ready_run(proof_of_fix={"status": "not_applicable", "category": "new_feature",
                                                        "reason_code": "new_feature", "fail_to_pass": [], "pass_on_both": []}))
         self.assertEqual(feature[:2], ("No before/after test expected", "gray"))
@@ -173,7 +173,7 @@ class WordingTests(unittest.TestCase):
                                                         "fail_to_pass": ["t.py::A.test_x"] if status == "demonstrated"
                                                         else [], "pass_on_both": []}))
         self.assertEqual(copy("demonstrated", "new_feature", "fail_before_pass_after")[:2],
-                         ("New behavior demonstrated", "green"))
+                         ("Observed change", "orange"))
         self.assertEqual(copy("not_demonstrated", "new_feature", "no_changed_tests")[:2],
                          ("New behavior not demonstrated", "orange"))
         changed = copy("demonstrated", "refactor", "fail_before_pass_after")
@@ -189,7 +189,7 @@ class WordingTests(unittest.TestCase):
     def test_the_conversation_gets_one_line_each_and_a_pointer_to_caveats(self):
         run = ready_run()
         self.assertEqual(V.evidence_lines(run), [("Checks", "4 passed, 1 skipped", None),
-                                                 ("Review", "Passed", None), ("Proof", "Fix demonstrated", "green")])
+                                                 ("Review", "Passed", None), ("Proof", "Observed change", "orange")])
         self.assertEqual(V.caveat_hint(run), "1 thing worth knowing in Details")  # The skipped test.
         clean = ready_run(attempts=[dict(ready_run()["attempts"][0], checks=[check()])])
         self.assertEqual(V.caveat_hint(clean), "")

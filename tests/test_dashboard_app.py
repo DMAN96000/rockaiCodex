@@ -79,6 +79,11 @@ class DashboardAppTests(unittest.TestCase):
             self.assertTrue(RUNNER.wait(120), "fixture check did not finish")
             self.run_app()
 
+        if review_fixture and self.buttons("expected-"):
+            self.click(prefix="expected-")
+            self.assertTrue(RUNNER.wait(120))
+            self.run_app()
+
     def say(self, text):
         self.at.chat_input(key="composer").set_value(text).run()
         self.wait()
@@ -941,7 +946,12 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key=f"test-review-{run['id']}-{tree}")
         self.wait(review_fixture=False)
         ready = self.latest_turn()["run"]
-        self.assertEqual(ready["proof_of_fix"]["reason_code"], "fail_before_pass_after")
+        self.assertEqual(ready["proof_of_fix"]["reason_code"], "observed_pair")
+        self.assertEqual(ready["status"], "needs_input")
+        self.click(prefix="expected-")
+        self.wait(review_fixture=False)
+        ready = self.latest_turn()["run"]
+        self.assertEqual(ready["proof_of_fix"]["reason_code"], "operator_confirmed_example")
         self.assertEqual(ready["attempts"][-1]["checks"][0]["tree"], tree)
         self.assertEqual(GitRepo(self.root / "pantry-planner").head("main"), run["base"])
 

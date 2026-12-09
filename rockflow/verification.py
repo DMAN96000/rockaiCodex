@@ -34,12 +34,27 @@ def test_module(path):
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
 
 
+def bounded_parse(source):
+    if len(source) > 300000:
+        raise ValueError("Source exceeds the example inspection limit")
+    module = ast.parse(source)
+    pending = [(module, 0)]
+    count = 0
+    while pending:
+        node, depth = pending.pop()
+        count += 1
+        if depth > 50 or count > 16000:
+            raise ValueError("Source exceeds the example inspection limit")
+        pending.extend((child, depth + 1) for child in ast.iter_child_nodes(node))
+    return module
+
+
 def methods(repo, tree, path):
     source = repo.git("cat-file", "blob", tree + ":" + path, max_stdout=300001)
     if len(source) > 300000:
         raise ValueError("Test module too large")
     result = {}
-    for cls in ast.parse(source).body:
+    for cls in bounded_parse(source).body:
         if isinstance(cls, ast.ClassDef):
             for fn in cls.body:
                 if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name.startswith("test"):

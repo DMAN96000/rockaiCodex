@@ -60,7 +60,9 @@ def displayed_proof(proof):
                and row["module"].endswith(".json") and any(
                    name in paired and name.startswith(row["module"] + "::") and result == {"baseline": "FAIL", "candidate": "ok"}
                    for name, result in row.get("cases", {}).items())}
-    return dict(proof, **example_result(literal)) if literal else proof
+    return dict(proof, **example_result(literal)) if literal else dict(
+        proof, status="observed_pair", request_coverage="unverified",
+        reason="The original record established a change in test outcome. The expected example was not confirmed.")
 
 
 def record_case_comparison(proof, check, additions, before, after):

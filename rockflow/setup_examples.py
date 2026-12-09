@@ -5,7 +5,7 @@ import re
 from pathlib import PurePosixPath
 
 from .core import matches, scoped
-from .verification import _discovery, module_command, test_module
+from .verification import _discovery, bounded_parse, module_command, test_module
 
 CASES = "rockflow_regression_examples.json"
 CLASS = "ProjectExamples"
@@ -17,7 +17,7 @@ def _source(repo, base, path):
     raw = repo.git("cat-file", "blob", base + ":" + path, max_stdout=100001)
     if len(raw) > 100000:
         raise ValueError("Source exceeds inspection limit")
-    return ast.parse(raw.decode("utf-8"))
+    return bounded_parse(raw.decode("utf-8"))
 
 
 def _assertion(method, imports):
@@ -200,7 +200,7 @@ def registered_scope(repo, base, tree, cfg, check, hidden):
         return
     raw = repo.git("cat-file", "blob", blob)
     try:
-        parsed = ast.parse(raw.decode("utf-8"))
+        parsed = bounded_parse(raw.decode("utf-8"))
         declaration, = [n for n in parsed.body if isinstance(n, ast.Assign) and len(n.targets) == 1
                         and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "ASSERTION_SCOPE"]
         origin, function, expression, result = ast.literal_eval(declaration.value)

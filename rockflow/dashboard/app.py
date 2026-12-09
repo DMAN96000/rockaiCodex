@@ -41,6 +41,13 @@ def label(text):
     st.html(f'<span class="rf-label">{escape(text)}</span>')
 
 
+def show_example(row):
+    st.caption(md(row["check"] + " · " + row["case"] + " · " + row["operation"]))
+    st.code(row["input"] + " → " + row["expected"], language=None)
+    for name, value in row["fixtures"].items():
+        st.code(name + " = " + value, language=None)
+
+
 def when(iso):
     try:
         moment = datetime.fromisoformat(iso)
@@ -567,6 +574,9 @@ def main():
                 st.caption(f"Accepted into {md(branch)}.")
             if (blocked or (accepted and latest)) and status["detail"]:
                 st.caption(md(status["detail"]))
+            if latest and status.get("recheck_request"):
+                st.button("Recheck original request", key=f"recheck-{turn['id']}", disabled=bool(RUNNER.active()),
+                          on_click=start, args=("--new " + run["request"],))
             if previews:
                 st.markdown(f"{V.plural(previews, 'HTML preview')} to look at. Say which one to continue with.")
             # Full evidence and the acceptance confirmation remain in Details.
@@ -623,6 +633,21 @@ def main():
                               args=(f"Run reviewed tests {run['id']} {tree}",))
                 else:
                     st.warning("The recorded review diff is unavailable. Start a fresh request.")
+                return
+            if latest and run.get("example_review"):
+                proof = run["proof_of_fix"]
+                st.markdown("**Which example describes the input and result you wanted?**")
+                st.caption("The checks have run. Choose only if the displayed behavior matches your request, "
+                           "or describe a different input and expected result in the chat.")
+                binding = run["example_review"]["binding"]
+                for index, row in enumerate(proof.get("observed_examples", []), 1):
+                    show_example(row)
+                    st.button(f"Use example {index}", key=f"expected-{binding}-{index}", disabled=bool(RUNNER.active()),
+                              on_click=start, args=(f"Use example {index} {binding}",))
+                for gap in proof.get("observation_gaps", []):
+                    st.caption(md(gap["case"] + " · " + gap["detail"]))
+                if proof.get("example_gap"):
+                    st.info(proof["example_gap"])
                 return
             response_text(status.get("question") or "", question=True)
             if latest:
@@ -980,15 +1005,19 @@ def main():
         st.markdown("  \n".join([f"**Tests** {md(V.checks_summary(run))}", f"**Review** {md(V.review_summary(run))}"]
                                 + ([f"**Proof** :{copy[1]}[●] {md(copy[0])}. {md(copy[2])}"] if copy else [])))
         proof = run.get("proof_of_fix") or {}
-        if proof.get("credited_assertions"):
-            label("Credited assertions")
-            for row in proof["credited_assertions"]:
-                st.markdown(md(row["case"]) + " · " + md(row["operation"]))
-                st.code(row["assertion"], language="python")
-                if row.get("count_only"):
-                    st.caption("This assertion checked the returned count.")
-            if proof.get("other_changes"):
-                st.caption("Other changes outside these assertions: " + ", ".join(proof["other_changes"]))
+        if proof.get("confirmed_example"):
+            label("Confirmed example · failed before, passed after")
+            row = proof["confirmed_example"]
+            show_example(row)
+            st.caption(f"Compared original {row['original_tree']} and candidate {row['candidate_tree']}.")
+            st.caption("Coverage is limited to this comparison on the tested revisions. Other behaviors, including "
+                       "changes in the same function, remain unverified.")
+            st.text("Changed files: " + ", ".join(run.get("files_modified", [])))
+        elif proof.get("example_policy") and proof.get("fail_to_pass"):
+            label("Observed checks · request coverage unverified")
+            st.text("\n".join(proof["fail_to_pass"]))
+            for row in proof.get("observed_examples", []):
+                show_example(row)
         note, caveats = V.reviewer_note(run), V.caveats(run)
         if note or caveats:
             label("Caveats")

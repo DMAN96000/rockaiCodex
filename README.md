@@ -384,6 +384,14 @@ Continue, and the task header shows the model it used. A named model needs an
 adapter with `for_model()`, such as the subprocess adapter. The list has no
 credential fields. Authentication stays with the adapter and its environment.
 
+For an unregistered project, a bug fix that needs behavioral proof may ask one
+question after the approved checks run. Choose the displayed input and expected
+result if they describe the behavior you wanted. If they don't, describe a
+different input and result in the same chat. RockFlow keeps your original
+request and asks for fresh execution approval if the candidate changes. The
+Accept dialog shows exactly which example you confirmed and which revisions
+were compared.
+
 A chat message never accepts a candidate. Accepting opens a confirmation that
 shows the target branch, the exact commit, tests, review, proof, caveats and
 current eligibility. Expand the diff to see the complete change from the

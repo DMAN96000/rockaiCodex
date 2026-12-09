@@ -1,5 +1,26 @@
 # Verification record
 
+## Explicit expected outcomes for unregistered fixes
+
+Parent `bf5266e0aaa79072246b5eebb5c1bc905d9dcde0`, tree `ba2bd18b701377c969b1b1f95cffd2237112b14e`. For “Filtering by AT_RISK returns no titles. Fix it.” the parent credited the unrelated non-count edit-title assertion in both owner and newly added tests, and blocked the relevant status assertion. These outcomes were reproduced with real Git and unittest in a synthetic project.
+
+| Synthetic case | Observed decision |
+| --- | --- |
+| Existing or new assertion that edits a title, a sibling formatter, a common-word function, or a different numeric boundary | The pair is recorded. No bug-fix acceptance is available without the operator identifying the intended example. |
+| Reworded request and a direct status comparison on uppercase input | The operator chooses the tested example. The confirmation shows the check, case, complete input, expected titles, fixture declaration and paired revision identities. A local variable used in the comparison is resolved. |
+| Strip-only behavior, a mixed table where uppercase still expects an empty list, or an input computed by another project operation | A whitespace example is displayed with its whitespace intact. The mixed table and composed input supply no selectable example. A change to a docstring supplies no causal evidence. |
+| Feature wording with an unrelated passing comparison | Normal feature acceptance remains available under the existing policy. The dialog reports observed change and unconfirmed request coverage. |
+| Earlier Ready record with ambiguous proof | The acceptance and revision checks refuse it. The dashboard offers to recheck an ordinary direct request. Already recorded acceptance remains historical evidence. |
+| The operator describes a different input and result | The same conversation retains its request, replans within scope, asks for fresh execution approval on the changed tree and offers the newly observed comparison. |
+
+Ordinary attribution uses a bounded source reader for direct, complete unittest comparisons. It does not read natural-language tokens to award proof. The runner supplies the per-test failure and pass. The displayed input, fixture declaration and expected value come from the pinned assertion source. Tracing runtime objects and identifying the changed line that caused the result are outside this comparison. The operator identifies what the example means for their request. An example confirms only that comparison, including for a function that delegates to a helper. Computed inputs, unresolvable fixtures, mixed subtest outcomes and excessively large assertions can leave the fix pending. For unavailable snapshot-local traceback locations the run identifies the runner integration blocker. No setup or permission to run a different runner is implied.
+
+Claude's handoff `662a6c4ce6180b22599b257bab02aee0355152d9` was inspected in a separate checkout. The 32 ordinary app scenarios ran in credential-free scratch homes with no external network route. At the kit's stopping point, before any new example confirmation, 26 awaited operator input, three blocked, and three were Ready. The Ready cases were a feature with unconfirmed coverage and the two supported registered cases. The four registered cases matched the recorded decisions. Every target HEAD stayed at its starting commit. Both oversized handoff inputs were inspected as text and rejected by the parser bound; their test code was not executed. The probe scripts are outside this candidate.
+
+Chromium 131 exercised separate execution approval, expected-example confirmation and the unopened Full diff in the actual Accept dialog. It also showed the unrelated comparison waiting, the feature's neutral evidence, and the stale record's recovery action. The browser operator stopped before final acceptance. A separate synthetic test exercised a correction and renewed approval. All model replies were scripted. Hosted Studio, company data, a private runner and a hosted model were outside verification.
+
+On Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0, the final full run passed all 847 discovered tests across six groups with zero skips. The separate focused run passed all 114 tests with zero skips. Both used disposable homes and a loopback-only network. The direct and chat demos stopped for exact-candidate execution approval. The weekly demo stopped for missing paired evidence. All three demos returned 2 as expected.
+
 ## Unregistered assertion scope in the Accept dialog
 
 Compared with public parent `f7f7415dae3ee266c5440a3cd0fe2a6595a8544b` (tree `431ad813d8defa01903074fec951565e3e4e20ef`). The synthetic request was “The status filter is wrong for uppercase input.” Each candidate changed both `status_view` and `edit_title`. Each of the four assertions below failed on the original source and passed on the approved candidate.

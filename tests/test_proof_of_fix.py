@@ -135,6 +135,9 @@ class ProofOfFixTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "exact tree"):
             engine.resume(state["id"], "yes")
         state = engine.resume(state["id"], f"Run reviewed tests {state['id']} {tree}")
+        if expected_status == "ready" and state.get("example_review"):
+            self.assertTrue(state["proof_of_fix"]["observed_examples"])
+            state = engine.resume(state["id"], "Use example 1 " + state["example_review"]["binding"])
         self.assertEqual(state["status"], expected_status, state.get("error"))
         self.assertEqual(self.repo.head("main"), self.base)
         return state, state["attempts"][-1].get("proof")
@@ -147,7 +150,7 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual(state["baseline_checks"]["regression"]["tests_run"], 24)
         self.assertEqual(state["attempts"][-1]["checks"][0]["tests_run"], 31)
         failing = sorted(label(name) for name in SUBTEST_CASES)
-        self.assertEqual((proof["status"], proof["reason_code"]), ("demonstrated", "fail_before_pass_after"))
+        self.assertEqual((proof["status"], proof["reason_code"]), ("confirmed_example", "operator_confirmed_example"))
         self.assertEqual(proof["fail_to_pass"], failing)
         self.assertEqual(proof["pass_on_both"], [label("test_plain")])
         comparison, = proof["comparisons"]
@@ -156,8 +159,8 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual((before["code"], before["tests_run"], after["code"], after["tests_run"]), (1, 7, 0, 7))
         self.assertIn("FAILED (failures=18)", before["output"])
         self.assertEqual(before["argv"], after["argv"])
-        self.assertEqual(runner.proof_argv, [before["argv"]] * 2)
-        self.assertEqual(before["argv"][-5:], ("-s", "tests", "-p", "test_slug_edges.py", "-v"))
+        self.assertEqual(runner.proof_argv, [tuple(before["argv"])] * 2)
+        self.assertEqual(tuple(before["argv"][-5:]), ("-s", "tests", "-p", "test_slug_edges.py", "-v"))
         self.assertNotEqual(before["tree"], after["tree"])
         self.assertEqual(self.repo.git("cat-file", "-t", before["tree"] + ":" + NEW_MODULE), b"blob\n")
         self.assertEqual(self.repo.git("rev-parse", before["tree"] + ":textkit/slugs.py"),
@@ -169,12 +172,13 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual(cases[label("test_plain")], {"baseline": "ok", "candidate": "ok"})
         summary = state["proof_of_fix"]
         self.assertEqual(summary, verification.proof_summary(proof))
-        self.assertEqual(model.reviews[-1]["proof_of_fix"], summary)
+        self.assertEqual(model.reviews[-1]["proof_of_fix"]["status"], "observed_pair")
+        self.assertEqual(model.reviews[-1]["proof_of_fix"]["runs"], summary["runs"])
         self.assertEqual(summary["runs"][0]["baseline"], {"code": 1, "tests_run": 7})
         shown = io.StringIO()
         with contextlib.redirect_stdout(shown):
             show_proof(state)
-        self.assertIn("Proof of fix: demonstrated", shown.getvalue())
+        self.assertIn("Proof of fix: confirmed_example", shown.getvalue())
         self.assertIn(label("test_quotes") + " (4 failures)", shown.getvalue())
         self.assertIn("Paired run regression on tests/test_slug_edges.py: original source with candidate tests "
                       "ran 7 (exit 1); candidate ran 7 (exit 0)", shown.getvalue())
@@ -184,7 +188,7 @@ class ProofOfFixTests(unittest.TestCase):
         source = HEADER + "".join(f"    def {name}(self):\n        self.assertEqual(slugify({rows[0][0]!r}), "
                                   f"{rows[0][1]!r})\n\n" for name, rows in cases.items()) + PLAIN
         _, proof = self.change(ScriptedModel(source))
-        self.assertEqual(proof["status"], "demonstrated")
+        self.assertEqual(proof["status"], "confirmed_example")
         self.assertEqual(proof["fail_to_pass"], sorted(label(name) for name in cases))
         self.assertEqual({item["baseline_failures"] for item in proof["comparisons"][0]["cases"].values()
                           if item["baseline"] == "FAIL"}, {1})
@@ -298,7 +302,7 @@ class ProofOfFixTests(unittest.TestCase):
         # A refactor request whose tests fail before and pass after changed behavior: report it, never hide it.
         _, proof = self.change(ScriptedModel(subtest_module()), request="Refactor slugify without changing behavior")
         self.assertEqual((proof["status"], proof["category"], proof["reason_code"]),
-                         ("demonstrated", "refactor", "fail_before_pass_after"))
+                         ("observed_pair", "refactor", "observed_pair"))
         self.assertIn("Requested as behavior-preserving", proof["warnings"][0])
 
     def test_documented_error_does_not_take_the_next_tests_failure(self):
@@ -312,7 +316,7 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual(proof["fail_to_pass"], [label("test_b_collapses")])
         self.assertEqual(proof["comparisons"][0]["cases"][label("test_a_documented")],
                          {"baseline": "ERROR", "candidate": "ok", "candidate_only": ["slug_parts"]})
-        self.assertEqual((proof["status"], proof["category"]), ("demonstrated", "bug_fix"))
+        self.assertEqual((proof["status"], proof["category"]), ("confirmed_example", "bug_fix"))
 
     def test_infrastructure_failure_is_incomplete_not_proof(self):
         runner = ProofRunner("timeout")

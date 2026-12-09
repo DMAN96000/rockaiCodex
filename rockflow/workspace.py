@@ -249,7 +249,9 @@ def task_status(view, *, live=False, eligibility=None):
         if eligibility and not eligibility.get("eligible"):
             moved = eligibility.get("state") == "target_moved"
             return result("ready", f"{eligibility.get('target', 'The target branch')} has moved since this was reviewed"
-                          if moved else eligibility.get("reason", ""), blocked=True)
+                          if moved else eligibility.get("reason", ""), blocked=True,
+                          recheck_request=eligibility.get("state") == "outdated_proof" and not state.get("trigger")
+                          and not state.get("forced_checks") and not screenshots.attached(state))
         return result("ready", "Checked and reviewed. Nothing has touched the target branch")
     if status == "blocked" and state:
         reviewed = state.get("attempts", [])[-1:] or [{}]

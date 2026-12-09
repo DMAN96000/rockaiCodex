@@ -32,6 +32,11 @@ def show_proof(state):
     if proof:
         category = CATEGORIES.get(proof.get("category"))
         print("Proof of fix: " + proof["status"] + (f" ({category})" if category else ""))
+        if proof.get("confirmed_example"):
+            row = proof["confirmed_example"]
+            print(f"  Confirmed example: {row['case']} — {row['input']} → {row['expected']}")
+            for name, value in row["fixtures"].items():
+                print(f"    {name} = {value}")
         failures = {name: case["baseline_failures"] for run in proof.get("runs", [])
                     for name, case in run.get("cases", {}).items() if case.get("baseline_failures")}
         for label, key in (("Failed on baseline, passed on candidate", "fail_to_pass"),
