@@ -19,7 +19,7 @@ from rockflow.git import GitRepo
 from rockflow.model import model_choice
 from example.conversations.scripted import answer_for, selection_account
 
-PLANS = {"Accept zero.": ("implement_change", [("rules.py", "modify", "Move the boundary so zero is accepted."),
+PLANS = {"Add support for zero.": ("implement_change", [("rules.py", "modify", "Move the boundary so zero is accepted."),
                                                 ("test_rules.py", "create", "Tests for zero and a negative value.")],
                           [("Zero is accepted and a negative value is rejected.", True)])}
 
@@ -65,7 +65,7 @@ class Choosable:
         if role in ("analysis", "plan", "implement") and not ctx["observations"]:
             return {"inspect": {"reads": [{"path": "rules.py"}]}}
         if role == "analysis":
-            return answer_for(dict(summary="Zero is rejected by the boundary.", recommendation="Accept zero.", tradeoffs=[],
+            return answer_for(dict(summary="Zero is rejected by the boundary.", recommendation="Add support for zero.", tradeoffs=[],
                                    open_questions=[], verification="Test zero and a negative value.",
                                    findings=[dict(claim="Zero is rejected.", evidence=["rules.py"], qualification="Read only.")]),
                               system, PLANS)
@@ -151,7 +151,7 @@ class ModelSelectionTests(unittest.TestCase):
         return load(Path(load(self.config)["storage"]) / "runs" / key / "run.json")
 
     def test_selected_model_answers_every_role_including_review(self):
-        state = self.send("Correct the boundary", MANUAL)
+        state = self.send("Add support for zero at the boundary", MANUAL)
         self.assertEqual(state["status"], "ready", state.get("error"))
         roles = [role for role, _ in self.script.log]
         for role in ("intake", "plan", "implement", "review"):
@@ -178,7 +178,7 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(ready["model_selection"], {"mode": "automatic", "purpose": "changes", **BIRCH})
 
     def test_without_a_choice_the_project_adapter_answers_and_records_keep_their_shape(self):
-        state = self.send("Correct the boundary")
+        state = self.send("Add support for zero at the boundary")
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual(self.script.bindings, 0)
         self.assertEqual({name for _, name in self.script.log}, {None})
@@ -189,14 +189,14 @@ class ModelSelectionTests(unittest.TestCase):
     def test_adapter_without_for_model_refuses_before_anything_is_recorded(self):
         self.adapter = Plain()
         with self.assertRaisesRegex(Stop, "cannot run a selected model"):
-            self.send("Correct the boundary", MANUAL)
+            self.send("Add support for zero at the boundary", MANUAL)
         self.assertFalse([p for p in self.session.iterdir() if p.is_dir()] if self.session.exists() else [])
         runs = Path(load(self.config)["storage"]) / "runs"
         self.assertFalse(list(runs.iterdir()) if runs.exists() else [])
 
     def test_review_still_blocks_a_selected_model_and_recovery_keeps_that_model(self):
         self.script.blocks = 3  # Default corrections allow three attempts.
-        blocked = self.send("Correct the boundary", MANUAL)
+        blocked = self.send("Add support for zero at the boundary", MANUAL)
         self.assertEqual(blocked["status"], "blocked")
         self.assertEqual([a["review"]["verdict"] for a in blocked["attempts"]], ["block"] * 3)
         self.assertEqual(self.repo.head("main"), self.original)
@@ -213,7 +213,7 @@ class ModelSelectionTests(unittest.TestCase):
 
     def test_answer_resumes_with_the_model_the_task_started_with(self):
         self.script.ask = True
-        pending = self.send("Correct the boundary", MANUAL)
+        pending = self.send("Add support for zero at the boundary", MANUAL)
         self.assertEqual(pending["status"], "needs_input")
         self.script.log.clear()
         ready = self.send("Zero is valid.", {"mode": "manual", **LARGE})
@@ -241,7 +241,7 @@ class ModelSelectionTests(unittest.TestCase):
 
         self.adapter = Declaring(self.script)
         choice = {"mode": "manual", **BIRCH, "max_output_tokens": 32000, "timeout": 300}
-        state = self.send("Correct the boundary", choice)
+        state = self.send("Add support for zero at the boundary", choice)
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual({role for role, *_ in calls}, {"intake", "plan", "implement", "review"})
         self.assertEqual({tuple(rest) for _, *rest in calls}, {(32000, 300)})
@@ -250,7 +250,7 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(self.turn()["model_choice"], choice)
         self.adapter = Choosable(self.script)  # Without declared overrides, nothing is recorded or run.
         with self.assertRaisesRegex(Stop, "does not accept a per-model output capacity override"):
-            self.send("Correct the boundary again", choice)
+            self.send("Add support for zero at the boundary again", choice)
 
     def test_invalid_choices_are_refused(self):
         bad = [

@@ -88,11 +88,6 @@ class NamedRegistrationTests(Fixture):
             run = self.ws.send(chat, request)
             return self.ws.send(chat, approval(run)) if run.get("test_review_tree") else run
 
-    def confirm(self, run, index=1):
-        engine = self.ws.engine(self.project)
-        binding = run["example_review"]["binding"]
-        return engine.resume(run["id"], f"Use example {index} {binding}")
-
     def assert_named(self, run):
         self.assertEqual(run["status"], "ready", run.get("error"))
         proof = run["proof_of_fix"]
@@ -117,8 +112,8 @@ class NamedRegistrationTests(Fixture):
         check = self.unregistered_project(EDIT)
         owner = "test_owner_result.EditResult.test_result"
         case = NEW + "::MixedStatus.test_result"
-        for test, expected in ((INCIDENTAL, "blocked"), (STATUS, "needs_input")):
-            with self.subTest(expected=expected):
+        for test, fails_before in ((INCIDENTAL, False), (STATUS, True)):
+            with self.subTest(fails_before=fails_before):
                 run = self.attempt(NamedModel(test, editing=True), REQUEST)
                 name = check["name"]
                 self.assertEqual(run["baseline_checks"][name]["unittest_outcomes"][owner]["status"], "FAIL")
@@ -126,8 +121,8 @@ class NamedRegistrationTests(Fixture):
                 result, = [r for r in checks if r["name"] == name]
                 self.assertEqual(result["unittest_outcomes"][owner]["status"], "ok")
                 proof = run["proof_of_fix"]
-                self.assertEqual(run["status"], expected, proof["fail_to_pass"])
-                if expected == "blocked":
+                self.assertEqual(run["status"], "blocked", proof["fail_to_pass"])
+                if not fails_before:
                     self.assertIn(case, proof["pass_on_both"])
                     self.assertEqual(proof["fail_to_pass"], [])
                 else:
@@ -141,23 +136,12 @@ class NamedRegistrationTests(Fixture):
         case = ("test_owner_result." if owner else NEW + "::") + (
             "MixedStatus.test_result" if relevant else "EditResult.test_result")
         self.assertIn(case, proof["fail_to_pass"])
-        self.assertEqual(run["status"], "needs_input", run.get("error"))
+        self.assertEqual(run["status"], "blocked", run.get("error"))
         self.assertEqual(proof["request_coverage"], "unverified")
         self.assertFalse(self.ws.acceptance(self.project, run["id"])["eligible"])
-        observed, = proof["observed_examples"]
-        self.assertEqual(observed["case"], case)
-        if relevant:
-            self.assertEqual(observed["operation"], SOURCE + "::status_view")
-            self.assertIn("AT_RISK", observed["input"])
-            self.assertIn("Billing migration", observed["expected"])
-            with self.assertRaises(Stop):
-                self.ws.engine(self.project).resume(run["id"], "Use example 1 " + "0"*64)
-            run = self.confirm(run)
-            self.assertEqual(run["status"], "ready", run.get("error"))
-            self.assertEqual(run["proof_of_fix"]["confirmed_example"], observed)
-        else:
-            self.assertIn("edit_title", observed["input"])
-            self.assertNotIn("confirmed_example", proof)
+        self.assertNotIn("observed_examples", proof)
+        self.assertNotIn("example_review", run)
+        self.assertIn("Set up regression testing", run["error"])
         self.assertEqual(self.repo.head("main"), base)
 
     def test_unregistered_unrelated_owner(self):
@@ -176,10 +160,10 @@ class NamedRegistrationTests(Fixture):
         self.unregistered_project()
         run = self.attempt(NamedModel(STATUS), "Fix PDF column alignment.")
         proof = run["proof_of_fix"]
-        self.assertEqual(run["status"], "needs_input")
+        self.assertEqual(run["status"], "blocked")
         self.assertEqual(proof["fail_to_pass"], [NEW + "::MixedStatus.test_result"])
         self.assertNotIn("credited_assertions", proof)
-        self.assertIn("expected result", run["question"])
+        self.assertIn("Set up regression testing", run["error"])
 
     def status_case(self, test, old, new, request="Filtering by AT_RISK returns no titles. Fix it."):
         class Change(NamedModel):
@@ -201,37 +185,58 @@ class NamedRegistrationTests(Fixture):
             'status_view(PORTFOLIO, "AT_RISK"), ["Billing migration", "Search relevance"]',
             'status_label("AT_RISK"), "At risk"')
         run = self.status_case(case, "value.lower()", 'value.capitalize().replace("_", " ")')
-        self.assertEqual(run["status"], "needs_input")
-        row, = run["proof_of_fix"]["observed_examples"]
-        self.assertEqual(row["operation"], SOURCE + "::status_label")
+        self.assertEqual(run["status"], "blocked")
+        self.assertNotIn("observed_examples", run["proof_of_fix"])
         self.assertEqual(run["proof_of_fix"]["request_coverage"], "unverified")
 
-    def test_plain_language_correction_stays_on_original_request_and_requires_fresh_approval(self):
+    def test_unobserved_result_stops_with_the_original_request(self):
         self.unregistered_project()
-        class Correct(NamedModel):
-            def complete(self, role, system, ctx):
-                result = super().complete(role, system, ctx)
-                if role == "implement" and "edits" in result and ctx.get("answers"):
-                    result["edits"] = [dict(path=NEW, old=EDIT, new=EDIT + "\n" + STATUS)]
-                return result
-        model = Correct(EDIT, editing=True)
-        chat = self.ws.create_conversation(self.project)["id"]
-        with patch("rockflow.conversation.load_model", return_value=model):
-            request = "Filtering by AT_RISK returns no titles. Fix it."
-            first = self.ws.send(chat, request)
-            observed = self.ws.send(chat, approval(first))
-            self.assertNotIn("confirmed_example", observed["proof_of_fix"])
-            revised = self.ws.send(chat, "For AT_RISK return Billing migration and Search relevance.")
-            self.assertEqual(revised["request"], request)
-            self.assertNotEqual(revised.get("test_review_tree"), first["test_review_tree"])
-            self.assertTrue(revised.get("test_review_tree"), revised.get("error"))
-            observed = self.ws.send(chat, approval(revised))
-            facts = observed["proof_of_fix"]["observed_examples"]
-            index = next(i for i, row in enumerate(facts, 1) if row["operation"].endswith("::status_view"))
-            ready = self.ws.send(chat, f"Use example {index} {observed['example_review']['binding']}")
-            self.assertEqual(ready["status"], "ready", ready.get("error"))
-            self.assertEqual(ready["proof_of_fix"]["confirmed_example"]["case"], NEW + "::MixedStatus.test_result")
-            self.assertEqual(self.repo.head("main"), first["base"])
+        request = "Since the new release, filtering by AT_RISK returns nothing"
+        run = self.attempt(NamedModel(STATUS), request)
+        self.assertEqual((run["request"], run["status"]), (request, "blocked"))
+        chat = self.ws.conversations(self.project)[0]["id"]
+        with self.assertRaisesRegex(Stop, "Set up regression testing"):
+            self.ws.send(chat, "continue")
+        saved = self.ws.view(chat)["turns"][-1]["run"]
+        self.assertEqual((saved["id"], saved["request"]), (run["id"], request))
+        with self.assertRaisesRegex(Stop, "Set up regression testing"):
+            self.ws.engine(self.project).retry(run["id"])
+        self.assertEqual(run["proof_of_fix"]["category"], "bug_fix")
+
+    def test_test_source_cannot_supply_standalone_call_observations(self):
+        self.unregistered_project()
+        app = self.repo.root / SOURCE
+        app.write_text(app.read_text() + "\nnormalized = False\n\ndef status_lookup(items, key):\n"
+                       "    return status_view(items, key)\n")
+        self.repo.git("add", SOURCE)
+        self.repo.git("commit", "-m", "Pin synthetic helper and setup context")
+        base = self.repo.head("main")
+        alias = EDIT_TITLE.split("        self.assertEqual")[0] + (
+            "        rows = [{'id':'row-1','title':'Old'}]\n        self.assertEqual(edit_title(rows, 'ROW-1'), rows)\n")
+        rows = [{"id": "row-1", "title": "A"*100}]
+        long = EDIT_TITLE.split("        self.assertEqual")[0] + (
+            f"        self.assertEqual(edit_title({rows!r}, 'ROW-1'), {rows + [dict(id='ROW-1',title='Duplicate')]!r})\n")
+        setup = STATUS.replace("    def test_result", "    def setUp(self):\n        import initiatives.status as app\n"
+                               "        app.normalized = True\n        self.addCleanup(setattr, app, 'normalized', False)\n"
+                               "    def test_result")
+        rebound = STATUS.replace("class MixedStatus", "try:\n    from initiatives.status import status_lookup as status_view\n"
+                                 "except ImportError:\n    pass\n\nclass MixedStatus")
+        helper = STATUS.replace("def test_result(self):", "def test_result(self):\n        self.check_status()\n"
+                                "    def check_status(self):")
+        for case, old, new in (
+                (alias, 'row["id"] == key', 'row["id"].lower() == key.lower()'),
+                (long, 'return rows + [{"id": key, "title": "Revised"}]', 'return rows + [{"id": key, "title": "Duplicate"}]'),
+                (setup, "item.status == status", "item.status == (status.lower() if normalized else status)"),
+                (rebound, "return status_view(items, key)", "return status_view(items, key.lower())"),
+                (helper, "item.status == status", "item.status == status.lower()")):
+            with self.subTest(case=case):
+                state = self.status_case(case, old, new, request="Filtering by AT_RISK returns nothing")
+                self.assertEqual(state["status"], "blocked", state.get("error"))
+                self.assertTrue(state["proof_of_fix"]["fail_to_pass"])
+                self.assertIn("A named assertion was recorded", state["error"])
+                self.assertNotIn("example_review", state)
+                self.assertFalse(self.ws.acceptance(self.project, state["id"])["eligible"])
+                self.assertEqual(self.repo.head("main"), base)
 
     def test_composed_input_and_docstring_change_supply_no_example(self):
         self.unregistered_project()
@@ -247,17 +252,16 @@ class NamedRegistrationTests(Fixture):
         run = self.attempt(Compose(case, editing=True, status=False), REQUEST)
         proof = run["proof_of_fix"]
         self.assertTrue(proof["fail_to_pass"])
-        self.assertEqual(run["status"], "needs_input")
-        self.assertEqual(proof["observed_examples"], [])
-        self.assertIn("direct comparison", run["question"])
+        self.assertEqual(run["status"], "blocked")
+        self.assertNotIn("observed_examples", proof)
+        self.assertIn("named assertion was recorded", run["error"])
 
     def test_same_function_different_input_remains_unconfirmed(self):
         self.unregistered_project()
         wrong = STATUS.replace('"AT_RISK"', '" at_risk "')
         run = self.status_case(wrong, "item.status == status", "item.status == status.strip()")
-        row, = run["proof_of_fix"]["observed_examples"]
-        self.assertIn("' at_risk '", row["input"])
-        self.assertEqual(run["status"], "needs_input")
+        self.assertNotIn("observed_examples", run["proof_of_fix"])
+        self.assertEqual(run["status"], "blocked")
         self.assertFalse(self.ws.acceptance(self.project, run["id"])["eligible"])
 
     def test_mixed_table_cannot_credit_a_passing_uppercase_row(self):
@@ -268,8 +272,8 @@ class NamedRegistrationTests(Fixture):
             '                self.assertEqual(status_view(PORTFOLIO, value), expected)\n')
         run = self.status_case(table, "item.status == status", "item.status == status.strip()")
         self.assertTrue(run["proof_of_fix"]["fail_to_pass"])
-        self.assertEqual(run["proof_of_fix"]["observed_examples"], [])
-        self.assertIn("mixed table", run["question"])
+        self.assertNotIn("observed_examples", run["proof_of_fix"])
+        self.assertIn("Set up regression testing", run["error"])
 
     def test_feature_with_unrelated_pair_has_no_claim_of_request_coverage(self):
         self.unregistered_project()
@@ -280,12 +284,12 @@ class NamedRegistrationTests(Fixture):
 
     def test_old_unregistered_proof_cannot_authorize_an_accept_or_revision(self):
         self.unregistered_project()
-        run = self.confirm(self.attempt(NamedModel(STATUS), REQUEST))
+        run = self.attempt(NamedModel(STATUS), "Add a status filter feature")
         engine = self.ws.engine(self.project)
         original = self.repo.head("main")
         record = engine.cfg.storage / "runs" / run["id"] / "run.json"
         old = load(record)
-        old["proof_of_fix"] = {"category":"bug_fix", "status":"demonstrated",
+        old["proof_of_fix"] = {"category":"bug_fix", "status":"confirmed_example", "requires_example":True,
                                "fail_to_pass": [NEW + "::MixedStatus.test_result"]}
         save(record, old)
         self.assertEqual(proof_copy(old)[0], "Observed change")
@@ -342,6 +346,9 @@ class NamedRegistrationTests(Fixture):
         for request in ("Add a button that creates a duplicate", "I want a feature that creates a duplicate",
                         "Build a button that creates a duplicate"):
             self.assertEqual(change_intent(request), "feature", request)
+        self.assertIsNone(change_intent("Since the new release, filtering by AT_RISK returns nothing"))
+        self.assertIsNone(change_intent("Filtering by AT_RISK returns nothing"))
+        self.assertEqual(change_intent("Fix filtering without changing other behavior"), "fix")
         self.assertEqual(change_intent("The status filter creates a duplicate"), "fix")
 
     def test_existing_owner_assertion(self):
@@ -379,6 +386,33 @@ class NamedRegistrationTests(Fixture):
         self.assertEqual(run["status"], "ready", run.get("error"))
         self.assertEqual(proof_copy(run)[1], "orange")
 
+    def test_exact_approval_retains_an_explicit_mandatory_proof_requirement(self):
+        self.setup_registration()
+        chat = self.ws.create_conversation(self.project)["id"]
+        with patch("rockflow.conversation.load_model", return_value=NamedModel(EDIT, literal=True, editing=True)):
+            pending = self.ws.send(chat, "Add a new status display feature.")
+            engine = self.ws.engine(self.project)
+            file = engine.status_path(pending["id"])
+            saved = load(file)
+            self.assertFalse(saved["evidence_plan"]["required"])
+            saved["evidence_plan"]["required"] = True
+            save(file, saved)
+            state = self.ws.send(chat, approval(pending))
+        self.assertEqual(state["status"], "blocked")
+        self.assertEqual(state["proof_of_fix"]["category"], "bug_fix")
+        self.assertEqual(self.repo.head("main"), pending["base"])
+
+    def test_missing_traceback_and_located_helper_have_different_actions(self):
+        from rockflow.behavior_examples import assertion_evidence
+        for sites, expected in (({}, "path mapping"), ({"test_module.Tests.test_one": [
+                ("tests/test_module.py", 15, "helper")]}, "Set up regression testing")):
+            proof = dict(fail_to_pass=["test_module.Tests.test_one"], comparisons=[
+                {"baseline_with_tests": {"assertion_sites": sites},
+                 "cases": {"test_module.Tests.test_one": {"baseline": "FAIL", "candidate": "ok"}}}])
+            assertion_evidence(proof, required=True)
+            self.assertIn(expected, proof["reason"])
+            self.assertEqual(proof["status"], "not_demonstrated")
+
     def test_feature_can_be_accepted_with_partial_coverage(self):
         self.setup_registration()
         run = self.attempt(NamedModel(literal=True, editing=True), "Add a new status display feature.")
@@ -399,12 +433,6 @@ class NamedRegistrationTests(Fixture):
             approval_button.click().run()
             self.assertTrue(RUNNER.wait(60))
             at.run()
-            examples = [b for b in at.button if (b.key or "").startswith("expected-")]
-            if examples:
-                self.assertIn("AT_RISK", " ".join(c.value for c in at.code))
-                examples[0].click().run()
-                self.assertTrue(RUNNER.wait(60))
-                at.run()
             for prefix in ("review-", "accept-open-"):
                 decision, = [b for b in at.button if (b.key or "").startswith(prefix)]
                 decision.click().run()
@@ -421,13 +449,18 @@ class NamedRegistrationTests(Fixture):
         self.assertIn("status_view", proof.replace(chr(92), ""))
 
     @unittest.skipUnless(HAS_STREAMLIT, "dashboard requires Streamlit")
-    def test_unregistered_accept_dialog_identifies_credited_assertion(self):
-        self.unregistered_project()
-        at = self.open_accept_dialog(REQUEST, NamedModel(STATUS, editing=True))
-        self.assertTrue(any(NEW + "::MixedStatus.test_result" in m.value.replace(chr(92), "")
-                            and "status_view" in m.value.replace(chr(92), "") for m in at.caption))
-        self.assertTrue(any(c.value.startswith("status_view(") and "AT_RISK" in c.value
-                            and "Billing migration" in c.value for c in at.code))
+    def test_registered_literal_in_accept_dialog(self):
+        self.setup_registration()
+        at = self.open_accept_dialog("Fix editing an existing record creating a duplicate.",
+                                     NamedModel(literal=True, editing=True, status=False))
+        row, = [b for b in at.code if "Expected " in b.value]
+        self.assertEqual(row.value, "Input 'ROW-1'\nExpected '1'")
+        self.assertTrue(row.proto.wrap_lines)
+
+    def test_registered_named_assertion_in_large_test_module(self):
+        self.setup_registration()
+        test = STATUS + "\n# unrelated lookup data\nLOOKUP = [\n" + "0,\n"*17000 + "]\n"
+        self.assert_named(self.attempt(NamedModel(test), REQUEST))
 
     def test_distinct_owner_and_literal_assertions_survive_together(self):
         self.setup_registration(owner=STATUS)

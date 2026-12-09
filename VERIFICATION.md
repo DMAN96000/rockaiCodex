@@ -1,5 +1,26 @@
 # Verification record
 
+## Standalone input and result evidence
+
+Parent `7a42ef01dcdc73028313386fbb3e0577ffd58062`, tree `ea5ec48c5046c0c9e48cbecbb334e0de9c4fd8e0`. Fresh synthetic projects used the Streamlit dashboard through its chat composer, its exact-tree execution approval button, and real local Git and unittest. Model replies were scripted. External networking and credentials were unavailable to the runs.
+
+| Case | Published parent | Local successor |
+| --- | --- | --- |
+| The last entry of a 158-character expected list is a duplicate | Unwrapped comparison. Selecting it made the candidate Ready. | The named test transition is recorded. The mandatory fix stops. |
+| The callable mutates the same rows used as its expected result | The selectable card showed the pre-call title `Old`. Selecting it made the candidate Ready. | No standalone value is attributed to the call. The fix stops. |
+| A unittest setup flag changes the result | The card omitted setup and credited the displayed bare call. | The fix stops. The same evidence requirement applies with or without “Since the new release” in the report. |
+| A later import binds the test name to a different lookup | The card named the first binding. Selecting it made the candidate Ready. | The test outcome stands. RockFlow makes no claim about which standalone callable returned those values. |
+| A helper contains the assertion | — | The stop identifies the recorded assertion and the missing standalone observation. A missing snapshot traceback has a separate adapter diagnostic. |
+| The registered native harness checks the record count after editing `ROW-1` | Registered comparison Ready. | One execution approval. Accept shows the complete wrapped literal input and expected count `1`, the named test, both trees, and the count-only scope. The operator stopped before final acceptance. |
+
+The ordinary runner returns unittest outcomes and failure locations. Its success output contains no independent observation of a standalone callable's arguments, setup and result. The dashboard therefore offers project-owned regression setup when mandatory proof is missing. Typed Continue preserves the original conversation and cannot rerun the same terminal observation. Historical source-derived confirmations cannot authorize acceptance. A feature remains eligible under its existing policy with unconfirmed request coverage.
+
+The working comparison uses the already approved native harness, including its actual runtime evaluation and equality check. Only the byte-recognized visible harness gets the literal comparison display. Other registered named checks retain their existing assertion-level evidence. The synthetic projects' target heads stayed at their starting revisions. Hosted Studio, private adapters and live models were outside this check.
+
+Chromium 131 also rendered the registered comparison in the real Accept dialog at a 640-pixel viewport. The visible code element used `pre-wrap` and its content and client widths both measured 563 pixels. The parent separately reproduced the registered-module regression on a 17,000-entry literal lookup table. The same named check passed under the successor. Model-selection and acceptance-mechanics fixtures that need a reviewable feature now explicitly request one. Recovery tests that need a proven bug fix use a real project-owned check.
+
+The final offline suite ran all 45 test modules on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0. All 851 tests passed with zero skips, including 120 dashboard tests and 101 tests across the named-proof, proof-of-fix, classification, verification-workflow and native setup modules. Both real Streamlit launcher checks passed with namespace loopback. This change adds no runner dependency.
+
 ## Explicit expected outcomes for unregistered fixes
 
 Parent `bf5266e0aaa79072246b5eebb5c1bc905d9dcde0`, tree `ba2bd18b701377c969b1b1f95cffd2237112b14e`. For “Filtering by AT_RISK returns no titles. Fix it.” the parent credited the unrelated non-count edit-title assertion in both owner and newly added tests, and blocked the relevant status assertion. These outcomes were reproduced with real Git and unittest in a synthetic project.

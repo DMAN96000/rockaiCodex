@@ -32,6 +32,7 @@ from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_sc
                            separate, smaller_step)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
 from .git import GitRepo
+from .behavior_examples import STALE
 from .case_data import evidence_setup, regression_preflight
 from .memory import FIELDS, notes_path, read_notes
 from .model import load_model, model_entry
@@ -229,6 +230,8 @@ def task_status(view, *, live=False, eligibility=None):
                 or (state or turn).get("error") or view.get("worker_error") or "The request stopped")
         return result("stopped", said + ("" if said.endswith((".", "?", "!")) else ".") + " " + screenshots.NOT_KEPT,
                       screenshot_gone=True)
+    if state and status == "needs_input" and state.get("example_review"):
+        return result("stopped", STALE)
     if status == "needs_input" and state and state.get("test_review_tree"):
         # Not a question: the candidate is built and described, and nothing runs until its exact tree is approved.
         return result("needs_answer", "Approve the shown candidate to run its checks. Nothing has run",

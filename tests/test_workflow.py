@@ -594,10 +594,9 @@ class GenericRepositoryTest(unittest.TestCase):
                 return {"verdict": "pass", "summary": "Observed the regression test pass", "findings": []}
 
             engine = Engine(config, Model(respond))
-            pending = engine.change("Floor invoice totals at zero cents.")
+            pending = engine.change("Add a zero-cent floor for invoice totals.")
             state = engine.resume(pending["id"], f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
-            self.assertEqual(state["proof_of_fix"]["observed_examples"][0]["expected"], "0")
-            state = engine.resume(state["id"], "Use example 1 " + state["example_review"]["binding"])
+            self.assertEqual(state["proof_of_fix"]["status"], "observed_pair")
             self.assertEqual(state["status"], "ready")
             self.assertEqual(state["files_modified"], ["services/invoice.py", "tests/test_invoice.py"])
 

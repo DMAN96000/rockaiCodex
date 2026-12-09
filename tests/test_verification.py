@@ -112,18 +112,17 @@ class VerificationTests(unittest.TestCase):
         outcome = self.make_engine(
             ("-m", "unittest", "discover", "-v"), corrections=1, model=TrackingDemoModel(),
         ).change(REQUEST)
-        self.assertEqual(outcome["status"], "ready")
-        self.assertEqual(outcome["verification"], "behavioral")
+        self.assertEqual(outcome["status"], "blocked")
+        self.assertEqual(outcome["verification"], "unverified_fix")
         checks = [attempt["checks"][0] for attempt in outcome["attempts"]]
         self.assertEqual([(row["code"], row["tests_run"]) for row in checks], [(1, 1), (0, 1)])
         self.assertEqual(len(reviews), 1)
         self.assertEqual(reviews[0][0]["tests_run"], 1)
         self.assertEqual(reviews[0][0]["verification_evidence"], "unittest")
         self.assertEqual(outcome["attempts"][-1]["review"]["verdict"], "pass")
-        self.assertEqual(outcome["files_modified"], ["records.py"])
+        self.assertIn("Set up regression testing", outcome["error"])
         self.assertEqual(self.repo.head("main"), base)
-        self.assertEqual(self.repo.head(outcome["commit"] + "^"), base)
-        self.assertEqual(self.repo.head(outcome["commit"] + "^{tree}"), outcome["candidate_tree"])
+        self.assertNotIn("commit", outcome)
         self.assertEqual(self.repo.git("status", "--porcelain"), b"")
 
     def test_pytest_requires_passing_tests_even_with_exit_zero(self):

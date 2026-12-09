@@ -135,22 +135,19 @@ class ProofOfFixTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "exact tree"):
             engine.resume(state["id"], "yes")
         state = engine.resume(state["id"], f"Run reviewed tests {state['id']} {tree}")
-        if expected_status == "ready" and state.get("example_review"):
-            self.assertTrue(state["proof_of_fix"]["observed_examples"])
-            state = engine.resume(state["id"], "Use example 1 " + state["example_review"]["binding"])
         self.assertEqual(state["status"], expected_status, state.get("error"))
         self.assertEqual(self.repo.head("main"), self.base)
         return state, state["attempts"][-1].get("proof")
 
     def test_subtest_regressions_in_an_unlisted_module_demonstrate_the_fix(self):
         model, runner = ScriptedModel(subtest_module()), ProofRunner()
-        state, proof = self.change(model, runner)
+        state, proof = self.change(model, runner, expected_status="blocked")
         # The configured source patterns predate the new module.
         self.assertEqual(self.settings.checks[0].contract()["source_patterns"], ["tests/test_slugs.py"])
         self.assertEqual(state["baseline_checks"]["regression"]["tests_run"], 24)
         self.assertEqual(state["attempts"][-1]["checks"][0]["tests_run"], 31)
         failing = sorted(label(name) for name in SUBTEST_CASES)
-        self.assertEqual((proof["status"], proof["reason_code"]), ("confirmed_example", "operator_confirmed_example"))
+        self.assertEqual((proof["status"], proof["reason_code"]), ("not_demonstrated", "unverified_request_scope"))
         self.assertEqual(proof["fail_to_pass"], failing)
         self.assertEqual(proof["pass_on_both"], [label("test_plain")])
         comparison, = proof["comparisons"]
@@ -172,13 +169,13 @@ class ProofOfFixTests(unittest.TestCase):
         self.assertEqual(cases[label("test_plain")], {"baseline": "ok", "candidate": "ok"})
         summary = state["proof_of_fix"]
         self.assertEqual(summary, verification.proof_summary(proof))
-        self.assertEqual(model.reviews[-1]["proof_of_fix"]["status"], "observed_pair")
+        self.assertEqual(model.reviews[-1]["proof_of_fix"]["status"], "not_demonstrated")
         self.assertEqual(model.reviews[-1]["proof_of_fix"]["runs"], summary["runs"])
         self.assertEqual(summary["runs"][0]["baseline"], {"code": 1, "tests_run": 7})
         shown = io.StringIO()
         with contextlib.redirect_stdout(shown):
             show_proof(state)
-        self.assertIn("Proof of fix: confirmed_example", shown.getvalue())
+        self.assertIn("Proof of fix: not_demonstrated", shown.getvalue())
         self.assertIn(label("test_quotes") + " (4 failures)", shown.getvalue())
         self.assertIn("Paired run regression on tests/test_slug_edges.py: original source with candidate tests "
                       "ran 7 (exit 1); candidate ran 7 (exit 0)", shown.getvalue())
@@ -187,8 +184,8 @@ class ProofOfFixTests(unittest.TestCase):
         cases = {name: rows[:1] for name, rows in SUBTEST_CASES.items()}
         source = HEADER + "".join(f"    def {name}(self):\n        self.assertEqual(slugify({rows[0][0]!r}), "
                                   f"{rows[0][1]!r})\n\n" for name, rows in cases.items()) + PLAIN
-        _, proof = self.change(ScriptedModel(source))
-        self.assertEqual(proof["status"], "confirmed_example")
+        _, proof = self.change(ScriptedModel(source), expected_status="blocked")
+        self.assertEqual(proof["status"], "not_demonstrated")
         self.assertEqual(proof["fail_to_pass"], sorted(label(name) for name in cases))
         self.assertEqual({item["baseline_failures"] for item in proof["comparisons"][0]["cases"].values()
                           if item["baseline"] == "FAIL"}, {1})
@@ -312,11 +309,11 @@ class ProofOfFixTests(unittest.TestCase):
             "        with self.subTest(title='a b'):\n            self.assertEqual(slugs.slug_parts('a b'), ['a', 'b'])\n\n"
             "    def test_b_collapses(self):\n        self.assertEqual(slugify('a  b'), 'a-b')\n")
         fixed = FIXED + "\n\ndef slug_parts(title):\n    return slugify(title).split('-')\n"
-        _, proof = self.change(ScriptedModel(source, fixed))
+        _, proof = self.change(ScriptedModel(source, fixed), expected_status="blocked")
         self.assertEqual(proof["fail_to_pass"], [label("test_b_collapses")])
         self.assertEqual(proof["comparisons"][0]["cases"][label("test_a_documented")],
                          {"baseline": "ERROR", "candidate": "ok", "candidate_only": ["slug_parts"]})
-        self.assertEqual((proof["status"], proof["category"]), ("confirmed_example", "bug_fix"))
+        self.assertEqual((proof["status"], proof["category"]), ("not_demonstrated", "bug_fix"))
 
     def test_infrastructure_failure_is_incomplete_not_proof(self):
         runner = ProofRunner("timeout")

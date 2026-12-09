@@ -18,7 +18,7 @@ from rockflow.model import json_object
 from example.conversations.scripted import answer_for, selection_account
 
 # Option 2, the one these tests implement, proposed as a concrete patch under the analysis contract.
-PLANS = {"Correct the zero boundary.": ("implement_change", [
+PLANS = {"Correct the zero boundary in rejected().": ("implement_change", [
     ("rules.py", "modify", "rejected() accepts zero and rejects negative values."),
     ("test_rules.py", "create", "Boundary tests for zero and a negative value.")],
     [("rejected(0) is False and rejected(-1) is True.", True)])}
@@ -57,7 +57,7 @@ class PilotModel:
             return {"inspect": {"reads": "rules.py"}}
         if role == "analysis":
             return answer_for(dict(summary="The implemented boundary is visible.", recommendation="Document the boundary.",
-                                   alternatives=["Correct the zero boundary."], verification="Run boundary tests.",
+                                   alternatives=["Correct the zero boundary in rejected()."], verification="Run boundary tests.",
                                    findings=[dict(claim="Zero is incorrectly rejected.", evidence=["rules.py"],
                                                   qualification="Inferred from the inspected source.")],
                                    tradeoffs=[], open_questions=[]), system, PLANS)
@@ -68,9 +68,9 @@ class PilotModel:
         if role == "implement":
             test = ("import unittest\nfrom rules import rejected\n\nclass Boundary(unittest.TestCase):\n"
                     "    def test_negative(self):\n        self.assertTrue(rejected(-1))\n"
-                    "    def test_zero(self):\n        'Zero stays valid.'\n        self.assertFalse(rejected(0))\n")
+                    "    def test_zero(self):\n        'Zero stays valid.'\n        self.assertEqual(rejected(0), False)\n")
             if self.mode == "characterize":
-                test = test.replace("assertFalse", "assertTrue")
+                test = test.replace("rejected(0), False", "rejected(0), True")
             if self.mode == "import_error":
                 test = test.replace("from rules import rejected", "from rules import fixed as rejected")
             if "continue_edits" in (ctx.get("feedback") or {}):
@@ -118,6 +118,24 @@ class RefinementTests(unittest.TestCase):
         mock.start()
         self.addCleanup(mock.stop)
 
+    def register_boundary_check(self):
+        # These lifecycle scenarios need an eligible, genuinely checked fix as their starting point.
+        app = self.repo.root
+        save(app / "boundary_examples.json", [{"id": "baseline_example", "input": "-1", "expected": "True"}])
+        (app / "test_examples.py").write_text(
+            "import json, unittest\nfrom pathlib import Path\nfrom rules import rejected\n"
+            "class Examples(unittest.TestCase):\n"
+            "    def test_baseline_example(self):\n"
+            "        row, = json.loads(Path(__file__).with_name('boundary_examples.json').read_text())\n"
+            "        self.assertEqual(str(rejected(int(row['input']))), row['expected'])\n")
+        self.repo.git("add", "boundary_examples.json", "test_examples.py")
+        self.repo.git("commit", "-m", "Register the synthetic boundary check")
+        self.original = self.repo.head("main")
+        cfg = load(self.config)
+        cfg["checks"][0].update(regression_cases="boundary_examples.json", case_test_class="test_examples.Examples",
+                               protected_paths=["test_examples.py"])
+        save(self.config, cfg)
+
     def cli(self, *args, code=0):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -131,6 +149,7 @@ class RefinementTests(unittest.TestCase):
         return path, load(path)
 
     def test_paired_execution_and_candidate_explanation_then_accept(self):
+        self.register_boundary_check()
         self.cli("talk", "Analysis only. Investigate the boundary.")
         output = self.cli("talk", "Implement recommendation 2")
         path, ready = self.state()
@@ -165,12 +184,13 @@ class RefinementTests(unittest.TestCase):
         self.assertIn("Already accepted", self.cli("accept", "--commit", ready["commit"]))
 
     def test_large_function_context_requires_a_changed_file_read(self):
+        self.register_boundary_check()
         rules = self.repo.root / "rules.py"
         rules.write_text("def rejected(value):\n" + "    # long unchanged implementation detail\n" * 2500
                          + "    return value < 1\n")
         self.repo.git("add", "rules.py")
         self.repo.git("commit", "-m", "Long implementation")
-        self.cli("talk", "Correct the classifier")
+        self.cli("talk", "Correct the rejected classifier")
         original = self.model.complete
         analysis_calls = []
 
@@ -191,7 +211,8 @@ class RefinementTests(unittest.TestCase):
         self.assertIn("return value < 0", analysis_calls[-1]["observations"][-1]["reads"][0]["text"])
 
     def test_accept_refuses_dirty_diverged_and_wrong_commit(self):
-        self.cli("talk", "Correct the classifier")
+        self.register_boundary_check()
+        self.cli("talk", "Correct the rejected classifier")
         _, ready = self.state()
         self.assertIn("exact full commit", self.cli("accept", "--commit", self.original, code=1))
         local = self.repo.root / "notes.txt"
@@ -204,7 +225,8 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), advanced)
 
     def test_accept_preserves_ignored_file(self):
-        self.cli("talk", "Correct the classifier")
+        self.register_boundary_check()
+        self.cli("talk", "Correct the rejected classifier")
         _, ready = self.state()
         ignored = self.repo.root / "test_rules.py"
         exclude = self.root / "ignore-patterns"
@@ -252,13 +274,14 @@ class RefinementTests(unittest.TestCase):
             json_object("not JSON")
 
     def test_malformed_review_can_resume_after_capacity_change(self):
+        self.register_boundary_check()
         config = load(self.config)
         config.update(adapter="rockflow.subprocess_adapter:SubprocessModel", model_options={"max_output_tokens": 8000})
         save(self.config, config)
         self.model.raw_role = "review"
         self.model.raw = '{"summary":"private candidate'
         self.model.finish_reason = "stop"
-        self.cli("talk", "Correct the boundary", code=2)
+        self.cli("talk", "Correct the rejected boundary", code=2)
         _, old = self.state()
         self.assertEqual(old["failure_category"], "malformed_json")
         self.assertTrue(old["verify_checkpoint"])
@@ -284,8 +307,9 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), self.original)
 
     def test_rate_limit_pauses_without_correction_and_reports_real_usage(self):
+        self.register_boundary_check()
         self.model.limit = True
-        self.cli("talk", "Fix the classifier", code=2)
+        self.cli("talk", "Fix the rejected classifier", code=2)
         path, state = self.state()
         self.assertEqual(state["failure_category"], "rate_limit")
         self.assertEqual(state["attempts"], [])
@@ -316,8 +340,9 @@ class RefinementTests(unittest.TestCase):
                 self.assertIn("ImportError", proof["comparisons"][0]["baseline_with_tests"]["output"])
 
     def test_limit_at_review_recovers_staged_batches_without_reimplementing(self):
+        self.register_boundary_check()
         self.model.limit = "review"
-        self.cli("talk", "Fix the classifier", code=2)
+        self.cli("talk", "Fix the rejected classifier", code=2)
         path, old = self.state()
         calls = sum(role == "implement" for role, _ in self.model.calls)
         old["retry_at"] = "2000-01-01T00:00:00+00:00"
@@ -330,6 +355,7 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), self.original)
 
     def test_memory_survives_new_session_without_promoting_hypotheses(self):
+        self.register_boundary_check()
         self.cli("talk", "Analysis only. Inspect rules.")
         storage = Path(load(self.config)["storage"])
         path, = storage.glob("project-notes-*.json")
@@ -339,7 +365,7 @@ class RefinementTests(unittest.TestCase):
         notes["preferences"] = ["Keep the application compatible with Python 3.9."]
         save(path, notes)
         self.session = self.root / "second-session"
-        self.cli("talk", "Fix the classifier")
+        self.cli("talk", "Fix the rejected classifier")
         _, ctx = self.model.calls[-1]
         self.assertEqual(ctx["project_notes"]["preferences"], notes["preferences"])
         self.assertEqual(load(path)["hypotheses"], notes["hypotheses"])

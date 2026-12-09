@@ -148,8 +148,6 @@ def proof_copy(run):
         return "Named assertion demonstrated", "blue", proof["reason"]
     if status == "example_demonstrated":
         return "Registered example demonstrated", "blue", proof["reason"]
-    if status == "confirmed_example":
-        return "Expected example verified", "blue", proof["reason"]
     if status in ("demonstrated", "observed_pair"):
         if category == "refactor":
             return "Behavior changed", "orange", "A named test changed from failure to pass during a behavior-preserving refactor."

@@ -20,7 +20,7 @@ from .core import (
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
                         observed_cases, record_case_comparison)
 from .named_proof import assertion_sites, registered_proof
-from .behavior_examples import POLICY, ordinary_proof
+from .behavior_examples import SETUP_ACTION, STALE, assertion_evidence, require_recoverable_evidence
 from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
@@ -1468,28 +1468,17 @@ class Engine:
             raise Stop(f"Unknown run {key}")
         with lock(directory / "run.lock"):
             state = self.status(key)
-            if state.get("example_review") and isinstance(answer, str) and answer.startswith("Use example "):
-                return self._resume(directory, state, answer)
+            if state.get("example_review"):
+                raise Stop(STALE, category="outdated_proof")
             with self.using_model(state.get("model_selection")):
                 return self._resume(directory, state, answer)
 
-    def _example_binding(self, state):
-        return _digest((POLICY, self.identity, state["id"], state["request"], state["base"], state["candidate_tree"],
-                        state["proof_of_fix"].get("observed_examples", [])))
-
     def _check_proof_policy(self, state):
         proof = state.get("proof_of_fix") or {}
-        if proof.get("example_policy") == POLICY:
-            if proof.get("status") == "confirmed_example":
-                row = proof.get("confirmed_example")
-                if (row not in proof.get("observed_examples", []) or
-                        proof.get("confirmation") != _digest((self._example_binding(state), row))):
-                    raise Stop("The confirmed example no longer matches this candidate. Recheck the change.")
-            elif proof.get("requires_example"):
-                raise Stop("Confirm the expected example for this revision before accepting.")
-        elif proof.get("status") == "demonstrated" or proof.get("credited_assertions"):
-            raise Stop("This candidate predates explicit example coverage. Recheck the original request before accepting.",
-                       category="outdated_proof")
+        if (proof.get("status") in ("confirmed_example", "demonstrated") or proof.get("credited_assertions")
+                or proof.get("requires_example") or state.get("example_review")
+                or (proof.get("example_policy") == "operator-example-v1" and proof.get("fail_to_pass"))):
+            raise Stop(STALE, category="outdated_proof")
 
     def _resume(self, directory, state, answer):
         record = Record(directory, state)
@@ -1503,40 +1492,6 @@ class Engine:
             if state["status"] != "needs_input" or answer is None:
                 raise Stop("Supply an answer for needs_input, or use retry to start from a preserved base")
             reply = text(answer, "Product answer")
-            if state.get("example_review"):
-                decision = state["example_review"]
-                reviewed = decision["commit"]
-                tree, paths = repo.candidate(Path(state["checkout"]), state["branch"], state["base"], state["plan"]["paths"])
-                if (decision["binding"] != self._example_binding(state) or tree != state["candidate_tree"]
-                        or paths != state["files_modified"] or repo.head(reviewed + "^{tree}") != tree):
-                    raise Stop("This example belongs to an earlier candidate. Recheck the change.")
-                proof = state["proof_of_fix"]
-                facts = proof.get("observed_examples", [])
-                choice = re.fullmatch(r"Use example ([1-9][0-9]{0,2}) ([a-f0-9]{64})", reply)
-                if choice:
-                    index = int(choice[1]) - 1
-                    if index >= len(facts) or choice[2] != decision["binding"]:
-                        raise Stop("Choose an example from the current candidate.")
-                    row = facts[index]
-                    proof.update(status="confirmed_example", reason_code="operator_confirmed_example",
-                                 request_coverage="confirmed_example_only", confirmed_example=row,
-                                 confirmation=_digest((decision["binding"], row)),
-                                 reason="The operator identified this tested input and expected result for the request.")
-                    state["attempts"][-1]["proof"].update({k: proof[k] for k in (
-                        "status", "reason_code", "request_coverage", "confirmed_example", "confirmation", "reason")})
-                    state.pop("question")
-                    state.pop("example_review")
-                    state["pending_commit"] = reviewed
-                    record.finish("finalizing")
-                    record.note("expected_example_confirmed", tree=tree, case=row["case"])
-                    return self._finalize(record, repo)
-                if reply.lower().startswith("use example"):
-                    raise Stop("Choose a displayed example or describe the intended input and expected result.")
-                state.pop("example_review")
-                for field in ("proof_of_fix", "candidate_tree", "files_modified", "commit_message", "verification"):
-                    state.pop(field, None)
-                state.update(verify_checkpoint=False, clarified_plan=True, clarified_correction=True,
-                             feedback={"intended_behavior": reply})
             pending = state.get("test_review_tree")
             if pending:
                 if reply != f"Run reviewed tests {state['id']} {pending}":
@@ -1584,6 +1539,7 @@ class Engine:
             state = self.status(key)
             if screenshots.attached(state):  # A retry is a new run of the same request, and its screenshot is gone.
                 raise Stop(screenshots.NOT_KEPT, category="attachment")
+            require_recoverable_evidence(state)
             self.check_retry_time(state)
             if state["status"] not in ("running", "interrupted", "blocked"):
                 raise Stop("Retry is available for blocked or interrupted runs")
@@ -1819,6 +1775,11 @@ class Engine:
                                   and "tests" not in Path(p).parts[:-1] for p in paths)
             needs_comparison = intent == "fix" or (intent is None and existing_source and
                                                     any(measures_inventory(c) for c in selected))
+            if state.get("approved_test_tree") == tree and (state.get("evidence_plan") or {}).get("required"):
+                # The comparison requirement presented for approval dominates later category inference.
+                needs_comparison = True
+                if intent in ("feature", "refactor"):
+                    intent = "fix"
             for check in selected:
                 if measures_inventory(check):
                     original = baseline[check.name]
@@ -1961,11 +1922,11 @@ class Engine:
                     previously_failing = [case for case in literal_cases(repo, state["base"], path)
                                           if original.get("literal_outcomes", {}).get(case["id"]) == "FAIL"]
                     if previously_failing:
-                        record_case_comparison(proof, check, previously_failing, original, result)
+                        record_case_comparison(proof, check, previously_failing, original, result, scope=bindings.get(path))
                 if path in additions:
                     overlay = repo.overlay_tests(state["base"], tree, [path], record.directory)
                     before = self._run_check(repo, record, overlay, check)
-                    record_case_comparison(proof, check, additions[path], before, result)
+                    record_case_comparison(proof, check, additions[path], before, result, scope=bindings.get(path))
             classify(proof, intent, [
                 {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}
                 for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline],
@@ -1974,19 +1935,9 @@ class Engine:
                 registered_proof(repo, state, tree, paths, selected, bindings, proof,
                                  request + " " + recommendation, self.cfg, self.hidden_paths)
             else:
-                ordinary_proof(repo, state, tree, selected, proof, self.cfg, self.hidden_paths)
-            ask_example = (not bindings and needs_comparison and proof["category"] == "bug_fix"
-                           and proof["status"] == "observed_pair" and not proof.get("incomplete"))
-            if ask_example and not proof.get("observed_examples") and proof.get("observation_gaps") and all(
-                    gap["location_missing"] for gap in proof["observation_gaps"]):
-                ask_example = False
-                proof.update(status="not_demonstrated", reason_code="unverified_request_scope",
-                             reason="The runner did not supply a readable snapshot-local assertion location. "
-                                    "Have the project owner check the adapter’s path mapping and complete unittest output, then retry.")
-            if ask_example:
-                proof["requires_example"] = True
+                assertion_evidence(proof, needs_comparison)
             attempt["proof"] = proof
-            unverified_fix = not ask_example and needs_comparison and proof["category"] == "bug_fix" and (
+            unverified_fix = needs_comparison and (
                 proof["status"] not in ("demonstrated", "example_demonstrated", "assertion_demonstrated") or proof.get("incomplete"))
             if unverified_fix and proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated") and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
@@ -2037,6 +1988,10 @@ class Engine:
                 record.note("correction_required")
                 continue
             if unverified_fix:
+                if not bindings:
+                    if not proof["fail_to_pass"] and not proof.get("incomplete"):
+                        proof["reason"] += " " + SETUP_ACTION
+                    state["evidence_blocker"] = {"code": "independent_observation_missing", "missing": proof["reason"]}
                 state.update(proof_of_fix=proof_summary(proof), verification="unverified_fix")
                 raise Stop("Fix unverified. " + proof["reason"], category="verification")
             record.note("reviewed", **review)
@@ -2051,19 +2006,6 @@ class Engine:
             state["proof_of_fix"] = proof_summary(proof)
             state.update(candidate_tree=tree, files_modified=paths, verification=evidence,
                          commit_message=message)
-            if ask_example:
-                facts = proof.get("observed_examples", [])
-                prompt = "Which input and expected result describe the behavior you need?"
-                binding = self._example_binding(state)
-                details = "\n".join(f"{i}. {fact['operation']} · {fact['input']} should return {fact['expected']}"
-                                    + (" with " + str(fact["fixtures"]) if fact["fixtures"] else "")
-                                    for i, fact in enumerate(facts, 1))
-                gap = proof.get("example_gap") or next((row["detail"] for row in proof.get("observation_gaps", [])), "")
-                state["example_review"] = dict(commit=commit, binding=self._example_binding(state))
-                return self._question(record, prompt + "\n" + (details or gap) + (
-                    f"\nChoose an example shown (reply 'Use example N {binding}' in chat), or describe the input and expected "
-                    "result in your own words. RockFlow will use that answer to correct this candidate." if facts else
-                    "\nDescribe the input and expected result in your own words so RockFlow can adjust the check."))
             state["pending_commit"] = commit
             record.finish("finalizing")
             return self._finalize(record, repo)

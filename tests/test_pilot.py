@@ -109,7 +109,7 @@ class PilotTests(unittest.TestCase):
                 cli(second, "talk", "--new", "Revise invoice behavior", code=2)
                 self.assertIn("protected by check", state(second)["error"])
                 phase = "implement"
-                cli(second, "talk", "--new", "Floor negative invoices and add a targeted test", code=2)
+                cli(second, "talk", "--new", "Add a zero floor for negative invoices and a targeted test", code=2)
                 pending = state(second)
                 cli(second, "talk", f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
                 updated = state(second)

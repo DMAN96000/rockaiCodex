@@ -5,7 +5,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 import re
 
-from .verification import bounded_parse
+from .verification import check_ast_size
 from .case_data import automatic_tree, example_result
 from .core import matches, scoped
 from .verification import _BLOCK, _discovery, _test_id, module_command, test_module
@@ -43,6 +43,10 @@ def _observation(module, line, method, literal):
     functions = [f for f in ast.walk(module) if isinstance(f, ast.FunctionDef) and f.name == method
                  and f.lineno <= line <= f.end_lineno]
     if len(functions) != 1:
+        return
+    try:
+        check_ast_size(functions[0])
+    except ValueError:
         return
     body = functions[0].body
     assign = {}
@@ -126,10 +130,10 @@ def registered_proof(repo, state, tree, paths, checks, bindings, proof, request,
         if not scoped(path, cfg.read) or path in cfg.local_read or matches(path, hidden):
             return
         entry = repo.output("ls-tree", revision, "--", path).split()
-        if not entry or entry[0] not in ("100644", "100755") or int(repo.output("cat-file", "-s", entry[2])) > 100000:
+        if not entry or entry[0] not in ("100644", "100755") or int(repo.output("cat-file", "-s", entry[2])) > 300000:
             return
         try:
-            return bounded_parse(repo.git("cat-file", "blob", entry[2]).decode("utf-8"))
+            return ast.parse(repo.git("cat-file", "blob", entry[2], max_stdout=300001).decode("utf-8"))
         except (SyntaxError, ValueError, RecursionError, UnicodeError):
             return
 
@@ -182,17 +186,24 @@ def registered_proof(repo, state, tree, paths, checks, bindings, proof, request,
             if path in code:
                 missing.add(path)
             continue
+        def dump(node):
+            check_ast_size(node)
+            return ast.dump(node)
         def definitions(module):
-            return {n.name: ast.dump(n) for n in module.body if isinstance(n, ast.FunctionDef)}
+            return {n.name: n for n in module.body if isinstance(n, ast.FunctionDef)}
         old, new = definitions(before), definitions(after)
         known.update((path, name) for name in old)
         if path in code:
-            for name in old.keys() | new.keys():
-                if old.get(name) != new.get(name) and (path, name) not in covered:
-                    missing.add(name)
-            def remainder(module):
-                return [ast.dump(n) for n in module.body if not isinstance(n, ast.FunctionDef)]
-            if remainder(before) != remainder(after):
+            try:
+                for name in old.keys() | new.keys():
+                    if (path, name) not in covered and (name not in old or name not in new or
+                                                        dump(old[name]) != dump(new[name])):
+                        missing.add(name)
+                def remainder(module):
+                    return [dump(n) for n in module.body if not isinstance(n, ast.FunctionDef)]
+                if remainder(before) != remainder(after):
+                    missing.add(path)
+            except (RecursionError, ValueError):
                 missing.add(path)
     words = _words(request)
     vocabulary = {op: _words(op[1]) for op in known}

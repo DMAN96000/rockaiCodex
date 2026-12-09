@@ -384,13 +384,11 @@ Continue, and the task header shows the model it used. A named model needs an
 adapter with `for_model()`, such as the subprocess adapter. The list has no
 credential fields. Authentication stays with the adapter and its environment.
 
-For an unregistered project, a bug fix that needs behavioral proof may ask one
-question after the approved checks run. Choose the displayed input and expected
-result if they describe the behavior you wanted. If they don't, describe a
-different input and result in the same chat. RockFlow keeps your original
-request and asks for fresh execution approval if the candidate changes. The
-Accept dialog shows exactly which example you confirmed and which revisions
-were compared.
+For a fix that needs behavioral proof, RockFlow records each named test's
+original and candidate outcomes. Ordinary unittest output cannot establish
+a standalone call's input and result. Use **Set up regression testing** to bind
+a literal example to a project-owned check. For a paired registered example,
+Accept shows the full literal input, expected result and both checked trees.
 
 A chat message never accepts a candidate. Accepting opens a confirmation that
 shows the target branch, the exact commit, tests, review, proof, caveats and

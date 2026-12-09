@@ -7,6 +7,7 @@ from . import actions, continuity, reviews
 from . import attachments as screenshots
 from . import guidance as specialist
 from . import items as contract
+from .behavior_examples import require_recoverable_evidence
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
 from .engine import Engine
 from .memory import remember
@@ -364,7 +365,10 @@ class Conversation:
                     raise Stop(reviews.SCOPE, category="review")
                 if not engine.matches_policy(previous.state):
                     raise Stop("Project settings changed. Start another review with Reviews.", category="review")
-                status = self._result(previous, engine)["status"]
+                result = self._result(previous, engine)
+                status = result["status"]
+                if status == "blocked":
+                    require_recoverable_evidence(result)
                 retry = message.strip().lower() in ("retry", "continue", "resume")
                 if status != "needs_input" and not (retry and status in ("dispatched", "running", "interrupted", "blocked")):
                     raise Stop(reviews.SCOPE, category="review")
@@ -385,6 +389,8 @@ class Conversation:
                                + ". Use talk --new for a separate request.")
                 result = self._result(previous, old_engine)
                 status = result["status"]
+                if status == "blocked":
+                    require_recoverable_evidence(result)
                 pending = status in ("select_project", "routing", "route_question", "dispatched", "running",
                                      "interrupted", "blocked", "finalizing", "needs_input")
                 refresh = message.strip().lower() == "refresh"

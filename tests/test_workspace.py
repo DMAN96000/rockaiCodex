@@ -111,7 +111,7 @@ class WorkspaceTests(unittest.TestCase):
         self.ws.send(conversation, "Only the same recipe counts.", "Birch Mini")  # A new pick cannot move the task.
         ready = self.latest(conversation)
         self.assertEqual((ready["status"]["key"], ready["run"]["proof_of_fix"]["reason_code"]),
-                         ("ready", "operator_confirmed_example"))
+                         ("ready", "observed_pair"))
         crash = self.new()
         self.ws.send(crash, scripted.CRASH, "Birch Large")
         blocked = self.latest(crash)

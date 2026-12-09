@@ -74,13 +74,10 @@ class RegistrationTests(unittest.TestCase):
             self.assertFalse(config.exists())
             cli(*register)
             self.assertEqual(load(config)["checks"][0]["protected_paths"], ["tests/test_price.py"])
-            pending = cli("talk", "Floor negative invoice totals and show me it works.", code=2)
+            pending = cli("talk", "Add a floor for negative invoice totals.", code=2)
             approval = pending.split("reply: ")[1].splitlines()[0]
             self.assertTrue(approval.startswith("Run reviewed tests "))
-            question = cli("talk", approval, code=2)
-            self.assertIn("should return 0", question)
-            binding = question.split("Use example N ")[1].split("'")[0]
-            summary = cli("talk", "Use example 1 " + binding)
+            summary = cli("talk", approval)
             self.assertIn("regression ran 2 tests", summary)
             self.assertIn("baseline passed", cli("talk"))
             self.assertEqual(repo.head("trunk"), base)

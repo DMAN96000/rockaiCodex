@@ -67,16 +67,13 @@ class AcceptanceTests(unittest.TestCase):
         mock = patch("rockflow.conversation.load_model", return_value=FixModel())
         mock.start()
         self.addCleanup(mock.stop)
-        self.cli("talk", "Correct the boundary", code=2)
+        self.cli("talk", "Add support for zero at the boundary", code=2)
         turn = load(self.session / load(self.session / "current.json")["turn"] / "run.json")
         self.key = turn["run"]
         self.record = Path(load(self.config)["storage"]) / "runs" / self.key / "run.json"
         pending = load(self.record)
         self.assertEqual((Path(pending["checkout"]) / "test_rules.py").read_text(), TEST)
-        self.cli("talk", f"Run reviewed tests {self.key} {pending['test_review_tree']}", code=2)
-        observed = load(self.record)
-        self.assertEqual(observed["proof_of_fix"]["observed_examples"][0]["input"], "bool(rejected(0))")
-        self.cli("talk", f"Use example 1 {observed['example_review']['binding']}")
+        self.cli("talk", f"Run reviewed tests {self.key} {pending['test_review_tree']}")
         self.ready = load(self.record)
         self.assertEqual(self.ready["status"], "ready")
         self.engine = project(self.config)
@@ -232,9 +229,8 @@ class AcceptanceTests(unittest.TestCase):
         sha = self.ready["commit"]
         token = self.engine.acceptance_status(self.key, include_diff=True)["preview_id"]
         other_engine = project(self.config, model=True)
-        pending = other_engine.change("Correct the boundary")
+        pending = other_engine.change("Add support for zero at the boundary")
         other = other_engine.resume(pending["id"], f"Run reviewed tests {pending['id']} {pending['test_review_tree']}")
-        other = other_engine.resume(other["id"], "Use example 1 " + other["example_review"]["binding"])
         self.assertEqual(other["status"], "ready")
         other_token = other_engine.acceptance_status(other["id"], include_diff=True)["preview_id"]
         self.repo.git("branch", "other")

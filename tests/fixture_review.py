@@ -17,10 +17,6 @@ def approve_scripted_candidates(test, root):
                 diff = engine.repository(engine.cfg.repo).diff(result["base"], tree, complete=True)
                 test.assertEqual(diff, (Path(result["checkout"]).parent / "candidate.diff").read_text())
                 result = resume(engine, result["id"], f"Run reviewed tests {result['id']} {tree}")
-            if result.get("example_review") and result["proof_of_fix"].get("observed_examples"):
-                # These lifecycle fixtures script the owner as well as the model.
-                engine.cfg.repo.relative_to(root)
-                result = resume(engine, result["id"], "Use example 1 " + result["example_review"]["binding"])
             return result
         return run
 

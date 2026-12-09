@@ -38,7 +38,12 @@ def bounded_parse(source):
     if len(source) > 300000:
         raise ValueError("Source exceeds the example inspection limit")
     module = ast.parse(source)
-    pending = [(module, 0)]
+    check_ast_size(module)
+    return module
+
+
+def check_ast_size(node):
+    pending = [(node, 0)]
     count = 0
     while pending:
         node, depth = pending.pop()
@@ -46,7 +51,6 @@ def bounded_parse(source):
         if depth > 50 or count > 16000:
             raise ValueError("Source exceeds the example inspection limit")
         pending.extend((child, depth + 1) for child in ast.iter_child_nodes(node))
-    return module
 
 
 def methods(repo, tree, path):
@@ -54,10 +58,11 @@ def methods(repo, tree, path):
     if len(source) > 300000:
         raise ValueError("Test module too large")
     result = {}
-    for cls in bounded_parse(source).body:
+    for cls in ast.parse(source).body:
         if isinstance(cls, ast.ClassDef):
             for fn in cls.body:
                 if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name.startswith("test"):
+                    check_ast_size(fn)
                     result[(cls.name, fn.name)] = ast.dump(fn)
     return result
 
@@ -332,7 +337,8 @@ _CLEANUP = re.compile(r"\b(?:clean(?:s|ed|ing)?[ -]?up|simplif\w*|tidy)\b", re.I
 _IMPROVE = re.compile(r"\b(?:improv\w*|enhanc\w*|redesign\w*|restyl\w*|polish\w*|refin(?:e|es|ed|ing)|shorten\w*"
                       r"|declutter\w*|reword\w*|presentation|layout|appearance|look and feel|user interface|ui|ux"
                       r"|tooltips?|readab\w*|usabilit\w*|visual\w*)\b", re.I)
-_FEATURE = re.compile(r"\b(?:add|adds|adding|implement\w*|introduc\w*|support\w*|new|creat\w*|features?|allow\w*"
+# An incidental adjective alone cannot establish a feature request.
+_FEATURE = re.compile(r"\b(?:add|adds|adding|implement\w*|introduc\w*|support\w*|creat\w*|features?|allow\w*"
                       r"|enable\w*|expose\w*)\b", re.I)
 # Markup and style files: a candidate that changes only these changes presentation, not program behavior.
 PRESENTATION_SUFFIXES = (".css", ".scss", ".sass", ".less", ".html", ".htm", ".svg", ".jinja", ".jinja2", ".j2",
@@ -354,7 +360,7 @@ def change_intent(request, *, repair=False):
     Defect wording wins, so a fix keeps its fail-before/pass-after bar. An improvement to how something
     looks or reads is a feature: it changes behavior on purpose and is not a failed bug fix.
     """
-    if repair:
+    if repair or _FIX.search(request):
         return "fix"
     duplicate = re.search(r"\b(?:creates?|produces?|leaves?) (?:an? )?(?:unwanted |unexpected )?duplicates?\b", request, re.I)
     requested_feature = re.search(
@@ -365,7 +371,7 @@ def change_intent(request, *, repair=False):
         return "fix"
     if _PRESERVE.search(request):
         return "refactor"
-    for intent, pattern in (("fix", _FIX), ("refactor", _REFACTOR), ("feature", _IMPROVE), ("refactor", _CLEANUP),
+    for intent, pattern in (("refactor", _REFACTOR), ("feature", _IMPROVE), ("refactor", _CLEANUP),
                             ("feature", _FEATURE)):
         if pattern.search(request):
             return intent

@@ -53,6 +53,9 @@ def example_result(scopes):
 
 def displayed_proof(proof):
     """Narrow a historical literal comparison when its original per-example outcomes are still available."""
+    if proof and proof.get("status") == "confirmed_example":
+        return dict(proof, status="observed_pair", request_coverage="unverified",
+                    reason="Only the named test outcomes were observed.")
     if not proof or proof.get("status") != "demonstrated":
         return proof
     paired = set(proof.get("fail_to_pass", ()))
@@ -62,10 +65,10 @@ def displayed_proof(proof):
                    for name, result in row.get("cases", {}).items())}
     return dict(proof, **example_result(literal)) if literal else dict(
         proof, status="observed_pair", request_coverage="unverified",
-        reason="The original record established a change in test outcome. The expected example was not confirmed.")
+        reason="The original record established a change in test outcome. Standalone input and output were not recorded.")
 
 
-def record_case_comparison(proof, check, additions, before, after):
+def record_case_comparison(proof, check, additions, before, after, *, scope=None):
     """Attribute only observed unittest methods, never an aggregate exit code, to a new case."""
     left, right = (row.get("unittest_outcomes", {}) for row in (before, after))
     cases = {}
@@ -89,6 +92,10 @@ def record_case_comparison(proof, check, additions, before, after):
                 and before["runner_invoked"] and after["runner_invoked"] and after["code"] == 0 and not after["error"] and now == "ok" and before["code"] == 1
                 and not before["error"] and was == "FAIL" and before.get("errors_attributed")):
             proof["fail_to_pass"].append(label)
+            if scope:
+                proof.setdefault("registered_comparisons", []).append(dict(
+                    check=check.name, case=label, input=example["input"], expected=example["expected"],
+                    original_tree=before["tree"], candidate_tree=after["tree"]))
             proof.update(status="demonstrated", reason_code="fail_before_pass_after",
                          reason="The same literal example failed on the original source and passed on the candidate.")
         elif was == now == "ok":
@@ -189,6 +196,9 @@ def evidence_statement(plan):
     if plan.get("status") == "assembled":
         lines.append("With approval, RockFlow runs the configured checks on the original with this evidence and on "
                      "this exact candidate, and reports whether the same case failed before and passes after.")
+        if plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples"):
+            lines.append("This check reports test outcomes only. A mandatory fix needs a project-owned regression "
+                         "check to establish example evidence. Use Set up regression testing in this project.")
         return lines
     setup = plan.get("setup") or {}
     lines.append("No before-and-after case covers this change. With approval, RockFlow runs the project's configured "
