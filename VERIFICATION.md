@@ -1,5 +1,17 @@
 # Verification record
 
+## Unchanged deep code beside a registered named fix
+
+Parent `90258597763d7ce34cd8145f93c9f73070b56816`. A registered named assertion that failed before and passed after was blocked as “Unverified: initiatives/status.py” when the changed source module also held an unchanged function with a 60-branch `elif` chain. Chains of 5, 20 and 40 branches reached Ready. The account of changed operations compared every top-level statement structurally under the inspection depth limit, so unchanged deep code failed the whole file. It now compares unchanged statements, decorators included, by their exact source text. Only statements whose text differs are compared structurally under the unchanged limit, and they still fail closed.
+
+| Case | Parent | This change |
+| --- | --- | --- |
+| Covered status fix beside an unchanged 60-branch function and class method | Blocked | Ready, “Named assertion demonstrated”, target unchanged |
+| The same fix plus an uncovered edit inside the deep function, the deep method, or a new decorator on it | Blocked | Blocked, edit present in the candidate tree |
+| The same fix beside 8,000 unchanged top-level statements | Ready | Ready |
+
+The full offline suite ran on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0. All 855 tests passed with 2 skips, both for a venv without the `wheel` distribution. `python -m rockflow demo`, `python -m rockflow demo --weekly` and `python -m example.conversations.demo` each exited 2. The dashboard showed **Review and accept…** for the 60-branch case; Accept was not pressed. Hosted Studio, private adapters and live models were outside this check.
+
 ## Standalone input and result evidence
 
 Parent `7a42ef01dcdc73028313386fbb3e0577ffd58062`, tree `ea5ec48c5046c0c9e48cbecbb334e0de9c4fd8e0`. Fresh synthetic projects used the Streamlit dashboard through its chat composer, its exact-tree execution approval button, and real local Git and unittest. Model replies were scripted. External networking and credentials were unavailable to the runs.

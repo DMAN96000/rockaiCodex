@@ -117,6 +117,20 @@ def _observation(module, line, method, literal):
             return
 
 
+def spelled(lines, node):
+    """A statement's exact source, decorators included, from UTF-8 lines; identical text parses to an identical tree."""
+    parts = []
+    for item in [*getattr(node, "decorator_list", []), node]:
+        start, end = item.lineno - 1, getattr(item, "end_lineno", None)
+        if end is None or getattr(item, "end_col_offset", None) is None or end > len(lines):
+            return None
+        chunk = lines[start:end]
+        chunk[-1] = chunk[-1][:item.end_col_offset]
+        chunk[0] = chunk[0][item.col_offset:]
+        parts.append(b"".join(chunk))
+    return tuple(parts)
+
+
 def registered_proof(repo, state, tree, paths, checks, bindings, proof, request, cfg, hidden):
     """Match actual pairs to observed assertions and account for the candidate's changed operations."""
     if not bindings or not proof["fail_to_pass"]:
@@ -126,16 +140,31 @@ def registered_proof(repo, state, tree, paths, checks, bindings, proof, request,
     observed, unbound = {}, set()
 
     @lru_cache(None)
-    def source(revision, path):
+    def text(revision, path):
         if not scoped(path, cfg.read) or path in cfg.local_read or matches(path, hidden):
             return
         entry = repo.output("ls-tree", revision, "--", path).split()
         if not entry or entry[0] not in ("100644", "100755") or int(repo.output("cat-file", "-s", entry[2])) > 300000:
             return
         try:
-            return ast.parse(repo.git("cat-file", "blob", entry[2], max_stdout=300001).decode("utf-8"))
-        except (SyntaxError, ValueError, RecursionError, UnicodeError):
+            return repo.git("cat-file", "blob", entry[2], max_stdout=300001).decode("utf-8")
+        except UnicodeError:
             return
+
+    @lru_cache(None)
+    def source(revision, path):
+        raw = text(revision, path)
+        if raw is None:
+            return
+        try:
+            return ast.parse(raw)
+        except (SyntaxError, ValueError, RecursionError):
+            return
+
+    @lru_cache(None)
+    def lines(revision, path):
+        # Split once, on the same line endings the parser counts, as UTF-8 for byte column offsets.
+        return [line.encode("utf-8") for line in re.split(r"(?<=\r\n)|(?<=\r)(?!\n)|(?<=\n)", text(revision, path))]
 
     positives = set(proof["fail_to_pass"])
     paired_scopes = {}
@@ -189,6 +218,11 @@ def registered_proof(repo, state, tree, paths, checks, bindings, proof, request,
         def dump(node):
             check_ast_size(node)
             return ast.dump(node)
+        def same(a, b):
+            # Unchanged code is recognized by its text, so its size never blocks a change elsewhere.
+            # Changed code is still compared structurally under the inspection limit.
+            first, second = spelled(lines(base, path), a), spelled(lines(tree, path), b)
+            return (first is not None and first == second) or dump(a) == dump(b)
         def definitions(module):
             return {n.name: n for n in module.body if isinstance(n, ast.FunctionDef)}
         old, new = definitions(before), definitions(after)
@@ -197,11 +231,12 @@ def registered_proof(repo, state, tree, paths, checks, bindings, proof, request,
             try:
                 for name in old.keys() | new.keys():
                     if (path, name) not in covered and (name not in old or name not in new or
-                                                        dump(old[name]) != dump(new[name])):
+                                                        not same(old[name], new[name])):
                         missing.add(name)
                 def remainder(module):
-                    return [dump(n) for n in module.body if not isinstance(n, ast.FunctionDef)]
-                if remainder(before) != remainder(after):
+                    return [n for n in module.body if not isinstance(n, ast.FunctionDef)]
+                rest = remainder(before), remainder(after)
+                if len(rest[0]) != len(rest[1]) or not all(same(a, b) for a, b in zip(*rest)):
                     missing.add(path)
             except (RecursionError, ValueError):
                 missing.add(path)

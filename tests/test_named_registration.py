@@ -462,6 +462,59 @@ class NamedRegistrationTests(Fixture):
         test = STATUS + "\n# unrelated lookup data\nLOOKUP = [\n" + "0,\n"*17000 + "]\n"
         self.assert_named(self.attempt(NamedModel(test), REQUEST))
 
+    def deep_source(self):
+        """Commit an unrelated 60-branch elif chain and a deep class to the changed source module."""
+        chain = "".join(f"    {'if' if i == 0 else 'elif'} code == {i}:\n        return 'P{i}'\n" for i in range(60))
+        file = self.repo.root / SOURCE
+        file.write_text(file.read_text() + "\n\ndef priority_label(code):\n" + chain + "    return 'unknown'\n"
+                        "\n\nclass Priorities:\n    def label(self, code):\n" + chain.replace("    ", "        ")
+                        + "        return 'unknown'\n")
+        self.repo.git("add", SOURCE)
+        self.repo.git("commit", "-m", "Add a fictional branch-heavy priority label")
+
+    def test_registered_named_assertion_beside_unchanged_deep_function(self):
+        self.setup_registration()
+        self.deep_source()
+        base = self.repo.head("main")
+        run = self.attempt(NamedModel(STATUS), REQUEST)
+        self.assert_named(run)
+        self.assertEqual(run["proof_of_fix"]["status"], "assertion_demonstrated")
+        self.assertEqual(self.repo.head("main"), base)
+
+    def test_unchanged_statement_text_matches_the_parser_segments(self):
+        import ast, re
+        from rockflow.named_proof import spelled
+        src = "@mark(1)\ndef f(x):\r\n    return 'é'; y = 2\rclass C:\n    pass\nx = 1; z = 'ü'\n"
+        lines = [line.encode() for line in re.split(r"(?<=\r\n)|(?<=\r)(?!\n)|(?<=\n)", src)]
+        for node in ast.parse(src).body:
+            parts = [*getattr(node, "decorator_list", []), node]
+            self.assertEqual(spelled(lines, node), tuple(ast.get_source_segment(src, n).encode() for n in parts))
+
+    def test_registered_named_assertion_beside_many_unchanged_statements(self):
+        self.setup_registration()
+        file = self.repo.root / SOURCE
+        file.write_text(file.read_text() + "\n" + "".join(f"SETTING_{i} = ({i}, 'item')\n" for i in range(8000)))
+        self.repo.git("add", SOURCE)
+        self.repo.git("commit", "-m", "Add fictional settings")
+        self.assert_named(self.attempt(NamedModel(STATUS), REQUEST))
+
+    def test_changed_deep_function_outside_the_assertion_stays_unverified(self):
+        self.setup_registration()
+        self.deep_source()
+        for old, new in (("\n        return 'P59'", "\n        return 'Q59'"), ("\ndef priority_label", "\n@staticmethod\ndef priority_label"),
+                         ("            return 'P59'", "            return 'Q59'")):
+            with self.subTest(new=new):
+                class Extra(NamedModel):
+                    def complete(self, role, system, ctx):
+                        result = super().complete(role, system, ctx)
+                        if role == "implement" and "edits" in result:
+                            result["edits"].insert(0, dict(path=SOURCE, old=old, new=new))
+                        return result
+                run = self.attempt(Extra(STATUS), REQUEST)
+                self.assertEqual(run["status"], "blocked", run.get("proof_of_fix"))
+                self.assertIn("Unverified", run["error"])
+                self.assertIn(new, self.repo.output("show", run["attempts"][-1]["tree"] + ":" + SOURCE))
+
     def test_distinct_owner_and_literal_assertions_survive_together(self):
         self.setup_registration(owner=STATUS)
         run = self.attempt(NamedModel(literal=True, editing=True), "Fix status filtering and duplicate records when editing.")
