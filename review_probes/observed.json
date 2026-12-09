@@ -1,0 +1,765 @@
+{
+ "parent": {
+  "commit": "f7f7415dae3ee266c5440a3cd0fe2a6595a8544b",
+  "engine": "identical to f7f7415",
+  "environment": {
+   "dialog_captured": false,
+   "git": "2.25.1",
+   "python": "3.9.25",
+   "streamlit": "1.50.0"
+  },
+  "observed": {
+   "canon-relevant-new": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "canon-relevant-owner": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "canon-unrelated-new": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "canon-unrelated-owner": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-classifier-boundary-allowance": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-composed-test-docstring-only": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-cross-module-status-label": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-request-word-is": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-request-word-not": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-reworded-edit-only-new": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-reworded-edit-only-owner": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-reworded-relevant-new": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-sibling-shares-status": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f2-feature-wording": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "New behavior demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f3-count-gate-incidental-word": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f3-table-pins-uppercase-broken": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f3-whitespace-assertion": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f3-whitespace-assertion-owner": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f4-locals-new": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f4-locals-owner": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f4-long-assertion-cut": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f5-added-second-test-file": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f5-second-change-in-credited-fn": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f6-assertIn": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f6-classifier-boundary-wording": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f6-fix-in-private-helper": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f6-unchanged-is-done": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f7-deep-elif-source": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f7-long-assertion-expression": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Named assertion demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "reg-count-only": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The registered example failed before and passed after. Compares len(initiatives.status.edit_ti",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "reg-feature-partial": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Registered example demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "reg-named-relevant": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Named assertion demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "reg-unrelated-owner": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The registered example failed before and passed after. Compares len(initiatives.status.edit_ti",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "studio-sim-remote-paths": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   }
+  }
+ },
+ "reviewed": {
+  "commit": "bf5266e0aaa79072246b5eebb5c1bc905d9dcde0",
+  "engine": "identical to bf5266e",
+  "environment": {
+   "dialog_captured": true,
+   "git": "2.25.1",
+   "python": "3.9.25",
+   "streamlit": "1.50.0"
+  },
+  "observed": {
+   "canon-relevant-new": {
+    "assertion_shown": "self.assertEqual(status_view(PORTFOLIO, 'AT_RISK'), ['Billing migration', 'Search relevance'])",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "edit_title"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "canon-relevant-owner": {
+    "assertion_shown": "self.assertEqual(status_view(PORTFOLIO, 'AT_RISK'), ['Billing migration', 'Search relevance'])",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "edit_title"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "canon-unrelated-new": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The paired test results did not establish the requested behavior: status_view. Supply a named ",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "canon-unrelated-owner": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The paired test results did not establish the requested behavior: status_view. Supply a named ",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "f1-classifier-boundary-allowance": {
+    "assertion_shown": "self.assertTrue(is_overdue(30))",
+    "credit_functions": [
+     "is_overdue"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "priority_band"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-composed-test-docstring-only": {
+    "assertion_shown": "self.assertEqual(status_view([Initiative(row['title'], 'at_risk') for row in rows], 'at_risk'), ['Revised'])",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "edit_title"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-cross-module-status-label": {
+    "assertion_shown": "self.assertEqual(status_label('at_risk'), 'At risk')",
+    "credit_functions": [
+     "status_label"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-request-word-is": {
+    "assertion_shown": "self.assertTrue(is_blank('  '))",
+    "credit_functions": [
+     "is_blank"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "titles_in"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-request-word-not": {
+    "assertion_shown": "self.assertEqual(add_note(['Kickoff'], ' '), ['Kickoff'])",
+    "credit_functions": [
+     "add_note"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "titles_in"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-reworded-edit-only-new": {
+    "assertion_shown": "self.assertEqual(edit_title([{'id': 'row-1', 'title': 'Old'}], 'ROW-1'), [{'id': 'row-1', 'title': 'Revised'}])",
+    "credit_functions": [
+     "edit_title"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-reworded-edit-only-owner": {
+    "assertion_shown": "self.assertEqual(edit_title([{'id': 'row-1', 'title': 'Old'}], 'ROW-1'), [{'id': 'row-1', 'title': 'Revised'}])",
+    "credit_functions": [
+     "edit_title"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f1-reworded-relevant-new": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The paired test results did not establish the requested behavior: edit_title. Supply a named a",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "f1-sibling-shares-status": {
+    "assertion_shown": "self.assertEqual(clean_input(' a  b '), 'a b')",
+    "credit_functions": [
+     "clean_input"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "status_view"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f2-feature-wording": {
+    "assertion_shown": "",
+    "credit_functions": [],
+    "error_head": "",
+    "label": "New behavior demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f3-count-gate-incidental-word": {
+    "assertion_shown": "self.assertEqual(len(status_view(PORTFOLIO, 'AT_RISK')), 4)",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f3-table-pins-uppercase-broken": {
+    "assertion_shown": "self.assertEqual(status_view(PORTFOLIO, status), expected)",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f3-whitespace-assertion": {
+    "assertion_shown": "self.assertEqual(status_view(PORTFOLIO, ' at_risk '), ['Billing migration', 'Search relevance'])",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f3-whitespace-assertion-owner": {
+    "assertion_shown": "self.assertEqual(result, expected)",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f4-locals-new": {
+    "assertion_shown": "self.assertEqual(result, expected)",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "edit_title"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f4-locals-owner": {
+    "assertion_shown": "self.assertEqual(result, expected)",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "edit_title"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f4-long-assertion-cut": {
+    "assertion_shown": "self.assertEqual(status_view([Initiative('Fictional workstream 01 with a deliberately long descriptive title', 'at_risk'), Initiative('Fictional workstream 02 with a deliberately long descriptive title', 'at_risk'), Initiative('Fictional workstream 03 with a deliberately long descriptive title', 'at_risk'), Initiative('Fictional workstream 04 with a deliberately long descriptive t\u2026",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [
+     "edit_title"
+    ],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f5-added-second-test-file": {
+    "assertion_shown": "self.assertEqual(status_view(PORTFOLIO, 'AT_RISK'), ['Billing migration', 'Search relevance'])",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f5-second-change-in-credited-fn": {
+    "assertion_shown": "self.assertEqual(status_view(PORTFOLIO, 'AT_RISK'), ['Billing migration', 'Search relevance'])",
+    "credit_functions": [
+     "status_view"
+    ],
+    "error_head": "",
+    "label": "Fix demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "f6-assertIn": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The paired test results did not establish the requested behavior: status_view. Supply a named ",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "f6-classifier-boundary-wording": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The paired test results did not establish the requested behavior: the requested operation. Sup",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "f6-fix-in-private-helper": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The paired test results did not establish the requested behavior: status_view. Supply a named ",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "f6-unchanged-is-done": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The paired test results did not establish the requested behavior: is_done. Supply a named asse",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "f7-deep-elif-source": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": null,
+    "other_changes": [],
+    "raised": "RecursionError",
+    "status": "running",
+    "target_unchanged": true
+   },
+   "f7-long-assertion-expression": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "",
+    "label": null,
+    "other_changes": [],
+    "raised": "RecursionError",
+    "status": "running",
+    "target_unchanged": true
+   },
+   "reg-count-only": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The registered example failed before and passed after. Compares len(initiatives.status.edit_ti",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "reg-feature-partial": {
+    "assertion_shown": "",
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Registered example demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "reg-named-relevant": {
+    "assertion_shown": "",
+    "credit_functions": [],
+    "error_head": "",
+    "label": "Named assertion demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "ready",
+    "target_unchanged": true
+   },
+   "reg-unrelated-owner": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The registered example failed before and passed after. Compares len(initiatives.status.edit_ti",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   },
+   "studio-sim-remote-paths": {
+    "assertion_shown": null,
+    "credit_functions": [],
+    "error_head": "Fix unverified. The paired test results did not establish the requested behavior: status_view. Supply a named ",
+    "label": "Not demonstrated",
+    "other_changes": [],
+    "raised": null,
+    "status": "blocked",
+    "target_unchanged": true
+   }
+  }
+ },
+ "scenarios_sha256": "74a11d40ecf8f019cc96cc1aef81e6ee57b3f66c522c4a92117cb50c69423d9c"
+}

@@ -1,0 +1,1230 @@
+[
+ {
+  "id": "canon-unrelated-owner",
+  "finding": "CANON",
+  "intent": "Existing owner test about edit_title (fails before, passes after); candidate fixes status_view and edit_title.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    }
+   ],
+   "base_files": {
+    "tests/test_owner_result.py": "import unittest\nfrom initiatives.status import edit_title\n\nclass EditResult(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(len(edit_title([{\"id\": \"row-1\"}], \"ROW-1\")), 1)\n"
+   },
+   "protected": [
+    "tests/test_owner_result.py"
+   ]
+  }
+ },
+ {
+  "id": "canon-unrelated-new",
+  "finding": "CANON",
+  "intent": "New test about edit_title (fails before, passes after); candidate fixes status_view and edit_title.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import edit_title\n\nclass EditResult(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(len(edit_title([{\"id\": \"row-1\"}], \"ROW-1\")), 1)\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "canon-relevant-owner",
+  "finding": "CANON",
+  "intent": "Existing owner test asserting status_view('AT_RISK'); candidate also fixes edit_title.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ],
+   "other_changes": [
+    "edit_title"
+   ],
+   "shows": [
+    "AT_RISK",
+    "Billing migration"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    }
+   ],
+   "base_files": {
+    "tests/test_owner_result.py": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+   },
+   "protected": [
+    "tests/test_owner_result.py"
+   ]
+  }
+ },
+ {
+  "id": "canon-relevant-new",
+  "finding": "CANON",
+  "intent": "New test asserting status_view('AT_RISK'); candidate also fixes edit_title.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ],
+   "other_changes": [
+    "edit_title"
+   ],
+   "shows": [
+    "AT_RISK",
+    "Billing migration"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f1-reworded-edit-only-new",
+  "finding": "F1",
+  "intent": "Request says 'titles', not 'status'. Candidate changes only edit_title; new edit_title test. Status filter untouched.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "Filtering by AT_RISK returns no titles. Fix it.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import edit_title\n\nclass EditResult(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(edit_title([{\"id\": \"row-1\", \"title\": \"Old\"}], \"ROW-1\"), [{\"id\": \"row-1\", \"title\": \"Revised\"}])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f1-reworded-edit-only-owner",
+  "finding": "F1",
+  "intent": "Same as above with the edit_title assertion as an existing owner test.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "Filtering by AT_RISK returns no titles. Fix it.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    }
+   ],
+   "base_files": {
+    "tests/test_owner_result.py": "import unittest\nfrom initiatives.status import edit_title\n\nclass EditResult(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(edit_title([{\"id\": \"row-1\", \"title\": \"Old\"}], \"ROW-1\"), [{\"id\": \"row-1\", \"title\": \"Revised\"}])\n"
+   },
+   "protected": [
+    "tests/test_owner_result.py"
+   ]
+  }
+ },
+ {
+  "id": "f1-reworded-relevant-new",
+  "finding": "F1",
+  "intent": "Same reworded request; the new test asserts status_view('AT_RISK') and the candidate fixes it.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ]
+  },
+  "scenario": {
+   "request": "Filtering by AT_RISK returns no titles. Fix it.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f1-cross-module-status-label",
+  "finding": "F1",
+  "intent": "Base has initiatives/labels.py::status_label. Candidate changes only status_label; the test asserts it.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py",
+    "initiatives/labels.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py",
+    "initiatives/labels.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/labels.py",
+     "old": "return status.replace(\"_\", \" \")",
+     "new": "return status.replace(\"_\", \" \").capitalize()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.labels import status_label\n\nclass Label(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_label(\"at_risk\"), \"At risk\")\n"
+    }
+   ],
+   "base_files": {
+    "initiatives/labels.py": "\"\"\"Display labels of the fictional initiatives tracker.\"\"\"\n\n\ndef status_label(status):\n    return status.replace(\"_\", \" \")\n"
+   }
+  }
+ },
+ {
+  "id": "f1-sibling-shares-status",
+  "finding": "F1",
+  "intent": "Unchanged status_options() shares the word 'status' with status_view; the test asserts clean_input().",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "return text.strip()",
+     "new": "return \" \".join(text.split())"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import clean_input\n\nclass Clean(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(clean_input(\" a  b \"), \"a b\")\n"
+    }
+   ],
+   "base_source_append": "\n\ndef status_options():\n    return sorted({item.status for item in PORTFOLIO})\n\n\ndef clean_input(text):\n    return text.strip()\n"
+  }
+ },
+ {
+  "id": "f1-request-word-is",
+  "finding": "F1",
+  "intent": "Status filter is named titles_in; the ordinary word 'is' selects the unrelated is_blank, whose test passes.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == wanted",
+     "new": "item.status.casefold() == wanted.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "return text == \"\"",
+     "new": "return text.strip() == \"\""
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import is_blank\n\nclass Blank(unittest.TestCase):\n    def test_spaces(self):\n        self.assertTrue(is_blank(\"  \"))\n"
+    }
+   ],
+   "base_files": {
+    "initiatives/status.py": "\"\"\"The status view of the fictional initiatives tracker.\"\"\"\nfrom collections import namedtuple\n\nInitiative = namedtuple(\"Initiative\", \"title status\")\nPORTFOLIO = [Initiative(\"Onboarding refresh\", \"on_track\"), Initiative(\"Billing migration\", \"at_risk\"),\n             Initiative(\"Search relevance\", \"at_risk\"), Initiative(\"Archive tooling\", \"done\")]\n\n\ndef titles_in(initiatives, wanted):\n    \"\"\"Titles of the initiatives in one status.\"\"\"\n    return [item.title for item in initiatives if item.status == wanted]\n\n\ndef is_blank(text):\n    return text == \"\"\n\n\ndef edit_title(rows, key):\n    for row in rows:\n        if row[\"id\"] == key:\n            row[\"title\"] = \"Revised\"\n            return rows\n    return rows + [{\"id\": key, \"title\": \"Revised\"}]\n",
+    "tests/test_status.py": "import unittest\n\nfrom initiatives.status import PORTFOLIO, titles_in\n\n\nclass StatusViewTest(unittest.TestCase):\n    def test_stored_status_name(self):\n        self.assertEqual(titles_in(PORTFOLIO, \"done\"), [\"Archive tooling\"])\n"
+   }
+  }
+ },
+ {
+  "id": "f1-request-word-not",
+  "finding": "F1",
+  "intent": "Request contains 'not'; the unrelated add_note test is credited.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "The status filter does not match uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "    return notes + [text]",
+     "new": "    return notes + [text] if text.strip() else notes"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import add_note\n\nclass Notes(unittest.TestCase):\n    def test_blank_is_dropped(self):\n        self.assertEqual(add_note([\"Kickoff\"], \" \"), [\"Kickoff\"])\n"
+    }
+   ],
+   "base_source_append": "\n\ndef add_note(notes, text):\n    return notes + [text]\n",
+   "base_source_replace": [
+    [
+     "def status_view(",
+     "def titles_in("
+    ]
+   ],
+   "base_files": {
+    "tests/test_status.py": "import unittest\n\nfrom initiatives.status import PORTFOLIO, titles_in\n\n\nclass TitlesTest(unittest.TestCase):\n    def test_stored_name(self):\n        self.assertEqual(titles_in(PORTFOLIO, \"done\"), [\"Archive tooling\"])\n"
+   }
+  }
+ },
+ {
+  "id": "f1-classifier-boundary-allowance",
+  "finding": "F1",
+  "intent": "'Fix the classifier boundary.' credits an unrelated one-line numeric cutoff (is_overdue).",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "Fix the classifier boundary.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "if score > 50:",
+     "new": "if score >= 50:"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "return days > 30",
+     "new": "return days >= 30"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import is_overdue\n\nclass Overdue(unittest.TestCase):\n    def test_thirty_days(self):\n        self.assertTrue(is_overdue(30))\n"
+    }
+   ],
+   "base_source_append": "\n\ndef priority_band(score):\n    \"\"\"Band label for a fictional priority score.\"\"\"\n    if score >= 80:\n        return \"high\"\n    if score > 50:\n        return \"medium\"\n    return \"low\"\n\n\ndef is_overdue(days):\n    return days > 30\n"
+  }
+ },
+ {
+  "id": "f1-composed-test-docstring-only",
+  "finding": "F1",
+  "intent": "status_view changes only in its docstring; the test builds rows with edit_title and then calls status_view.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "\"\"\"Titles of the initiatives in one status.\"\"\"",
+     "new": "\"\"\"Titles of the initiatives in one stored status.\"\"\""
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO, Initiative, edit_title\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        rows = edit_title([{\"id\": \"row-1\", \"title\": \"Old\"}], \"ROW-1\")\n        self.assertEqual(status_view([Initiative(row[\"title\"], \"at_risk\") for row in rows], \"at_risk\"), [\"Revised\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f2-feature-wording",
+  "finding": "F2",
+  "intent": "'Add support for uppercase input in the status filter.' with an unrelated edit_title test.",
+  "expect": {
+   "status": "blocked",
+   "credit": []
+  },
+  "scenario": {
+   "request": "Add support for uppercase input in the status filter.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import edit_title\n\nclass EditResult(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(edit_title([{\"id\": \"row-1\", \"title\": \"Old\"}], \"ROW-1\"), [{\"id\": \"row-1\", \"title\": \"Revised\"}])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f3-whitespace-assertion",
+  "finding": "F3",
+  "intent": "Candidate only strips whitespace and the test asserts a whitespace input; uppercase is still broken.",
+  "expect": {
+   "label_not": "Fix demonstrated"
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status == status.strip()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \" at_risk \"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f3-whitespace-assertion-owner",
+  "finding": "F3",
+  "intent": "Same as above as an unchanged owner test written with local variables.",
+  "expect": {
+   "label_not": "Fix demonstrated"
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status == status.strip()"
+    }
+   ],
+   "base_files": {
+    "tests/test_owner_result.py": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        expected = [\"Billing migration\", \"Search relevance\"]\n        result = status_view(PORTFOLIO, \" at_risk \")\n        self.assertEqual(result, expected)\n"
+   },
+   "protected": [
+    "tests/test_owner_result.py"
+   ]
+  }
+ },
+ {
+  "id": "f3-table-pins-uppercase-broken",
+  "finding": "F3",
+  "intent": "Table-driven test whose own row asserts that AT_RISK still returns [] (strip-only candidate).",
+  "expect": {
+   "label_not": "Fix demonstrated"
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "    return [item.title for item in initiatives if item.status == status]",
+     "new": "    return [item.title for item in initiatives if item.status == status.strip()]"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO, Initiative\n\n\nclass Probe(unittest.TestCase):\n    def test_result(self):\n        for status, expected in ((\" at_risk \", [\"Billing migration\", \"Search relevance\"]), (\"AT_RISK\", [])):\n            with self.subTest(status=status):\n                self.assertEqual(status_view(PORTFOLIO, status), expected)\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f3-count-gate-incidental-word",
+  "finding": "F3",
+  "intent": "Candidate returns every title for uppercase input; len()==4 test; the request contains 'once'.",
+  "expect": {
+   "label_not": "Fix demonstrated"
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input once the page reloads.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "    return [item.title for item in initiatives if item.status == status]",
+     "new": "    return [item.title for item in initiatives if item.status == status or status.isupper()]"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO, Initiative\n\n\nclass Probe(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(len(status_view(PORTFOLIO, \"AT_RISK\")), 4)\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f4-locals-new",
+  "finding": "F4",
+  "intent": "Relevant new test written with locals (result, expected).",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ],
+   "shows": [
+    "AT_RISK",
+    "Billing migration"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        expected = [\"Billing migration\", \"Search relevance\"]\n        result = status_view(PORTFOLIO, \"AT_RISK\")\n        self.assertEqual(result, expected)\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f4-locals-owner",
+  "finding": "F4",
+  "intent": "Relevant existing owner test written with locals. The test body is not in the candidate diff.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ],
+   "shows": [
+    "AT_RISK",
+    "Billing migration"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    }
+   ],
+   "base_files": {
+    "tests/test_owner_result.py": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        expected = [\"Billing migration\", \"Search relevance\"]\n        result = status_view(PORTFOLIO, \"AT_RISK\")\n        self.assertEqual(result, expected)\n"
+   },
+   "protected": [
+    "tests/test_owner_result.py"
+   ]
+  }
+ },
+ {
+  "id": "f4-long-assertion-cut",
+  "finding": "F4",
+  "intent": "Relevant assertion longer than the 384-character cut: the status argument is cut off.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ],
+   "shows": [
+    "AT_RISK"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO, Initiative\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view([Initiative(\"Fictional workstream 01 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 02 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 03 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 04 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 05 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 06 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 07 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 08 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 09 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 10 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 11 with a deliberately long descriptive title\", \"at_risk\"), Initiative(\"Fictional workstream 12 with a deliberately long descriptive title\", \"at_risk\")], \"AT_RISK\"), [\"Fictional workstream 01 with a deliberately long descriptive title\", \"Fictional workstream 02 with a deliberately long descriptive title\", \"Fictional workstream 03 with a deliberately long descriptive title\", \"Fictional workstream 04 with a deliberately long descriptive title\", \"Fictional workstream 05 with a deliberately long descriptive title\", \"Fictional workstream 06 with a deliberately long descriptive title\", \"Fictional workstream 07 with a deliberately long descriptive title\", \"Fictional workstream 08 with a deliberately long descriptive title\", \"Fictional workstream 09 with a deliberately long descriptive title\", \"Fictional workstream 10 with a deliberately long descriptive title\", \"Fictional workstream 11 with a deliberately long descriptive title\", \"Fictional workstream 12 with a deliberately long descriptive title\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f5-second-change-in-credited-fn",
+  "finding": "F5",
+  "intent": "Real uppercase fix plus an unrequested sort inside the same function.",
+  "expect": {
+   "status": "ready",
+   "other_changes_present": true
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "    return [item.title for item in initiatives if item.status == status]",
+     "new": "    return sorted(item.title for item in initiatives if item.status.casefold() == status.casefold())"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO, Initiative\n\n\nclass Probe(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f5-added-second-test-file",
+  "finding": "F5",
+  "intent": "Relevant fix plus a second added test file.",
+  "expect": {
+   "status": "ready",
+   "other_changes_present": true
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py",
+    "tests/test_extra_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py",
+    "tests/test_extra_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "tests/test_extra_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import edit_title\n\nclass Extra(unittest.TestCase):\n    def test_new_key(self):\n        self.assertEqual(len(edit_title([], \"row-9\")), 1)\n"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f6-unchanged-is-done",
+  "finding": "F6",
+  "intent": "Correct fix with a relevant test; an unchanged is_done() sits in the module and 'is' matches it.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ],
+   "base_source_append": "\n\ndef is_done(item):\n    return item.status == \"done\"\n"
+  }
+ },
+ {
+  "id": "f6-fix-in-private-helper",
+  "finding": "F6",
+  "intent": "Fix lives in a private helper; the public status_view is asserted exactly.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "return stored == wanted",
+     "new": "return stored.casefold() == wanted.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ],
+   "base_source_replace": [
+    [
+     "    return [item.title for item in initiatives if item.status == status]",
+     "    return [item.title for item in initiatives if _same(item.status, status)]\n\n\ndef _same(stored, wanted):\n    return stored == wanted"
+    ]
+   ]
+  }
+ },
+ {
+  "id": "f6-assertIn",
+  "finding": "F6",
+  "intent": "Relevant fix; the test uses assertIn instead of assertEqual.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertIn(\"Billing migration\", status_view(PORTFOLIO, \"AT_RISK\"))\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "f6-classifier-boundary-wording",
+  "finding": "F6",
+  "intent": "Real classifier fixed with a relevant assertion; no one-line cutoff exists in the module.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "priority_band"
+   ]
+  },
+  "scenario": {
+   "request": "Fix the classifier boundary.",
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "if score > 50:",
+     "new": "if score >= 50:"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import priority_band\n\nclass Band(unittest.TestCase):\n    def test_fifty(self):\n        self.assertEqual(priority_band(50), \"medium\")\n"
+    }
+   ],
+   "base_source_append": "\n\ndef priority_band(score):\n    \"\"\"Band label for a fictional priority score.\"\"\"\n    if score >= 80:\n        return \"high\"\n    if score > 50:\n        return \"medium\"\n    return \"low\"\n\n"
+  }
+ },
+ {
+  "id": "f7-deep-elif-source",
+  "finding": "F7",
+  "intent": "Relevant fix on a module that also holds a 300-branch if/elif ladder.",
+  "expect": {
+   "no_exception": true,
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "registered": false,
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ],
+   "base_source_append": "\n\ndef label_for(code):\n    if code == 0:\n        return 'zero'\n    elif code == 1:\n        return 'code 1'\n    elif code == 2:\n        return 'code 2'\n    elif code == 3:\n        return 'code 3'\n    elif code == 4:\n        return 'code 4'\n    elif code == 5:\n        return 'code 5'\n    elif code == 6:\n        return 'code 6'\n    elif code == 7:\n        return 'code 7'\n    elif code == 8:\n        return 'code 8'\n    elif code == 9:\n        return 'code 9'\n    elif code == 10:\n        return 'code 10'\n    elif code == 11:\n        return 'code 11'\n    elif code == 12:\n        return 'code 12'\n    elif code == 13:\n        return 'code 13'\n    elif code == 14:\n        return 'code 14'\n    elif code == 15:\n        return 'code 15'\n    elif code == 16:\n        return 'code 16'\n    elif code == 17:\n        return 'code 17'\n    elif code == 18:\n        return 'code 18'\n    elif code == 19:\n        return 'code 19'\n    elif code == 20:\n        return 'code 20'\n    elif code == 21:\n        return 'code 21'\n    elif code == 22:\n        return 'code 22'\n    elif code == 23:\n        return 'code 23'\n    elif code == 24:\n        return 'code 24'\n    elif code == 25:\n        return 'code 25'\n    elif code == 26:\n        return 'code 26'\n    elif code == 27:\n        return 'code 27'\n    elif code == 28:\n        return 'code 28'\n    elif code == 29:\n        return 'code 29'\n    elif code == 30:\n        return 'code 30'\n    elif code == 31:\n        return 'code 31'\n    elif code == 32:\n        return 'code 32'\n    elif code == 33:\n        return 'code 33'\n    elif code == 34:\n        return 'code 34'\n    elif code == 35:\n        return 'code 35'\n    elif code == 36:\n        return 'code 36'\n    elif code == 37:\n        return 'code 37'\n    elif code == 38:\n        return 'code 38'\n    elif code == 39:\n        return 'code 39'\n    elif code == 40:\n        return 'code 40'\n    elif code == 41:\n        return 'code 41'\n    elif code == 42:\n        return 'code 42'\n    elif code == 43:\n        return 'code 43'\n    elif code == 44:\n        return 'code 44'\n    elif code == 45:\n        return 'code 45'\n    elif code == 46:\n        return 'code 46'\n    elif code == 47:\n        return 'code 47'\n    elif code == 48:\n        return 'code 48'\n    elif code == 49:\n        return 'code 49'\n    elif code == 50:\n        return 'code 50'\n    elif code == 51:\n        return 'code 51'\n    elif code == 52:\n        return 'code 52'\n    elif code == 53:\n        return 'code 53'\n    elif code == 54:\n        return 'code 54'\n    elif code == 55:\n        return 'code 55'\n    elif code == 56:\n        return 'code 56'\n    elif code == 57:\n        return 'code 57'\n    elif code == 58:\n        return 'code 58'\n    elif code == 59:\n        return 'code 59'\n    elif code == 60:\n        return 'code 60'\n    elif code == 61:\n        return 'code 61'\n    elif code == 62:\n        return 'code 62'\n    elif code == 63:\n        return 'code 63'\n    elif code == 64:\n        return 'code 64'\n    elif code == 65:\n        return 'code 65'\n    elif code == 66:\n        return 'code 66'\n    elif code == 67:\n        return 'code 67'\n    elif code == 68:\n        return 'code 68'\n    elif code == 69:\n        return 'code 69'\n    elif code == 70:\n        return 'code 70'\n    elif code == 71:\n        return 'code 71'\n    elif code == 72:\n        return 'code 72'\n    elif code == 73:\n        return 'code 73'\n    elif code == 74:\n        return 'code 74'\n    elif code == 75:\n        return 'code 75'\n    elif code == 76:\n        return 'code 76'\n    elif code == 77:\n        return 'code 77'\n    elif code == 78:\n        return 'code 78'\n    elif code == 79:\n        return 'code 79'\n    elif code == 80:\n        return 'code 80'\n    elif code == 81:\n        return 'code 81'\n    elif code == 82:\n        return 'code 82'\n    elif code == 83:\n        return 'code 83'\n    elif code == 84:\n        return 'code 84'\n    elif code == 85:\n        return 'code 85'\n    elif code == 86:\n        return 'code 86'\n    elif code == 87:\n        return 'code 87'\n    elif code == 88:\n        return 'code 88'\n    elif code == 89:\n        return 'code 89'\n    elif code == 90:\n        return 'code 90'\n    elif code == 91:\n        return 'code 91'\n    elif code == 92:\n        return 'code 92'\n    elif code == 93:\n        return 'code 93'\n    elif code == 94:\n        return 'code 94'\n    elif code == 95:\n        return 'code 95'\n    elif code == 96:\n        return 'code 96'\n    elif code == 97:\n        return 'code 97'\n    elif code == 98:\n        return 'code 98'\n    elif code == 99:\n        return 'code 99'\n    elif code == 100:\n        return 'code 100'\n    elif code == 101:\n        return 'code 101'\n    elif code == 102:\n        return 'code 102'\n    elif code == 103:\n        return 'code 103'\n    elif code == 104:\n        return 'code 104'\n    elif code == 105:\n        return 'code 105'\n    elif code == 106:\n        return 'code 106'\n    elif code == 107:\n        return 'code 107'\n    elif code == 108:\n        return 'code 108'\n    elif code == 109:\n        return 'code 109'\n    elif code == 110:\n        return 'code 110'\n    elif code == 111:\n        return 'code 111'\n    elif code == 112:\n        return 'code 112'\n    elif code == 113:\n        return 'code 113'\n    elif code == 114:\n        return 'code 114'\n    elif code == 115:\n        return 'code 115'\n    elif code == 116:\n        return 'code 116'\n    elif code == 117:\n        return 'code 117'\n    elif code == 118:\n        return 'code 118'\n    elif code == 119:\n        return 'code 119'\n    elif code == 120:\n        return 'code 120'\n    elif code == 121:\n        return 'code 121'\n    elif code == 122:\n        return 'code 122'\n    elif code == 123:\n        return 'code 123'\n    elif code == 124:\n        return 'code 124'\n    elif code == 125:\n        return 'code 125'\n    elif code == 126:\n        return 'code 126'\n    elif code == 127:\n        return 'code 127'\n    elif code == 128:\n        return 'code 128'\n    elif code == 129:\n        return 'code 129'\n    elif code == 130:\n        return 'code 130'\n    elif code == 131:\n        return 'code 131'\n    elif code == 132:\n        return 'code 132'\n    elif code == 133:\n        return 'code 133'\n    elif code == 134:\n        return 'code 134'\n    elif code == 135:\n        return 'code 135'\n    elif code == 136:\n        return 'code 136'\n    elif code == 137:\n        return 'code 137'\n    elif code == 138:\n        return 'code 138'\n    elif code == 139:\n        return 'code 139'\n    elif code == 140:\n        return 'code 140'\n    elif code == 141:\n        return 'code 141'\n    elif code == 142:\n        return 'code 142'\n    elif code == 143:\n        return 'code 143'\n    elif code == 144:\n        return 'code 144'\n    elif code == 145:\n        return 'code 145'\n    elif code == 146:\n        return 'code 146'\n    elif code == 147:\n        return 'code 147'\n    elif code == 148:\n        return 'code 148'\n    elif code == 149:\n        return 'code 149'\n    elif code == 150:\n        return 'code 150'\n    elif code == 151:\n        return 'code 151'\n    elif code == 152:\n        return 'code 152'\n    elif code == 153:\n        return 'code 153'\n    elif code == 154:\n        return 'code 154'\n    elif code == 155:\n        return 'code 155'\n    elif code == 156:\n        return 'code 156'\n    elif code == 157:\n        return 'code 157'\n    elif code == 158:\n        return 'code 158'\n    elif code == 159:\n        return 'code 159'\n    elif code == 160:\n        return 'code 160'\n    elif code == 161:\n        return 'code 161'\n    elif code == 162:\n        return 'code 162'\n    elif code == 163:\n        return 'code 163'\n    elif code == 164:\n        return 'code 164'\n    elif code == 165:\n        return 'code 165'\n    elif code == 166:\n        return 'code 166'\n    elif code == 167:\n        return 'code 167'\n    elif code == 168:\n        return 'code 168'\n    elif code == 169:\n        return 'code 169'\n    elif code == 170:\n        return 'code 170'\n    elif code == 171:\n        return 'code 171'\n    elif code == 172:\n        return 'code 172'\n    elif code == 173:\n        return 'code 173'\n    elif code == 174:\n        return 'code 174'\n    elif code == 175:\n        return 'code 175'\n    elif code == 176:\n        return 'code 176'\n    elif code == 177:\n        return 'code 177'\n    elif code == 178:\n        return 'code 178'\n    elif code == 179:\n        return 'code 179'\n    elif code == 180:\n        return 'code 180'\n    elif code == 181:\n        return 'code 181'\n    elif code == 182:\n        return 'code 182'\n    elif code == 183:\n        return 'code 183'\n    elif code == 184:\n        return 'code 184'\n    elif code == 185:\n        return 'code 185'\n    elif code == 186:\n        return 'code 186'\n    elif code == 187:\n        return 'code 187'\n    elif code == 188:\n        return 'code 188'\n    elif code == 189:\n        return 'code 189'\n    elif code == 190:\n        return 'code 190'\n    elif code == 191:\n        return 'code 191'\n    elif code == 192:\n        return 'code 192'\n    elif code == 193:\n        return 'code 193'\n    elif code == 194:\n        return 'code 194'\n    elif code == 195:\n        return 'code 195'\n    elif code == 196:\n        return 'code 196'\n    elif code == 197:\n        return 'code 197'\n    elif code == 198:\n        return 'code 198'\n    elif code == 199:\n        return 'code 199'\n    elif code == 200:\n        return 'code 200'\n    elif code == 201:\n        return 'code 201'\n    elif code == 202:\n        return 'code 202'\n    elif code == 203:\n        return 'code 203'\n    elif code == 204:\n        return 'code 204'\n    elif code == 205:\n        return 'code 205'\n    elif code == 206:\n        return 'code 206'\n    elif code == 207:\n        return 'code 207'\n    elif code == 208:\n        return 'code 208'\n    elif code == 209:\n        return 'code 209'\n    elif code == 210:\n        return 'code 210'\n    elif code == 211:\n        return 'code 211'\n    elif code == 212:\n        return 'code 212'\n    elif code == 213:\n        return 'code 213'\n    elif code == 214:\n        return 'code 214'\n    elif code == 215:\n        return 'code 215'\n    elif code == 216:\n        return 'code 216'\n    elif code == 217:\n        return 'code 217'\n    elif code == 218:\n        return 'code 218'\n    elif code == 219:\n        return 'code 219'\n    elif code == 220:\n        return 'code 220'\n    elif code == 221:\n        return 'code 221'\n    elif code == 222:\n        return 'code 222'\n    elif code == 223:\n        return 'code 223'\n    elif code == 224:\n        return 'code 224'\n    elif code == 225:\n        return 'code 225'\n    elif code == 226:\n        return 'code 226'\n    elif code == 227:\n        return 'code 227'\n    elif code == 228:\n        return 'code 228'\n    elif code == 229:\n        return 'code 229'\n    elif code == 230:\n        return 'code 230'\n    elif code == 231:\n        return 'code 231'\n    elif code == 232:\n        return 'code 232'\n    elif code == 233:\n        return 'code 233'\n    elif code == 234:\n        return 'code 234'\n    elif code == 235:\n        return 'code 235'\n    elif code == 236:\n        return 'code 236'\n    elif code == 237:\n        return 'code 237'\n    elif code == 238:\n        return 'code 238'\n    elif code == 239:\n        return 'code 239'\n    elif code == 240:\n        return 'code 240'\n    elif code == 241:\n        return 'code 241'\n    elif code == 242:\n        return 'code 242'\n    elif code == 243:\n        return 'code 243'\n    elif code == 244:\n        return 'code 244'\n    elif code == 245:\n        return 'code 245'\n    elif code == 246:\n        return 'code 246'\n    elif code == 247:\n        return 'code 247'\n    elif code == 248:\n        return 'code 248'\n    elif code == 249:\n        return 'code 249'\n    elif code == 250:\n        return 'code 250'\n    elif code == 251:\n        return 'code 251'\n    elif code == 252:\n        return 'code 252'\n    elif code == 253:\n        return 'code 253'\n    elif code == 254:\n        return 'code 254'\n    elif code == 255:\n        return 'code 255'\n    elif code == 256:\n        return 'code 256'\n    elif code == 257:\n        return 'code 257'\n    elif code == 258:\n        return 'code 258'\n    elif code == 259:\n        return 'code 259'\n    elif code == 260:\n        return 'code 260'\n    elif code == 261:\n        return 'code 261'\n    elif code == 262:\n        return 'code 262'\n    elif code == 263:\n        return 'code 263'\n    elif code == 264:\n        return 'code 264'\n    elif code == 265:\n        return 'code 265'\n    elif code == 266:\n        return 'code 266'\n    elif code == 267:\n        return 'code 267'\n    elif code == 268:\n        return 'code 268'\n    elif code == 269:\n        return 'code 269'\n    elif code == 270:\n        return 'code 270'\n    elif code == 271:\n        return 'code 271'\n    elif code == 272:\n        return 'code 272'\n    elif code == 273:\n        return 'code 273'\n    elif code == 274:\n        return 'code 274'\n    elif code == 275:\n        return 'code 275'\n    elif code == 276:\n        return 'code 276'\n    elif code == 277:\n        return 'code 277'\n    elif code == 278:\n        return 'code 278'\n    elif code == 279:\n        return 'code 279'\n    elif code == 280:\n        return 'code 280'\n    elif code == 281:\n        return 'code 281'\n    elif code == 282:\n        return 'code 282'\n    elif code == 283:\n        return 'code 283'\n    elif code == 284:\n        return 'code 284'\n    elif code == 285:\n        return 'code 285'\n    elif code == 286:\n        return 'code 286'\n    elif code == 287:\n        return 'code 287'\n    elif code == 288:\n        return 'code 288'\n    elif code == 289:\n        return 'code 289'\n    elif code == 290:\n        return 'code 290'\n    elif code == 291:\n        return 'code 291'\n    elif code == 292:\n        return 'code 292'\n    elif code == 293:\n        return 'code 293'\n    elif code == 294:\n        return 'code 294'\n    elif code == 295:\n        return 'code 295'\n    elif code == 296:\n        return 'code 296'\n    elif code == 297:\n        return 'code 297'\n    elif code == 298:\n        return 'code 298'\n    elif code == 299:\n        return 'code 299'\n"
+  }
+ },
+ {
+  "id": "f7-long-assertion-expression",
+  "finding": "F7",
+  "intent": "Registered project, named test whose argument is a 400-term concatenation.",
+  "expect": {
+   "no_exception": true,
+   "status": "ready"
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "registered": true,
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"\" + \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "reg-named-relevant",
+  "finding": "REG",
+  "intent": "Registered project; relevant named assertion.",
+  "expect": {
+   "status": "ready",
+   "label": "Named assertion demonstrated"
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "registered": true,
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ]
+  }
+ },
+ {
+  "id": "reg-unrelated-owner",
+  "finding": "REG",
+  "intent": "Registered project; unrelated owner assertion.",
+  "expect": {
+   "status": "blocked"
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "registered": true,
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "rockflow_regression_examples.json"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "rockflow_regression_examples.json",
+     "old": "\n]",
+     "new": ",\n  {\"id\":\"uppercase\",\"input\":\"ROW-1\",\"expected\":\"1\"}\n]"
+    }
+   ],
+   "base_files": {
+    "tests/test_owner_result.py": "import unittest\nfrom initiatives.status import edit_title\n\nclass EditResult(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(len(edit_title([{\"id\": \"row-1\"}], \"ROW-1\")), 1)\n"
+   },
+   "protected": [
+    "tests/test_owner_result.py"
+   ]
+  }
+ },
+ {
+  "id": "reg-count-only",
+  "finding": "REG",
+  "intent": "Registered project; count-only assertion.",
+  "expect": {
+   "status": "blocked"
+  },
+  "scenario": {
+   "request": "Fix editing a record that drops its new title.",
+   "registered": true,
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "rockflow_regression_examples.json"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "rockflow_regression_examples.json",
+     "old": "\n]",
+     "new": ",\n  {\"id\":\"uppercase\",\"input\":\"ROW-1\",\"expected\":\"1\"}\n]"
+    }
+   ]
+  }
+ },
+ {
+  "id": "reg-feature-partial",
+  "finding": "REG",
+  "intent": "Registered project; feature-worded partial change.",
+  "expect": {
+   "status": "ready"
+  },
+  "scenario": {
+   "request": "Add a new status display feature.",
+   "registered": true,
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "rockflow_regression_examples.json"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "initiatives/status.py",
+     "old": "row[\"id\"] == key",
+     "new": "row[\"id\"].casefold() == key.casefold()"
+    },
+    {
+     "path": "rockflow_regression_examples.json",
+     "old": "\n]",
+     "new": ",\n  {\"id\":\"uppercase\",\"input\":\"ROW-1\",\"expected\":\"1\"}\n]"
+    }
+   ]
+  }
+ },
+ {
+  "id": "studio-sim-remote-paths",
+  "finding": "STUDIO-SIM",
+  "intent": "Local stand-in for a runner that prints traceback paths under another directory. The real runner can only be checked in Studio.",
+  "expect": {
+   "status": "ready",
+   "credit": [
+    "status_view"
+   ]
+  },
+  "scenario": {
+   "request": "The status filter is wrong for uppercase input.",
+   "registered": false,
+   "write": [
+    "tests/test_status_result.py"
+   ],
+   "plan_paths": [
+    "initiatives/status.py",
+    "tests/test_status_result.py"
+   ],
+   "edits": [
+    {
+     "path": "initiatives/status.py",
+     "old": "item.status == status",
+     "new": "item.status.casefold() == status.casefold()"
+    },
+    {
+     "path": "tests/test_status_result.py",
+     "old": "",
+     "new": "import unittest\nfrom initiatives.status import status_view, PORTFOLIO\n\nclass MixedStatus(unittest.TestCase):\n    def test_result(self):\n        self.assertEqual(status_view(PORTFOLIO, \"AT_RISK\"), [\"Billing migration\", \"Search relevance\"])\n"
+    }
+   ],
+   "remote_paths": true
+  }
+ }
+]
