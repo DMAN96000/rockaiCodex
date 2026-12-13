@@ -762,6 +762,9 @@ A direct fix request can state up to eight complete examples, such as
 Two functions can share one example with `Fix copper.parse and indigo.parse: both should return "mint" for input " MINT ".`
 The whole request must specify those examples. Additional requirements, ambiguous names and partial matches receive no credit on this path.
 
+If intake asks which project contains the calls, the dashboard shows the exact examples with **Use these exact examples in this project**. This answers the first clarification on a fresh direct request. The choice binds the selected project, turn, question and original request. A typed reply or a later clarification can change the requirements. For an unregistered fix needing those measurements, RockFlow stops before execution approval and asks for the complete revised request with `--new`.
+The execution plan records these examples under `requested_calls`. Its `examples` list describes project-registered fixture cases.
+
 The built-in local runner supports a visible, mandatory baseline check using the project interpreter's
 `-m unittest discover`. RockFlow measures a new direct test method per example, or existing protected failing
 methods when no tests were proposed. Each method directly compares a literal-string call to its expected string

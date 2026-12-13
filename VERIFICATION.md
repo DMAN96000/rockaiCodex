@@ -1,5 +1,21 @@
 # Verification record
 
+## Project scope confirmation for explicit string examples
+
+Compared with public parent `0cb50a793fa52ec89419fe1de56e5ff6231acdda`, tree `c4e7f6864cf9dcd0b5df9cd85c1869476dfe6e4a`. A fresh fictional project had two tracked parsers, a mandatory visible unittest discovery check, the built-in local runner and no registered case file. The intake, plan, implementation and independent review roles used a scripted model. Git, the checks, the measured calls and the Streamlit dashboard ran locally.
+
+| Chromium journey | Execution approvals | Observed result |
+| --- | ---: | --- |
+| Parent, answer that the two modules belong to this project | 1 | Both named assertions failed on original and passed on candidate. Review passed. The observation plan contained no requested calls. Accept was unavailable. |
+| Successor, choose **Use these exact examples in this project** after the same question | 1 | The Accept dialog showed `slate.tidy("  Fern  ")` returning `"  fern  "` then `"fern"`, and `amber.tidy("  Moss  ")` returning `"  moss  "` then `"moss"`. Review passed. |
+| Successor, answer “Only change the first parser” | 0 | RockFlow asked for a complete revised request before candidate execution. Accept was unavailable. |
+
+Each browser run ended on its original target commit with a clean checkout. The successful comparison used original source plus the proposed assertions at tree `b4502cbe6f74ed9d4285a933f71b82422f470b27` and candidate tree `3e71defa0227a3d037913d1ccc8882022a7a0391`. The two named tests were `Tidy.test_fern` and `Tidy.test_moss`. The scope choice records what to verify. Exact-tree execution approval authorizes the comparison. Accept remains a separate decision.
+
+Streamlit AppTest also exercised a request with no question. Lifecycle tests covered altered inputs, outputs, callable and project scope, ambiguous text, a later product clarification, stale choices and a changed or removed confirmation at acceptance. The registered workflow kept its own evidence rules, including the stop for a legacy harness with unknown assertion scope. Prior-analysis and prior-change evidence stays on its existing path.
+
+Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 and Chromium 138.0.7204.0. The focused requested-check, named-registration and workflow suites passed all 104 tests in 191.936 seconds. The complete discovery run passed all 888 tests in 895.538 seconds. Both runs had zero skips. Each suite used an isolated home. The completed full run disabled Streamlit public-IP discovery and denied off-host connections in the test interpreter. The standard demo and conversation replay paused for execution approval, and the weekly demo stopped for missing paired evidence, with exit 2 on both revisions. The hosted dashboard, private runners and live models were outside this verification.
+
 ## Direct requests with measured string examples
 
 The parent is `a20dd5d1d010ce07a94e9160bd8dbfc03f0b17f9`, with tree `3a14f20e360198148aa065955ab13191a288749d`, verified against the public repository. All fixtures were invented for this comparison. The two parser modules shared a function name. The project had a mandatory visible unittest discovery check and no regression registration.

@@ -1,5 +1,6 @@
 """Literal input/output examples stated by the operator, measured by a configured unittest check."""
 import ast
+from hashlib import sha256
 import json
 import re
 
@@ -59,6 +60,40 @@ def requested_examples(text):
     except (ValueError, UnicodeError):
         return []
     return rows
+
+
+PROJECT_SCOPE_REPLY = "All listed calls are in the selected project. Keep every input and expected return exactly as shown."
+
+
+def _scope_digest(project, request, question):
+    return sha256(json.dumps([project, request, question], ensure_ascii=True).encode("ascii")).hexdigest()
+
+
+def scope_choice(turn):
+    """An alternate answer to the first intake question on a standalone request, bound to what was displayed."""
+    if (turn.get("status") != "route_question" or turn.get("answers") != [] or not turn.get("question")
+            or not turn.get("id") or not turn.get("project_identity") or turn.get("source") or turn.get("previous_change")
+            or turn.get("selection") or turn.get("pending_decision") or turn.get("question_about")
+            or turn.get("attachment") or "review_preset" in turn or not requested_examples(turn.get("message"))):
+        return None
+    return dict(turn=turn["id"], scope=_scope_digest(turn["project_identity"], turn["message"], turn["question"]))
+
+
+def direct_examples(state):
+    trigger = state.get("trigger") or {}
+    return [] if "prior_analysis" in trigger or "prior_change" in trigger else requested_examples(state.get("request"))
+
+
+def answers_keep_examples(state):
+    answers = state.get("answers")
+    if answers == []:
+        return True
+    if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
+        return False
+    answer = answers[0]
+    return bool(state.get("project_identity") and answer.get("question") and answer.get("answer") == PROJECT_SCOPE_REPLY
+                and answer.get("confirmed_scope") == _scope_digest(state["project_identity"], state.get("request"),
+                                                                   answer["question"]))
 
 
 def describe(row):
@@ -239,12 +274,15 @@ def apply_observations(proof, examples, state, tree, problem):
 
 
 def binding(state, tree):
-    return dict(run=state["id"], policy=state["policy"], base=state["base"], candidate_tree=tree)
+    result = dict(run=state["id"], policy=state["policy"], base=state["base"], candidate_tree=tree)
+    if state.get("answers") and answers_keep_examples(state):
+        result["confirmed_scope"] = state["answers"][0]["confirmed_scope"]
+    return result
 
 
 def binding_matches(state, proof):
     tree = state.get("candidate_tree")
-    examples = requested_examples(state.get("request"))
+    examples = direct_examples(state) if answers_keep_examples(state) else []
     rows = proof.get("requested_observations") or []
     attempt = (state.get("attempts") or [{}])[-1]
     grant = state.get("approved_call_observation") or {}

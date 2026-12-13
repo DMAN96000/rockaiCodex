@@ -1662,8 +1662,8 @@ class Engine:
             shared["prior_change"] = trigger["prior_change"]
         if "prior_analysis" in trigger:
             shared["prior_analysis"] = trigger["prior_analysis"]
-        literal_request = (requested_checks.requested_examples(request) if not state["answers"]
-                           and not trigger.get("prior_analysis") and not trigger.get("prior_change") else [])
+        stated_examples = requested_checks.direct_examples(state)
+        literal_request = stated_examples if requested_checks.answers_keep_examples(state) else []
         if (literal_request and type(self.runner) is LocalRunner and not any(c.regression_cases for c in self.checks.values())
                 and any(measures_inventory(c) and c.baseline and c.visibility == "visible" for c in self.checks.values())):
             shared["requested_call_examples"] = {
@@ -1805,7 +1805,7 @@ class Engine:
                                   and "tests" not in Path(p).parts[:-1] for p in paths)
             needs_comparison = intent == "fix" or (intent is None and existing_source and
                                                     any(measures_inventory(c) for c in selected))
-            if literal_request and existing_source and not any(c.regression_cases for c in selected):
+            if stated_examples and existing_source and not any(c.regression_cases for c in selected):
                 # The entire request specifies existing calls. Words inside quoted data cannot turn it into a feature.
                 needs_comparison = True
                 intent = "fix"
@@ -1863,6 +1863,12 @@ class Engine:
                         state.update(verification="unverified_fix", evidence_blocker={"missing": issue},
                                      assertion_scopes=bindings)
                         raise Stop(issue, category="verification")
+            if needs_comparison and not bindings and stated_examples and not literal_request:
+                issue = ("Your clarification may change which calls or results to verify. Start a new request "
+                         "with --new and the complete intended calls, inputs and expected returns.")
+                state.update(verification="unverified_fix",
+                             evidence_blocker={"code": "independent_observation_missing", "missing": issue})
+                raise Stop(issue, category="verification")
             examples = literal_request if needs_comparison and not bindings else []
             comparison_cases = cases
             observation, observation_gap, grant = {}, "", None

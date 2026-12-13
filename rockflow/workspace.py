@@ -329,7 +329,8 @@ class TaskRunner:
             with self._guard:
                 self._testing -= 1
 
-    def start(self, workspace, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None, *, review=None):
+    def start(self, workspace, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None, *, review=None,
+              scope_confirmation=None):
         """attachment is one PNG screenshot, as bytes. It is handed to the task and is never part of the job."""
         with self._guard:
             if self._testing:
@@ -339,6 +340,8 @@ class TaskRunner:
             self.errors.pop(conversation_id, None)
             job = {"conversation": conversation_id, "message": message, "model": model, "started": now()}
             extra = {}
+            if scope_confirmation is not None:
+                extra["scope_confirmation"] = scope_confirmation
             if review is not None:
                 extra["review"] = review
             if attachment is not None:
@@ -642,7 +645,8 @@ class Workspace:
                 "busy_elsewhere": bool(job) and not live}
 
     # ---------------------------------------------------------------- acting
-    def send(self, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None, *, review=None):
+    def send(self, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None, *, review=None,
+             scope_confirmation=None):
         """Send one message. Blocks until RockFlow stops; the dashboard calls it through RUNNER.
 
         selection is the binding of the option a button showed; see rockflow.conversation.Conversation.send.
@@ -655,7 +659,7 @@ class Workspace:
             raise Stop(entry["error"])
         choice = self.model_choice(model)
         if review is not None:
-            if attachment is not None or selection is not None:
+            if attachment is not None or selection is not None or scope_confirmation is not None:
                 raise Stop("A dashboard review takes only its preset and focus.", category="review")
             try:
                 _, state = Conversation(self.session(conversation)).review(entry["config"], review, message, model=choice)
@@ -679,7 +683,8 @@ class Workspace:
             self._update_index(name)  # The first message names the conversation while it runs.
         try:
             _, state = Conversation(self.session(conversation)).send(message, entry["config"], fresh=fresh, model=choice,
-                                                                     selection=selection, attachment=attachment)
+                                                                     selection=selection, attachment=attachment,
+                                                                     scope_confirmation=scope_confirmation)
         finally:
             self.refresh_index(conversation_id)
         return state

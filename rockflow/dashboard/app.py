@@ -17,7 +17,7 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import reviews
+from rockflow import requested_checks, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import settings_page, theme
@@ -239,7 +239,7 @@ def main():
         sheets.append(theme.swatch_css())
     st.markdown("<style>" + "\n".join(sheets) + "</style>", unsafe_allow_html=True)
 
-    def start(message, model=None, selection=None, attachment=None):
+    def start(message, model=None, selection=None, attachment=None, *, scope_confirmation=None):
         """Hand one message to the background runner. One task runs at a time.
 
         selection is the binding of the option a button showed (rockflow.items.binding). The engine checks it like
@@ -256,8 +256,11 @@ def main():
         if S.get("sheet") == "task":
             S["detail"] = None
         try:
-            RUNNER.start(ws, S["conversation"], message, model or S.get("model_saved", AUTOMATIC), selection=selection,
-                         **({"attachment": attachment} if attachment is not None else {}))
+            extra = {"attachment": attachment} if attachment is not None else {}
+            if scope_confirmation is not None:
+                extra["scope_confirmation"] = scope_confirmation
+            RUNNER.start(ws, S["conversation"], message, model or S.get("model_saved", AUTOMATIC),
+                         selection=selection, **extra)
         except Stop as exc:
             flash(str(exc))
 
@@ -629,7 +632,17 @@ def main():
                 return
             response_text(status.get("question") or "", question=True)
             if latest:
-                st.caption("Answer in the box below.")
+                choice = requested_checks.scope_choice(turn["turn"])
+                if choice and not turn.get("settings_changed"):
+                    st.caption(f"If this only asks which project to use, confirm these exact examples for {md(project['name'])}. "
+                               "For a change or another answer, use the chat box.")
+                    rows = requested_checks.requested_examples(turn["message"])
+                    st.code("\n".join(map(requested_checks.describe, rows)), language="text", wrap_lines=True)
+                    st.button("Use these exact examples in this project", key=f"confirm-scope-{turn['id']}",
+                              disabled=bool(RUNNER.active()), on_click=start, args=(requested_checks.PROJECT_SCOPE_REPLY,),
+                              kwargs={"scope_confirmation": choice})
+                else:
+                    st.caption("Answer in the box below.")
         elif key == "review_blocked":
             with st.container(key=f"candidate-review-{turn['id']}", gap="small"):
                 label("Candidate review")
@@ -655,7 +668,11 @@ def main():
     def messages(turn, latest, live, current=None):
         you(turn["message"], turn["id"], V.sent_note(turn["turn"]))
         run = turn.get("run") or {}
-        for number, pair in enumerate(turn["turn"].get("answers", []) + run.get("answers", [])):
+        intake = turn["turn"].get("answers", [])
+        answers = run.get("answers", [])
+        # The run starts with a copy of its intake answers. Show each exchange once.
+        history = answers if answers[:len(intake)] == intake else intake + answers
+        for number, pair in enumerate(history):
             with st.container(key=f"rfq-{turn['id']}-{number}"):
                 response_text(pair["question"], question=True)
             you(pair["answer"], f"{turn['id']}-a{number}")

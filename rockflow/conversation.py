@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 import uuid
 
-from . import actions, continuity, reviews
+from . import actions, continuity, requested_checks, reviews
 from . import attachments as screenshots
 from . import guidance as specialist
 from . import items as contract
@@ -306,18 +306,20 @@ class Conversation:
             return engine.status(key)
         return state
 
-    def send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None):
+    def send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None,
+             scope_confirmation=None):
         """Send one operator message. model applies only to a message that starts a new task.
 
         selection is the binding a button carries (rockflow.items.binding): the option exactly as it was shown.
         It is checked against the latest answer before anything is recorded, and a stale one is refused.
+        scope_confirmation is the dashboard choice for the current intake question and its displayed examples.
 
         attachment is one PNG screenshot, as bytes, for a new read-only request. It is checked, and the project's
         model connection must accept it, before anything is recorded; a message it cannot go with is refused whole
         and never sent without it. Only that one was attached is recorded (rockflow.attachments.marker).
         """
         engine, state = self._send(message, config, fresh=fresh, model=model, selection=selection,
-                                   attachment=attachment)
+                                   attachment=attachment, scope_confirmation=scope_confirmation)
         if message is not None and state.get("request") and "review_preset" not in state:
             remember(engine, state)
         return engine, state
@@ -332,14 +334,15 @@ class Conversation:
                 raise Stop("Start the review in a new review chat.", category="review")
             return self._start_turn(config, project(config, model=True), message, None, model=model, review=preset)
 
-    def _send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None):
+    def _send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None,
+              scope_confirmation=None):
         if attachment is not None:
             check_screenshot(attachment, message, selection)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if selection is not None and (fresh or message is None or not isinstance(selection, dict)
                                       or selection.get("origin") != "button"):
             raise contract.selection_stop("A button selection must be sent with its message to the latest answer.")
-        if message is None and not fresh:
+        if message is None and not fresh and scope_confirmation is None:
             record = self._record()
             if record is None:
                 raise Stop("Start with --config PROJECT.json talk 'your objective'")
@@ -360,6 +363,13 @@ class Conversation:
                 raise Stop("Select a project with --config PROJECT.json on the first turn")
             config = config.resolve()
             engine = project(config)
+            if scope_confirmation is not None:
+                expected = requested_checks.scope_choice(previous.state) if previous else None
+                if (scope_confirmation != expected or message != requested_checks.PROJECT_SCOPE_REPLY or fresh
+                        or selection is not None or attachment is not None or str(config) != previous.state["config"]
+                        or engine.identity != previous.state.get("project_identity")):
+                    raise Stop("That confirmation does not match the current project, question and examples. "
+                               "Review the current question.")
             if previous and "review_preset" in previous.state:
                 if fresh or attachment is not None or selection is not None or str(config) != previous.state["config"]:
                     raise Stop(reviews.SCOPE, category="review")
@@ -426,7 +436,8 @@ class Conversation:
                     raise contract.selection_stop("That option belongs to an earlier answer (stale selection).")
                 if pending and not again:
                     engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
-                    return engine, self._continue(previous, engine, config, message, status, explicit_config)
+                    return engine, self._continue(previous, engine, config, message, status, explicit_config,
+                                                  scope_confirmation=scope_confirmation)
                 if status == "ready" and engine.policy == old_engine.policy:
                     candidate = {"id": result["id"], "request": result["request"], "commit": result["commit"],
                                  "summary": result["attempts"][-1]["summary"], "checks": result["plan"]["checks"]}
@@ -521,7 +532,7 @@ class Conversation:
             record.finish("handoff_stopped", error=screenshots.SEPARATE_REQUEST, failure_category="unsupported")
             raise Stop(screenshots.SEPARATE_REQUEST, category="unsupported")
 
-    def _continue(self, record, engine, config, message, status, explicit_config):
+    def _continue(self, record, engine, config, message, status, explicit_config, *, scope_confirmation=None):
         state = record.state
         self._authorize(record)  # Before the waiting turn is touched: a refused one is not retried or resumed.
         retry = message.strip().lower() in ("retry", "continue", "resume")
@@ -538,7 +549,12 @@ class Conversation:
                 raise Stop("Clarification limit reached. Use talk --new with a revised objective.")
             about = state.pop("question_about", None)
             about = "reference" if state.get("pending_decision") else about
-            state["answers"].append({"question": state.pop("question"), "answer": message, **({"about": about} if about else {})})
+            answer = {"question": state.pop("question"), "answer": message}
+            if about:
+                answer["about"] = about
+            if scope_confirmation is not None:
+                answer["confirmed_scope"] = scope_confirmation["scope"]
+            state["answers"].append(answer)
             record.finish("routing")
         elif status == "needs_input":
             return engine.resume(state["run"], message)

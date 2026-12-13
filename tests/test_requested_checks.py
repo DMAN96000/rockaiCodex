@@ -10,11 +10,13 @@ from example.dashboard.fixture import MODELS
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.onboarding import regression_check
+from rockflow import requested_checks
 from rockflow.workspace import Workspace, RUNNER
 from test_verification_workflow import HAS_STREAMLIT, ROOT, approval
 
 
 REQUEST = 'Fix copper.parse("  Lime  ") -> "lime" and indigo.parse("  Plum  ") -> "plum".'
+SCOPE_QUESTION = "Are copper and indigo both modules in the selected scratch project?"
 TEST_FILE = "tests/test_trim.py"
 BEFORE = "def parse(text):\n    return text.lower()\n"
 AFTER = BEFORE.replace("text.lower()", "text.strip().lower()")
@@ -40,12 +42,15 @@ class Model:
         self.after = {"copper.py": AFTER, "indigo.py": AFTER}
         self.reviewed = []
         self.block_review = False
+        self.intake_question = None
 
     def for_model(self, entry):
         return self
 
     def complete(self, role, system, ctx):
         if role == "intake":
+            if self.intake_question and not ctx["clarifications"]:
+                return {"question": self.intake_question}
             return {"action": "change", "target": "pigments"}
         if role in ("plan", "implement") and not ctx["observations"]:
             return {"inspect": {"reads": ["copper.py", "indigo.py"]}}
@@ -367,6 +372,110 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(run["status"], "ready", run.get("error"))
         self.assertEqual(len(run["proof_of_fix"]["requested_observations"]), 2)
 
+    def test_free_text_cannot_confirm_unchanged_examples(self):
+        self.model.intake_question = SCOPE_QUESTION
+        for reply in ("Probably.", requested_checks.PROJECT_SCOPE_REPLY, "Only the copper module is in scope.",
+                      'Use "Fern" as the other input.', 'Expect "PLUM" instead.', "Use indigo.clean instead."):
+            with self.subTest(reply=reply):
+                chat = self.ws.create_conversation("pigments")["id"]
+                asked = self.ws.send(chat, REQUEST)
+                self.assertEqual(asked["question"], SCOPE_QUESTION)
+                run = self.ws.send(chat, reply)
+                self.assert_uncredited(run, "complete intended calls")
+                self.assertNotIn("confirmed_scope", run["answers"][0])
+                self.assertNotIn("test_review_tree", run)
+                self.assertFalse(self.ws.view(chat)["turns"][-1]["status"]["continuable"])
+        self.assertFalse(self.model.reviewed)
+
+    def test_scope_choice_binds_turn_question_project_and_request(self):
+        self.model.intake_question = SCOPE_QUESTION
+        asked = self.ws.send(self.chat, REQUEST)
+        choice = requested_checks.scope_choice(asked)
+        for field in ("source", "previous_change", "selection", "pending_decision", "question_about"):
+            self.assertIsNone(requested_checks.scope_choice(dict(asked, **{field: "prior"})), field)
+        for field, value in (("id", "earlier"), ("question", "A different question?"),
+                             ("project_identity", "other"), ("message", REQUEST.replace("Lime", "Ash"))):
+            stale = requested_checks.scope_choice(dict(asked, **{field: value}))
+            with self.subTest(field=field), self.assertRaisesRegex(Stop, "current project, question and examples"):
+                self.ws.send(self.chat, requested_checks.PROJECT_SCOPE_REPLY, scope_confirmation=stale)
+        with self.assertRaisesRegex(Stop, "current project, question and examples"):
+            self.ws.send(self.chat, "Use just one example.", scope_confirmation=choice)
+        pending = self.ws.send(self.chat, requested_checks.PROJECT_SCOPE_REPLY, scope_confirmation=choice)
+        self.assertEqual(pending["evidence_plan"]["requested_calls"], requested_checks.requested_examples(REQUEST))
+        self.assertNotIn("approved_test_tree", pending)
+        with self.assertRaisesRegex(Stop, "current project, question and examples"):
+            self.ws.send(self.chat, requested_checks.PROJECT_SCOPE_REPLY, scope_confirmation=choice)
+        ready = self.ws.send(self.chat, approval(pending))
+        self.assertTrue(self.ws.acceptance("pigments", ready["id"])["eligible"])
+        path = self.repo.root.parent / "runs" / "runs" / ready["id"] / "run.json"
+        state = load(path)
+        answer, = state["answers"]
+        for prior in ("prior_analysis", "prior_change"):
+            self.assertFalse(requested_checks.binding_matches(dict(state, trigger={prior: {"id": "prior"}}),
+                                                              ready["proof_of_fix"]), prior)
+        for replacement in ([], [{"question": answer["question"], "answer": answer["answer"]}],
+                            [dict(answer, answer="Change the second input.")]):
+            state["answers"] = replacement
+            save(path, state)
+            self.assertFalse(self.ws.acceptance("pigments", ready["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_scope_choice_cannot_replace_unscoped_registered_proof(self):
+        from workflow_apps import HARNESS
+        cases, harness = "owner_examples.json", "tests/test_owner.py"
+        self.pin(cases, '[{"id":"fern","input":"  Fern  ","expected":"fern"}]\n')
+        self.pin(harness, HARNESS.format(imports="import copper", call='copper.parse(row["input"])',
+                                         name="Owner", cases=cases))
+        cfg = load(self.config)
+        check, = cfg["checks"]
+        check.update(regression_cases=cases, case_test_class="test_owner.Owner")
+        check["protected_paths"].append(harness)
+        cfg["write"].append(cases)
+        save(self.config, cfg)
+        self.model.after = {"copper.py": AFTER}
+        self.model.tests = None
+        self.model.intake_question = "Is copper in this project?"
+        asked = self.ws.send(self.chat, 'Fix copper.parse("  Fern  ") to return "fern".')
+        pending = self.ws.send(self.chat, requested_checks.PROJECT_SCOPE_REPLY,
+                               scope_confirmation=requested_checks.scope_choice(asked))
+        self.assertNotIn("requested_calls", pending["evidence_plan"])
+        self.assertTrue(pending["evidence_plan"]["retained_failure"])
+        ready = self.ws.send(self.chat, approval(pending))
+        self.assert_uncredited(ready, "registered harness has no verified assertion description")
+        self.assertTrue(any(label.endswith("Owner.test_fern") for label in ready["proof_of_fix"]["fail_to_pass"]))
+        self.assertNotIn("requested_observations", ready["proof_of_fix"])
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_later_product_answer_supersedes_project_scope_choice(self):
+        self.model.intake_question = SCOPE_QUESTION
+        complete = self.model.complete
+
+        def ask_again(role, system, ctx):
+            if role == "plan" and ctx["observations"] and len(ctx["answers"]) == 1:
+                return {"question": "Should both parsers also preserve capitals?"}
+            return complete(role, system, ctx)
+
+        self.model.complete = ask_again
+        asked = self.ws.send(self.chat, REQUEST)
+        followup = self.ws.send(self.chat, requested_checks.PROJECT_SCOPE_REPLY,
+                                scope_confirmation=requested_checks.scope_choice(asked))
+        self.assertEqual(followup["question"], "Should both parsers also preserve capitals?")
+        self.assertIsNone(requested_checks.scope_choice(followup))
+        stopped = self.ws.send(self.chat, "Preserve capitals in the second parser.")
+        self.assert_uncredited(stopped, "complete intended calls")
+        self.assertFalse(self.model.reviewed)
+        self.assertNotIn("test_review_tree", stopped)
+
+    @unittest.skipUnless(HAS_STREAMLIT, "dashboard requires Streamlit")
+    def test_dashboard_scope_question_to_both_measured_examples(self):
+        self.model.intake_question = SCOPE_QUESTION
+        self.dashboard(want_ready=True)
+
+    @unittest.skipUnless(HAS_STREAMLIT, "dashboard requires Streamlit")
+    def test_dashboard_revised_scope_stops_before_execution(self):
+        self.model.intake_question = SCOPE_QUESTION
+        self.dashboard(want_ready=False, revised="Only change the first parser.")
+
     @unittest.skipUnless(HAS_STREAMLIT, "dashboard requires Streamlit")
     def test_dashboard_real_approval_and_accept_evidence(self):
         self.dashboard(want_ready=True)
@@ -376,7 +485,7 @@ class ParserTests(unittest.TestCase):
         self.model.tests = CASES.split("    def test_indigo")[0]
         self.dashboard(want_ready=False)
 
-    def dashboard(self, *, want_ready):
+    def dashboard(self, *, want_ready, revised=None):
         from streamlit.testing.v1 import AppTest
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
             at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
@@ -384,6 +493,27 @@ class ParserTests(unittest.TestCase):
             at.chat_input(key="composer").set_value(REQUEST).run()
             self.assertTrue(RUNNER.wait(60))
             at.run()
+            if self.model.intake_question:
+                self.assertTrue(any(SCOPE_QUESTION in node.proto.body for node in at.get("html")))
+                choice, = [b for b in at.button if b.label == "Use these exact examples in this project"]
+                rows = [requested_checks.describe(r) for r in requested_checks.requested_examples(REQUEST)]
+                self.assertTrue(any(node.value == "\n".join(rows) and node.proto.wrap_lines for node in at.code))
+                self.assertFalse(any(b.label == "Approve this candidate to run checks" for b in at.button))
+                if revised:
+                    at.chat_input(key="composer").set_value(revised).run()
+                    self.assertTrue(RUNNER.wait(60))
+                    at.run()
+                    self.assertFalse(list(at.exception))
+                    self.assertTrue(any("complete intended calls" in m.value for m in at.markdown))
+                    self.assertFalse(any((b.key or "").startswith(("accept-", "test-review-", "continue-")) for b in at.button))
+                    self.assertEqual(self.repo.head("main"), self.base)
+                    return
+                choice.click().run()
+                self.assertTrue(RUNNER.wait(60))
+                at.run()
+                self.assertFalse(any((b.key or "").startswith("confirm-scope-") for b in at.button))
+                self.assertFalse(self.model.reviewed)
+                self.assertEqual(sum(SCOPE_QUESTION in n.proto.body for n in at.get("html")), 1)
             button, = [b for b in at.button if b.label == "Approve this candidate to run checks"]
             self.assertFalse(any((b.key or "").startswith("accept-confirm-") for b in at.button))
             button.click().run()
