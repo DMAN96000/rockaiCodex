@@ -533,7 +533,7 @@ def _run_problem(before, after):
     return ""
 
 
-def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
+def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, observation=None):
     report = {"status": "not_demonstrated", "comparisons": [], "fail_to_pass": [], "pass_on_both": []}
     if not cases:
         report.update(reason="No identifiable new or modified unittest methods.", reason_code="no_changed_tests")
@@ -578,8 +578,18 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff=""):
             argv, module = command
             compared.add(path)
             # Identical narrowed discovery on both trees keeps output proportional to the changed tests.
-            before = engine._run_check(repo, record, overlay, check, reviewed_paths=modules + initializers, module_argv=argv)
-            after = engine._run_check(repo, record, tree, check, module_argv=argv)
+            def observed(side):
+                if not observation or check.name not in observation["checks"]:
+                    return {}
+                tests = {k: v for k, v in observation["tests"].items() if v["file"] == path}
+                if not tests:
+                    return {}
+                functions = {name: (file, lines[side]) for name, (file, lines) in observation["functions"].items()}
+                return {"observe": dict(tests=tests, functions=functions, examples=observation["examples"])}
+
+            before = engine._run_check(repo, record, overlay, check, reviewed_paths=modules + initializers,
+                                       module_argv=argv, **observed(0))
+            after = engine._run_check(repo, record, tree, check, module_argv=argv, **observed(1))
             comparison = {"check": check.name, "module": path, "baseline_with_tests": before,
                           "candidate": after, "cases": {}}
             report["comparisons"].append(comparison)

@@ -144,6 +144,8 @@ def proof_copy(run):
     label = CATEGORY_LABELS.get((status, category), PROOF_LABELS.get(status, "Not demonstrated"))
     if status in ("example_demonstrated", "assertion_demonstrated") and category == "refactor":
         return "Behavior changed", "orange", proof["reason"] + " The request asked to keep behavior the same."
+    if status == "requested_examples_demonstrated":
+        return "Requested examples observed", "blue", proof["reason"]
     if status == "assertion_demonstrated":
         return "Named assertion demonstrated", "blue", proof["reason"]
     if status == "example_demonstrated":
@@ -177,7 +179,7 @@ def caveats(run):
     out = []
     copy = proof_copy(run)
     proof = (run or {}).get("proof_of_fix") or {}
-    if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "not_applicable"):
+    if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "requested_examples_demonstrated", "not_applicable"):
         out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
     attempt = last_with(run, "checks")
     for row in (attempt or {}).get("checks", []):

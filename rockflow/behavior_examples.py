@@ -2,7 +2,8 @@
 
 from .core import Stop
 
-SETUP_ACTION = "Use Set up regression testing in this project to bind the intended example to a project-owned check."
+SETUP_ACTION = ("For a direct string comparison, state each module.function with its quoted input and expected return. "
+                "For fixture-dependent behavior, use Set up regression testing to bind the intended example.")
 STALE = "This candidate predates independently checked examples. " + SETUP_ACTION
 
 

@@ -1,6 +1,6 @@
 """Configuration, subprocess execution, and durable run records."""
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 import fnmatch
@@ -343,6 +343,7 @@ class Result:
     executed_argv: tuple[str, ...] = ()
     test_counts: Optional[dict] = None
     output_complete: bool = False
+    call_observations: Optional[dict] = None
 
 
 _UNITTEST_SUMMARY = re.compile(
@@ -584,7 +585,7 @@ def capture(argv, cwd, timeout, env, *, input_text=None, limit=12000):
 class LocalRunner:
     """Run operator-selected tests from a throwaway export of a trusted checkout."""
 
-    def run(self, check, cwd):
+    def run(self, check, cwd, *, observe=None):
         # Keep tool discovery and platform basics. Work adapters own any extra credentials.
         inherited = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL"}
         env = {key: value for key, value in os.environ.items() if key.upper() in inherited}
@@ -602,6 +603,30 @@ class LocalRunner:
             if not executable or Path(executable).suffix.lower() in (".bat", ".cmd"):
                 return Result(None, "", "Executable missing or requires a shell wrapper")
             try:
-                return capture_check((str(Path(executable).absolute()), *argv[1:]), cwd, check.timeout, env)
+                command = (str(Path(executable).absolute()), *argv[1:])
+                if not observe:
+                    return capture_check(command, cwd, check.timeout, env)
+                if (check.argv[1:4] != ("-m", "unittest", "discover") or not check.always or not check.baseline
+                        or check.kind != "behavioral" or check.visibility != "visible" or not _python_module(argv, "unittest")):
+                    return Result(None, "", "Call observations need the project's mandatory visible unittest discovery.")
+                manifest, receipt = Path(scratch) / "calls.json", Path(scratch) / "observed.json"
+                manifest.write_text(json.dumps(observe), encoding="utf-8")
+                driver = Path(__file__).resolve().with_name("unittest_observer.py")
+                result = capture_check((command[0], str(driver), str(manifest), str(receipt), *command[3:]),
+                                       cwd, check.timeout, env)
+                if not result.output_complete or result.code not in (0, 1):
+                    return result
+                with receipt.open("rb") as stream:
+                    raw = stream.read(128 * 1024 + 1)
+                if len(raw) > 128 * 1024:
+                    return replace(result, error="Call observations exceeded the evidence limit.")
+                observations = json.loads(raw)
+                if not isinstance(observations, dict) or not set(observations) <= observe["tests"].keys():
+                    return replace(result, error="The configured comparison did not return the expected observations.")
+                for row in observations.values():
+                    if (not isinstance(row, dict) or set(row) != {"operation", "input", "actual", "expected"}
+                            or any(type(value) is not str or len(value) > 512 for value in row.values())):
+                        return replace(result, error="A call observation was incomplete.")
+                return replace(result, call_observations=observations)
             except OSError as exc:
                 return Result(None, "", str(exc))

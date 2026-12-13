@@ -755,6 +755,33 @@ checks protect test files present in each pinned baseline, including tests added
 by an accepted candidate. Custom registrations retain their own protection
 policy. For unrelated projects use distinct session directories.
 
+### Observing explicit string examples
+
+A direct fix request can state up to eight complete examples, such as
+`Fix copper.parse("  Lime  ") to return "lime" and indigo.parse("  Plum  ") to return "plum".`
+Two functions can share one example with `Fix copper.parse and indigo.parse: both should return "mint" for input " MINT ".`
+The whole request must specify those examples. Additional requirements, ambiguous names and partial matches receive no credit on this path.
+
+The built-in local runner supports a visible, mandatory baseline check using the project interpreter's
+`-m unittest discover`. RockFlow measures a new direct test method per example, or existing protected failing
+methods when no tests were proposed. Each method directly compares a literal-string call to its expected string
+with standard `self.assertEqual`. The implementation must be a tracked module-level function on both revisions
+that returns a string literal, its argument, or a chain of supported built-in string transformations.
+A source check admits that closed form so that setup or ambient state cannot supply the result.
+
+The original full checks run normally. Explicit execution approval covers the displayed candidate and the
+same test blobs over the pinned original. Only the two already-scheduled narrowed comparison runs use the
+RockFlow-owned unittest observer, with the configured interpreter, timeout, scrubbed environment and temporary
+snapshot. The observer watches the call's code location, immutable argument, actual return and the operands
+entering the standard equality assertion. It never looks up and invokes an operation from request text.
+Receipts travel separately from stdout. A complete inventory, a located original assertion failure and a
+passing candidate test are still required. Accept shows the compared values after independent review.
+The target moves only on separate acceptance.
+
+This measures the stated examples within the local trusted-code runner's existing assumptions. Custom runners,
+pytest, fixture-based or mutable inputs, composite assertions and other return forms need another supported
+evidence path. Existing registered checks keep their policy. No observer is installed into the selected project.
+
 ### Automatic functional regression examples
 
 RockFlow preflights the selected project's registration before the first dashboard message

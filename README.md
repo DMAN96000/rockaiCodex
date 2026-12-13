@@ -385,10 +385,14 @@ adapter with `for_model()`, such as the subprocess adapter. The list has no
 credential fields. Authentication stays with the adapter and its environment.
 
 For a fix that needs behavioral proof, RockFlow records each named test's
-original and candidate outcomes. Ordinary unittest output cannot establish
-a standalone call's input and result. Use **Set up regression testing** to bind
-a literal example to a project-owned check. For a paired registered example,
-Accept shows the full literal input, expected result and both checked trees.
+original and candidate outcomes. A project using mandatory visible unittest discovery
+with the local runner can verify explicit standalone string examples directly. For example,
+`Fix copper.parse("  Lime  ") to return "lime" and indigo.parse("  Plum  ") to return "plum".`
+RockFlow can reuse a failing direct assertion or propose separate tests. After approval of the
+exact candidate, its comparison measures the actual arguments, returns and equality operands.
+Accept shows the original and corrected values for every example when the independent review passes.
+This path covers self-contained string transformations and direct literal equality. **Set up regression
+testing** remains available for project-owned fixtures. [Supported checks and limits](INTEGRATION.md#observing-explicit-string-examples).
 
 A chat message never accepts a candidate. Accepting opens a confirmation that
 shows the target branch, the exact commit, tests, review, proof, caveats and

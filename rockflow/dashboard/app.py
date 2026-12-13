@@ -718,7 +718,7 @@ def main():
         elif status["key"] == "needs_answer":
             placeholder = "Answer RockFlow's question…"
         elif status.get("evidence_missing"):
-            placeholder = "RockFlow stopped before any approval; what is missing is above. Start with --new for a different request…"
+            placeholder = "Verification stopped; what is missing is above. Start with --new for a different request…"
         elif status.get("screenshot_gone"):
             placeholder = "Attach the screenshot and send the request again, or start with --new…"
         elif status["key"] == "stopped" and V.separate_request_needed(turn["turn"]):
@@ -908,10 +908,19 @@ def main():
             st.caption(f"Attempt {item['number']}: {'passed' if item['review']['verdict'] == 'pass' else 'blocked'}. "
                        + md(item["review"]["summary"]))
 
+    def requested_observations(proof):
+        for row in proof.get("requested_observations", []):
+            st.caption(md(row["check"] + " · " + row["test"]))
+            st.code(f'{row["operation"]}({row["input"]!r})\nExpected {row["expected"]!r}\n'
+                    f'Original returned {row["original"]!r}\nCandidate returned {row["candidate"]!r}',
+                    language=None, wrap_lines=True)
+            st.caption(f"Original comparison tree {row['original_tree']} · candidate {row['candidate_tree']}")
+
     def detail_proof(run):
         proof = run["proof_of_fix"]
         title, tone, sentence = V.proof_copy(run)
         st.markdown(f":{tone}[●] **{title}**  \n{md(sentence)}")
+        requested_observations(proof)
         if proof.get("fail_to_pass"):
             label("Failed before, pass now")
             st.markdown("\n".join(f"- `{name.split('::')[-1]}`" for name in proof["fail_to_pass"]))
@@ -983,6 +992,7 @@ def main():
         st.markdown("  \n".join([f"**Tests** {md(V.checks_summary(run))}", f"**Review** {md(V.review_summary(run))}"]
                                 + ([f"**Proof** :{copy[1]}[●] {md(copy[0])}. {md(copy[2])}"] if copy else [])))
         proof = run.get("proof_of_fix") or {}
+        requested_observations(proof)
         for row in proof.get("registered_comparisons", []):
             label("Project-owned check · failed before, passed after")
             st.caption(md(row["check"] + " · " + row["case"]))

@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import actions, continuity, reviews
+from . import actions, continuity, requested_checks, reviews
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -588,7 +588,7 @@ class Engine:
         # The explicit review also covered the named test blobs over this pinned base.
         return bool(reviewed_paths and tree == repo.overlay_tests(base, approved, reviewed_paths, record.directory))
 
-    def _run_check(self, repo, record, tree, check, *, reviewed_paths=(), module_argv=None):
+    def _run_check(self, repo, record, tree, check, *, reviewed_paths=(), module_argv=None, observe=None):
         admission = check
         if module_argv is not None:
             # A narrowed comparison collects this one module. Admission still uses the owner's full policy.
@@ -605,7 +605,19 @@ class Engine:
                 examples = literal_cases(repo, tree, check.regression_cases)
             with repo.snapshot(tree, record.directory) as snapshot:
                 invoked = True
-                result = self.runner.run(check, snapshot)
+                if observe:
+                    approved = record.state.get("approved_test_tree")
+                    grant = record.state.get("approved_call_observation") or {}
+                    if not (module_argv and approved and grant.get("version") == 1 and grant.get("tree") == approved
+                            and grant.get("base") == record.state["base"] and grant.get("examples") == observe["examples"]
+                            and admission.name in grant.get("checks", ())
+                            and admission.name in record.state.get("approved_check_names", [])
+                            and type(self.runner) is LocalRunner and (tree == approved or (reviewed_paths and
+                            tree == repo.overlay_tests(record.state["base"], approved, reviewed_paths, record.directory)))):
+                        raise Stop("This call observation is outside the reviewed comparison.", category="policy")
+                    result = self.runner.run(check, snapshot, observe=observe)
+                else:
+                    result = self.runner.run(check, snapshot)
             if not isinstance(result, Result) or (result.code is not None and type(result.code) is not int):
                 raise Stop("Command runner must return a Result with an integer exit code or None")
             if type(result.output_complete) is not bool:
@@ -631,6 +643,8 @@ class Engine:
             "observed_failure_line": bool(check.failure_line and check.failure_line in result.output.splitlines()),
             **evidence,
         }
+        if observe and result.call_observations is not None:
+            outcome["call_observations"] = result.call_observations
         if evidence["verification_evidence"] == "unittest":
             outcome["unittest_outcomes"] = outcomes
             outcome["errors_attributed"] = errors_attributed(result.output, outcomes)
@@ -1475,6 +1489,9 @@ class Engine:
 
     def _check_proof_policy(self, state):
         proof = state.get("proof_of_fix") or {}
+        if proof.get("status") == "requested_examples_demonstrated" and not requested_checks.binding_matches(state, proof):
+            raise Stop("The observed examples do not match this request and approved revision. Run a fresh comparison.",
+                       category="outdated_proof")
         if (proof.get("status") in ("confirmed_example", "demonstrated") or proof.get("credited_assertions")
                 or proof.get("requires_example") or state.get("example_review")
                 or (proof.get("example_policy") == "operator-example-v1" and proof.get("fail_to_pass"))):
@@ -1505,6 +1522,10 @@ class Engine:
                     raise Stop("The candidate changed since the test review. Start a fresh request.")
                 state["approved_test_tree"] = pending
                 state["approved_check_names"] = [c["name"] for c in state["selected_checks"]]
+                state.pop("approved_call_observation", None)
+                grant = (state.get("evidence_plan") or {}).get("call_observation")
+                if grant and grant.get("tree") == pending:
+                    state["approved_call_observation"] = grant
                 del state["test_review_tree"]
                 state.pop("test_review_digest", None)
                 state.pop("question")
@@ -1641,6 +1662,15 @@ class Engine:
             shared["prior_change"] = trigger["prior_change"]
         if "prior_analysis" in trigger:
             shared["prior_analysis"] = trigger["prior_analysis"]
+        literal_request = (requested_checks.requested_examples(request) if not state["answers"]
+                           and not trigger.get("prior_analysis") and not trigger.get("prior_change") else [])
+        if (literal_request and type(self.runner) is LocalRunner and not any(c.regression_cases for c in self.checks.values())
+                and any(measures_inventory(c) and c.baseline and c.visibility == "visible" for c in self.checks.values())):
+            shared["requested_call_examples"] = {
+                "examples": literal_request,
+                "instructions": "For each stated standalone string call, use a direct unittest assertEqual with its "
+                                "literal input and expected return. Reuse an existing failing assertion or add separate "
+                                "methods in a discoverable test module within the project's write scope. Preserve the harness."}
         # A model sees the check catalog and work policy, never arbitrary shell execution.
         check_catalog = [check.contract(state["forced_checks"]) for check in self.checks.values()]
         shared.update(target_base=state["base"], target_project=str(self.cfg.repo))
@@ -1775,6 +1805,10 @@ class Engine:
                                   and "tests" not in Path(p).parts[:-1] for p in paths)
             needs_comparison = intent == "fix" or (intent is None and existing_source and
                                                     any(measures_inventory(c) for c in selected))
+            if literal_request and existing_source and not any(c.regression_cases for c in selected):
+                # The entire request specifies existing calls. Words inside quoted data cannot turn it into a feature.
+                needs_comparison = True
+                intent = "fix"
             if state.get("approved_test_tree") == tree and (state.get("evidence_plan") or {}).get("required"):
                 # The comparison requirement presented for approval dominates later category inference.
                 needs_comparison = True
@@ -1829,13 +1863,43 @@ class Engine:
                         state.update(verification="unverified_fix", evidence_blocker={"missing": issue},
                                      assertion_scopes=bindings)
                         raise Stop(issue, category="verification")
-            if wants_case and not has_evidence_plan and (needs_approval or not selected):
-                if self._request_case(record, plan, selected, base_files, optional=not needs_comparison):
+            examples = literal_request if needs_comparison and not bindings else []
+            comparison_cases = cases
+            observation, observation_gap, grant = {}, "", None
+            if examples:
+                supported = [c.name for c in selected if measures_inventory(c) and c.baseline and c.visibility == "visible"
+                             and c.argv[1:4] == ("-m", "unittest", "discover")]
+                if type(self.runner) is LocalRunner and supported:
+                    # An unchanged owner assertion can supply its own proof when no new tests were proposed.
+                    if not cases:
+                        comparison_cases = {}
+                        for name in supported:
+                            sites = baseline[name].get("assertion_sites", {})
+                            for identity in prior_assertions[name]:
+                                _, cls, method = identity.rsplit(".", 2)
+                                for path, _, failed_in in sites.get(identity, []):
+                                    if failed_in == method:
+                                        comparison_cases[f"{path}::{cls}.{method}"] = (path, cls, method)
+                    observation, observation_gap = requested_checks.observation_plan(
+                        repo, state["base"], tree, paths, comparison_cases, examples, self.cfg, self.hidden_paths)
+                    if observation:
+                        observation.update(checks=supported, examples=examples)
+                        grant = dict(version=1, base=state["base"], tree=tree, examples=examples, checks=sorted(supported))
+                        if state.get("approved_call_observation") != grant:
+                            needs_approval = True
+                else:
+                    observation_gap = "The configured runner does not measure direct calls in mandatory visible unittest discovery."
+            if ((examples and observation_gap) or (wants_case and not has_evidence_plan)) and (needs_approval or not selected):
+                can_request = not examples or observation_gap == requested_checks.DIRECT_TESTS_NEEDED
+                if can_request and self._request_case(record, plan, selected, base_files, optional=not needs_comparison,
+                                                      direct_examples=examples):
                     if attempt["edited"]:
                         state.setdefault("staged_summaries", []).append(reply["summary"])
                     continue
                 if needs_comparison:
-                    blocker = self._evidence_blocker(state, setup)
+                    blocker = (dict(code="independent_observation_missing", missing=observation_gap + " Missing: " +
+                                    "; ".join(map(requested_checks.describe, examples))) if examples
+                               else self._evidence_blocker(state, setup))
                     state.update(verification="unverified_fix", evidence_blocker=blocker)
                     raise Stop("No eligible before-and-after regression case for this candidate, so RockFlow stopped "
                                "before asking for any approval. What is missing: " + blocker["missing"]
@@ -1851,6 +1915,9 @@ class Engine:
                 # What the approved run can show, recorded before the operator is asked for anything.
                 state["evidence_plan"] = self._evidence_plan(state, additions, cases, selected, prior_assertions,
                                                              retained_failure, needs_comparison, intent, setup)
+                if examples:
+                    state["evidence_plan"].update(requested_calls=examples, observation_gap=observation_gap,
+                                                  call_observation=grant)
                 if bindings:
                     state["evidence_plan"]["assertion_scopes"] = bindings
                 state["attempts"].pop()  # Waiting for the operator does not consume a correction.
@@ -1907,11 +1974,11 @@ class Engine:
                 state.update(verify_checkpoint=False, feedback={"missing_required_tests": missing})
                 record.note("verification_incomplete", missing=missing)
                 continue
-            proof = compare_tests(self, repo, record, tree, paths, selected, cases, diff)
+            proof = compare_tests(self, repo, record, tree, paths, selected, comparison_cases, diff, observation=observation)
             for check, result in zip(selected, results):
                 path = check.regression_cases
                 # Registered proof checks relevance below. Otherwise, changed tests must supply their own proof.
-                if bindings or not (cases or additions):
+                if bindings or not (comparison_cases or additions):
                     # Dynamic literal methods have their own paired comparison below.
                     literal_names = {check.case_test_class + ".test_" + key
                                      for key in baseline.get(check.name, {}).get("literal_outcomes", {})}
@@ -1934,12 +2001,15 @@ class Engine:
             if bindings:
                 registered_proof(repo, state, tree, paths, selected, bindings, proof,
                                  request + " " + recommendation, self.cfg, self.hidden_paths)
+            elif examples:
+                requested_checks.apply_observations(proof, examples, state, tree, observation_gap)
             else:
                 assertion_evidence(proof, needs_comparison)
             attempt["proof"] = proof
-            unverified_fix = needs_comparison and (
-                proof["status"] not in ("demonstrated", "example_demonstrated", "assertion_demonstrated") or proof.get("incomplete"))
-            if unverified_fix and proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated") and proof.get("incomplete"):
+            demonstrated = proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated",
+                                                "requested_examples_demonstrated")
+            unverified_fix = needs_comparison and (not demonstrated or proof.get("incomplete"))
+            if unverified_fix and demonstrated and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
                              reason="Required comparisons are incomplete: " + "; ".join(proof["incomplete"][:3]))
             if (unverified_fix and not needs_approval and all(automatic_tree(repo, state["base"], tree, c) for c in selected)
@@ -1989,7 +2059,7 @@ class Engine:
                 continue
             if unverified_fix:
                 if not bindings:
-                    if not proof["fail_to_pass"] and not proof.get("incomplete"):
+                    if not examples and not proof["fail_to_pass"] and not proof.get("incomplete"):
                         proof["reason"] += " " + SETUP_ACTION
                     state["evidence_blocker"] = {"code": "independent_observation_missing", "missing": proof["reason"]}
                 state.update(proof_of_fix=proof_summary(proof), verification="unverified_fix")
@@ -2111,10 +2181,17 @@ class Engine:
                                  files=setup["files"], asked=bool(state.get("requested_regression_evidence")))
         return plan
 
-    def _request_case(self, record, plan, selected, base_files, *, optional=False):
+    def _request_case(self, record, plan, selected, base_files, *, optional=False, direct_examples=()):
         state = record.state
         if state.get("requested_regression_evidence") or len(state["attempts"]) > self.cfg.corrections:
             return False
+        if direct_examples:
+            state.update(verify_checkpoint=False, requested_regression_evidence=True, feedback={"regression_evidence":
+                "Add the missing discoverable direct unittest assertions for these requested calls: " +
+                "; ".join(map(requested_checks.describe, direct_examples)) +
+                ". Use a plan revision if needed. Keep existing fixtures and project permissions intact."})
+            record.note("verification_incomplete", reason="missing_requested_assertions")
+            return True
         files = sorted({c.regression_cases for c in selected if c.regression_cases and measures_inventory(c)
                         and editable_literal(self.cfg, base_files, c.regression_cases)
                         and (self.selected_targets is None or c.regression_cases in self.selected_targets)

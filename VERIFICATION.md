@@ -1,5 +1,26 @@
 # Verification record
 
+## Direct requests with measured string examples
+
+The parent is `a20dd5d1d010ce07a94e9160bd8dbfc03f0b17f9`, with tree `3a14f20e360198148aa065955ab13191a288749d`, verified against the public repository. All fixtures were invented for this comparison. The two parser modules shared a function name. The project had a mandatory visible unittest discovery check and no regression registration.
+
+| Requested call | Original returned | Candidate returned | Expected |
+| --- | --- | --- | --- |
+| `copper.parse("  Lime  ")` | `"  lime  "` | `"lime"` | `"lime"` |
+| `indigo.parse("  Plum  ")` | `"  plum  "` | `"plum"` | `"plum"` |
+
+On the parent, both named assertions failed on the original and passed on the candidate. The scripted independent review passed. RockFlow blocked Accept and directed the user to regression setup. The parent did not record standalone return values. On the successor, the table contains actual runtime observations from the paired configured comparisons. One approval of the exact candidate authorized both comparisons. Only the complete pair qualified for Accept after the review. A missing second assertion retained the first measurement in the run record and named the uncovered call in chat. Neither browser journey accepted the change or moved the target.
+
+The tests also exercised an existing failing owner assertion, a bounded automatic request for missing tests, unrelated and sibling calls, mismatched inputs and expected returns, original passes, errors and skips, input or fixture changes, module setup, import rebinding, absent adapter capability, a blocked independent review, stale approval and receipts, and dirty or advanced targets. An older approval that covered only test outcomes prompted for the measured comparison before any observer ran. Registered example, named assertion and owner-proof checks were included.
+
+One fresh engine run compared original source plus the exact proposed tests in tree `97f46f58c59ade49172a621407b9dc52ce39ca9c` against approved candidate tree `bba1732e1b117d660a6474a5ccc160713b9ffc3f`. The paired discovery ran two tests on each side, with exits 1 and 0. The complete candidate check ran three passing tests. The separate review returned `pass`.
+
+A clean export of Git tree `3bd54f1d47544ee87d1e0586984feae0825b58d9` ran on Python 3.9.25, Git 2.25.1 and Streamlit 1.50.0 with an isolated home and loopback-only networking. All 882 discovered tests passed across five groups (120, 164, 203, 169 and 226). The separate focused run passed all 32 tests, including the 27 new cases and five existing proof checks. Both runs had zero skips. Streamlit AppTest exercised the real dashboard. Chromium separately entered the two requests through chat, approved each exact candidate once and verified the complete Accept dialog or the specific missing-call message. Only this verification record was added after the export.
+
+The standard and conversation demos paused for execution approval (exit 2). The weekly demo (exit 2) and offline smoke workflow (exit 1) stopped when their configured checks could not provide paired evidence. The same four commands reached the same gates on the pinned parent. The offline smoke prerequisite check passed.
+
+The new path covers complete requests for explicit single-string calls and self-contained string returns using the built-in local runner and ordinary mandatory visible unittest discovery. It does not attest to other inputs or general application correctness. Fixture-dependent behavior and custom runners need an appropriate project-owned evidence path. Hosted Studio, private runners and live model behavior were not exercised.
+
 ## Unchanged deep code beside a registered named fix
 
 Parent `90258597763d7ce34cd8145f93c9f73070b56816`. A registered named assertion that failed before and passed after was blocked as “Unverified: initiatives/status.py” when the changed source module also held an unchanged function with a 60-branch `elif` chain. Chains of 5, 20 and 40 branches reached Ready. The account of changed operations compared every top-level statement structurally under the inspection depth limit, so unchanged deep code failed the whole file. It now compares unchanged statements, decorators included, by their exact source text. Only statements whose text differs are compared structurally under the unchanged limit, and they still fail closed.

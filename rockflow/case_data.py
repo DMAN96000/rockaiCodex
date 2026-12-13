@@ -196,9 +196,16 @@ def evidence_statement(plan):
     if plan.get("status") == "assembled":
         lines.append("With approval, RockFlow runs the configured checks on the original with this evidence and on "
                      "this exact candidate, and reports whether the same case failed before and passes after.")
-        if plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples"):
-            lines.append("This check reports test outcomes only. A mandatory fix needs a project-owned regression "
-                         "check to establish example evidence. Use Set up regression testing in this project.")
+        if plan.get("requested_calls"):
+            if plan.get("observation_gap"):
+                lines.append(plan["observation_gap"])
+            else:
+                lines.append("The project interpreter will run paired unittest discovery with RockFlow's call observer to measure these calls and equality operands:")
+            for row in plan["requested_calls"]:
+                lines.append(f'{row["operation"]}({json.dumps(row["input"])}) should return {json.dumps(row["expected"])}.')
+        elif plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples"):
+            lines.append("The check will report test outcomes. To measure a standalone string example, name the "
+                         "function, quoted input and expected return. For fixture-dependent behavior, use Set up regression testing.")
         return lines
     setup = plan.get("setup") or {}
     lines.append("No before-and-after case covers this change. With approval, RockFlow runs the project's configured "
