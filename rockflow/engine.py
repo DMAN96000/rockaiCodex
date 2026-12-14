@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import actions, continuity, protected_expectations, requested_checks, reviews
+from . import actions, continuity, protected_expectations, requested_checks, reviews, ui_observations
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -1567,6 +1567,10 @@ class Engine:
         if proof.get("status") == "requested_examples_demonstrated" and not requested_checks.binding_matches(state, proof):
             raise Stop("The observed examples do not match this request and approved revision. Run a fresh comparison.",
                        category="outdated_proof")
+        if (proof.get("status") in (ui_observations.DEMONSTRATED, ui_observations.MANUAL)
+                and not ui_observations.binding_matches(state, proof)):
+            raise Stop("The observed UI behavior does not match this base and candidate. Run a fresh request.",
+                       category="outdated_proof")
         if (proof.get("status") in ("confirmed_example", "demonstrated") or proof.get("credited_assertions")
                 or proof.get("requires_example") or state.get("example_review")
                 or (proof.get("example_policy") == "operator-example-v1" and proof.get("fail_to_pass"))):
@@ -2055,6 +2059,8 @@ class Engine:
                 raise Stop("The parent revision has no execution approval for these checks. Use the accepted project revision.")
             base_files = repo.entries(state["base"])
             cases = changed_cases(repo, state["base"], tree, paths, selected)
+            # Changed tests their module declares as observations of displayed UI behavior. Read as a literal.
+            ui_declared = ui_observations.declarations(repo, tree, cases)
             recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
             intent = change_intent(request, repair=bool(state["forced_checks"]))
             if recommendation and intent != "fix":
@@ -2212,6 +2218,10 @@ class Engine:
                                                   call_observation=grant)
                 if bindings:
                     state["evidence_plan"]["assertion_scopes"] = bindings
+                if ui_declared:
+                    state["evidence_plan"]["ui_observations"] = [
+                        {field: row[field] for field in ("test", "control", "action", "fixture")}
+                        for row in ui_declared.values()]
                 state["attempts"].pop()  # Waiting for the operator does not consume a correction.
                 earlier = next((a for a in reversed(state["attempts"]) if a.get("checks")), None)
                 state.pop("test_review_supersedes", None)
@@ -2245,7 +2255,8 @@ class Engine:
                 if measures_inventory(check) and not result["error"]:
                     result["baseline_inventory_tree"] = baseline[check.name]["tree"]
                     result["baseline_identity_count"] = len(baseline[check.name].get("unittest_outcomes", {}))
-                    result["error"] = inventory_problem(baseline[check.name], result)
+                    result["error"] = inventory_problem(baseline[check.name], result,
+                                                        ui_observations.skipped(ui_declared, check, result))
                 if check.name in state["forced_checks"] and result["observed_failure_line"]:
                     result["failure_marker_present"] = True
                     record.note("defect_marker_present", name=check.name, marker=check.failure_line)
@@ -2267,7 +2278,13 @@ class Engine:
                 continue
             required = state.setdefault("required_tests", {})
             required.update(cases)
-            missing = missing_required_cases(required, results, selected)
+            not_automated = {ui_observations.identities(ui_declared, check)[identity]
+                             for check, result in zip(selected, results)
+                             for identity in ui_observations.skipped(ui_declared, check, result)}
+            if not_automated:
+                attempt["ui_not_automated"] = sorted(not_automated)
+            # A declared UI check that was skipped has no passing evidence and claims none: it is assessed below.
+            missing = [label for label in missing_required_cases(required, results, selected) if label not in not_automated]
             planned_modules = {path for path in plan["paths"] if test_module(path) and (path in paths or path not in base_files)}
             identified_modules = {path for path, _, _ in cases.values()}
             missing.extend(sorted(planned_modules - identified_modules))
@@ -2283,7 +2300,9 @@ class Engine:
                     "Required tests did not produce passing evidence: " + ", ".join(missing[:12]))
                 record.note("verification_incomplete", missing=missing)
                 continue
-            proof = compare_tests(self, repo, record, tree, paths, selected, comparison_cases, diff, observation=observation)
+            proof = compare_tests(self, repo, record, tree, paths, selected, comparison_cases, diff, observation=observation,
+                                  fixtures=ui_observations.approved_fixtures(repo, state["base"], tree, ui_declared),
+                                  not_automated=set(ui_declared))
             for check, result in zip(selected, results):
                 path = check.regression_cases
                 # Registered proof checks relevance below. Otherwise, changed tests must supply their own proof.
@@ -2314,13 +2333,20 @@ class Engine:
                 requested_checks.apply_observations(proof, examples, state, tree, observation_gap)
             else:
                 assertion_evidence(proof, needs_comparison)
+                if ui_declared:
+                    # What the same check displayed on both versions decides, not which test changed colour.
+                    ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
+                                          binding=dict(base=state["base"], tree=tree))
             if expectation:
                 protected_expectations.attach(proof, decision, self._original_suite(repo, record, selected, baseline),
                                               expectation["check"], expectation["identity"])
             attempt["proof"] = proof
             demonstrated = proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated",
-                                                "requested_examples_demonstrated")
-            unverified_fix = needs_comparison and (not demonstrated or proof.get("incomplete"))
+                                                "requested_examples_demonstrated", ui_observations.DEMONSTRATED)
+            # Automation could not make the declared UI observation. The mandatory checks and the independent review
+            # still decide whether there is a candidate at all; it then carries a manual checklist, never a proof.
+            manual = proof["status"] == ui_observations.MANUAL and not proof.get("incomplete")
+            unverified_fix = needs_comparison and not manual and (not demonstrated or proof.get("incomplete"))
             if unverified_fix and demonstrated and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
                              reason="Required comparisons are incomplete: " + "; ".join(proof["incomplete"][:3]))
@@ -2390,6 +2416,10 @@ class Engine:
             message = self._commit_message(state)
             commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
+            state.pop("manual_preview", None)
+            if manual:
+                state["manual_preview"] = dict(proof["ui_behavior"]["manual_preview"], tree=tree)
+                record.note("manual_preview_needed", tree=tree, checklist=state["manual_preview"]["checklist"])
             state.update(candidate_tree=tree, files_modified=paths, verification=evidence,
                          commit_message=message)
             state["pending_commit"] = commit

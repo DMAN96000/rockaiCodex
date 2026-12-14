@@ -196,6 +196,11 @@ def evidence_statement(plan):
     if tests:
         lines.append("The candidate adds or changes " + ("this test" if len(tests) == 1 else "these tests") + ": "
                      + ", ".join(name.split("::")[-1] for name in tests[:8]) + ("." if len(tests) <= 8 else ", and more."))
+    for row in plan.get("ui_observations", [])[:4]:
+        lines.append(f"{row['test']} is declared as a UI check: with the fixture {row['fixture']}, {row['control']} "
+                     f"({row['action']}) is run the same way on the original and on the candidate, and what each "
+                     "displays is compared. If it cannot run here it is listed for a manual Preview check, never "
+                     "counted as proof.")
     failing = plan.get("existing_failures", [])
     if failing or plan.get("retained_failure"):
         lines.append("The original project already fails " + (", ".join(failing[:8]) if failing else "a recorded example")

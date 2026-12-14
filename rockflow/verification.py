@@ -269,7 +269,9 @@ def compare_protected_failures(proof, check, names, before, after):
                  reason="The same protected assertions failed on the original revision and passed on the candidate.")
 
 
-def inventory_problem(before, after):
+def inventory_problem(before, after, not_automated=()):
+    """not_automated: new tests declared as UI observations that could not run here. Reported as skipped, never
+    as passed, they go to a manual check under its own status instead of failing the inventory."""
     for side, row in (("original", before), ("candidate", after)):
         if not row.get("inventory_complete"):
             return f"The {side} check did not report a complete inventory of unittest identities. " + row.get("inventory_diagnostic", "")
@@ -280,7 +282,8 @@ def inventory_problem(before, after):
     if lost:
         return "Previously collected tests are missing or no longer pass: " + ", ".join(lost[:12])
     new_skips = sorted(name for name in current.keys() - previous.keys()
-                       if current[name]["status"].startswith(("skipped", "expected failure")))
+                       if current[name]["status"].startswith(("skipped", "expected failure"))
+                       and not (name in not_automated and current[name]["status"].startswith("skipped")))
     return "Newly collected tests did not pass: " + ", ".join(new_skips[:12]) if new_skips else ""
 
 
@@ -525,10 +528,12 @@ def classify(report, intent, regression=(), paths=(), *, existing_behavior=False
     return report
 
 
-def _run_problem(before, after):
+def _run_problem(before, after, listed=False):
+    """listed: every changed test of this module is a declared UI check the candidate reported as skipped. Its run
+    is then read as what it is, a skip, and is never credited as a pass."""
     for side, run, codes in (("baseline", before, (0, 1)), ("candidate", after, (0,))):
         # Evidence errors guard regression checks. A baseline whose changed tests all skip is still an observation.
-        error = run["error"] if side == "candidate" or run["error"] != run.get("evidence_error") else ""
+        error = run["error"] if (side == "candidate" and not listed) or run["error"] != run.get("evidence_error") else ""
         if error:
             return f"{side} run error: {error[:300]}"
         if run["code"] not in codes:
@@ -540,8 +545,16 @@ def _run_problem(before, after):
     return ""
 
 
-def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, observation=None):
+def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, observation=None, fixtures=(),
+                  not_automated=()):
+    """fixtures: new data files a changed test declares as its fixture. The original is run with them as well, so
+    both versions are fed the same approved file. Never a module, and never a file the original already has.
+
+    not_automated: labels of declared UI checks. When all of a module's changed tests are among them and the
+    candidate skipped them, the pair is recorded with those skips instead of as unusable evidence.
+    """
     report = {"status": "not_demonstrated", "comparisons": [], "fail_to_pass": [], "pass_on_both": []}
+    fixtures = list(fixtures)
     if not cases:
         report.update(reason="No identifiable new or modified unittest methods.", reason_code="no_changed_tests")
         return report
@@ -564,12 +577,12 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, 
                 if len(raw) <= 4096 and all(not line.strip() or line.lstrip().startswith(b"#") for line in raw.splitlines()):
                     initializers.append(path)
         support = [p for p in paths if "tests" in PurePosixPath(p).parts[:-1]
-                   and p not in modules and p not in initializers]
+                   and p not in modules and p not in initializers and p not in fixtures]
         if support:
             report.update(reason="Changed test support would differ between environments: " + ", ".join(support),
                           reason_code="test_support_differs")
             return report
-        overlay = repo.overlay_tests(baseline, tree, modules + initializers, record.directory)
+        overlay = repo.overlay_tests(baseline, tree, modules + initializers + fixtures, record.directory)
         application_changed = overlay != tree
     except (Stop, OSError) as exc:
         report.update(reason=f"Could not build isolated comparison: {exc}", reason_code="comparison_unavailable")
@@ -594,13 +607,18 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, 
                 functions = {name: (file, lines[side]) for name, (file, lines) in observation["functions"].items()}
                 return {"observe": dict(tests=tests, functions=functions, examples=observation["examples"])}
 
-            before = engine._run_check(repo, record, overlay, check, reviewed_paths=modules + initializers,
+            before = engine._run_check(repo, record, overlay, check, reviewed_paths=modules + initializers + fixtures,
                                        module_argv=argv, **observed(0))
             after = engine._run_check(repo, record, tree, check, module_argv=argv, **observed(1))
             comparison = {"check": check.name, "module": path, "baseline_with_tests": before,
                           "candidate": after, "cases": {}}
             report["comparisons"].append(comparison)
-            problem = _run_problem(before, after)
+            mine = [label for label, case in cases.items() if case[0] == path]
+            listed = bool(mine) and all(
+                label in not_automated and (after.get("unittest_outcomes") or {}).get(
+                    f"{module}.{cases[label][1]}.{cases[label][2]}", {}).get("status", "").startswith("skipped")
+                for label in mine)
+            problem = _run_problem(before, after, listed)
             if problem:
                 incomplete.append(f"{check.name} on {path}: {problem}")
                 continue

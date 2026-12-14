@@ -980,6 +980,20 @@ def main():
                     language=None, wrap_lines=True)
             st.caption(f"Original comparison tree {row['original_tree']} · candidate {row['candidate_tree']}")
 
+    def ui_evidence(run, proof):
+        """What each version displayed, and the manual checklist under its own heading, apart from the evidence."""
+        observed = V.ui_observations(proof)
+        if observed:
+            label("UI behavior · the same check on the original and on the candidate")
+            for block in observed:
+                st.code(block, language=None, wrap_lines=True)
+        listed = V.manual_preview(run)
+        if listed:
+            st.markdown(f":orange[●] **{md(listed[0])}**")
+            st.markdown("\n".join(f"{n}. {md(step)}" for n, step in enumerate(listed[1], 1)))
+            st.caption("Automation could not run this check here. Doing it by hand is your own check: it is not "
+                       "recorded as proof, and the tests, the review and Accept work as they always do.")
+
     def expectation_evidence(proof):
         record = proof.get("protected_expectation")
         if record:
@@ -994,6 +1008,7 @@ def main():
         st.markdown(f":{tone}[●] **{title}**  \n{md(sentence)}")
         expectation_evidence(proof)
         requested_observations(proof)
+        ui_evidence(run, proof)
         if proof.get("fail_to_pass"):
             label("Failed before, pass now")
             st.markdown("\n".join(f"- `{name.split('::')[-1]}`" for name in proof["fail_to_pass"]))
@@ -1067,6 +1082,7 @@ def main():
         proof = run.get("proof_of_fix") or {}
         expectation_evidence(proof)
         requested_observations(proof)
+        ui_evidence(run, proof)
         for row in proof.get("registered_comparisons", []):
             label("Project-owned check · failed before, passed after")
             st.caption(md(row["check"] + " · " + row["case"]))

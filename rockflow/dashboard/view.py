@@ -3,6 +3,7 @@
 Wording is chosen from structured fields only: status, category and reason_code. The engine's
 own explanatory reason is shown verbatim beside it, never parsed.
 """
+import json
 import re
 
 from rockflow import actions
@@ -148,6 +149,13 @@ def proof_copy(run):
         return "Requested examples observed", "blue", proof["reason"]
     if status == "assertion_demonstrated":
         return "Named assertion demonstrated", "blue", proof["reason"]
+    if status == "ui_behavior_demonstrated":
+        return "Displayed result observed", "blue", proof["reason"]
+    if status == "manual_preview":
+        # Its own wording: a check a person still has to do is never shown as something that was demonstrated.
+        return "Manual Preview check needed", "orange", proof["reason"]
+    if proof.get("ui_behavior") and status == "not_demonstrated":
+        return "Displayed result not demonstrated", "orange", proof["reason"]
     if status == "example_demonstrated":
         return "Registered example demonstrated", "blue", proof["reason"]
     if status in ("demonstrated", "observed_pair"):
@@ -179,7 +187,8 @@ def caveats(run):
     out = []
     copy = proof_copy(run)
     proof = (run or {}).get("proof_of_fix") or {}
-    if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "requested_examples_demonstrated", "not_applicable"):
+    if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "requested_examples_demonstrated",
+                                             "ui_behavior_demonstrated", "not_applicable"):
         out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
     attempt = last_with(run, "checks")
     for row in (attempt or {}).get("checks", []):
@@ -193,6 +202,32 @@ def caveats(run):
         out.append("Behavior is unverified: no behavioral check ran.")
     out.extend((run.get("proof_of_fix") or {}).get("warnings", []))
     return out
+
+
+def manual_preview(run):
+    """(heading, steps) of the manual Preview checklist a candidate carries, or None.
+
+    It is listed beside the automated evidence and is never part of it: the heading says so.
+    """
+    listed = (run or {}).get("manual_preview") or {}
+    if listed.get("status") != "needed" or not listed.get("checklist"):
+        return None
+    return "Manual Preview check needed · not automated proof", list(listed["checklist"])
+
+
+def ui_observations(proof):
+    """One line per declared UI observation: what was operated, with which fixture, and what each version displayed."""
+    lines = []
+    for row in ((proof or {}).get("ui_behavior") or {}).get("observations", {}).values():
+        def shown(side):
+            if "displayed" in side:
+                return "displayed " + json.dumps(side["displayed"], ensure_ascii=False)[:400]
+            return {"missing_control": "the control was not found"}.get(side.get("reported"), "nothing displayed was reported"
+                                                                         ) + f" ({side.get('status', '')[:80]})"
+        lines.append(f"{row['control']} · {row['action']} · fixture {row['fixture']['path']} ({row['fixture']['origin']})\n"
+                     f"Original: {shown(row['baseline'])}\nCandidate: {shown(row['candidate'])}\n"
+                     f"Expected: {json.dumps(row['expected'], ensure_ascii=False)[:400]}")
+    return lines
 
 
 def published(run):
