@@ -153,11 +153,18 @@ normal integration process. To keep two conversations active across unrelated
 requests, pass a distinct `--session /trusted/directory` before `talk` each time.
 The default is `~/.rockflow/conversation`. Keep session directories outside
 project checkouts and give them the same access controls as project run storage.
-Use `talk continue` after a blocked or interrupted run. Retry keeps the original
-run, checkout, pinned revision and product answers. It restores the last recorded candidate
-tree and plan in a fresh worktree and reruns checks. Each earlier blocking finding needs
-an explicit disposition and supporting evidence on re-review. Inspect the displayed
-error before retrying a provider failure.
+Use `talk continue` after a blocked or interrupted run. A run that already staged a
+candidate continues in place: the same run, checkout, tree, approvals and review records,
+with passing check results reused only for the identical tree and check configuration. A
+candidate changed by hand is verified again from the approval on. If the target branch
+moved under a directly typed request, the candidate's diff is carried onto the new base
+and nothing earlier is reused. Any other run restarts from its pinned revision in a fresh
+worktree, with the last recorded tree and plan, and reruns its checks. Say `abandon` to end
+a stopped candidate without touching the target, or `revise: <the request as it should
+be>` to restate it. Each earlier blocking finding needs
+an explicit disposition and supporting evidence on re-review. A model call the provider
+reported as temporarily unavailable is retried for you within a small fixed limit; inspect
+the displayed error before continuing after any other provider failure.
 
 The intake adapter interprets natural language, including the intended target.
 Only the operator's config can select a repository. If intake identifies a

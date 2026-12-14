@@ -349,6 +349,13 @@ attempt, and an identical invalid reply is never requested again.
 An adapter may raise `TemporaryFailure` for a confirmed safe-to-retry
 transport failure. Keep rate limits and authorization failures actionable
 for the operator. Ordinary adapter errors stop the model call sequence.
+The engine never guesses that an error was temporary: only `TemporaryFailure`
+is retried, within `temporary_retries`, and only the failed call is sent
+again. An adapter that sets `last_call = {"category": "provider_unavailable",
+"status_code": 503}` (any of 408, 502, 503, 504) before raising it gets a
+2 second and then a 5 second wait between tries; `"category": "timeout"`, or
+no reported cause, is retried at once. See
+[Temporary model failures](#temporary-model-failures).
 The subprocess adapter accepts an optional `analysis` model label and
 defaults it to the configured `plan` label for existing configurations.
 
@@ -654,6 +661,121 @@ a rollback (`previously_accepted`). Reading current status preserves the event.
 `proof_of_fix` keeps `status`, `category` and `reason`, and adds `reason_code`,
 one of the keys of `rockflow.verification.PROOF_REASON_CODES`. Branch on the
 code and show the reason. Records written before the code existed have none.
+
+## Verification and recovery
+
+Five additions to how a candidate is verified and how a stopped run goes on.
+None changes an existing project configuration, the runner protocol or what
+Accept requires.
+
+### Approving an edit to a protected test expectation
+
+When a direct request names a new expected value for a behavior that a
+protected test pins (`labels.format_label("fern")` should return `"FERN"`,
+while the protected test expects `"Fern"`), the candidate may change that one
+expected string literal. The run stops as `needs_input` with
+`protected_expectation_review` (`edit`: path, test, line, operation, input,
+old, new; `digest`). Nothing has run. The reply
+`Approve protected expectation <run> <digest>` approves exactly that edit on
+exactly that tree and runs the checks. The approval is bound to the project,
+base, candidate tree and check configuration, is recorded in
+`proof_of_fix.protected_expectation`, and is checked again at acceptance. The
+original suite is run unchanged first, and the revised assertion is run on the
+original (it must fail) and on the candidate (it must pass). Limits: one
+assertion with a plain string literal, a directly typed request, and the local
+runner with no setup of its own.
+
+### Blockers that need a decision
+
+A stop that another model attempt cannot resolve is recorded as
+`state["blocker"]` = `{kind, code, reason, action, ...}` and is not retried.
+The candidate is kept exactly as staged. `workspace.task_status` returns it as
+`blocker`, with `continuable` false where another attempt on the same base
+cannot change the outcome. Show `reason` and `action` as given.
+
+### Continuing, abandoning or revising a stopped candidate
+
+- `continue` on a blocked or interrupted change resumes the same run in place
+  when its candidate still matches (`Engine.recovery_mode(run)` returns
+  `resume`; `Engine.resume_blocked(run)`): same run id, checkout, tree, audit
+  trail and review records, with a fresh bounded correction and model-call
+  allowance recorded in `state["resume"]`. A passing check result is reused
+  only for the identical tree, check definition, check configuration and
+  reviewed paths (`check_reused` event); review calls are never reused.
+- A candidate tree changed by hand drops its approvals and is verified again
+  (`resume_invalidated`, reason `candidate_changed`).
+- When the target branch moved, a directly typed request is rebuilt on the new
+  base by carrying the candidate's diff over (`recovery_mode` returns `rebase`;
+  `state["rebased_from"]`; events `resume_invalidated` with reason
+  `baseline_moved`, `candidate_carried` or `candidate_not_carried`). No
+  approval, check result or review is carried.
+- `abandon` ends the candidate: run status `abandoned`, nothing written to the
+  target, nothing continuable or acceptable afterwards
+  (`Engine.abandon(run)`).
+- `revise: <the request as it should be>` abandons the candidate and starts
+  the restated request.
+
+### Declared UI observations
+
+A project test module can declare what one of its tests observes in the UI as
+a literal that RockFlow reads without importing the module:
+
+```python
+ROCKFLOW_UI_OBSERVATIONS = {
+    "TeamFilter.test_selecting_garden_shows_its_tasks": {
+        "fixture": "tests/fixtures/orchard_tasks.json",
+        "control": "Team",
+        "action": "select Garden",
+        "expected": {"rows": ["Prune the apple trees", "Mulch the beds"], "count": "2 of 5 tasks"},
+    },
+}
+```
+
+The test drives the UI with the project's own driver and that fixture, and
+reports what the UI displayed as one line of the check's output, written when
+the test process ends (an `atexit` handler writing to `sys.__stdout__`, so
+unittest's `-b` buffering does not swallow it):
+
+```text
+ROCKFLOW_UI_OBSERVATION {"test": "TeamFilter.test_selecting_garden_shows_its_tasks", "status": "displayed", "displayed": {...}}
+```
+
+or `{"status": "missing_control"}` when the control is not on the page.
+RockFlow runs the same narrowed command on the original, with the candidate's
+test module, and on the candidate. `proof_of_fix.ui_behavior.observations`
+holds, per test, the fixture (`origin` `project` for the project's own file,
+`approved` for a data file new with the approved candidate, which is fed to
+the original run as well), both sides' status and displayed value, and an
+`outcome`:
+
+| Proof status | Reason code | Meaning |
+| --- | --- | --- |
+| `ui_behavior_demonstrated` | `ui_displayed_result_changed` | The original displayed something else and the candidate displays the expected result. |
+| `not_demonstrated` | `ui_wrong_result` | The candidate displayed another result. |
+| `not_demonstrated` | `ui_setup_failure` | An import or setup error stopped the check before anything was displayed. |
+| `not_demonstrated` | `ui_missing_control` | The control was not found. |
+| `not_demonstrated` | `ui_unobserved` | The test ran without reporting what was displayed, or the two runs were not the same check. |
+| `not_demonstrated` | `ui_unchanged` | The original already displayed the expected result. |
+| `manual_preview` | `ui_check_not_automated` | The declared check was skipped here. |
+
+`manual_preview` is its own status and is never worded as proof. The
+candidate still has to pass its mandatory checks and the independent review,
+and Accept is unchanged. `state["manual_preview"]` holds a short `checklist`
+for the operator, and `task_status` adds `manual_preview: True`. Only a
+declared UI check is treated this way: any other newly added test that is
+skipped is refused as before. Source text is never evidence, and the displayed
+value is the one the project's test reported; RockFlow checks that the same
+command, the same fixture and a failing-then-passing run stand behind it.
+
+### Temporary model failures
+
+Each temporary model failure is kept in `state["model_retries"]` as typed
+facts (`role`, `call`, `attempt`, `cause`, `status_code`, `wait_seconds`,
+`outcome` of `retried`, `exhausted`, `budget` or `recovered`, `retries`,
+`limit`) and listed in the troubleshooting bundle with the final cause. A run
+that used up its retries stops as `blocked` with `failure_category`
+`temporary_failure` and can be continued. What is and is not retried is listed
+in the [runner response contract](SUBPROCESS_RUNNER.md#response-contract).
 
 ## What to validate in the host environment
 
