@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import time
 
@@ -103,6 +104,18 @@ def main():
     if mode == "process_failure":
         print(secret)
         return options.get("exit", 7)
+    failing = options.get("fail_first")
+    if failing and context["role"] in failing.get("roles", (context["role"],)):
+        # A provider that fails its first calls and then answers: the count is kept in a file between processes.
+        counter = Path(failing["counter"])
+        failed = int(counter.read_text()) if counter.exists() else 0
+        if failed < failing["count"]:
+            counter.write_text(str(failed + 1))
+            args.response.write_text(json.dumps(dict({"success": False, "complete": False, "text": ""},
+                                                     **failing["fields"])), encoding="utf-8")
+            if failing.get("die"):  # Stopped from outside after it wrote its answer, as a cancelled runner is.
+                os.kill(os.getpid(), signal.SIGTERM)
+            return failing.get("exit", 0)
     output = {"success": True, "complete": True, "text": '{"ok":true}'}
     if mode == "smoke":
         output["text"] = json.dumps(smoke_reply(request, context))

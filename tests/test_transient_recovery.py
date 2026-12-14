@@ -1,0 +1,271 @@
+"""Recovery from model failures the provider itself reported as temporary, and nothing else.
+
+A fictional subprocess runner stands in for a provider that fails its first calls. The engine, Git and the
+adapter are real; no real model or provider is called, and the waits between retries are recorded, not slept.
+"""
+import json
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from rockflow.core import LocalRunner, Settings, TemporaryFailure
+from rockflow.engine import Engine
+from rockflow.git import GitRepo
+from rockflow.model import load_model
+from rockflow.troubleshooting import bundle, model_retries
+from rockflow.workspace import _model_wait, task_status
+from test_model_diagnostics import FIXTURES, PLAN, ScriptedReplies
+
+ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
+MARKER = "SENSITIVE_FIXTURE_MARKER"
+INSPECT = {"inspect": {"reads": ["web/site.css"]}}
+REPLIES = {
+    "plan": [INSPECT, json.loads(PLAN)],
+    "implement": [INSPECT, {"summary": "Raise the font size",
+                            "edits": [{"path": "web/site.css", "old": "14px", "new": "16px"}]}],
+    "review": {"verdict": "pass", "summary": "Only the stylesheet changed.", "findings": []},
+}
+REQUEST = "Make the order summary easier to scan"
+
+
+class Cancelled(ScriptedReplies):
+    """The operator stops the task while the plan is being written."""
+
+    def complete(self, role, system, context):
+        if role == "plan" and context["observations"]:
+            self.plan_calls.append("")
+            raise KeyboardInterrupt
+        return super().complete(role, system, context)
+
+
+class Project(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        app = self.root / "app"
+        (app / "web").mkdir(parents=True)
+        (app / "web" / "site.css").write_text(".summary { font-size: 14px; }\n")
+        self.repo = GitRepo(app)
+        self.repo.init("main")
+        self.repo.git("config", "user.name", "Recovery Test")
+        self.repo.git("config", "user.email", "recovery@example.invalid")
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-m", "Start")
+        self.base = self.repo.head("main")
+        self.runner = self.root / "runner.py"
+        shutil.copyfile(FIXTURES / "fake_runner.py", self.runner)
+        self.config = self.root / "runner.json"
+        self.waits = []
+        patcher = patch.object(Engine, "pause", staticmethod(self.waits.append))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def settings(self, retries=None, model_options=None):
+        raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": 0, "checks": []}
+        if retries is not None:
+            raw["budgets"] = {"temporary_retries": retries}
+        if model_options:
+            raw.update(adapter=ADAPTER, model_options=model_options)
+        return Settings.parse(raw, self.root)
+
+    def run_with_provider(self, failing=None, retries=None, **runner):
+        """One change through the real subprocess adapter. failing: how the fictional provider's first calls fail."""
+        options = {"mode": "scripted", "replies": REPLIES, "stderr": MARKER, **runner}
+        if failing:
+            failing.setdefault("fields", {})
+            failing["fields"] = dict({"error": MARKER, "provider_model": MARKER}, **failing["fields"])
+            options["fail_first"] = dict(failing, counter=str(self.root / "failed.count"))
+        self.config.write_text(json.dumps(options))
+        model_options = {"interpreter": sys.executable, "runner": str(self.runner), "config_path": str(self.config),
+                         "models": dict.fromkeys(("plan", "implement", "review", "weekly"), "fixture")}
+        engine = Engine(self.settings(retries, model_options), load_model(ADAPTER, model_options), LocalRunner())
+        state = engine.change(REQUEST)
+        self.directory = engine.status_path(state["id"]).parent
+        self.events = [json.loads(line) for line in (self.directory / "events.jsonl").read_text().splitlines()]
+        return state
+
+    def calls(self, stage="model_call"):
+        return [event.get("role") for event in self.events if event["stage"] == stage]
+
+    def assert_no_secret(self, state, *texts):
+        for text in (*texts, bundle(state, run_directory=self.directory), (self.directory / "events.jsonl").read_text(),
+                     (self.directory / "run.json").read_text()):
+            self.assertNotIn(MARKER, text)
+
+
+class Recovery(Project):
+    def test_a_temporarily_unavailable_provider_is_retried_and_the_finished_work_is_kept(self):
+        """The review call fails once with HTTP 503. Only that call is sent again; planning and the edit are not."""
+        state = self.run_with_provider(dict(count=1, roles=["review"], fields={"status_code": 503}))
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(self.waits, [2])
+        self.assertEqual(self.calls(), ["plan", "plan", "implement", "implement", "review", "review"])
+        self.assertEqual((len(self.calls("edit_start")), len(self.calls("candidate"))), (1, 1))
+        self.assertEqual(len(state["attempts"]), 1)
+        failed, recovered = state["model_retries"]
+        self.assertEqual(failed, {"role": "review", "call": 5, "attempt": 1, "cause": "provider_unavailable",
+                                  "status_code": 503, "wait_seconds": 2, "outcome": "retried", "retries": 0, "limit": 1})
+        self.assertEqual(recovered, {"role": "review", "call": 6, "outcome": "recovered", "retries": 1})
+        # Both tries of the review are on record, and only the second one carries a verdict.
+        self.assertEqual([(call["result"], call.get("verdict")) for call in state["review_calls"]],
+                         [("temporary failure", None), ("verdict", "pass")])
+        report = bundle(state, run_directory=self.directory)
+        self.assertIn("Temporary model failures and retries\n"
+                      "- review | model call 5 | attempt 1 | cause: provider_unavailable (HTTP 503) | waited 2 s | retried\n"
+                      "- review | model call 6 | completed after 1 retried temporary failure(s)\n", report)
+        self.assertNotIn("Final cause", report)
+        self.assertIn("transport: provider_unavailable", report)
+        self.assert_no_secret(state)
+        # Nothing reached the target branch on the way.
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_each_temporary_status_is_retried_whether_or_not_the_runner_exits_cleanly(self):
+        for status, exit_code in ((408, 0), (502, 0), (503, 1), (504, 0)):
+            with self.subTest(status=status, exit=exit_code):
+                self.waits.clear()
+                if (self.root / "failed.count").exists():
+                    (self.root / "failed.count").unlink()
+                state = self.run_with_provider(dict(count=1, roles=["plan"], exit=exit_code, fields={"status_code": status}))
+                self.assertEqual(state["status"], "ready", state.get("error"))
+                self.assertEqual(self.waits, [2])
+                self.assertEqual(state["model_retries"][0]["status_code"], status)
+
+
+class Exhaustion(Project):
+    def test_retries_stop_at_the_limit_and_the_final_cause_is_shown(self):
+        state = self.run_with_provider(dict(count=99, fields={"status_code": 503}), retries=2)
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        # Three tries of the one call, two bounded waits, and then it stops.
+        self.assertEqual(self.calls(), ["plan"] * 3)
+        self.assertEqual(self.waits, [2, 5])
+        self.assertEqual([(row["attempt"], row["outcome"], row["retries"], row["limit"]) for row in state["model_retries"]],
+                         [(1, "retried", 0, 2), (2, "retried", 1, 2), (3, "exhausted", 2, 2)])
+        report = bundle(state, run_directory=self.directory)
+        self.assertIn("- plan | model call 3 | attempt 3 | cause: provider_unavailable (HTTP 503) | "
+                      "not retried: retry limit reached\n"
+                      "Final cause: provider_unavailable (HTTP 503) at plan | automatic retries used: 2 of 2\n", report)
+        self.assertEqual(report.count("transport: provider_unavailable"), 3)
+        status = task_status({"turn": {"status": "dispatched"}, "run": state})
+        for word in ("provider failure", "HTTP 503", "service unavailable"):
+            self.assertIn(word, status["detail"])
+            self.assertIn(word, report)
+        self.assertNotIn("Cause unknown", status["detail"])
+        self.assertTrue(status["continuable"])
+        self.assert_no_secret(state, status["detail"], state["error"])
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_no_retry_budget_means_no_retry(self):
+        state = self.run_with_provider(dict(count=99, fields={"status_code": 503}), retries=0)
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        self.assertEqual((self.calls(), self.waits), (["plan"], []))
+        self.assertIn("automatic retries used: 0 of 0", bundle(state))
+
+
+class NotRetried(Project):
+    def test_permanent_unknown_and_cancelled_failures_get_exactly_one_call(self):
+        cases = (
+            ("authentication", dict(fields={"status_code": 401}), "runner_failure"),
+            ("access denied", dict(fields={"status_code": 403}), "runner_failure"),
+            ("a named permanent cause beside a temporary status",
+             dict(fields={"status_code": 503, "error": {"code": "permission_denied", "message": MARKER}}), "runner_failure"),
+            ("invalid key", dict(exit=1, fields={"error": {"code": "invalid_api_key", "message": MARKER}}), "process"),
+            ("a status that is not temporary by definition", dict(fields={"status_code": 500}), "runner_failure"),
+            ("a bad request", dict(fields={"status_code": 400}), "runner_failure"),
+            ("an unknown process failure", dict(exit=3, fields={}), "process"),
+            ("a runner stopped by a signal after reporting 503", dict(die=True, fields={"status_code": 503}), "process"),
+            ("a rate limit, which waits for the operator as before", dict(fields={"status_code": 429}), "rate_limit"),
+            ("an exhausted quota", dict(fields={"error": {"code": "insufficient_quota"}}), "quota_exhausted"),
+        )
+        for name, failing, category in cases:
+            with self.subTest(name):
+                counter = self.root / "failed.count"
+                if counter.exists():
+                    counter.unlink()
+                state = self.run_with_provider(dict(failing, count=99), retries=2)
+                self.assertEqual((state["status"], state["failure_category"]), ("blocked", category), state.get("error"))
+                self.assertEqual((self.calls(), self.waits), (["plan"], []))
+                self.assertNotIn("model_retries", state)
+                self.assertNotIn("Temporary model failures", bundle(state, run_directory=self.directory))
+                self.assertEqual(counter.read_text(), "1")
+                self.assert_no_secret(state, state["error"])
+
+    def test_an_invalid_reply_is_corrected_with_a_changed_request_and_never_as_a_transport_retry(self):
+        model = ScriptedReplies([('{"summary": "Raise the font size", "steps": [', {}), (PLAN, {})])
+        state = Engine(self.settings(2), model, LocalRunner()).change(REQUEST)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(self.waits, [])
+        self.assertNotIn("model_retries", state)
+        self.assertEqual(model.plan_calls[0], "")
+        self.assertTrue(model.plan_calls[1])  # The second request says what was wrong with the first reply.
+
+    def test_an_unidentified_adapter_error_or_a_cancellation_is_not_retried(self):
+        for error, expected in ((ConnectionError("connection reset " + MARKER), "blocked"),
+                                (RuntimeError("unknown " + MARKER), "blocked")):
+            with self.subTest(type(error).__name__):
+                model = ScriptedReplies([(error, {})])
+                state = Engine(self.settings(2), model, LocalRunner()).change(REQUEST)
+                self.assertEqual((state["status"], state["failure_category"]), (expected, "model"))
+                self.assertEqual((len(model.plan_calls), self.waits), (1, []))
+                self.assertNotIn("model_retries", state)
+                self.assertNotIn(MARKER, state["error"])
+        model = Cancelled([])
+        state = Engine(self.settings(2), model, LocalRunner()).change(REQUEST)
+        self.assertEqual(state["status"], "interrupted")
+        self.assertEqual((len(model.plan_calls), self.waits), (1, []))
+        self.assertNotIn("model_retries", state)
+
+
+class AdapterContract(Project):
+    """What an in-process adapter reports decides: the engine never guesses that an error was temporary."""
+
+    def test_an_adapter_that_reports_the_provider_unavailable_gets_the_bounded_wait(self):
+        failure = (TemporaryFailure("Provider unavailable " + MARKER), {"category": "provider_unavailable", "status_code": 503})
+        model = ScriptedReplies([failure, (PLAN, {})])
+        engine = Engine(self.settings(), model, LocalRunner())
+        state = engine.change(REQUEST)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual((len(model.plan_calls), self.waits), (2, [2]))
+        self.assertEqual([row["outcome"] for row in state["model_retries"]], ["retried", "recovered"])
+        report = bundle(state, run_directory=engine.status_path(state["id"]).parent)
+        self.assertIn("cause: provider_unavailable (HTTP 503) | waited 2 s | retried", report)
+        self.assertNotIn(MARKER, report)
+
+    def test_a_temporary_failure_without_a_reported_cause_is_retried_at_once_as_before(self):
+        model = ScriptedReplies([(TemporaryFailure("Runner timed out"), {}), (PLAN, {})])
+        state = Engine(self.settings(), model, LocalRunner()).change(REQUEST)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual((len(model.plan_calls), self.waits), (2, []))
+        self.assertEqual(state["model_retries"][0]["cause"], "temporary_failure")
+        self.assertNotIn("status_code", state["model_retries"][0])
+
+    def test_the_retry_rows_render_only_typed_facts(self):
+        rows = [{"role": MARKER, "call": MARKER, "attempt": "1; " + MARKER, "cause": MARKER, "status_code": MARKER,
+                 "wait_seconds": MARKER, "outcome": MARKER, "retries": MARKER, "limit": MARKER},
+                {"role": "plan", "call": 2, "attempt": 2, "cause": "timeout", "outcome": "exhausted", "retries": 1,
+                 "limit": 1, "error": MARKER}, MARKER]
+        text = "\n".join(model_retries({"model_retries": rows}))
+        self.assertNotIn(MARKER, text)
+        self.assertIn("Final cause: timeout at plan | automatic retries used: 1 of 1", text)
+        self.assertEqual(model_retries({}), [])
+        self.assertEqual(model_retries({"model_retries": MARKER}), [])
+
+
+class WaitingStatus(unittest.TestCase):
+    def test_the_status_says_why_it_is_waiting(self):
+        events = [{"stage": "model_call", "role": "review"},
+                  {"stage": "temporary_failure", "role": "review", "operation": "model", "will_retry": True,
+                   "cause": "provider_unavailable", "error": "x"},
+                  {"stage": "model_transport", "role": "review", "category": "provider_unavailable", "status_code": 503}]
+        self.assertEqual(_model_wait(events), "Retrying after a temporary provider failure")
+        self.assertTrue(_model_wait(events + [{"stage": "model_call", "role": "review"}]).startswith(
+            "Retrying after a temporary provider failure"))
+        events[1]["will_retry"] = False
+        self.assertIsNone(_model_wait(events))
+
+
+if __name__ == "__main__":
+    unittest.main()

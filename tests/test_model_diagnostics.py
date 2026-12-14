@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rockflow.core import LocalRunner, Settings, Stop, TemporaryFailure
 from rockflow.engine import Engine
@@ -167,7 +168,9 @@ class EngineTests(unittest.TestCase):
             ("process_failure", 1, {}, "process",
              ("without usable provider error details", "exit 1", "Cause unknown", "local logs")),
             ("provider_meta", 1, {"status_code": 401}, "process", ("provider", "authentication", "HTTP 401", "exit 1")),
-            ("provider_meta", 0, {"status_code": 504}, "runner_failure", ("provider", "HTTP 504", "Cause unknown", "local logs")),
+            ("provider_meta", 0, {"status_code": 500}, "runner_failure", ("provider", "HTTP 500", "Cause unknown", "local logs")),
+            # A status that is temporary by definition is retried within the budget, then stops with its cause.
+            ("provider_meta", 0, {"status_code": 504}, "temporary_failure", ("provider", "HTTP 504", "gateway timed out")),
             ("provider_meta", 1, {"error": {"code": "permission_denied", "message": marker}},
              "process", ("provider", "permission", "exit 1")),
             ("provider_meta", 1, {"status_code": 429}, "rate_limit", ("provider", "rate limit", "HTTP 429", "exit 1")),
@@ -179,11 +182,12 @@ class EngineTests(unittest.TestCase):
                                               "fields": {"success": False, "text": marker, "error": marker,
                                                          "provider_model": marker, marker: marker, **fields}}))
                 engine = Engine(settings, load_model(adapter, options), LocalRunner())
-                state = engine.change("Make the order summary easier to scan")
+                with patch.object(Engine, "pause", staticmethod(lambda seconds: None)):  # The wait is not slept here.
+                    state = engine.change("Make the order summary easier to scan")
                 directory = engine.status_path(state["id"]).parent
                 events = (directory / "events.jsonl").read_text()
                 calls = [row for row in map(json.loads, events.splitlines()) if row["stage"] == "model_transport"]
-                self.assertEqual(len(calls), 2 if mode == "timeout" else 1)
+                self.assertEqual(len(calls), 2 if category == "temporary_failure" else 1)
                 self.assertEqual((state["status"], state["failure_category"]), ("blocked", category))
                 self.assertEqual(calls[-1].get("exit_code"), exit_code)
                 status = task_status({"turn": {"status": "dispatched"}, "run": state})["detail"]

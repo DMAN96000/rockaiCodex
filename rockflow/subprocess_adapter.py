@@ -18,7 +18,7 @@ from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import Stop, TemporaryFailure, capture, number, object_keys, text
 from .model import (JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
                     response_shape, usage_counts)
-from .troubleshooting import PROVIDER_CAUSES, RUNNER_FAILURES, subprocess_failure
+from .troubleshooting import PROVIDER_CAUSES, RUNNER_FAILURES, TEMPORARY_STATES, TRANSIENT_STATUS, subprocess_failure
 
 
 REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens", "api_type")
@@ -218,7 +218,7 @@ class SubprocessModel:
                     metadata["exit_code"] = exit_code
                 metadata["elapsed_seconds"] = round(time.monotonic() - started, 3)
                 message = subprocess_failure(dict(metadata, role=role, category=kind)) or message
-            if kind == "timeout":
+            if kind in TEMPORARY_STATES:
                 raise TemporaryFailure(message)
             raise Stop(message, category=kind)
 
@@ -334,6 +334,11 @@ class SubprocessModel:
                     rate_limit((error_info if isinstance(error_info, str) else "") + "\n" + result.output)
                 if not success and metadata.get("provider_code") == "context_length_exceeded":
                     fail("context_limit", "Provider rejected the request for exceeding its context window.")
+                if (not success and metadata.get("status_code") in TRANSIENT_STATUS and "provider_code" not in metadata
+                        and result.code >= 0):
+                    # The provider said so itself, with a status that is temporary by definition. A runner that died
+                    # from a signal, a named permanent cause, or a failure without such a status is never read this way.
+                    fail("provider_unavailable", "Model provider was temporarily unavailable.")
                 if result.code != 0:
                     fail("process", f"Model runner exited with code {result.code}")
                 if reason in OUTPUT_LIMIT_FINISHES:

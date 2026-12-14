@@ -19,7 +19,12 @@ UNKNOWN = "not available"
 NA = "not applicable"
 EFFECTIVE_DIFF = "effective base to reviewed tree"
 PRIOR_DIFF = "prior candidate to reviewed tree"
-RUNNER_FAILURES = ("timeout", "process", "runner_failure", "rate_limit", "quota_exhausted", "context_limit")
+RUNNER_FAILURES = ("timeout", "process", "runner_failure", "rate_limit", "quota_exhausted", "context_limit",
+                   "provider_unavailable")
+# Provider answers that are temporary by definition. A status outside this table is never retried on its own.
+TRANSIENT_STATUS = {408: "request timed out", 502: "bad gateway", 503: "service unavailable", 504: "gateway timed out"}
+# Transport states an adapter reports for a failure it identified as temporary. Only these are retried.
+TEMPORARY_STATES = ("timeout", "provider_unavailable")
 
 # Only these runner-reported codes carry a provider-specific explanation.
 PROVIDER_CAUSES = {
@@ -193,7 +198,7 @@ def subprocess_failure(call):
             fields.append(f"{limit} s deadline")
     elif cause or (http is not None and http >= 400):
         message = "Runner reported a provider failure"
-        cause = cause or {401: "authentication failed", 403: "access denied", 429: "rate limited"}.get(http)
+        cause = cause or {401: "authentication failed", 403: "access denied", 429: "rate limited", **TRANSIENT_STATUS}.get(http)
         if cause:
             fields.append(cause)
         else:
@@ -216,7 +221,7 @@ def recorded_runner_failure(run):
     if (run.get("runtime_identity") or {}).get("adapter") != "subprocess" or not isinstance(call, dict):
         return ""
     category = call.get("category")
-    if run.get("failure_category") != ("temporary_failure" if category == "timeout" else category):
+    if run.get("failure_category") != ("temporary_failure" if category in TEMPORARY_STATES else category):
         return ""  # A later stop can have a different cause.
     if category == "process" and "exit_code" not in call:
         # Earlier adapters kept the exit code and deadline only in fixed RockFlow messages.
@@ -302,6 +307,43 @@ def _activity(directory):
     return [f"Last recorded activity: {last}", *lines]
 
 
+_RETRY_OUTCOMES = {"retried": "retried", "exhausted": "not retried: retry limit reached",
+                   "budget": "not retried: no model calls left for this step", "recovered": "completed"}
+
+
+def model_retries(run):
+    """Each temporary model failure, whether it was retried, and how the last one ended. Typed facts only: a role,
+    a fixed transport state, an HTTP status, counts and seconds. Never an adapter's own message."""
+    rows = run.get("model_retries")
+    if not isinstance(rows, list) or not rows:
+        return []
+    lines = ["Temporary model failures and retries"]
+    final = None
+    for row in rows[-24:]:
+        if not isinstance(row, dict):
+            continue
+        role = _fixed(row.get("role"), ROLES)
+        outcome = row.get("outcome")
+        call = f"- {role} | model call {_integer(row.get('call'), 1)}"
+        if outcome == "recovered":
+            lines.append(f"{call} | completed after {_integer(row.get('retries'), 1)} retried temporary failure(s)")
+            final = None
+            continue
+        http = row.get("status_code")
+        cause = _fixed(row.get("cause"), TEMPORARY_STATES + ("temporary_failure",))
+        cause += f" (HTTP {http})" if type(http) is int and 100 <= http <= 599 else ""
+        wait = row.get("wait_seconds")
+        waited = f" | waited {wait:g} s" if outcome == "retried" and type(wait) in (int, float) and 0 < wait <= 60 else ""
+        lines.append(f"{call} | attempt {_integer(row.get('attempt'), 1)} | cause: {cause}{waited} | "
+                     + _RETRY_OUTCOMES.get(outcome if isinstance(outcome, str) else "", NOT_RETAINED))
+        final = (role, cause, row)
+    if final and final[2].get("outcome") in ("exhausted", "budget"):
+        role, cause, row = final
+        lines.append(f"Final cause: {cause} at {role} | automatic retries used: {_integer(row.get('retries'))} of "
+                     f"{_integer(row.get('limit'))}")
+    return lines
+
+
 def bundle(run, *, turn_directory=None, run_directory=None):
     """Render only typed identifiers, fixed labels, timestamps and numerical evidence."""
     runtime = run.get("runtime_identity") or {}
@@ -335,6 +377,9 @@ def bundle(run, *, turn_directory=None, run_directory=None):
         diagnostic = recorded_runner_failure(run)
         if diagnostic:
             lines.append(diagnostic)
+    retried = model_retries(run)
+    if retried:
+        lines.extend(("", *retried))
     lines.extend(("", "Review input passed by RockFlow to the model adapter"))
     review_calls = run.get("review_calls")
     if not review_calls:

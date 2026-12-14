@@ -24,7 +24,7 @@ from .behavior_examples import SETUP_ACTION, STALE, assertion_evidence, require_
 from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
-from .troubleshooting import review_input, runtime_identity
+from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, errors_attributed,
                            inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, proof_summary, run_counts, test_module, test_outcomes)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
@@ -141,6 +141,11 @@ class Engine:
         return Explorer(repo, record, self.cfg.read, request, excluded=self.hidden_paths,
                         local_read=self.cfg.local_read, **revision)
 
+    # Seconds waited before the first and the later automatic retries of a call the provider itself reported as
+    # temporarily unavailable. A timeout already spent its whole deadline and is retried at once, as before.
+    RETRY_WAITS = (2, 5)
+    pause = staticmethod(time.sleep)
+
     @staticmethod
     def check_retry_time(state):
         retry_at = state.get("retry_at")
@@ -184,8 +189,13 @@ class Engine:
             if not notes[field]:
                 del notes[field]
         temporary_left = budgets.temporary_retries
+        temporary_tries, retry_wait = 0, 0
         limit = min(attempts, budgets.calls_per_role) if attempts else budgets.calls_per_role
         for call in range(1, limit + 1):
+            if retry_wait:
+                # Only the failed call is sent again, after a short bounded wait. Nothing already done is repeated.
+                self.pause(retry_wait)
+                retry_wait = 0
             run_calls = record.state.get("model_calls", 0)
             # A resume the operator asked for starts its own bounded count, as the retry run it replaces did.
             spent = run_calls - (record.state.get("resume") or {}).get("model_calls", 0)
@@ -268,9 +278,25 @@ class Engine:
             except TemporaryFailure as exc:
                 if review_call is not None:
                     review_call["result"] = "temporary failure"
-                record.note("temporary_failure", role=role, operation="model", error=str(exc),
-                            will_retry=bool(temporary_left and progress["calls_remaining"]))
-                if not temporary_left or not progress["calls_remaining"]:
+                will_retry = bool(temporary_left and progress["calls_remaining"])
+                # What the adapter itself identified, as typed facts. Its message is kept out of the retry record.
+                reported = getattr(self.model, "last_call", None)
+                reported = reported if isinstance(reported, dict) else {}
+                cause = reported.get("category") if reported.get("category") in TEMPORARY_STATES else "temporary_failure"
+                temporary_tries += 1
+                if will_retry and cause == "provider_unavailable":
+                    retry_wait = self.RETRY_WAITS[min(temporary_tries, len(self.RETRY_WAITS)) - 1]
+                row = dict(role=role, call=run_calls + 1, attempt=temporary_tries, cause=cause,
+                           outcome="retried" if will_retry else "exhausted" if not temporary_left else "budget",
+                           retries=budgets.temporary_retries - temporary_left, limit=budgets.temporary_retries)
+                if type(reported.get("status_code")) is int and cause != "temporary_failure":
+                    row["status_code"] = reported["status_code"]
+                if retry_wait:
+                    row["wait_seconds"] = retry_wait
+                record.state["model_retries"] = (record.state.get("model_retries") or [])[-23:] + [row]
+                record.note("temporary_failure", role=role, operation="model", error=str(exc), will_retry=will_retry,
+                            attempt=temporary_tries, cause=cause, **({"wait_seconds": retry_wait} if retry_wait else {}))
+                if not will_retry:
                     raise
                 temporary_left -= 1
                 continue
@@ -296,6 +322,12 @@ class Engine:
                     record.note("model_transport", **metadata)
                     if metadata.get("category") and metadata["category"] != "ok":
                         record.state["model_diagnostic"] = {**metadata, "role": role}
+            if temporary_tries:
+                # The retried call came back. Recorded so the diagnostics show how the earlier failures ended.
+                record.state["model_retries"] = (record.state.get("model_retries") or [])[-23:] + [dict(
+                    role=role, call=run_calls + 1, outcome="recovered", retries=temporary_tries)]
+                record.note("temporary_recovered", role=role, retries=temporary_tries)
+                temporary_tries = 0
             continuation = {}
             try:
                 value = model_object(reply, allow_fence=not getattr(self.model, "normalizes_json_fence", False),

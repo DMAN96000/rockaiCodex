@@ -139,7 +139,20 @@ How a reply that cannot be used is handled:
     unrecognized one, or a normal finish, which means malformed JSON rather than
     truncation.
 - **Timeouts and other temporary failures** are still retried within
-  `temporary_retries`.
+  `temporary_retries` (default 1, at most 2). Only the failed call is sent
+  again; finished planning, edits, checks and reviews are kept.
+  - A runner timeout is retried at once, as before.
+  - A response with `success` not `true` and a `status_code` of 408, 502, 503
+    or 504 is read as the provider being temporarily unavailable. It is retried
+    after a 2 second wait, then a 5 second wait.
+  - Nothing else is retried automatically: other statuses (including 400, 401,
+    403 and 500), a named cause such as `invalid_api_key` or
+    `permission_denied`, a non-zero exit without such a status, a runner ended
+    by a signal, a rate limit or exhausted quota (these stop and wait for you,
+    as before), and an invalid reply (corrected with a changed request).
+  - Each temporary failure, whether it was retried, and the final cause are
+    listed in the troubleshooting bundle as typed facts only: role, call
+    number, state, HTTP status, seconds waited.
 
 `example/smoke-project.json` supplies the actual CLI project format. The
 smoke scripts populate its `model_options` and write the runnable project

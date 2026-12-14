@@ -137,10 +137,13 @@ def _model_wait(events):
     retry = (failure.get("stage") == "temporary_failure" and failure.get("operation") == "model"
              and failure.get("will_retry") is True and latest.get("role", role) == role
              and transport.get("role", role) == role
-             and (transport.get("category") == "timeout" or TIMED_OUT.search(str(failure.get("error", "")))))
+             and (transport.get("category") in ("timeout", "provider_unavailable")
+                  or failure.get("cause") == "provider_unavailable" or TIMED_OUT.search(str(failure.get("error", "")))))
     if not (call or retry):
         return None
-    detail = "Retrying after a timeout" if retry else "Waiting on the model"
+    unavailable = "provider_unavailable" in (transport.get("category"), failure.get("cause"))
+    detail = ("Retrying after a temporary provider failure" if retry and unavailable else
+              "Retrying after a timeout" if retry else "Waiting on the model")
     if call:
         try:
             elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(latest["time"])
