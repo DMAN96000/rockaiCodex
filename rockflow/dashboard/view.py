@@ -561,6 +561,31 @@ def evidence_lines(run):
     return lines
 
 
+def expectation_edit(edit):
+    """(location, values) of one protected expectation edit: where it is, and the call with both expected values."""
+    return (f"{edit['path']} · line {edit['line']} · {edit['test']}",
+            f"{edit['operation']}({edit['input']!r})\nExpected before {edit['old']!r}\nExpected now {edit['new']!r}")
+
+
+def expectation_evidence(proof):
+    """What the isolated runs showed for an approved expectation edit, one line each. Empty when none is recorded."""
+    record = (proof or {}).get("protected_expectation")
+    if not record:
+        return []
+    suite, revised = record.get("original_suite") or {}, record.get("revised_assertion")
+    passed = suite.get("code") == 0 and suite.get("status") == "ok"
+    lines = [f"Original suite on {str(suite.get('tree'))[:12]}: " + (
+        f"passed, with {suite.get('test')} passing" if passed else f"did not pass ({suite.get('test')}: {suite.get('status')})")]
+    if revised:
+        lines.append(f"Revised assertion on the original ({revised['original_tree'][:12]}): returned "
+                     f"{revised['original_returned']!r}, expected {revised['expected']!r}")
+        lines.append(f"Revised assertion on the candidate ({revised['candidate_tree'][:12]}): returned "
+                     f"{revised['candidate_returned']!r}")
+    else:
+        lines.append("Revised assertion: not observed on both revisions")
+    return lines
+
+
 def approval_notes(run):
     """(replaced, lines, assembled) for a candidate awaiting approval: why it replaces an earlier checked candidate,
     what its checks can show, and whether a before-and-after case was assembled. Shown before the approve button."""

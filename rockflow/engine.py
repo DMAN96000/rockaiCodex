@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import actions, continuity, requested_checks, reviews
+from . import actions, continuity, protected_expectations, requested_checks, reviews
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -25,7 +25,7 @@ from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import review_input, runtime_identity
-from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, errors_attributed,
+from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, errors_attributed,
                            inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, proof_summary, run_counts, test_module, test_outcomes)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
@@ -58,6 +58,7 @@ class Engine:
         self.decisions = []
         self.baseline_tests = set()
         self.tests_only = False
+        self.expectation_paths = set()  # Protected tests whose one pinned expectation a request contradicts, per run advanced.
         self.selected_targets = None  # The targets of the item a candidate implements, set for each run advanced.
         self.checks = {check.name: check for check in settings.checks}
         self.check_ids = {name: f"check-{index}" for index, name in enumerate(self.checks, 1)}
@@ -485,13 +486,16 @@ class Engine:
         case_files = {c.regression_cases for c in self.checks.values() if c.regression_cases}
         if self.tests_only and any(not (p in case_files or test_module(p) or p.startswith("tests/")) for p in paths):
             raise Stop("Tests-only request: source edits are outside the configured turn scope", category="policy")
-        if self.baseline_tests.intersection(paths):
+        # A protected test that pins the value a request explicitly changes may be planned. What is staged there is
+        # then held to that one expected literal, and to the operator's approval of it, before anything runs.
+        guarded = set(paths) - self.expectation_paths
+        if self.baseline_tests.intersection(guarded):
             raise Stop("Existing regression files are protected by check policy. Reconcile changed expectations in the "
                        "project’s own review workflow, then start from the accepted revision.", category="policy")
         if set(paths).intersection(self.cfg.local_read):
             raise Stop("Local reference inputs are read-only", category="policy")
         for check in self.checks.values():
-            if any(matches(path, check.protected_paths) for path in paths):
+            if any(matches(path, check.protected_paths) for path in guarded):
                 raise Stop(f"The plan touches files protected by check {check.name}", category="policy")
 
     @staticmethod
@@ -1489,6 +1493,10 @@ class Engine:
 
     def _check_proof_policy(self, state):
         proof = state.get("proof_of_fix") or {}
+        if ((proof.get("protected_expectation") or (state.get("approved_expectation") and state.get("candidate_tree")))
+                and not protected_expectations.binding_matches(state, proof, self.identity, self.context["checks"])):
+            raise Stop("The approved protected expectation does not match this project, base, candidate and checks. "
+                       "Run a fresh request.", category="outdated_proof")
         if proof.get("status") == "requested_examples_demonstrated" and not requested_checks.binding_matches(state, proof):
             raise Stop("The observed examples do not match this request and approved revision. Run a fresh comparison.",
                        category="outdated_proof")
@@ -1511,7 +1519,14 @@ class Engine:
             reply = text(answer, "Product answer")
             pending = state.get("test_review_tree")
             if pending:
-                if reply != f"Run reviewed tests {state['id']} {pending}":
+                decision = state.get("protected_expectation_review")
+                if decision and reply != protected_expectations.reply(decision):
+                    # An approval to run tests, of another edit or of an earlier candidate is not this decision.
+                    raise Stop("This candidate changes a protected test expectation and is waiting for approval of "
+                               "that exact edit, so nothing else can be added to it. Review the edit and the candidate "
+                               "diff and reply with the approval shown in the question, or start a separate request "
+                               "for a different change.")
+                if not decision and reply != f"Run reviewed tests {state['id']} {pending}":
                     raise Stop("This candidate is waiting for approval to run its checks, so nothing else can be added "
                                "to it. Review the candidate diff and approve the exact tree shown in the question, or "
                                "start a separate request for a different change.")
@@ -1520,6 +1535,18 @@ class Engine:
                 actual = repo.diff(state["base"], tree, complete=True).encode("utf-8")
                 if tree != pending or shown != actual:
                     raise Stop("The candidate changed since the test review. Start a fresh request.")
+                if decision:
+                    current = protected_expectations.grant(
+                        state["id"], self.identity, state["base"], tree, self.context["checks"],
+                        [c["name"] for c in state["selected_checks"]], decision.get("edit") or {})
+                    if current != decision:
+                        raise Stop("The approval shown no longer matches this project, base, candidate and checks. "
+                                   "Start a fresh request.")
+                    state["approved_expectation"] = dict(decision, approved=now())
+                    del state["protected_expectation_review"]
+                    record.note("protected_expectation_approved", digest=decision["digest"], tree=tree, **decision["edit"])
+                else:
+                    state.pop("approved_expectation", None)
                 state["approved_test_tree"] = pending
                 state["approved_check_names"] = [c["name"] for c in state["selected_checks"]]
                 state.pop("approved_call_observation", None)
@@ -1664,6 +1691,7 @@ class Engine:
             shared["prior_analysis"] = trigger["prior_analysis"]
         stated_examples = requested_checks.direct_examples(state)
         literal_request = stated_examples if requested_checks.answers_keep_examples(state) else []
+        self.expectation_paths, pinned = set(), None
         if (literal_request and type(self.runner) is LocalRunner and not any(c.regression_cases for c in self.checks.values())
                 and any(measures_inventory(c) and c.baseline and c.visibility == "visible" for c in self.checks.values())):
             shared["requested_call_examples"] = {
@@ -1671,6 +1699,16 @@ class Engine:
                 "instructions": "For each stated standalone string call, use a direct unittest assertEqual with its "
                                 "literal input and expected return. Reuse an existing failing assertion or add separate "
                                 "methods in a discoverable test module within the project's write scope. Preserve the harness."}
+            pinned = self._pinned_expectation(repo, state["base"], literal_request)
+            if pinned:
+                # The one protected file a plan may name, and only for this one literal. Everything else stays refused.
+                self.expectation_paths = {pinned["path"]}
+                shared["requested_call_examples"]["pinned_expectation"] = protected_expectations.edit_view(pinned)
+                shared["requested_call_examples"]["instructions"] += (
+                    " A protected test already asserts another return for a stated call and input (pinned_expectation). "
+                    "Include that file in the plan and change only that expected string literal to the requested value. "
+                    "RockFlow shows that exact edit to the operator for approval before anything runs. Do not add, "
+                    "remove, skip or otherwise change anything else in a protected test.")
         # A model sees the check catalog and work policy, never arbitrary shell execution.
         check_catalog = [check.contract(state["forced_checks"]) for check in self.checks.values()]
         shared.update(target_base=state["base"], target_project=str(self.cfg.repo))
@@ -1814,6 +1852,12 @@ class Engine:
                 needs_comparison = True
                 if intent in ("feature", "refactor"):
                     intent = "fix"
+            expectation = None
+            if self.expectation_paths.intersection(paths):
+                # Held to the one supported edit before any other rule looks at this candidate, and long before a
+                # check runs on it. Anything else staged in a protected test stops here, with the reason.
+                expectation = self._staged_expectation(repo, state, tree, pinned, baseline)
+                needs_comparison, intent = True, "fix"
             for check in selected:
                 if measures_inventory(check):
                     original = baseline[check.name]
@@ -1821,7 +1865,8 @@ class Engine:
                         raise Stop(f"{check.name}: original unittest inventory is incomplete. " +
                                    (original["error"] or original.get("inventory_diagnostic", "Check verbose discovery.")),
                                    category="verification")
-                    assets = changed_baseline_assets(check, base_files, paths)
+                    assets = [path for path in changed_baseline_assets(check, base_files, paths)
+                              if not (expectation and path == expectation["path"])]
                     if assets:
                         raise Stop("Existing verification assets need project-owner reconciliation before this "
                                    "candidate can be checked: " + ", ".join(assets[:12]), category="verification")
@@ -1887,7 +1932,8 @@ class Engine:
                                     if failed_in == method:
                                         comparison_cases[f"{path}::{cls}.{method}"] = (path, cls, method)
                     observation, observation_gap = requested_checks.observation_plan(
-                        repo, state["base"], tree, paths, comparison_cases, examples, self.cfg, self.hidden_paths)
+                        repo, state["base"], tree, paths, comparison_cases, examples, self.cfg, self.hidden_paths,
+                        expectation=expectation)
                     if observation:
                         observation.update(checks=supported, examples=examples)
                         grant = dict(version=1, base=state["base"], tree=tree, examples=examples, checks=sorted(supported))
@@ -1895,6 +1941,12 @@ class Engine:
                             needs_approval = True
                 else:
                     observation_gap = "The configured runner does not measure direct calls in mandatory visible unittest discovery."
+            decision = None
+            if expectation:
+                decision = protected_expectations.grant(state["id"], self.identity, state["base"], tree, self.context["checks"],
+                                                        [c.name for c in selected], protected_expectations.edit_view(expectation))
+                if (state.get("approved_expectation") or {}).get("digest") != decision["digest"]:
+                    needs_approval = True  # An approval of another candidate, base, project or check set covers nothing here.
             if ((examples and observation_gap) or (wants_case and not has_evidence_plan)) and (needs_approval or not selected):
                 can_request = not examples or observation_gap == requested_checks.DIRECT_TESTS_NEEDED
                 if can_request and self._request_case(record, plan, selected, base_files, optional=not needs_comparison,
@@ -1931,11 +1983,23 @@ class Engine:
                 state.pop("test_review_supersedes", None)
                 if earlier:
                     state["test_review_supersedes"] = {"tree": earlier["tree"], "reason": self._superseded(earlier)}
+                state.pop("protected_expectation_review", None)
+                state.pop("approved_expectation", None)
+                if decision:
+                    # The decision is this one edit. Its approval names it and, through the digest, the project, the
+                    # base, this exact candidate and the check configuration; an approval to run tests does not.
+                    state["protected_expectation_review"] = decision
+                    state["evidence_plan"]["protected_expectation"] = decision["edit"]
+                    record.note("protected_expectation_review", digest=decision["digest"], tree=tree, **decision["edit"])
+                    return record.finish("needs_input", question=protected_expectations.question(
+                        decision, evidence_statement(state["evidence_plan"])))
                 return record.finish("needs_input", question=(
                     "Candidate checks have not run. " + " ".join(evidence_statement(state["evidence_plan"]))
                     + " Review the complete diff, including source and any test changes. "
                     "To approve this exact candidate for the configured checks and "
                     f"baseline comparison, reply: Run reviewed tests {state['id']} {tree}"))
+            if expectation and (state.get("approved_expectation") or {}).get("digest") != decision["digest"]:
+                raise Stop("A protected test expectation changed without approval of that exact edit.", category="protected_edit")
             if state.get("staged_summaries"):
                 attempt["staged_summaries"] = state.pop("staged_summaries")
             results = []
@@ -2011,6 +2075,8 @@ class Engine:
                 requested_checks.apply_observations(proof, examples, state, tree, observation_gap)
             else:
                 assertion_evidence(proof, needs_comparison)
+            if expectation:
+                protected_expectations.attach(proof, decision, baseline.get(expectation["check"], {}), expectation["identity"])
             attempt["proof"] = proof
             demonstrated = proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated",
                                                 "requested_examples_demonstrated")
@@ -2043,6 +2109,10 @@ class Engine:
                 "check_contracts": check_catalog, "diff": diff,
                 "checks": self._check_context(results), "repository": explorer.overview(),
                 **selection_context,
+                **({"approved_expectation_change": dict(
+                    decision["edit"], note="The operator approved this one edit to a protected test for this exact "
+                    "candidate. Review the implementation and that nothing else in protected tests changed.")}
+                   if expectation else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
                 state.get("intentional_tests", {}).get(tree, []), subject),
@@ -2096,6 +2166,45 @@ class Engine:
         failed = self._failed_checks(verified_attempt.get("checks", []))
         raise Stop("Correction limit reached. " + (f"The last checked candidate did not pass: {failed}. " if failed else "")
                    + "See the last verification or review in the run record.", category="budget")
+
+    def _pinned_expectation(self, repo, base, examples):
+        """The one protected assertion that pins another return for a requested call, when exactly one does.
+
+        Only in a test module that a mandatory, visible, baseline unittest discovery runs, that the project lets
+        RockFlow read and write, and that no check hides. More than one such assertion is outside this version:
+        none is admitted then, and a plan that names a protected test is refused as it always was.
+        """
+        supported = [c for c in self.checks.values() if measures_inventory(c) and c.baseline and c.visibility == "visible"
+                     and c.argv[1:4] == ("-m", "unittest", "discover")]
+
+        def eligible(path):
+            return (scoped(path, self.cfg.read) and scoped(path, self.cfg.write) and path not in self.cfg.local_read
+                    and not matches(path, self.hidden_paths) and any(discovered_module(c, path) for c in supported))
+
+        rows = protected_expectations.pinned(repo, base, examples, eligible)
+        if len(rows) != 1:
+            return None
+        check = next(c for c in supported if discovered_module(c, rows[0]["path"]))
+        return dict(rows[0], check=check.name, identity=f"{discovered_module(check, rows[0]['path'])}.{rows[0]['test']}")
+
+    @staticmethod
+    def _staged_expectation(repo, state, tree, pinned, baseline):
+        """The pinned assertion when the candidate stages exactly its supported edit. Otherwise the run stops here.
+
+        The candidate stays staged in its checkout, unrun: an edit outside the supported one is never offered for
+        approval, and neither is one whose proof could not start from a passing original suite.
+        """
+        problem, code = protected_expectations.staged(repo, state["base"], tree, pinned), "unsupported_edit"
+        message = "This candidate changes a protected test in a way that cannot be offered for approval: "
+        if not problem:
+            problem = protected_expectations.original_problem(baseline.get(pinned["check"], {}), pinned["identity"])
+            code, message = "proof_unavailable", "This protected expectation change cannot be verified: "
+        if not problem:
+            state.pop("protected_edit_blocker", None)
+            return pinned
+        state["protected_edit_blocker"] = dict(code=code, reason=problem, edit=protected_expectations.edit_view(pinned))
+        raise Stop(message + problem + ". The candidate is kept as staged and nothing was run on it.",
+                   category="protected_edit")
 
     @staticmethod
     def _commit_message(state):

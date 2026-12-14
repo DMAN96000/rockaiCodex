@@ -186,6 +186,13 @@ def evidence_statement(plan):
         lines.append(f"RockFlow recorded the example {row['id']} in {row['file']}: input {json.dumps(row['input'])} "
                      f"should give {json.dumps(row['expected'])}.")
     tests = plan.get("tests", [])
+    edit = plan.get("protected_expectation")
+    if edit:
+        # Said first and on its own: this is the decision the approval is for.
+        lines.append(f'The candidate changes one protected expectation, {edit["test"]} in {edit["path"]} line {edit["line"]}: '
+                     f'{json.dumps(edit["old"])} becomes {json.dumps(edit["new"])}. The original suite must pass on the '
+                     "original revision, and the revised assertion must fail there for that value and pass on this candidate.")
+        tests = [name for name in tests if name != edit["label"]]
     if tests:
         lines.append("The candidate adds or changes " + ("this test" if len(tests) == 1 else "these tests") + ": "
                      + ", ".join(name.split("::")[-1] for name in tests[:8]) + ("." if len(tests) <= 8 else ", and more."))

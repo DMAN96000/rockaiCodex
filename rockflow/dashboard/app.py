@@ -17,7 +17,7 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import requested_checks, reviews
+from rockflow import protected_expectations, requested_checks, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import settings_page, theme
@@ -588,6 +588,29 @@ def main():
                           key=f"review-{turn['id']}", on_click=open_sheet,
                           args=("task", turn["id"], "previews" if previews else "decision"))
 
+    def expectation_review(run):
+        """One edit to a protected test, shown whole with the candidate diff, and the approval that names it."""
+        decision = run["protected_expectation_review"]
+        location, values = V.expectation_edit(decision["edit"])
+        st.markdown("**A protected test expectation needs your approval**")
+        st.markdown(md(location))
+        st.code(values, language=None, wrap_lines=True)
+        replaced, shows, assembled = V.approval_notes(run)
+        if replaced:
+            st.markdown(":orange[●] " + md(replaced))
+        (st.markdown if assembled else st.warning)("**What these checks can show**  \n" + "  \n".join(map(md, shows)))
+        st.caption("Only this expected value changes in that file. Approval covers this exact edit in this exact "
+                   f"candidate ({decision['tree'][:12]}) on this project's current base and checks, and permits the "
+                   "configured checks and baseline comparison. Accepting the change into the target is a separate decision.")
+        diff = ws.diff(project["id"], run["id"])
+        if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
+            st.code(diff, language="diff")
+            st.button("Approve this expectation change and run checks",
+                      key=f"expectation-review-{run['id']}-{decision['digest'][:16]}", disabled=bool(RUNNER.active()),
+                      on_click=start, args=(protected_expectations.reply(decision),))
+        else:
+            st.warning("The recorded review diff is unavailable. Start a fresh request.")
+
     def reply(turn, latest, live, current=None):
         """RockFlow's side of one task, from its records."""
         run, status = turn.get("run") or {}, turn["status"]
@@ -610,6 +633,9 @@ def main():
                           on_click=open_sheet, args=("task", turn["id"], "answer"))
             options_block(turn, latest, cards=True, summary=summary)
         elif key == "needs_answer":
+            if run.get("test_review_tree") and latest and run.get("protected_expectation_review"):
+                expectation_review(run)
+                return
             if run.get("test_review_tree") and latest:
                 tree = run["test_review_tree"]
                 st.markdown("**Candidate checks await approval**")
@@ -933,10 +959,19 @@ def main():
                     language=None, wrap_lines=True)
             st.caption(f"Original comparison tree {row['original_tree']} · candidate {row['candidate_tree']}")
 
+    def expectation_evidence(proof):
+        record = proof.get("protected_expectation")
+        if record:
+            label("Approved change to a protected expectation")
+            location, values = V.expectation_edit(record["edit"])
+            st.caption(md(location))
+            st.code(values + "\n" + "\n".join(V.expectation_evidence(proof)), language=None, wrap_lines=True)
+
     def detail_proof(run):
         proof = run["proof_of_fix"]
         title, tone, sentence = V.proof_copy(run)
         st.markdown(f":{tone}[●] **{title}**  \n{md(sentence)}")
+        expectation_evidence(proof)
         requested_observations(proof)
         if proof.get("fail_to_pass"):
             label("Failed before, pass now")
@@ -1009,6 +1044,7 @@ def main():
         st.markdown("  \n".join([f"**Tests** {md(V.checks_summary(run))}", f"**Review** {md(V.review_summary(run))}"]
                                 + ([f"**Proof** :{copy[1]}[●] {md(copy[0])}. {md(copy[2])}"] if copy else [])))
         proof = run.get("proof_of_fix") or {}
+        expectation_evidence(proof)
         requested_observations(proof)
         for row in proof.get("registered_comparisons", []):
             label("Project-owned check · failed before, passed after")

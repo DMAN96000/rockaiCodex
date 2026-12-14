@@ -326,6 +326,13 @@ def module_command(found, path):
     return found["prefix"] + directories + found["options"] + ("-p", module.name.replace("[", "[[]"), "-v"), name
 
 
+def discovered_module(check, path):
+    """The module name a check's unittest discovery gives a test file, or None when that check does not run it."""
+    found = _discovery(check.argv)
+    command = module_command(found, path) if found else None
+    return command[1] if command else None
+
+
 _FIX = re.compile(r"\b(?:fix\w*|bugs?|broken|defects?|regressions?|incorrect(?:ly)?|wrong(?:ly)?|crash\w*|repair\w*|correct"
                   r"|(?:doesn'?t|does not|isn'?t|is not|no longer|stopped) work(?:s|ing)?|not working)\b", re.I)
 _PRESERVE = re.compile(r"\bwithout chang\w* (?:\w+ ){0,2}(?:behaviou?r|output|results?|functionality)\b"

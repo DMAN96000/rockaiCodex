@@ -232,6 +232,11 @@ def task_status(view, *, live=False, eligibility=None):
                       screenshot_gone=True)
     if state and status == "needs_input" and state.get("example_review"):
         return result("stopped", STALE)
+    if status == "needs_input" and state and state.get("test_review_tree") and state.get("protected_expectation_review"):
+        # A decision about one edit to a protected test. No model call and no check waits behind it.
+        return result("needs_answer", "Approve the shown change to a protected test expectation to run the checks. "
+                                      "Nothing has run", question=state.get("question", ""), approval=True,
+                      protected_expectation=True)
     if status == "needs_input" and state and state.get("test_review_tree"):
         # Not a question: the candidate is built and described, and nothing runs until its exact tree is approved.
         return result("needs_answer", "Approve the shown candidate to run its checks. Nothing has run",

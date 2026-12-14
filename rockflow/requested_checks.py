@@ -181,13 +181,17 @@ def _direct_methods(module, allowed_modules):
     return found
 
 
-def observation_plan(repo, base, tree, paths, cases, examples, cfg, hidden):
-    """Read exact Git blobs. No discovery, import, or project execution happens here."""
+def observation_plan(repo, base, tree, paths, cases, examples, cfg, hidden, *, expectation=None):
+    """Read exact Git blobs. No discovery, import, or project execution happens here.
+
+    expectation is the one protected assertion whose expected literal the candidate changes, already checked by
+    rockflow.protected_expectations to be exactly that edit. No other existing test may change.
+    """
     modules = {row["operation"].rpartition(".")[0] for row in examples}
     targets = {m.replace(".", "/") + ".py" for m in modules}
     existing = repo.entries(base)
     new_tests = {p for p in paths if p not in existing and test_module(p)}
-    if set(paths) - targets - new_tests:
+    if set(paths) - targets - new_tests - ({expectation["path"]} if expectation else set()):
         return {}, "The candidate also changes other source or verification assets outside the requested calls."
     tests = {path for path, _, _ in cases.values() if path in new_tests or (path in existing and path not in paths)}
     if any(not scoped(p, cfg.read) or p in cfg.local_read or matches(p, hidden) for p in targets | tests):
@@ -220,6 +224,9 @@ def observation_plan(repo, base, tree, paths, cases, examples, cfg, hidden):
             if ast.dump(sources[0]) != ast.dump(sources[1]):
                 return {}, f"{path} also changes declarations or setup outside the requested function bodies."
         plan = {}
+        if expectation and expectation["label"] in cases and expectation["operation"] in lines:
+            plan[expectation["label"]] = dict(file=expectation["path"], cls=expectation["cls"], method=expectation["method"],
+                                              lines=expectation["span"], operation=expectation["operation"])
         for path in sorted(tests):
             methods = _direct_methods(read(tree, path), modules)
             for label, (file, cls, method) in cases.items():
