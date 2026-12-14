@@ -321,6 +321,10 @@ class Approval(LabelProject):
                       protected_expectations.reply(review)):
             self.assertIn(shown, pending["question"])
         self.assertNotIn("Run reviewed tests", pending["question"])
+        # Which value is the old one and which the new is stated, not only that both appear.
+        self.assertIn('is expected to return "Fern"; the candidate expects "FERN"', pending["question"])
+        self.assertEqual(protected_expectations.describe(dict(EDIT, old="A", new="B")).split(" is expected to return ")[1],
+                         '"A"; the candidate expects "B"')
         # The full candidate diff is what was reviewed: the source change and the expectation change, nothing else.
         diff = self.ws.diff("nursery", pending["id"])
         for line in ("-    return text.capitalize()", "+    return text.upper()", "-" + OLD_ASSERTION.rstrip("\n"),
@@ -624,6 +628,35 @@ class TwoPinnedAssertions(LabelProject):
         self.assertEqual((run["status"], run["failure_category"]), ("blocked", "policy"), run.get("error"))
         self.assertEqual(self.model.implement_calls, 0)
         self.assert_target_unchanged()
+
+
+class SupportedShape(unittest.TestCase):
+    """Only one direct assertEqual of the call on a string literal, with a string literal expected, is ever offered."""
+    HEAD = "import unittest\nimport labels\n\n\nclass Labels(unittest.TestCase):\n"
+    SHAPES = {
+        "expected value in a variable": '        expected = "Fern"\n        self.assertEqual(labels.format_label("fern"), expected)\n',
+        "a second statement": OLD_ASSERTION + "        self.assertTrue(True)\n",
+        "another assertion method": OLD_ASSERTION.replace("assertEqual", "assertIn"),
+        "a message argument": OLD_ASSERTION.replace('"Fern")', '"Fern", "label")'),
+        "reversed operands": '        self.assertEqual("Fern", labels.format_label("fern"))\n',
+        "joined literals": OLD_ASSERTION.replace('"Fern"', '"Fe" "rn"'),
+        "a prefixed literal": OLD_ASSERTION.replace('"Fern"', 'r"Fern"'),
+        "keyword arguments": '        self.assertEqual(first=labels.format_label("fern"), second="Fern")\n',
+    }
+
+    def rows(self, body, decorator=""):
+        source = self.HEAD + decorator + "    def test_fern(self):\n" + body
+        return protected_expectations._rows(PROTECTED, source.encode(), {"labels"})
+
+    def test_the_supported_assertion_is_found_with_its_location_and_value(self):
+        row, = self.rows(OLD_ASSERTION)
+        self.assertEqual((row["test"], row["line"], row["operation"], row["input"], row["old"]),
+                         ("Labels.test_fern", 7, "labels.format_label", "fern", "Fern"))
+
+    def test_every_other_shape_is_left_protected(self):
+        for name, body in self.SHAPES.items():
+            self.assertEqual(self.rows(body), [], name)
+        self.assertEqual(self.rows(OLD_ASSERTION, "    @unittest.skip('later')\n"), [], "a decorated test")
 
 
 class OriginalSuiteFailing(LabelProject):
