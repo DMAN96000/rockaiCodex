@@ -224,6 +224,13 @@ def observation_plan(repo, base, tree, paths, cases, examples, cfg, hidden, *, e
             if ast.dump(sources[0]) != ast.dump(sources[1]):
                 return {}, f"{path} also changes declarations or setup outside the requested function bodies."
         plan = {}
+        if expectation:
+            # The approval names one literal. A new test module beside it may hold only direct assertions of the
+            # requested calls: anything else could run code on import and change what other protected tests do.
+            for path in sorted(new_tests):
+                if not _direct_methods(read(tree, path), modules):
+                    return {}, (f"{path} is not a plain direct-assertion test module. Beside a protected expectation "
+                                "change, a new test module may hold only direct unittest assertions of the requested calls.")
         if expectation and expectation["label"] in cases and expectation["operation"] in lines:
             plan[expectation["label"]] = dict(file=expectation["path"], cls=expectation["cls"], method=expectation["method"],
                                               lines=expectation["span"], operation=expectation["operation"])

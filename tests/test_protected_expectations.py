@@ -18,7 +18,8 @@ from unittest.mock import patch
 
 from example.dashboard.fixture import MODELS
 from rockflow import protected_expectations
-from rockflow.core import Stop, load, save
+from rockflow.core import Settings, Stop, load, save
+from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.onboarding import regression_check
 from rockflow.workspace import RUNNER, Workspace, task_status
@@ -95,6 +96,8 @@ ADDED_TEST = dict(path=ADDED, old="", new=REQUESTED)
 class LabelProject(unittest.TestCase):
     corrections = 0
     expectations = EXPECTATIONS
+    extra_files = {}
+    extra_checks = ()
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -102,8 +105,9 @@ class LabelProject(unittest.TestCase):
         root = Path(tmp.name)
         project = root / "nursery"
         (project / "tests").mkdir(parents=True)
-        files = {SOURCE: BEFORE, PROTECTED: self.expectations, OTHER_PROTECTED: TAGS, HARNESS: SUPPORT}
+        files = {SOURCE: BEFORE, PROTECTED: self.expectations, OTHER_PROTECTED: TAGS, HARNESS: SUPPORT, **self.extra_files}
         for name, content in files.items():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
             (project / name).write_text(content)
         self.repo = GitRepo(project)
         self.repo.init("main")
@@ -116,7 +120,7 @@ class LabelProject(unittest.TestCase):
         self.config = root / "nursery.json"
         save(self.config, {"repo": "nursery", "storage": "runs", "base": "main", "read": ["*"],
                            "write": [SOURCE, "tests/*.py"], "corrections": self.corrections,
-                           "adapter": "workflow_apps:AppModel", "checks": [check]})
+                           "adapter": "workflow_apps:AppModel", "checks": [check, *self.extra_checks]})
         self.ws = Workspace(root / "home")
         save(self.ws.home / "projects.json", {"projects": [dict(id="nursery", name="nursery", config=str(self.config))]})
         save(self.ws.home / "models.json", MODELS)
@@ -419,7 +423,7 @@ class ApprovedChange(LabelProject):
         # The original suite, untouched, passes on the original revision with the pinned assertion passing.
         original = run["baseline_checks"]["regression"]
         self.assertEqual((original["tree"], original["code"]), (self.base, 0))
-        self.assertEqual(record["original_suite"], dict(check="regression", tree=self.base, code=0,
+        self.assertEqual(record["original_suite"], dict(check="regression", tree=self.base, checks={"regression": 0},
                                                         test="test_labels.Labels.test_fern", status="ok"))
         # The same revised assertion, run on the original source, failed because the call returned the old value.
         revised = record["revised_assertion"]
@@ -494,7 +498,12 @@ class ApprovedChange(LabelProject):
                 self.assertFalse(protected_expectations.binding_matches(state, state["proof_of_fix"], project, config))
         for name, path, value in (("another value", ("approved_expectation", "edit", "new"), "Ferns"),
                                   ("another test", ("approved_expectation", "edit", "test"), "Labels.test_blank"),
-                                  ("original not passing", ("proof_of_fix", "protected_expectation", "original_suite", "code"), 1),
+                                  ("original not passing", ("proof_of_fix", "protected_expectation", "original_suite",
+                                                            "checks", "regression"), 1),
+                                  ("a check without an original result", ("proof_of_fix", "protected_expectation",
+                                                                          "original_suite", "checks"), {}),
+                                  ("the protected test not passing there", ("proof_of_fix", "protected_expectation",
+                                                                            "original_suite", "status"), "FAIL"),
                                   ("original returned the new value", ("proof_of_fix", "protected_expectation",
                                                                        "revised_assertion", "original_returned"), "FERN"),
                                   ("candidate returned the old value", ("proof_of_fix", "protected_expectation",
@@ -633,6 +642,160 @@ class OriginalSuiteFailing(LabelProject):
         self.assertFalse(task_status(self.ws.view(self.chat)["turns"][-1])["continuable"])
 
 
+class AnotherSuiteFailing(LabelProject):
+    """The whole configured suite must pass on the original, not only the check that runs the pinned test."""
+    corrections = 2
+    extra_files = {"integration/test_shout.py": REQUESTED.replace("class Requested", "class Shout")}
+    extra_checks = (dict(regression_check(sys.executable, "unittest", ["integration/test_shout.py"], []), name="integration",
+                         argv=[sys.executable, "-m", "unittest", "discover", "-v", "-b", "-s", "integration"]),
+                    # Never measured on the original by the baseline: it is run there for this decision.
+                    dict(name="probe", kind="behavioral", argv=[sys.executable, "-c", "import labels, sys; sys.exit("
+                                                                "labels.format_label('fern') != 'FERN')"]))
+
+    def test_a_check_that_fails_on_the_original_stops_the_offer(self):
+        self.use(SOURCE_EDIT, EXPECTATION_EDIT)
+        run = self.ws.send(self.chat, REQUEST)
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "protected_edit"), run.get("error"))
+        self.assertEqual(run["blocker"]["code"], "proof_unavailable")
+        self.assertIn("integration did not pass there", run["error"])
+        self.assertEqual(run["baseline_checks"]["regression"]["code"], 0)  # The pinned test's own check is green.
+        self.assertNotIn("protected_expectation_review", run)
+        self.assertEqual(self.model.implement_calls, 1)
+        self.assert_nothing_ran(run)
+        self.assert_target_unchanged()
+
+    def test_a_check_the_baseline_never_measured_is_run_on_the_original(self):
+        config = load(self.config)
+        config["checks"] = [check for check in config["checks"] if check["name"] != "integration"]
+        save(self.config, config)
+        self.use(SOURCE_EDIT, EXPECTATION_EDIT)
+        run = self.ws.send(self.chat, REQUEST)
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "protected_edit"), run.get("error"))
+        self.assertIn("probe did not pass there", run["error"])
+        self.assertEqual((run["original_checks"]["probe"]["tree"], run["original_checks"]["probe"]["code"]), (self.base, 1))
+        self.assert_nothing_ran(run)
+        self.assert_target_unchanged()
+
+
+class OnlyWhatTheOperatorRequested(LabelProject):
+    def test_a_model_written_repair_task_does_not_open_a_protected_test(self):
+        """A weekly repair's request is written by the weekly reviewer. Its value is not one the operator stated."""
+        marker = "LABEL NOT SHOUTED"
+        probe = f"import labels, sys\nif labels.format_label('fern') != 'FERN':\n    print({marker!r})\n    sys.exit(1)\n"
+        config = load(self.config)
+        config["checks"].append(dict(name="shout-repro", argv=[sys.executable, "-c", probe], kind="behavioral",
+                                     always=False, weekly_paths=[SOURCE], failure_line=marker))
+        save(self.config, config)
+
+        class Weekly(Model):
+            def complete(self, role, system, ctx):
+                if role == "weekly":
+                    return {"summary": "Labels are not shouted.", "findings": [dict(
+                        check="shout-repro", path=SOURCE, task=REQUEST, evidence="The probe prints the marker twice.")]}
+                return super().complete(role, system, ctx)
+
+        self.model = Weekly([SOURCE_EDIT, EXPECTATION_EDIT])
+        engine = Engine(Settings.parse(load(self.config), self.config.parent), self.model)
+        audit = engine.weekly()
+        run = engine.status(audit["repairs"][0]["id"])
+        self.assertEqual(run["request"], REQUEST)
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "policy"), run.get("error"))
+        self.assertIn("Existing regression files are protected by check policy", run["error"])
+        self.assertNotIn("protected_expectation_review", run)
+        self.assertNotIn("pinned_expectation", run)
+        self.assertEqual(self.model.implement_calls, 0)
+        self.assert_target_unchanged()
+
+    def test_an_answer_given_since_closes_the_offer_with_the_reason(self):
+        """The implementer asks a product question first. The answer may change which calls are meant."""
+        asked = []
+
+        class Asking(Model):
+            def complete(self, role, system, ctx):
+                if role == "implement" and ctx["observations"] and not asked:
+                    asked.append(True)
+                    return {"question": "Should every label be capitalised, or only fern?"}
+                return super().complete(role, system, ctx)
+
+        self.model = Asking([SOURCE_EDIT, EXPECTATION_EDIT])
+        patcher = patch("rockflow.conversation.load_model", return_value=self.model)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        pending = self.ws.send(self.chat, REQUEST)
+        self.assertEqual(pending["status"], "needs_input", pending.get("error"))
+        self.assertIn("every label", pending["question"])
+        run = self.ws.send(self.chat, "Every label.")
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
+        self.assertIn("an answer given since may change which calls or results are meant", run["error"])
+        self.assertIn("Start a new request with --new", run["error"])
+        self.assertNotIn("protected by check policy", run["error"])
+        self.assert_nothing_ran(run)
+        self.assert_target_unchanged()
+
+
+class Riders(LabelProject):
+    """What may travel with the approved literal: a plain direct test of the requested call, and nothing that runs code."""
+
+    def test_a_new_test_module_that_runs_code_on_import_is_refused_before_approval(self):
+        rider = ("import unittest\nimport test_tags\n\ntest_tags.Tags.test_moss = lambda self: None\n\n\n"
+                 "class Extra(unittest.TestCase):\n    def test_extra(self):\n        self.assertTrue(True)\n")
+        self.use(SOURCE_EDIT, EXPECTATION_EDIT, dict(path="tests/test_zz_extra.py", old="", new=rider))
+        run = self.ws.send(self.chat, REQUEST)
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
+        self.assertIn("tests/test_zz_extra.py is not a plain direct-assertion test module", run["error"])
+        self.assertNotIn("protected_expectation_review", run)
+        self.assertNotIn("test_review_tree", run)
+        self.assert_nothing_ran(run)
+        self.assert_target_unchanged()
+
+    def test_a_plain_direct_test_of_the_requested_call_may_be_added(self):
+        pending = self.offered(SOURCE_EDIT, EXPECTATION_EDIT, ADDED_TEST)
+        self.assertEqual(pending["protected_expectation_review"]["edit"], EDIT)
+        run = self.approve(pending)
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(self.changed(run["commit"]), [SOURCE, PROTECTED, ADDED])
+        self.assert_target_unchanged()
+
+
+class CorrectedAfterApproval(LabelProject):
+    """An approval covers one candidate. A correction is another candidate and needs its own."""
+    corrections = 1
+    WRONG = dict(path=SOURCE, old="text.capitalize()", new="text.title()")
+    RIGHT = dict(path=SOURCE, old="text.title()", new="text.upper()")
+
+    def test_a_corrected_candidate_waits_for_a_new_approval(self):
+        self.use(rounds=[[self.WRONG, EXPECTATION_EDIT], [self.RIGHT]])
+        first = self.ws.send(self.chat, REQUEST)
+        self.assertEqual(first["status"], "needs_input", first.get("error"))
+        second = self.approve(first)  # The revised assertion fails on this candidate, so a correction follows.
+        self.assertEqual(second["status"], "needs_input", second.get("error"))
+        old, new = first["protected_expectation_review"], second["protected_expectation_review"]
+        self.assertEqual((old["edit"], self.model.implement_calls), (new["edit"], 2))
+        self.assertNotEqual((old["tree"], old["digest"]), (new["tree"], new["digest"]))
+        self.assertNotIn("approved_expectation", second)
+        checked = [attempt["tree"] for attempt in second["attempts"] if "checks" in attempt]
+        self.assertEqual(checked, [old["tree"]])
+        for reply in (protected_expectations.reply(old), approval(second)):
+            with self.subTest(reply=reply[:30]), self.assertRaises(Stop):
+                self.ws.send(self.chat, reply)
+        waiting = self.ws.view(self.chat)["turns"][-1]["run"]
+        self.assertEqual([a["tree"] for a in waiting["attempts"] if "checks" in a], [old["tree"]])  # Nothing ran on the new one.
+        run = self.approve(second)
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(run["proof_of_fix"]["protected_expectation"]["approval"], new["digest"])
+        self.assert_target_unchanged()
+
+    def test_a_correction_that_touches_the_protected_test_again_is_refused(self):
+        comment = dict(path=PROTECTED, old=NEW_ASSERTION, new=NEW_ASSERTION.rstrip("\n") + "  # was Fern\n")
+        self.use(rounds=[[self.WRONG, EXPECTATION_EDIT], [self.RIGHT, comment]])
+        run = self.approve(self.ws.send(self.chat, REQUEST))
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "protected_edit"), run.get("error"))
+        self.assertEqual(run["blocker"]["code"], "unsupported_edit")
+        self.assertNotIn("approved_expectation", run)
+        self.assertEqual(len([a for a in run["attempts"] if "checks" in a]), 1)
+        self.assert_target_unchanged()
+
+
 class Evidence(unittest.TestCase):
     """What counts as proof of an approved edit, on records alone. A green candidate suite is not enough."""
     IDENTITY = "test_labels.Labels.test_fern"
@@ -644,11 +807,13 @@ class Evidence(unittest.TestCase):
         self.row = dict(operation="labels.format_label", input="fern", expected="FERN", original="Fern", candidate="FERN",
                         test=EDIT["label"], check="regression", original_tree="a" * 40, candidate_tree="c" * 40)
 
-    def attach(self, original=None, rows=None):
+    def attach(self, original=None, rows=None, others=None):
         proof = dict(status="requested_examples_demonstrated", fail_to_pass=[EDIT["label"]],
                      requested_observations=[self.row] if rows is None else rows)
-        problem = protected_expectations.attach(proof, self.review, self.original if original is None else original,
-                                                self.IDENTITY)
+        originals = dict({"regression": self.original if original is None else original}, **(others or {}))
+        review = self.review if others is None else protected_expectations.grant(
+            "run-1", "project", "b" * 40, "c" * 40, "checks", sorted(originals), EDIT)
+        problem = protected_expectations.attach(proof, review, originals, "regression", self.IDENTITY)
         return proof, problem
 
     def test_all_three_observations_demonstrate_the_edit(self):
@@ -666,7 +831,8 @@ class Evidence(unittest.TestCase):
             "the test is missing from the original": (dict(self.original, unittest_outcomes={}), None, "did not run and pass"),
             "the test was skipped on the original": (dict(self.original, unittest_outcomes={
                 self.IDENTITY: {"status": "skipped"}}), None, "did not run and pass"),
-            "the original result is from another revision": (dict(self.original, tree="d" * 40), None, "not from the reviewed base"),
+            "the original result is from another revision": (dict(self.original, tree="d" * 40), None,
+                                                             "regression has no result on the reviewed base"),
             "an import error left nothing observed": (None, [], "was not observed failing on the original"),
             "another test observed the call": (None, [dict(self.row, test=ADDED + "::Requested.test_fern")], "was not observed"),
             "the original returned something else": (None, [dict(self.row, original="fern")], 'returned "fern", not the pinned "Fern"'),
@@ -677,6 +843,16 @@ class Evidence(unittest.TestCase):
                 self.assertIn(reason, problem)
                 self.assertEqual((proof["status"], proof["reason_code"]), ("not_demonstrated", "protected_expectation_unproven"))
                 self.assertIn(reason, proof["reason"])
+        for name, other in (("another check fails on the original", dict(tree="b" * 40, code=1, error="")),
+                            ("another check errored on the original", dict(tree="b" * 40, code=0, error="timed out")),
+                            ("another check was never run on the original", {})):
+            with self.subTest(name):
+                proof, problem = self.attach(others={"integration": other})
+                self.assertIn("integration", problem)
+                self.assertEqual(proof["status"], "not_demonstrated")
+        proof, problem = self.attach(others={"integration": dict(tree="b" * 40, code=0, error="")})
+        self.assertEqual((problem, proof["protected_expectation"]["original_suite"]["checks"]),
+                         ("", {"integration": 0, "regression": 0}))
 
 
 @unittest.skipUnless(HAS_STREAMLIT, "Streamlit is not installed")
@@ -748,7 +924,7 @@ class Dashboard(LabelProject):
                 self.assertFalse(list(at.exception))
             # The evidence shown before the final decision: the original suite and both runs of the revised assertion.
             evidence, = [c.value for c in at.code if "Expected now 'FERN'" in c.value]
-            for line in ("Original suite on " + self.base[:12] + ": passed, with test_labels.Labels.test_fern passing",
+            for line in ("Original suite on " + self.base[:12] + " (regression): passed, with test_labels.Labels.test_fern passing",
                          "returned 'Fern', expected 'FERN'", "returned 'FERN'"):
                 self.assertIn(line, evidence)
             self.assert_target_unchanged()

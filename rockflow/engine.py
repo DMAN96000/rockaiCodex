@@ -1700,8 +1700,12 @@ class Engine:
                 "instructions": "For each stated standalone string call, use a direct unittest assertEqual with its "
                                 "literal input and expected return. Reuse an existing failing assertion or add separate "
                                 "methods in a discoverable test module within the project's write scope. Preserve the harness."}
-            pinned = self._pinned_expectation(repo, state["base"], literal_request)
+            # Only a request the operator typed can open a protected test. A weekly repair task or a follow-up is
+            # written by a model or from an earlier answer: its value is not one the operator stated.
+            typed = not state["forced_checks"] and not set(trigger) - {"retry_of"}
+            pinned = self._pinned_expectation(repo, state["base"], literal_request) if typed else None
             if pinned:
+                state["pinned_expectation"] = protected_expectations.edit_view(pinned)
                 # The one protected file a plan may name, and only for this one literal. Everything else stays refused.
                 self.expectation_paths = {pinned["path"]}
                 shared["requested_call_examples"]["pinned_expectation"] = protected_expectations.edit_view(pinned)
@@ -1737,6 +1741,13 @@ class Engine:
                 return record.finish("no_change", summary=plan["no_change"], verification="not_run")
             state["plan"] = plan
             record.note("planned", plan=plan)
+        recorded = state.get("pinned_expectation")
+        if recorded and not pinned and recorded["path"] in plan["paths"]:
+            # The plan was allowed that protected test for the stated call. An answer given since can change which
+            # calls and values are meant, so the edit can no longer be offered: say that, not a policy refusal.
+            raise Stop("This plan changes a protected test expectation for a call the request stated, and an answer "
+                       "given since may change which calls or results are meant. Start a new request with --new and "
+                       "the complete intended calls, inputs and expected returns.", category="verification")
         self._ensure_unprotected(plan["paths"])
 
         while (len(state["attempts"]) <= self.cfg.corrections or state.get("verify_checkpoint")
@@ -1876,7 +1887,7 @@ class Engine:
             if self.expectation_paths.intersection(paths):
                 # Held to the one supported edit before any other rule looks at this candidate, and long before a
                 # check runs on it. Anything else staged in a protected test stops here, with the reason.
-                expectation = self._staged_expectation(repo, state, tree, pinned, baseline)
+                expectation = self._staged_expectation(repo, record, tree, pinned, selected, baseline)
                 needs_comparison, intent = True, "fix"
             elif pinned:
                 # The request contradicts that assertion, so no candidate can pass the mandatory suite with it in
@@ -2115,7 +2126,8 @@ class Engine:
             else:
                 assertion_evidence(proof, needs_comparison)
             if expectation:
-                protected_expectations.attach(proof, decision, baseline.get(expectation["check"], {}), expectation["identity"])
+                protected_expectations.attach(proof, decision, self._original_suite(repo, record, selected, baseline),
+                                              expectation["check"], expectation["identity"])
             attempt["proof"] = proof
             demonstrated = proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated",
                                                 "requested_examples_demonstrated")
@@ -2226,16 +2238,32 @@ class Engine:
         check = next(c for c in supported if discovered_module(c, rows[0]["path"]))
         return dict(rows[0], check=check.name, identity=f"{discovered_module(check, rows[0]['path'])}.{rows[0]['test']}")
 
-    def _staged_expectation(self, repo, state, tree, pinned, baseline):
+    def _original_suite(self, repo, record, selected, baseline):
+        """Each selected check's result on the original revision. One the baseline never measured is run there once."""
+        state = record.state
+        kept = state.setdefault("original_checks", {})
+        rows = {}
+        for check in selected:
+            row = baseline.get(check.name) or {}
+            if row.get("tree") != state["base"]:
+                row = kept.get(check.name) or {}
+                if row.get("tree") != state["base"]:
+                    row = kept[check.name] = self._run_check(repo, record, state["base"], check)
+            rows[check.name] = row
+        return rows
+
+    def _staged_expectation(self, repo, record, tree, pinned, selected, baseline):
         """The pinned assertion when the candidate stages exactly its supported edit. Otherwise the run stops here.
 
         The candidate stays staged in its checkout, unrun: an edit outside the supported one is never offered for
         approval, and neither is one whose proof could not start from a passing original suite. Neither is sent
         back to the implementer automatically. Whether to correct, abandon or restate is the operator's decision.
         """
+        state = record.state
         edit_needed = protected_expectations.edit_view(pinned)
         problem = protected_expectations.staged(repo, state["base"], tree, pinned)
         if problem:
+            state.pop("approved_expectation", None)  # It named another candidate. Nothing is approved for this one.
             raise self._blocked(
                 state, "protected_edit", "unsupported_edit", edit=edit_needed,
                 reason="This candidate changes a protected test in a way that cannot be offered for approval: " + problem,
@@ -2244,7 +2272,9 @@ class Engine:
                 feedback={"protected_expectation": dict(edit=edit_needed, problem=problem, instruction=(
                     "Restore that protected test to its original content, then replace only that expected string "
                     "literal with the requested value."))})
-        problem = protected_expectations.original_problem(baseline.get(pinned["check"], {}), pinned["identity"])
+        problem = protected_expectations.original_problem(
+            self._original_suite(repo, record, selected, baseline), pinned["check"], pinned["identity"], state["base"],
+            [check.name for check in selected])
         if problem:
             raise self._blocked(
                 state, "protected_edit", "proof_unavailable", edit=edit_needed,

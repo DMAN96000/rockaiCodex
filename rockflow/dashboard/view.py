@@ -573,8 +573,9 @@ def expectation_evidence(proof):
     if not record:
         return []
     suite, revised = record.get("original_suite") or {}, record.get("revised_assertion")
-    passed = suite.get("code") == 0 and suite.get("status") == "ok"
-    lines = [f"Original suite on {str(suite.get('tree'))[:12]}: " + (
+    codes = suite.get("checks") or {}
+    passed = bool(codes) and all(code == 0 for code in codes.values()) and suite.get("status") == "ok"
+    lines = [f"Original suite on {str(suite.get('tree'))[:12]} ({', '.join(sorted(codes)) or 'no checks'}): " + (
         f"passed, with {suite.get('test')} passing" if passed else f"did not pass ({suite.get('test')}: {suite.get('status')})")]
     if revised:
         lines.append(f"Revised assertion on the original ({revised['original_tree'][:12]}): returned "

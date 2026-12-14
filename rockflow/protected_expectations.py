@@ -192,34 +192,44 @@ def question(review, statements):
             "reply: " + reply(review))
 
 
-def original_problem(original, identity):
-    """Why the pinned suite cannot serve as the starting point. Empty when it passed there with this test passing."""
-    if (original.get("code") != 0 or original.get("error") or not original.get("inventory_complete")):
-        return ("the original suite does not pass on the original revision, so a changed expectation could not be "
-                "told apart from an existing failure")
-    if (original.get("unittest_outcomes") or {}).get(identity, {}).get("status") != "ok":
+def original_problem(originals, owner, identity, base, names):
+    """Why the original suite cannot serve as the starting point. Empty when all of it passed on the base.
+
+    originals maps each selected check to its result on the original revision. owner is the check whose discovery
+    runs the pinned test, which must have passed there by name. Every other selected check must have passed too: a
+    suite that is already red could hide what the changed expectation does.
+    """
+    for name in sorted(names):
+        row = originals.get(name) or {}
+        if row.get("tree") != base:
+            return f"{name} has no result on the reviewed base"
+        if row.get("code") != 0 or row.get("error") or (name == owner and not row.get("inventory_complete")):
+            return (f"the original suite does not pass on the original revision ({name} did not pass there), so a "
+                    "changed expectation could not be told apart from an existing failure")
+    if owner not in names:
+        return "the check that runs the protected test is not among the checks for this candidate"
+    if (originals[owner].get("unittest_outcomes") or {}).get(identity, {}).get("status") != "ok":
         return f"{identity} did not run and pass on the original revision"
     return ""
 
 
-def attach(proof, review, original, identity):
+def attach(proof, review, originals, owner, identity):
     """Record what the isolated runs showed for the approved edit. Evidence that falls short is not a demonstration.
 
-    Three observations are required: the configured suite passed on the original revision with the pinned assertion
-    passing, the revised assertion failed on the original because the call returned the pinned value instead of the
-    requested one, and the same assertion passed on the exact candidate. A missing test, an error, a skip or a green
-    candidate suite alone supplies none of them.
+    Three observations are required: every configured check passed on the original revision with the pinned
+    assertion passing, the revised assertion failed on the original because the call returned the pinned value
+    instead of the requested one, and the same assertion passed on the exact candidate. A missing test, an error, a
+    skip or a green candidate suite alone supplies none of them.
     """
     edit = review["edit"]
     record = dict(edit=edit, approval=review["digest"],
                   binding={field: review[field] for field in ("run", "project", "base", "tree", "checks", "check_names")},
-                  original_suite=dict(check=original.get("name"), tree=original.get("tree"), code=original.get("code"),
-                                      test=identity, status=(original.get("unittest_outcomes") or {}).get(
+                  original_suite=dict(check=owner, tree=review["base"], test=identity,
+                                      checks={name: (originals.get(name) or {}).get("code") for name in review["check_names"]},
+                                      status=((originals.get(owner) or {}).get("unittest_outcomes") or {}).get(
                                           identity, {}).get("status", "not_reported")))
     proof["protected_expectation"] = record
-    problem = original_problem(original, identity)
-    if not problem and original.get("tree") != review["base"]:
-        problem = "the original suite result is not from the reviewed base"
+    problem = original_problem(originals, owner, identity, review["base"], review["check_names"])
     row = next((r for r in proof.get("requested_observations", []) if r.get("test") == edit["label"]
                 and (r.get("operation"), r.get("input"), r.get("expected")) == (edit["operation"], edit["input"], edit["new"])),
                None)
@@ -250,8 +260,11 @@ def binding_matches(state, proof, project, checks):
             and record.get("binding") == {field: current[field] for field in ("run", "project", "base", "tree", "checks", "check_names")}):
         return False
     suite, revised = record.get("original_suite") or {}, record.get("revised_assertion") or {}
+    passed = suite.get("checks")
     return (proof.get("status") == "requested_examples_demonstrated" and edit["label"] in proof.get("fail_to_pass", ())
-            and suite.get("tree") == state.get("base") and suite.get("code") == 0 and suite.get("status") == "ok"
+            and suite.get("tree") == state.get("base") and suite.get("status") == "ok" and isinstance(passed, dict)
+            and sorted(passed) == current["check_names"] and suite.get("check") in passed
+            and all(type(code) is int and code == 0 for code in passed.values())
             and revised.get("candidate_tree") == tree and revised.get("original_tree") not in (None, tree)
             and revised.get("original_returned") == edit["old"] != edit["new"]
             and revised.get("candidate_returned") == edit["new"] == revised.get("expected"))
