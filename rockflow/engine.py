@@ -1551,10 +1551,17 @@ class Engine:
             except Stop:
                 repo.git("read-tree", "--reset", "-u", "HEAD", cwd=checkout)
         if applied and paths:
-            state.update(checkpoint=tree, verify_checkpoint=True)
+            # Verified from the approval on when nothing else was owed. A correction the earlier candidate owed is
+            # still made first, and a carried copy of a tree the review blocked is not passed as it stands.
+            state.update(checkpoint=tree, verify_checkpoint=earlier.get("verify", True))
+            if earlier.get("blocked"):
+                state["blocked_trees"] = [tree]
             earlier["carried"] = tree
             self._record_diff(record, repo, checkout)
-            record.note("candidate_carried", tree=tree, paths=paths)
+            if earlier.get("changed_from"):
+                record.note("resume_invalidated", reason="candidate_changed", previous=earlier["changed_from"],
+                            tree=earlier["tree"], dropped=["approval", "candidate results", "review"])
+            record.note("candidate_carried", tree=tree, paths=paths, correction_owed=not earlier.get("verify", True))
         else:
             earlier["carried"] = ""
             state["feedback"] = {"rebased": "The target branch moved since the earlier candidate was built, and its "
@@ -1599,7 +1606,7 @@ class Engine:
         if proof.get("status") == "requested_examples_demonstrated" and not requested_checks.binding_matches(state, proof):
             raise Stop("The observed examples do not match this request and approved revision. Run a fresh comparison.",
                        category="outdated_proof")
-        if (proof.get("status") in (ui_observations.DEMONSTRATED, ui_observations.MANUAL)
+        if ((proof.get("ui_behavior") or proof.get("status") in (ui_observations.DEMONSTRATED, ui_observations.MANUAL))
                 and not ui_observations.binding_matches(state, proof)):
             raise Stop("The observed UI behavior does not match this base and candidate. Run a fresh request.",
                        category="outdated_proof")
@@ -1752,18 +1759,49 @@ class Engine:
                     self._remember_findings(recovery, attempt)
             base = state["base"]
             if rebase and self._typed(state) and recovery.get("plan") and recovery.get("checkpoint"):
-                target = self.repository(self.cfg.repo).resolve(self.cfg.base)
+                source = self.repository(self.cfg.repo)
+                target = source.resolve(self.cfg.base)
                 if target != base:
-                    # Trees and tree-keyed decisions of the earlier base describe nothing on this one.
-                    carried = dict(run=key, base=base, tree=recovery.pop("checkpoint"))
-                    for field in ("verify_checkpoint", "blocked_trees", "intentional_tests"):
-                        recovery.pop(field, None)
+                    # Trees and tree-keyed decisions of the earlier base describe nothing on this one. What the
+                    # earlier candidate still owed goes with it: a correction the review asked for is not skipped
+                    # because the diff got a new tree, and a tree the review blocked stays blocked as carried.
+                    recorded = recovery.pop("checkpoint")
+                    carried = dict(run=key, base=base, tree=recorded,
+                                   verify=bool(recovery.pop("verify_checkpoint", False)),
+                                   blocked=recorded in (recovery.pop("blocked_trees", None) or ()))
+                    recovery.pop("intentional_tests", None)
+                    staged = self._staged_by_hand(source, state, recorded)
+                    if staged:
+                        # The operator changed the kept candidate before continuing. That candidate is carried, as
+                        # the new candidate it is: no correction or block of the recorded one describes it.
+                        carried.update(tree=staged, verify=True, blocked=False, changed_from=recorded)
                     recovery["rebased_from"] = carried
                     base = target
             return self._start(
                 state["request"], base, key=new_key, forced=state["forced_checks"], answers=state["answers"],
                 trigger={**(state["trigger"] or {}), "retry_of": key}, recovery=recovery, selection=selection,
             )
+
+    # Stops the engine itself can leave a checkout half written under. The recorded tree is the candidate then.
+    ENGINE_STOPS = ("git_tool", "temporary_failure")
+
+    def _staged_by_hand(self, repo, state, recorded):
+        """The tree staged in a blocked run's kept checkout when the operator changed it, else None.
+
+        A checkout that is not a candidate of the plan is refused, as Continue in place refuses it, instead of
+        being silently replaced by the recorded tree. Only where the engine itself may have left it unfinished
+        (it did not stop as blocked, or it stopped on a Git or temporary failure) is the recorded tree used.
+        """
+        checkout = Path(state["checkout"])
+        if not checkout.is_dir():
+            return None
+        try:
+            tree, _ = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
+        except Stop:
+            if state["status"] != "blocked" or state.get("failure_category") in self.ENGINE_STOPS:
+                return None
+            raise
+        return tree if tree != recorded else None
 
     @staticmethod
     def _typed(state):
@@ -1790,8 +1828,10 @@ class Engine:
         repo = self.repository(self.cfg.repo)
         if self._typed(state) and repo.resolve(self.cfg.base) != state["base"]:
             return "rebase"
-        if state["status"] != "blocked":
-            # A process that died mid-edit can leave its checkout half written. The recorded tree is restored instead.
+        if state["status"] != "blocked" or state.get("failure_category") in self.ENGINE_STOPS:
+            # A process that died mid-edit, or a Git step that failed under the engine, can leave the checkout half
+            # written. The recorded tree is restored in a fresh checkout instead. A checkout the operator left
+            # unfinished after any other stop is theirs to finish: Continue in place says so and changes nothing.
             try:
                 repo.candidate(Path(state["checkout"]), state["branch"], state["base"], state["plan"]["paths"])
             except Stop:
@@ -1830,8 +1870,17 @@ class Engine:
             for field in ("failure_category", "retry_at", "evidence_blocker", "failed_trees", "rejected_edits",
                           "requested_expectation_edit", "requested_regression_evidence"):
                 state.pop(field, None)
+            # A run of the original that did not complete (a timeout, a runner that never started, an inventory cut
+            # short) is not a result of the original. Kept, it would stop every Continue the same way.
+            unfinished = set()
+            for kept in ("baseline_checks", "original_checks"):
+                for name, row in list((state.get(kept) or {}).items()):
+                    if self._did_not_complete(row) or row.get("inventory_complete") is False:
+                        del state[kept][name]
+                        unfinished.add(name)
+            unfinished = sorted(unfinished)
             record.note("resumed", tree=tree, stopped=stopped, blocker=(state.get("blocker") or {}).get("code", ""),
-                        candidate_changed=tree != previous)
+                        candidate_changed=tree != previous, **({"baseline_rerun": unfinished} if unfinished else {}))
             if tree != previous:
                 dropped = sorted(field for field in self.CANDIDATE_GRANTS if state.pop(field, None) is not None)
                 state.update(checkpoint=tree, verify_checkpoint=bool(paths))
@@ -2092,7 +2141,7 @@ class Engine:
             base_files = repo.entries(state["base"])
             cases = changed_cases(repo, state["base"], tree, paths, selected)
             # Changed tests their module declares as observations of displayed UI behavior. Read as a literal.
-            ui_declared = ui_observations.declarations(repo, tree, cases)
+            ui_declared = ui_observations.declarations(repo, tree, cases, state["base"])
             recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
             intent = change_intent(request, repair=bool(state["forced_checks"]))
             if recommendation and intent != "fix":
@@ -2365,10 +2414,13 @@ class Engine:
                 requested_checks.apply_observations(proof, examples, state, tree, observation_gap)
             else:
                 assertion_evidence(proof, needs_comparison)
-                if ui_declared:
-                    # What the same check displayed on both versions decides, not which test changed colour.
-                    ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
-                                          binding=dict(base=state["base"], tree=tree))
+            if ui_declared:
+                # What the same check displayed on both versions decides, not which test changed colour. Where
+                # requested or registered examples already decided, a declared observation is still assessed: it can
+                # take the proof away and a skipped one still leaves its checklist, but it never replaces theirs.
+                ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
+                                      binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
+                                      preserving=proof.get("category") == "refactor")
             if expectation:
                 protected_expectations.attach(proof, decision, self._original_suite(repo, record, selected, baseline),
                                               expectation["check"], expectation["identity"])
@@ -2449,9 +2501,11 @@ class Engine:
             commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
             state.pop("manual_preview", None)
-            if manual:
-                state["manual_preview"] = dict(proof["ui_behavior"]["manual_preview"], tree=tree)
-                record.note("manual_preview_needed", tree=tree, checklist=state["manual_preview"]["checklist"])
+            owed = self._owed_manual_preview(state, proof, tree)
+            if owed:
+                # Whatever the proof says, a declared UI check that did not run here is listed for the operator.
+                state["manual_preview"] = owed
+                record.note("manual_preview_needed", tree=tree, checklist=owed["checklist"])
             state.update(candidate_tree=tree, files_modified=paths, verification=evidence,
                          commit_message=message)
             state["pending_commit"] = commit
@@ -2468,6 +2522,35 @@ class Engine:
         failed = self._failed_checks(verified_attempt.get("checks", []))
         raise Stop("Correction limit reached. " + (f"The last checked candidate did not pass: {failed}. " if failed else "")
                    + "See the last verification or review in the run record.", category="budget")
+
+    def _owed_manual_preview(self, state, proof, tree):
+        """The manual Preview checks this candidate carries, or None.
+
+        Its own declared UI checks that were skipped here, and those of the reviewed candidate it revises:
+        accepting a revision brings that candidate's change too, so a check still owed on it stays listed until an
+        observation of this run demonstrates the same test.
+        """
+        seen = proof.get("ui_behavior") or {}
+        items = [dict(item) for item in (seen.get("manual_preview") or {}).get("items", ())]
+        demonstrated = {label for label, row in (seen.get("observations") or {}).items() if row["outcome"] == "demonstrated"}
+        earlier = ((state.get("trigger") or {}).get("prior_change") or {}).get("id")
+        inherited = []
+        if earlier:
+            try:
+                listed = self.status(earlier).get("manual_preview") or {}
+            except Stop:
+                listed = {}
+            if listed.get("status") == "needed":
+                own = {item["test"] for item in items}
+                inherited = [dict(item, earlier=earlier) for item in listed.get("items", ())
+                             if item.get("test") not in own and item.get("test") not in demonstrated]
+        if not items and not inherited:
+            return None
+        found = dict(status="needed", items=items + inherited, tree=tree,
+                     checklist=[step for item in items + inherited for step in item["steps"]])
+        if inherited:
+            found["inherited_from"] = earlier
+        return found
 
     def _pinned_expectation(self, repo, base, examples):
         """The one protected assertion that pins another return for a requested call, when exactly one does.
@@ -2524,9 +2607,16 @@ class Engine:
                 feedback={"protected_expectation": dict(edit=edit_needed, problem=problem, instruction=(
                     "Restore that protected test to its original content, then replace only that expected string "
                     "literal with the requested value."))})
+        originals = self._original_suite(repo, record, selected, baseline)
+        for name in sorted(originals):
+            if self._did_not_complete(originals[name]):
+                # No result is not a failing result, and it is nothing for the operator to decide: Continue runs it again.
+                raise Stop(f"{name}: the original suite did not complete on the original revision, so this protected "
+                           "expectation change could not be verified yet. " + (originals[name].get("error") or "")[:300]
+                           + " The candidate is kept as staged and nothing was run on it. Continue runs the original "
+                           "suite again.", category="verification")
         problem = protected_expectations.original_problem(
-            self._original_suite(repo, record, selected, baseline), pinned["check"], pinned["identity"], state["base"],
-            [check.name for check in selected])
+            originals, pinned["check"], pinned["identity"], state["base"], [check.name for check in selected])
         if problem:
             raise self._blocked(
                 state, "protected_edit", "proof_unavailable", edit=edit_needed,
@@ -2534,6 +2624,11 @@ class Engine:
                 action="Another attempt on this base cannot help. Make the original suite pass on the project's "
                        "base first, then start the request again; or abandon this candidate.")
         return pinned
+
+    @staticmethod
+    def _did_not_complete(row):
+        """A check run that produced no result: it timed out, or its runner never started."""
+        return row.get("code") is None or row.get("runner_invoked") is False
 
     def _expectation_not_staged(self, state, pinned):
         edit_needed = protected_expectations.edit_view(pinned)

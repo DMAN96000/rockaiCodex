@@ -29,7 +29,7 @@ import json
 from pathlib import PurePosixPath
 
 from .core import Stop
-from .verification import _discovery, bounded_parse, module_command
+from .verification import _discovery, bounded_parse, methods, module_command
 
 MARKER = "ROCKFLOW_UI_OBSERVATION"
 DECLARATION = "ROCKFLOW_UI_OBSERVATIONS"
@@ -39,21 +39,53 @@ FIELDS = ("fixture", "control", "action", "expected")
 # From the outcome that decides least to the one that decides most when a candidate declares several observations.
 SEVERITY = ("demonstrated", "skipped", "unchanged", "unobserved", "wrong_result", "missing_control", "setup_failure")
 MAX_OBSERVATIONS = 12
+# A fixture is one data file. Nothing that Python could import or run is ever fed to the original as a fixture.
+FIXTURE_SUFFIXES = (".json", ".csv", ".tsv", ".txt", ".yaml", ".yml", ".xml", ".html", ".toml", ".ini")
+MAX_REPORT_LINE = 20000
+
+
+def _text(value, limit):
+    """A string that can be stored, shown and handed to Git as it is: no control or unencodable characters."""
+    if not isinstance(value, str) or len(value) > limit:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        return False
+    return all(ch >= " " and ch != "\x7f" or ch in "\n\t" for ch in value)
 
 
 def _plain(value, depth=0):
     """JSON data only: what a displayed result and its expectation are compared as."""
-    if value is None or isinstance(value, (str, bool, int, float)):
+    if value is None or isinstance(value, bool):
         return True
+    if isinstance(value, int):
+        return abs(value) < 2 ** 63
+    if isinstance(value, float):
+        return value == value and abs(value) != float("inf")
+    if isinstance(value, str):
+        return _text(value, 4000)
     if depth > 6:
         return False
     if isinstance(value, list):
-        return all(_plain(item, depth + 1) for item in value)
-    return isinstance(value, dict) and all(isinstance(key, str) and _plain(item, depth + 1) for key, item in value.items())
+        return len(value) <= 500 and all(_plain(item, depth + 1) for item in value)
+    return (isinstance(value, dict) and len(value) <= 500
+            and all(_text(key, 200) and _plain(item, depth + 1) for key, item in value.items()))
+
+
+def _fixture_path(value):
+    """One normalized relative path to a data file. A directory, a module or an odd spelling is not a fixture."""
+    if not _text(value, 300) or not value or "\n" in value or "\t" in value or "\\" in value:
+        return False
+    path = PurePosixPath(value)
+    return (not path.is_absolute() and path.as_posix() == value and ".." not in path.parts and "." not in path.parts
+            and all(part and not part.startswith("-") for part in path.parts)
+            and path.suffix.lower() in FIXTURE_SUFFIXES and path.name != path.suffix)
 
 
 def _declared(path, source):
     """The module's declaration literal, validated. {} when the module declares none."""
+    usable = False
     try:
         module = bounded_parse(source.decode("utf-8"))
         nodes = [node.value for node in module.body if isinstance(node, ast.Assign) and len(node.targets) == 1
@@ -63,36 +95,61 @@ def _declared(path, source):
         if len(nodes) != 1:
             raise ValueError("it is assigned more than once")
         rows = ast.literal_eval(nodes[0])
-    except (SyntaxError, ValueError, RecursionError, UnicodeError, MemoryError) as exc:
-        raise Stop(f"{path}: {DECLARATION} cannot be read as a literal ({str(exc)[:200]}).", category="verification") from exc
-    if not isinstance(rows, dict) or not rows or len(rows) > MAX_OBSERVATIONS:
+        usable = isinstance(rows, dict) and 0 < len(rows) <= MAX_OBSERVATIONS
+        for name, row in rows.items() if usable else ():
+            if not (_text(name, 200) and isinstance(row, dict) and set(row) == set(FIELDS)
+                    and all(_text(row[field], 300) and row[field].strip() and "\n" not in row[field]
+                            for field in ("control", "action"))
+                    and _fixture_path(row["fixture"]) and _plain(row["expected"])
+                    and len(json.dumps(row["expected"])) <= 4000):
+                raise Stop(f"{path}: the UI observation for {ascii(name)[:120]} needs exactly {', '.join(FIELDS)}: the "
+                           "path of one fixture data file inside the project ("
+                           + ", ".join(FIXTURE_SUFFIXES) + "), the control, the action, and the expected displayed "
+                           "result as plain data.", category="verification")
+    except (SyntaxError, ValueError, TypeError, RecursionError, UnicodeError, MemoryError) as exc:
+        raise Stop(f"{path}: {DECLARATION} cannot be read as a literal ({ascii(str(exc))[:200]}).",
+                   category="verification") from exc
+    if not usable:
         raise Stop(f"{path}: {DECLARATION} must map 1 to {MAX_OBSERVATIONS} test names to their observations.",
                    category="verification")
-    for name, row in rows.items():
-        fixture = row.get("fixture") if isinstance(row, dict) else None
-        usable = (isinstance(name, str) and isinstance(row, dict) and set(row) == set(FIELDS)
-                  and all(isinstance(row[field], str) and 0 < len(row[field]) <= 300 for field in FIELDS[:3])
-                  and not PurePosixPath(fixture).is_absolute() and ".." not in PurePosixPath(fixture).parts
-                  and "\\" not in fixture and not fixture.endswith(".py")
-                  and _plain(row["expected"]) and len(json.dumps(row["expected"])) <= 4000)
-        if not usable:
-            raise Stop(f"{path}: the UI observation for {str(name)[:120]} needs exactly {', '.join(FIELDS)}: a fixture "
-                       "data file path inside the project, the control, the action, and the expected displayed "
-                       "result as plain data.", category="verification")
     return rows
 
 
-def declarations(repo, tree, cases):
-    """{label: declaration} for the changed test cases their module declares as UI observations."""
+def declarations(repo, tree, cases, base=None):
+    """{label: declaration} for the changed test cases their module declares as UI observations.
+
+    Nothing a changed module declares is dropped without a word: a declaration has to name a test the module
+    defines, and a declaration that is new or changed has to come with a change to that test, so that it is
+    compared. A declaration the original already had, for a test this candidate leaves alone, is not this
+    candidate's evidence and is left out.
+    """
     found = {}
     for path in sorted({path for path, _, _ in cases.values()}):
         source = repo.git("cat-file", "blob", tree + ":" + path, max_stdout=300001)
         if DECLARATION.encode() not in source:
             continue
         rows = _declared(path, source)
-        for label, (case_path, cls, method) in cases.items():
-            if case_path == path and f"{cls}.{method}" in rows:
-                found[label] = dict(rows[f"{cls}.{method}"], test=f"{cls}.{method}", module=path)
+        try:
+            defined = {f"{cls}.{name}" for cls, name in methods(repo, tree, path)}
+        except (SyntaxError, UnicodeError, ValueError, RecursionError):
+            defined = set()
+        before = {}
+        if base and path in repo.entries(base):
+            try:
+                before = _declared(path, repo.git("cat-file", "blob", base + ":" + path, max_stdout=300001))
+            except Stop:
+                before = {}
+        changed = {f"{cls}.{method}": label for label, (case_path, cls, method) in cases.items() if case_path == path}
+        for name, row in rows.items():
+            if name not in defined:
+                raise Stop(f"{path}: {DECLARATION} names {ascii(name)[:120]}, which is not a test this module defines "
+                           "as Class.test_method.", category="verification")
+            if name in changed:
+                found[changed[name]] = dict(row, test=name, module=path)
+            elif before.get(name) != row:
+                raise Stop(f"{path}: the UI observation for {ascii(name)[:120]} is new or changed, but its test is not, "
+                           "so the two versions would not be compared. Change the test together with its declaration.",
+                           category="verification")
     return found
 
 
@@ -118,28 +175,38 @@ def reported(output):
     """{test: record} from a check's output. A test reported twice, or an unusable line, observes nothing."""
     rows = {}
     for line in output.splitlines():
-        if not line.startswith(MARKER + " "):
+        if not line.startswith(MARKER + " ") or len(line) > MAX_REPORT_LINE:
             continue
         try:
             row = json.loads(line[len(MARKER) + 1:])
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        if (not isinstance(row, dict) or not isinstance(row.get("test"), str)
+        if (not isinstance(row, dict) or not _text(row.get("test"), 200)
                 or row.get("status") not in ("displayed", "missing_control") or not _plain(row.get("displayed"))):
             continue
         rows[row["test"]] = {"status": "ambiguous"} if row["test"] in rows else row
     return rows
 
 
-def _blob(repo, tree, path):
-    listing = repo.git("ls-tree", tree, "--", path).decode("utf-8", "replace").split("\t")[0].split()
-    return listing[2] if len(listing) == 3 and listing[1] == "blob" else ""
+def _entry(repo, tree, path):
+    """("file", blob) for one regular file at exactly this path, ("absent", "") or ("other", "")."""
+    listed = [line for line in repo.git("ls-tree", "-z", tree, "--", path).decode("utf-8", "replace").split("\0") if line]
+    if not listed:
+        return "absent", ""
+    if len(listed) != 1:
+        return "other", ""
+    meta, _, name = listed[0].partition("\t")
+    parts = meta.split()
+    if name != path or len(parts) != 3 or parts[1] != "blob" or parts[0] not in ("100644", "100755"):
+        return "other", ""  # A directory, a link, a submodule, or another path Git matched.
+    return "file", parts[2]
 
 
 def fixture(repo, base, tree, path):
     """Whose fixture this is, and whether the original and the candidate were fed the same file."""
-    before, after = _blob(repo, base, path), _blob(repo, tree, path)
-    origin = ("missing" if not after else "approved" if not before else "project" if before == after else "changed")
+    (was, before), (now, after) = _entry(repo, base, path), _entry(repo, tree, path)
+    origin = ("missing" if now != "file" else "approved" if was == "absent" else
+              "project" if was == "file" and before == after else "changed")
     return dict(path=path, blob=after, origin=origin)
 
 
@@ -226,17 +293,16 @@ def assess(repo, base, tree, declared, report):
     return rows
 
 
+def _steps(row):
+    owner = "the project's own" if row["fixture"]["origin"] == "project" else "approved with this candidate"
+    return [f"Open the app in Preview with the fixture {row['fixture']['path']} ({owner}).",
+            f"In {row['control']}: {row['action']}.",
+            "Confirm it shows " + json.dumps(row["expected"], ensure_ascii=False)[:600] + "."]
+
+
 def checklist(rows):
     """The short manual Preview checklist for the observations automation could not make."""
-    steps = []
-    for row in rows.values():
-        if row["outcome"] != "skipped":
-            continue
-        owner = "the project's own" if row["fixture"]["origin"] == "project" else "approved with this candidate"
-        steps += [f"Open the app in Preview with the fixture {row['fixture']['path']} ({owner}).",
-                  f"In {row['control']}: {row['action']}.",
-                  "Confirm it shows " + json.dumps(row["expected"], ensure_ascii=False)[:600] + "."]
-    return steps
+    return [step for row in rows.values() if row["outcome"] == "skipped" for step in _steps(row)]
 
 
 def binding_matches(state, proof):
@@ -245,24 +311,35 @@ def binding_matches(state, proof):
     return bool(tree) and (proof.get("ui_behavior") or {}).get("binding") == dict(base=state.get("base"), tree=tree)
 
 
-def apply(proof, rows, binding=None):
-    """Let the declared observations decide the proof. Without any, the proof is left as it was.
+def apply(proof, rows, binding=None, *, decides=True, preserving=False):
+    """Record the declared observations in the proof and let them decide it. Without any, the proof is left as it was.
 
     binding: the base and candidate tree the observations were made for, checked again before acceptance.
+    decides: False where other evidence (requested examples, a registered example) already decided the status.
+    There a declared observation can still take the proof away, and a skipped one still leaves its checklist, but
+    it never replaces that evidence's own status.
+    preserving: the request asked for unchanged behavior. A page that displays the same on both versions is then
+    what was asked for, and one that changed stays the warning the paired runs already gave: neither is renamed.
     """
     if not rows:
         return
+    fine = ("demonstrated", "skipped") + (("unchanged",) if preserving else ())
     worst = max((row["outcome"] for row in rows.values()), key=SEVERITY.index)
     decisive = [row["reason"] for row in rows.values() if row["outcome"] == worst]
     proof["ui_behavior"] = dict(version=1, observations=rows, binding=binding)
-    if worst == "demonstrated":
+    skipped = [dict(test=label, steps=_steps(row)) for label, row in rows.items() if row["outcome"] == "skipped"]
+    if skipped and worst in fine:
+        proof["ui_behavior"]["manual_preview"] = dict(status="needed", checklist=checklist(rows), items=skipped)
+    if worst not in fine:
+        proof.update(status="not_demonstrated", reason_code="ui_" + worst, request_coverage="unverified",
+                     reason=" ".join(decisive)[:1500])
+    elif not decides or preserving or (worst == "skipped" and proof.get("incomplete")):
+        # The other evidence, or the unusable paired runs it reported, stays what the proof says.
+        return
+    elif worst == "demonstrated":
         proof.update(status=DEMONSTRATED, reason_code="ui_displayed_result_changed",
                      request_coverage="declared_ui_observations", reason=" ".join(decisive)[:1500]
                      + " The same check ran on both, with the same fixture.")
-    elif worst == "skipped":
-        proof["ui_behavior"]["manual_preview"] = dict(status="needed", checklist=checklist(rows))
+    else:
         proof.update(status=MANUAL, reason_code="ui_check_not_automated", request_coverage="unverified",
                      reason=" ".join(decisive)[:1500] + " A manual Preview check is listed instead. It is not automated proof.")
-    else:
-        proof.update(status="not_demonstrated", reason_code="ui_" + worst, request_coverage="unverified",
-                     reason=" ".join(decisive)[:1500])

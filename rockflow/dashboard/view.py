@@ -190,6 +190,12 @@ def caveats(run):
     if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "requested_examples_demonstrated",
                                              "ui_behavior_demonstrated", "not_applicable"):
         out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
+    listed = (run or {}).get("manual_preview") or {}
+    if listed.get("status") == "needed" and proof.get("status") != "manual_preview":
+        # The proof is about other evidence. The declared UI check that did not run is said beside it, every time.
+        out.append("A manual Preview check is listed: a declared UI check did not run here, so that behavior is not "
+                   "part of the automated evidence." + (" It comes from the earlier candidate this one revises."
+                                                       if listed.get("inherited_from") else ""))
     attempt = last_with(run, "checks")
     for row in (attempt or {}).get("checks", []):
         if row.get("tests_skipped"):

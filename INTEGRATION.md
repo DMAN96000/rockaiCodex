@@ -691,7 +691,10 @@ A stop that another model attempt cannot resolve is recorded as
 `state["blocker"]` = `{kind, code, reason, action, ...}` and is not retried.
 The candidate is kept exactly as staged. `workspace.task_status` returns it as
 `blocker`, with `continuable` false where another attempt on the same base
-cannot change the outcome. Show `reason` and `action` as given.
+cannot change the outcome. Show `reason` and `action` as given. A run of the
+original suite that did not complete (a timeout, a runner that never started)
+is not such a decision: it stops as an ordinary `verification` failure, and
+Continue runs the original suite again.
 
 ### Continuing, abandoning or revising a stopped candidate
 
@@ -701,19 +704,31 @@ cannot change the outcome. Show `reason` and `action` as given.
   trail and review records, with a fresh bounded correction and model-call
   allowance recorded in `state["resume"]`. A passing check result is reused
   only for the identical tree, check definition, check configuration and
-  reviewed paths (`check_reused` event); review calls are never reused.
+  reviewed paths (`check_reused` event); review calls are never reused. A
+  recorded run of the original suite that did not complete is dropped and
+  observed again (`baseline_rerun` on the `resumed` event).
 - A candidate tree changed by hand drops its approvals and is verified again
   (`resume_invalidated`, reason `candidate_changed`).
 - When the target branch moved, a directly typed request is rebuilt on the new
   base by carrying the candidate's diff over (`recovery_mode` returns `rebase`;
   `state["rebased_from"]`; events `resume_invalidated` with reason
   `baseline_moved`, `candidate_carried` or `candidate_not_carried`). No
-  approval, check result or review is carried.
+  approval, check result or review is carried. What the candidate still owed
+  is: a candidate the review blocked is corrected before it is reviewed again
+  (`correction_owed` on `candidate_carried`), and a change the operator staged
+  in the kept checkout is carried with it (`rebased_from.changed_from`).
+- A checkout with unstaged or untracked changes is refused and changes
+  nothing, whether or not the target moved. The exception is a stop the
+  engine itself caused mid-write (`failure_category` `git_tool` or
+  `temporary_failure`, or an interrupted process): `recovery_mode` returns
+  `retry`, and a separate run starts from the recorded candidate.
 - `abandon` ends the candidate: run status `abandoned`, nothing written to the
   target, nothing continuable or acceptable afterwards
   (`Engine.abandon(run)`).
 - `revise: <the request as it should be>` abandons the candidate and starts
-  the restated request.
+  the restated request. A revised request that would be refused before it
+  starts (too long, or a model pick the adapter cannot run) is refused first,
+  and the candidate stays as it stopped.
 
 ### Declared UI observations
 
@@ -741,6 +756,13 @@ ROCKFLOW_UI_OBSERVATION {"test": "TeamFilter.test_selecting_garden_shows_its_tas
 ```
 
 or `{"status": "missing_control"}` when the control is not on the page.
+A declaration must name tests the module itself defines, as
+`Class.test_method`, and only a declaration added or changed together with its
+test is compared; anything else stops the run instead of being dropped. The
+fixture is one regular data file named by a normalized relative path with a
+data suffix (`.json`, `.csv`, `.tsv`, `.txt`, `.yaml`, `.yml`, `.xml`,
+`.html`, `.toml`, `.ini`): never a directory or a module. Declarations and
+report lines that are not bounded plain data are refused.
 RockFlow runs the same narrowed command on the original, with the candidate's
 test module, and on the candidate. `proof_of_fix.ui_behavior.observations`
 holds, per test, the fixture (`origin` `project` for the project's own file,
@@ -766,6 +788,16 @@ declared UI check is treated this way: any other newly added test that is
 skipped is refused as before. Source text is never evidence, and the displayed
 value is the one the project's test reported; RockFlow checks that the same
 command, the same fixture and a failing-then-passing run stand behind it.
+
+Where other evidence decides the proof (requested examples, a registered
+example), a declared observation is still assessed beside it: it can take the
+proof away and a skipped one still leaves its checklist in
+`state["manual_preview"]`, but it never replaces that evidence's status. A
+request to keep behavior the same keeps its own wording too: a page that
+displays the same on both versions is recorded as `unchanged` without
+becoming `not_demonstrated`. A revision of a candidate that still owes a
+manual check carries the check (`manual_preview.inherited_from`) until one
+of its own observations demonstrates that test.
 
 ### Temporary model failures
 
