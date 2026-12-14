@@ -336,6 +336,33 @@ def checklist(rows):
     return [step for row in rows.values() if row["outcome"] == "skipped" for step in _steps(row)]
 
 
+MODEL_VIEW = 600
+
+
+def for_model(proof):
+    """The proof as a model is given it: a displayed or expected value longer than a short view is cut to that view
+    and its length. The complete values stay in the run record, where the engine compared them, and whether each
+    displayed value equals the expected one is said beside it."""
+    seen = proof.get("ui_behavior") if isinstance(proof, dict) else None
+    if not isinstance(seen, dict) or not isinstance(seen.get("observations"), dict):
+        return proof
+
+    def short(value):
+        text = json.dumps(value)
+        return value if len(text) <= MODEL_VIEW else f"{text[:MODEL_VIEW]} ... ({len(text)} characters in all)"
+
+    rows = {}
+    for label, row in seen["observations"].items():
+        brief = dict(row, expected=short(row["expected"]))
+        for name in ("baseline", "candidate"):
+            side = dict(row[name])
+            if "displayed" in side:
+                side.update(displayed=short(side["displayed"]), equals_expected=side["displayed"] == row["expected"])
+            brief[name] = side
+        rows[label] = brief
+    return dict(proof, ui_behavior=dict(seen, observations=rows))
+
+
 def binding_matches(state, proof):
     """The observations were made for exactly this base and this candidate tree."""
     tree = state.get("candidate_tree")

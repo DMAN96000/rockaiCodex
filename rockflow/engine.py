@@ -988,7 +988,7 @@ class Engine:
             attempt = change["attempts"][-1]
             prior = dict(id=from_change, commit=base, base=change["base"], files=change["files_modified"],
                          summary=attempt["summary"], checks=self._check_context(attempt["checks"]),
-                         review=attempt["review"], proof_of_fix=change.get("proof_of_fix"))
+                         review=attempt["review"], proof_of_fix=ui_observations.for_model(change.get("proof_of_fix")))
         link = self._follow_up(follow_up, base) if follow_up else None
         choice = specialist.decided(guidance) if isinstance(guidance, dict) else specialist.decide(request, host=guidance)
         return self._start_analysis(request, base, key or run_id(), answers, prior=prior, selection=model_selection,
@@ -2489,7 +2489,9 @@ class Engine:
                 subject["whole_diff"] = repo.diff(stacked_on, tree)
                 selection_context["review_ranges"] = {"latest_request": "diff", "combined_change": "selected_option.whole_diff"}
             review = self._ask("review", {
-                **shared, **correction, "test_comparisons": obligations, "proof_of_fix": proof_summary(proof),
+                **shared, **correction, "test_comparisons": obligations,
+                # The record keeps what each version displayed in full. The reviewer is given a short view of it.
+                "proof_of_fix": ui_observations.for_model(proof_summary(proof)),
                 "check_contracts": check_catalog, "diff": diff,
                 "checks": self._check_context(results), "repository": explorer.overview(),
                 **selection_context,

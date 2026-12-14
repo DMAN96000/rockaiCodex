@@ -429,12 +429,13 @@ class DisplayedResult(OrchardProject):
 UNFILTERED = APP.replace('[task for task in tasks if selected in ("all", task["owner"])]', "list(tasks)")
 MANY = "tests/fixtures/orchard_many.json"
 TEAMS = ("garden", "cellar", "yard", "press", "hives")
+NINE_TEAMS = TEAMS + ("bees", "nursery", "mill", "barn")
 
 
-def many_tasks(garden, others, width):
+def many_tasks(garden, others, width, teams=TEAMS):
     """`garden` tasks for the garden team and `others` for each other team, with titles of `width` characters."""
     return [{"title": ("%s task %03d " % (team.title(), n)).ljust(width, "."), "team": team, "owner": "Wren", "hours": 1}
-            for team in TEAMS for n in range(garden if team == "garden" else others)]
+            for team in teams for n in range(garden if team == "garden" else others)]
 
 
 def many_test(tasks, teams):
@@ -468,7 +469,8 @@ class LongReports(OrchardProject):
         # The narrowed runs of the changed test module: on the original with the candidate's test, then on the candidate.
         before, after = [e for e in self.events(run)
                          if e["stage"] == "check_result" and "test_breakdown_filter.py" in e["argv"]]
-        return run, dict(baseline_with_tests=before, candidate=after), run["proof_of_fix"]["ui_behavior"]["observations"]
+        seen = ((run.get("proof_of_fix") or {}).get("ui_behavior") or {}).get("observations", {})
+        return run, dict(baseline_with_tests=before, candidate=after), seen
 
     def test_a_report_longer_than_the_output_kept_for_display_is_still_read(self):
         tasks = many_tasks(90, 90, 30)  # The original displays all 450 rows: inside every bound, past the display tail.
@@ -505,6 +507,27 @@ class LongReports(OrchardProject):
         self.assertEqual(sorted(reports), sorted(row["test"] for row in rows.values()))
         self.assertGreater(sum(len(json.dumps(row)) for row in reports.values()), 14000)
         self.assertTrue(all(len(json.dumps(row["expected"])) <= 4000 for row in rows.values()))
+
+    def test_the_reviewer_is_given_a_short_view_and_the_record_keeps_every_row(self):
+        """Nine declared checks, each inside every bound: together they are far more than a review can read."""
+        tasks = many_tasks(29, 29, 70, NINE_TEAMS)
+        ready, pair, rows = self.many(tasks, NINE_TEAMS)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual([row["outcome"] for row in rows.values()], ["demonstrated"] * 9)
+        # The record: what each version displayed, whole.
+        self.assertEqual({(len(row["baseline"]["displayed"]["rows"]), len(row["candidate"]["displayed"]["rows"]))
+                          for row in rows.values()}, {(261, 29)})
+        self.assertGreater(len(json.dumps(ready["proof_of_fix"]["ui_behavior"])), 200000)
+        # The reviewer: the same observations, each long value as a short view with its length.
+        reviewed, = self.model.reviewed
+        given = reviewed["proof_of_fix"]["ui_behavior"]["observations"]
+        self.assertEqual(sorted(given), sorted(rows))
+        self.assertLess(len(json.dumps(reviewed["proof_of_fix"])), 40000)
+        for label, row in given.items():
+            self.assertEqual((row["outcome"], row["reason"]), (rows[label]["outcome"], rows[label]["reason"]))
+            self.assertRegex(row["baseline"]["displayed"], r" \.\.\. \(\d+ characters in all\)$")
+            self.assertEqual((row["baseline"]["equals_expected"], row["candidate"]["equals_expected"]), (False, True))
+        self.accept(ready)
 
 
 class DataOutsideTheTests(OrchardProject):
@@ -994,6 +1017,34 @@ class Declaration(unittest.TestCase):
         self.assertEqual(ui_observations.reported(gone), {"A.t": {"test": "A.t", "status": "missing_control"}})
         # A short report and a long one for the same test observe nothing, as two short ones do.
         self.assertEqual(ui_observations.reported(line("A.t", ["one"]) + "\n" + long), {"A.t": {"status": "ambiguous"}})
+
+
+    def test_the_view_for_a_model_is_short_and_leaves_the_record_alone(self):
+        long, small = {"rows": ["Task %03d" % n for n in range(400)], "count": "400 of 400 tasks"}, {"rows": [], "count": "0"}
+        row = dict(test="A.t", outcome="demonstrated", reason="r", expected=small,
+                   baseline=ui_observations._side("FAIL", dict(status="displayed", displayed=long)),
+                   candidate=ui_observations._side("ok", dict(status="displayed", displayed=small)))
+        skipped = dict(test="B.t", outcome="skipped", reason="s", expected=long,
+                       baseline=ui_observations._side("skipped 'no driver'", None),
+                       candidate=ui_observations._side("skipped 'no driver'", None))
+        proof = dict(status="ui_behavior_demonstrated", ui_behavior=dict(version=1, binding=dict(base="b", tree="t"),
+                                                                         observations={"m::A.t": row, "m::B.t": skipped}))
+        kept = json.dumps(proof, sort_keys=True)
+        view = ui_observations.for_model(proof)
+        self.assertEqual(json.dumps(proof, sort_keys=True), kept)  # The record itself is not touched.
+        seen = view["ui_behavior"]["observations"]
+        text = json.dumps(long)
+        self.assertEqual(seen["m::A.t"]["baseline"]["displayed"], text[:600] + " ... (%d characters in all)" % len(text))
+        self.assertEqual((seen["m::A.t"]["baseline"]["equals_expected"], seen["m::A.t"]["candidate"]["equals_expected"]),
+                         (False, True))
+        # A value that is short already is given as it is, and a side that displayed nothing gains nothing.
+        self.assertEqual((seen["m::A.t"]["candidate"]["displayed"], seen["m::A.t"]["expected"]), (small, small))
+        self.assertEqual(seen["m::B.t"]["baseline"], skipped["baseline"])
+        self.assertTrue(seen["m::B.t"]["expected"].endswith("characters in all)"))
+        self.assertEqual((view["status"], view["ui_behavior"]["binding"]), (proof["status"], proof["ui_behavior"]["binding"]))
+        # A proof without UI observations, or no proof at all, is passed through.
+        for other in (None, {}, dict(status="demonstrated"), dict(ui_behavior=None)):
+            self.assertIs(ui_observations.for_model(other), other)
 
 
 class Outcomes(unittest.TestCase):

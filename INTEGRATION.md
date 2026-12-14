@@ -776,7 +776,11 @@ The report lines of the declared tests are read from the run's complete
 output (`ui_reports` on the check result), not from the last part of it that
 is kept for display. A line over the length bound is not parsed: it is
 attributed to its test only when the line names the test first, as in the
-example above.
+example above. The run record keeps each displayed value whole. The
+independent reviewer, and a later question about the candidate, are given a
+short view of a long value (its first 600 characters, its length and whether
+it equals the expected value), so several large reports do not take the
+review's context.
 RockFlow runs the same narrowed command on the original, with the candidate's
 test module, and on the candidate. `proof_of_fix.ui_behavior.observations`
 holds, per test, the fixture (`origin` `project` for the project's own file,
