@@ -1,5 +1,53 @@
 # Verification record
 
+## Protected expectations, decision blockers, continuing in place, one UI observation and temporary model failures
+
+**READY FOR INDEPENDENT REVIEW.** Base `fa5e834d63339555ceaac17e2112a7c6bc054390` (`review/rockflow-request-scope`, the Studio-piloted commit). Branch `review/rockflow-protected-expectations`. Tested code commit `f8348a7523b622d06e5fa8eda6f23d94ce4ba5ae`, from a clean export; the commit that adds this section changes only this file. Every project and fixture is fictional: a nursery label formatter, an orchard work board, two pigment parsers. Model replies are scripted. Git, the unittest runs on the local runner, approvals and acceptance are real and stay in temporary directories. Nothing here ran in Studio or against a real model.
+
+### What shipped
+
+| Milestone | Commits | Behavior | Tests |
+| --- | --- | --- | --- |
+| 1. Approve an intentional edit to a protected test expectation | `6fddd23` (reproduction), `6927141`, `ccdc2e4`, `bdcd18d`, `7a9b4c7` | A direct request for a new expected value that a protected assertion pins stops as `needs_input` with the one edit shown (path, test, line, old, new). The operator approves that exact edit on that exact tree before anything runs. The original suite runs unchanged first; the revised assertion must fail on the original and pass on the candidate. The approval is bound to project, base, tree and check configuration and is checked again at Accept. | `tests/test_protected_expectations.py`, 41 tests. `Dashboard.test_the_edit_is_approved_and_accepted_from_the_dashboard` drives the Streamlit app from the request through approval, review and the final Accept on a disposable project. |
+| 2. Stop retrying blockers that need a decision | `f02baa8` | A stop that another model attempt cannot resolve is recorded as `blocker` (`kind`, `code`, `reason`, `action`) and is not retried. An identical failure is not repeated. The candidate is kept as staged. | `DecisionsAreNotRetried`, `UnchangedFailures`, `WithoutTheEdit`, `UnsupportedEdits` in the same module; two updated cases in `tests/test_workflow.py`. |
+| 3. Resume blocked candidates without rebuilding | `810bd54`, `f24b213`, `ae333bc`, `fca3d68`, `0aac286` | `continue` goes on in the same run, checkout and tree. A passing check result is reused only for the identical tree and check; review calls are never reused. A candidate changed by hand, or a target that moved, keeps no approval or result. An unstaged checkout is refused unless the engine itself stopped while writing it (an edit, or the restore of a recorded candidate). `abandon` and `revise: <request>` end a stopped candidate without a target write. | `tests/test_resume_blocked.py`, 31 tests. |
+| 4. Verify one fixture-dependent UI behavior | `c8a8e94`, `f24b213`, `fca3d68`, `0aac286`, `f8348a7` | A test module declares one UI observation (fixture, control, action, expected displayed result). The same command runs on the original, with the candidate's test, and on the candidate, with the same fixture. The proof is what the page displayed, never source text. A wrong result, an import or setup failure, a missing control, an unobserved check and a skipped check each have their own status. A skipped check leaves a short manual Preview checklist under the distinct status `manual_preview`, never labeled as proof; mandatory checks, the independent review and Accept still apply. | `tests/test_ui_observations.py`, 39 tests: selecting the Team filter on the fictional Breakdown view changes the rows and the count shown. |
+| 5. Recover from clearly temporary model failures | `7eb3647`, `fca3d68` | Only a failure the adapter reports as temporary (a timeout, or HTTP 408, 502, 503 or 504 without a named provider error) is retried, within the existing bound (one retry by default, two at most), and only the failed call. Authentication, permission, validation, unknown process failures, rate limits and cancellation are not retried. Each attempt and the final cause are in Run Diagnostics as typed facts, without provider text. | `tests/test_transient_recovery.py`, 13 tests (recovery, exhaustion, not retried, adapter contract, waiting status); the HTTP 504 and HTTP 500 cases in `tests/test_model_diagnostics.py`. |
+
+Review: separate agents reviewed milestones 1 and 2, then 3 and 4, then 5, then each fix commit in turn. A second agent had to reproduce a finding before it was acted on. `ccdc2e4`, `bdcd18d`, `7a9b4c7`, `f24b213`, `ae333bc`, `fca3d68`, `0aac286` and `f8348a7` fix what was confirmed. The last commit, `f8348a7`, was checked the same way and nothing of high or medium severity was found: the stored proof, the events and Accept are the same as on `0aac286`, except that the review context is smaller.
+
+Fail before, pass after, each with the tests as then written: on the source of `5655f8f`, 7 resume and 11 UI tests fail; on `ae333bc`, 7 resume, 3 UI and 2 temporary-failure tests; on `fca3d68`, the 5 restore and carry tests and the 3 long-report tests (the message of `0aac286` says six; five is right); on `0aac286`, the nine-check review test. All pass on the tested commit. Fourteen mutations of the rules fixed in `fca3d68` and `0aac286`, run in a private copy, each fail at least one of the new tests.
+
+### Commands and results
+
+| Command | Environment | Result |
+| --- | --- | --- |
+| `python -m unittest discover -s tests` | Python 3.13.18, Streamlit 1.50.0, Git 2.43.0 | 1012 tests in 543 s, OK, 1 skipped |
+| `python -m unittest discover -s tests` | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1012 tests in 778 s, OK, none skipped |
+| `python -m unittest discover -s tests -p "test_protected_expectations.py"` | both | 41 tests, OK |
+| `python -m unittest discover -s tests -p "test_resume_blocked.py"` | both | 31 tests, OK |
+| `python -m unittest discover -s tests -p "test_ui_observations.py"` | both | 39 tests, OK |
+| `python -m unittest discover -s tests -p "test_transient_recovery.py"` | both | 13 tests, OK |
+| `python -m rockflow demo`, `python -m rockflow demo --weekly`, `python -m example.conversations.demo`, `./offline_smoke.sh --check`, `./offline_smoke.sh` | Python 3.13.18 | Exit 2, 2, 2, 0 and 1, with the same closing messages as on the base commit: the demo projects stop at the approval question or for a missing before-and-after case there too. Not a regression, and not a passing demonstration. |
+
+The full suite never failed. It was run again after each fix a review confirmed: on `7eb3647` (971 tests), `f24b213` (991), `fca3d68` (1001), `0aac286` (1010) and the tested commit, each time on both environments. The one skip is `setuptools` missing from a fresh virtual environment on Python 3.13.
+
+### Limits
+
+- A protected expectation approval covers one assertion comparing a call with a plain string literal, in a directly typed request, on the local runner with no setup of its own.
+- An original suite run that did not complete (a timeout, a runner that never started) is no longer the decision blocker `proof_unavailable`; it stops as a verification failure that `continue` runs again.
+- A moved target is rebuilt in place only for a directly typed request. Review calls and failing or observed check results are never reused. A run that stopped before it staged a candidate of its own restarts from its pinned base; if the target moved meanwhile, Accept refuses it as moved, as before.
+- The UI example is one synthetic view driven by the project's own stand-in for a browser. The displayed value is the one the project's test reports, within fixed bounds (500 items, 4000 characters a text, 20000 characters a report); RockFlow checks that the same command, the same fixture and a failing-then-passing run stand behind it. The reviewer is given the first 600 characters of a longer value.
+- **Changed rule, for the owner to confirm.** A newly added declared UI check that is skipped is the one case that neither the rule against skipped new tests nor the rule against an unproven bug fix stops. When the mandatory checks and the independent review pass, the candidate reaches Accept with the status `manual_preview` and its checklist, shown as not automated proof. RockFlow shows the checklist; it does not record that the manual check was done. The same skipped test without a declaration, a skipped check beside a worse outcome and unusable paired runs are still refused.
+- Temporary failures: waits are fixed at 2 and 5 seconds and a provider's `retry_after` is not used for them. Rate limits keep their existing wait-until behavior and are not retried automatically.
+
+### Not verified here
+
+- Nothing ran in the hosted Studio environment or against a real model, runner wrapper or provider. Which HTTP statuses and transport errors the private runner really reports, and whether its exit codes and `last_call` fields match the documented contract, are unknown.
+- No real browser or UI driver was used. Whether a real project's UI test can report its displayed result through the one-line protocol under its own runner is unknown.
+- The dashboard was exercised through Streamlit AppTest, not in a rendered browser.
+- Continuing after a real process restart, a full disk or a failing Git on the integration host, with its Git 2.25.1 and file system, was covered only by scripted failures.
+
 ## Project scope confirmation for explicit string examples
 
 Compared with public parent `0cb50a793fa52ec89419fe1de56e5ff6231acdda`, tree `c4e7f6864cf9dcd0b5df9cd85c1869476dfe6e4a`. A fresh fictional project had two tracked parsers, a mandatory visible unittest discovery check, the built-in local runner and no registered case file. The intake, plan, implementation and independent review roles used a scripted model. Git, the checks, the measured calls and the Streamlit dashboard ran locally.
