@@ -273,6 +273,12 @@ def task_status(view, *, live=False, eligibility=None):
                 detail += f" Retry after {retry_at}."
             return result("stopped", detail or f"The model provider asked RockFlow to wait until {retry_at or 'later'}",
                           continuable=True, retry_at=retry_at)
+        blocker = state.get("blocker")
+        if blocker:
+            # A stop that waits for the operator: the reason and what they can do are recorded, not inferred. Where
+            # another attempt on this base cannot change the outcome, Continue is not offered.
+            return result("stopped", state.get("error") or blocker["reason"], blocker=blocker,
+                          continuable=blocker.get("code") != "proof_unavailable")
         hint = smaller_step(state)
         # Missing evidence setup stops the same way every time: Continue would spend model calls to arrive here again.
         missing = state.get("verification") == "unverified_fix" and (state.get("evidence_blocker") or {}).get(

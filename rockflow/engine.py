@@ -1670,6 +1670,7 @@ class Engine:
 
     def _advance(self, record, repo):
         state = record.state
+        state.pop("blocker", None)  # It described the last stop. This pass records its own.
         checkout = Path(state["checkout"])
         request = state["request"]
         self.tests_only = bool(re.search(r"\b(?:tests?[ -]only|only (?:add|write|modify) tests|do not (?:edit|modify|change) (?:application )?source)\b",
@@ -1766,7 +1767,8 @@ class Engine:
             shared["blocking_findings"] = state.get("blocking_findings", [])
             allow_replan = not state.get("plan_revised")
             partial = bool((state.get("feedback") or {}).get("continue_edits"))
-            if state.get("verify_checkpoint"):
+            implemented = not state.get("verify_checkpoint")
+            if not implemented:
                 reply = {"summary": state.pop("test_review_summary", "Repeat verification of the recorded candidate."),
                          "edits": []}
             else:
@@ -1794,11 +1796,29 @@ class Engine:
                 if exc.category in ("git_tool", "temporary_failure"):
                     raise
                 attempt["edits_rejected"] = str(exc)
+                asked = (state.get("feedback") or {}).get("protected_expectation")
+                if asked and pinned:
+                    # Asked for the one edit a protected test needs and answered with edits that cannot apply: the
+                    # decision goes to the operator, with that edit, instead of around the loop again.
+                    raise self._expectation_not_staged(state, pinned)
+                refusal = _digest((reply["edits"], str(exc)))
+                if state.get("rejected_edits") == refusal:
+                    # The first refusal was explained and may be fixable. The same edits again will be refused again.
+                    raise self._unchanged(state, "the implementer repeated edits that were already refused: " + str(exc)[:600])
+                state["rejected_edits"] = refusal
                 state["feedback"] = {"edit_error": str(exc), "category": exc.category}
                 record.note("edits_rejected", error=str(exc), category=exc.category)
                 continue
+            state.pop("rejected_edits", None)
             tree, paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             attempt.update(tree=tree, paths=paths)
+            failed_before = (state.get("failed_trees") or {}).get(tree)
+            if implemented and (failed_before or tree in state.get("blocked_trees", [])):
+                # A correction was asked for and the candidate is the one that already failed. Checks and review are
+                # deterministic on a tree, so running them again would only repeat the failure and spend the budget.
+                raise self._unchanged(state, "the correction left the candidate identical to the one that already failed "
+                                      "(tree " + tree[:12] + "). " + (
+                                          failed_before or "The independent review would block it for the same findings"))
             if self.selected_targets is not None:  # For the review of the selected item: which targets changed.
                 # Measured from the configured base when this candidate builds on an earlier one, so the review sees
                 # everything acceptance would bring, not only this layer.
@@ -1858,6 +1878,20 @@ class Engine:
                 # check runs on it. Anything else staged in a protected test stops here, with the reason.
                 expectation = self._staged_expectation(repo, state, tree, pinned, baseline)
                 needs_comparison, intent = True, "fix"
+            elif pinned:
+                # The request contradicts that assertion, so no candidate can pass the mandatory suite with it in
+                # place. Known before anything runs: asking for an approval now would only lead to that failure.
+                edit_needed = protected_expectations.edit_view(pinned)
+                if not state.get("requested_expectation_edit") and len(state["attempts"]) <= self.cfg.corrections:
+                    state.update(verify_checkpoint=False, requested_expectation_edit=True, feedback={"protected_expectation": dict(
+                        edit=edit_needed, instruction="This protected assertion pins the value the request changes. Stage "
+                        "exactly one more edit: replace only that expected string literal with the requested value. "
+                        "Request a replan if its file is outside the plan. Change nothing else in a protected test.")})
+                    if attempt["edited"]:
+                        state.setdefault("staged_summaries", []).append(reply["summary"])
+                    record.note("verification_incomplete", reason="protected_expectation_not_staged", **edit_needed)
+                    continue
+                raise self._expectation_not_staged(state, pinned)
             for check in selected:
                 if measures_inventory(check):
                     original = baseline[check.name]
@@ -2026,6 +2060,9 @@ class Engine:
             if failures:
                 state["verify_checkpoint"] = False
                 state["feedback"] = {"failed_checks": self._check_context(failures)}
+                # What failed on this exact tree, in the words the final stop would use.
+                state.setdefault("failed_trees", {})[tree] = (
+                    "The last checked candidate did not pass: " + self._failed_checks(failures))[:1200]
                 record.note("verification_failed", names=[check["name"] for check in failures])
                 continue
             required = state.setdefault("required_tests", {})
@@ -2042,6 +2079,8 @@ class Engine:
             if missing:
                 attempt["missing_required_tests"] = missing
                 state.update(verify_checkpoint=False, feedback={"missing_required_tests": missing})
+                state.setdefault("failed_trees", {})[tree] = (
+                    "Required tests did not produce passing evidence: " + ", ".join(missing[:12]))
                 record.note("verification_incomplete", missing=missing)
                 continue
             proof = compare_tests(self, repo, record, tree, paths, selected, comparison_cases, diff, observation=observation)
@@ -2187,24 +2226,66 @@ class Engine:
         check = next(c for c in supported if discovered_module(c, rows[0]["path"]))
         return dict(rows[0], check=check.name, identity=f"{discovered_module(check, rows[0]['path'])}.{rows[0]['test']}")
 
-    @staticmethod
-    def _staged_expectation(repo, state, tree, pinned, baseline):
+    def _staged_expectation(self, repo, state, tree, pinned, baseline):
         """The pinned assertion when the candidate stages exactly its supported edit. Otherwise the run stops here.
 
         The candidate stays staged in its checkout, unrun: an edit outside the supported one is never offered for
-        approval, and neither is one whose proof could not start from a passing original suite.
+        approval, and neither is one whose proof could not start from a passing original suite. Neither is sent
+        back to the implementer automatically. Whether to correct, abandon or restate is the operator's decision.
         """
-        problem, code = protected_expectations.staged(repo, state["base"], tree, pinned), "unsupported_edit"
-        message = "This candidate changes a protected test in a way that cannot be offered for approval: "
-        if not problem:
-            problem = protected_expectations.original_problem(baseline.get(pinned["check"], {}), pinned["identity"])
-            code, message = "proof_unavailable", "This protected expectation change cannot be verified: "
-        if not problem:
-            state.pop("protected_edit_blocker", None)
-            return pinned
-        state["protected_edit_blocker"] = dict(code=code, reason=problem, edit=protected_expectations.edit_view(pinned))
-        raise Stop(message + problem + ". The candidate is kept as staged and nothing was run on it.",
-                   category="protected_edit")
+        edit_needed = protected_expectations.edit_view(pinned)
+        problem = protected_expectations.staged(repo, state["base"], tree, pinned)
+        if problem:
+            raise self._blocked(
+                state, "protected_edit", "unsupported_edit", edit=edit_needed,
+                reason="This candidate changes a protected test in a way that cannot be offered for approval: " + problem,
+                action="Only the expected value of that one assertion may change. Continue asks the implementer to "
+                       "restage exactly that edit; or abandon this candidate, or restate the request.",
+                feedback={"protected_expectation": dict(edit=edit_needed, problem=problem, instruction=(
+                    "Restore that protected test to its original content, then replace only that expected string "
+                    "literal with the requested value."))})
+        problem = protected_expectations.original_problem(baseline.get(pinned["check"], {}), pinned["identity"])
+        if problem:
+            raise self._blocked(
+                state, "protected_edit", "proof_unavailable", edit=edit_needed,
+                reason="This protected expectation change cannot be verified: " + problem,
+                action="Another attempt on this base cannot help. Make the original suite pass on the project's "
+                       "base first, then start the request again; or abandon this candidate.")
+        return pinned
+
+    def _expectation_not_staged(self, state, pinned):
+        edit_needed = protected_expectations.edit_view(pinned)
+        return self._blocked(
+            state, "protected_edit", "edit_not_staged", edit=edit_needed,
+            reason=protected_expectations.conflict(edit_needed) + ". This candidate leaves that expectation in place, "
+            "so the mandatory suite cannot pass with the requested value",
+            action="Continue asks the implementer once more for a candidate that changes only that expected value, "
+                   "which RockFlow then shows you for approval. Or abandon this candidate, or restate the request "
+                   "without the conflicting value.",
+            feedback={"protected_expectation": dict(edit=edit_needed, instruction=(
+                "Stage exactly one more edit: replace only that expected string literal with the requested value."))})
+
+    @staticmethod
+    def _blocked(state, category, code, *, reason, action, feedback=None, unrun=True, **details):
+        """A stop that needs the operator: why, what they can do, and what a later correction would be told.
+
+        The candidate is kept exactly as staged. Nothing here asks the implementer again.
+        """
+        reason = reason.rstrip(". ")
+        state["blocker"] = dict(kind=category, code=code, reason=reason, action=action, **details)
+        if feedback:
+            state.update(feedback=feedback, verify_checkpoint=False)
+        kept = "The candidate is kept as staged" + (" and nothing was run on it. " if unrun else ". ")
+        return Stop(reason + ". " + kept + action, category=category)
+
+    def _unchanged(self, state, what):
+        """The stop for a failure another automatic attempt would only repeat."""
+        return self._blocked(
+            state, "unchanged_failure", "repeated", unrun=False,
+            reason="Stopped instead of repeating the same failure: " + what,
+            action="Another automatic attempt cannot help. Continue asks the implementer again with this failure, "
+                   "which is worth it only if something changed (for example another model); or abandon this "
+                   "candidate, or restate the request.")
 
     @staticmethod
     def _commit_message(state):

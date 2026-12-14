@@ -247,7 +247,11 @@ class WorkflowTests(unittest.TestCase):
         state = self.engine(override).change(REQUEST)
         self.assertEqual(state["status"], "blocked")
         self.assertEqual(len(state["attempts"]), 3)
-        self.assertEqual(state["attempts"][-1]["review"]["verdict"], "block")
+        self.assertEqual(state["attempts"][1]["review"]["verdict"], "block")
+        # The third correction changed nothing, so the blocked candidate was not checked and reviewed a third time.
+        self.assertEqual(state["attempts"][2]["tree"], state["attempts"][1]["tree"])
+        self.assertNotIn("review", state["attempts"][2])
+        self.assertEqual(state["failure_category"], "unchanged_failure")
         self.assert_no_commit(state)
 
     def test_repeated_check_failure_is_bounded(self):
@@ -255,7 +259,11 @@ class WorkflowTests(unittest.TestCase):
         state = self.engine(runner=runner).change(REQUEST)
         self.assertEqual(state["status"], "blocked")
         self.assertEqual(len(state["attempts"]), 3)
-        self.assertEqual([attempt["checks"][0]["code"] for attempt in state["attempts"]], [1, 1, 1])
+        self.assertEqual([attempt["checks"][0]["code"] for attempt in state["attempts"][:2]], [1, 1])
+        # The third correction changed nothing, so the failing check was not run a third time on the same tree.
+        self.assertEqual(state["attempts"][2]["tree"], state["attempts"][1]["tree"])
+        self.assertNotIn("checks", state["attempts"][2])
+        self.assertEqual(state["failure_category"], "unchanged_failure")
         self.assert_no_commit(state)
 
     def test_invalid_model_json_is_retried_once(self):

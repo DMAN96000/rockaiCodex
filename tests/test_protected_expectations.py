@@ -48,13 +48,17 @@ EDIT = dict(path=PROTECTED, test="Labels.test_fern", label=PROTECTED + "::Labels
 
 
 class Model:
-    """A scripted implementer. `edits` is the candidate it stages after reading the source and the protected test."""
+    """A scripted implementer. `edits` is the candidate it stages after reading the source and the protected test.
+
+    `rounds` scripts corrections instead: one list of edits for each implementation call, the last one repeating.
+    """
     label = "scripted label change"
 
-    def __init__(self, edits, verdict="pass"):
-        self.edits, self.verdict = edits, verdict
+    def __init__(self, edits, verdict="pass", rounds=None):
+        self.rounds, self.verdict = rounds or [edits], verdict
         self.implement_calls = 0
         self.contexts = {}
+        self.feedback = []
         self.reviewed = []
 
     def for_model(self, entry):
@@ -68,10 +72,12 @@ class Model:
         self.contexts[role] = ctx
         if role == "plan":
             return dict(summary="Return the label in capitals", steps=["Change the label format and its expectation."],
-                        paths=sorted({edit["path"] for edit in self.edits}), checks=[])
+                        paths=sorted({edit["path"] for edits in self.rounds for edit in edits}), checks=[])
         if role == "implement":
+            edits = self.rounds[min(self.implement_calls, len(self.rounds) - 1)]
             self.implement_calls += 1
-            return dict(summary="Return the label in capitals", edits=[dict(edit) for edit in self.edits])
+            self.feedback.append(ctx.get("feedback"))
+            return dict(summary="Return the label in capitals", edits=[dict(edit) for edit in edits])
         if role == "review":
             self.reviewed.append(ctx)
             if self.verdict == "pass":
@@ -116,8 +122,8 @@ class LabelProject(unittest.TestCase):
         save(self.ws.home / "models.json", MODELS)
         self.chat = self.ws.create_conversation("nursery")["id"]
 
-    def use(self, *edits, verdict="pass"):
-        self.model = Model(list(edits), verdict)
+    def use(self, *edits, verdict="pass", rounds=None):
+        self.model = Model(list(edits), verdict, rounds)
         patcher = patch("rockflow.conversation.load_model", return_value=self.model)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -151,30 +157,145 @@ class LabelProject(unittest.TestCase):
 
 
 class WithoutTheEdit(LabelProject):
-    """Candidates that leave the protected expectation in place cannot satisfy the request, and stay blocked."""
+    """A candidate that leaves the pinned expectation in place cannot pass, and that is known before anything runs."""
 
-    def test_a_new_assertion_beside_the_protected_one_cannot_pass(self):
-        """The usual route for a stated call adds a direct assertion. The pinned one still expects "Fern"."""
-        self.use(SOURCE_EDIT, ADDED_TEST)
+    def stopped(self, *edits):
+        self.use(*edits)
+        run = self.ws.send(self.chat, REQUEST)
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "protected_edit"), run.get("error"))
+        blocker = run["blocker"]
+        self.assertEqual((blocker["kind"], blocker["code"], blocker["edit"]), ("protected_edit", "edit_not_staged", EDIT))
+        # What conflicts, where, with both values, and what the operator can do about it.
+        for shown in ('labels.format_label("fern") to return "FERN"', 'a protected test pins "Fern"',
+                      PROTECTED + " line 7 (Labels.test_fern)", "nothing was run on it", "Continue asks the implementer"):
+            self.assertIn(shown, run["error"])
+        self.assertNotIn("test_review_tree", run)
+        self.assertNotIn("question", run)
+        self.assert_nothing_ran(run)
+        self.assert_target_unchanged()
+        return run
+
+    def test_a_new_assertion_beside_the_protected_one_is_not_sent_for_approval(self):
+        """It used to be approved and run, and then failed on the pinned assertion every time."""
+        self.stopped(SOURCE_EDIT, ADDED_TEST)
+
+    def test_a_source_only_candidate_stops_with_the_edit_it_needs(self):
+        self.stopped(SOURCE_EDIT)
+
+
+class DecisionsAreNotRetried(LabelProject):
+    """With corrections to spend: a blocker that needs the operator is shown once, not sent back to the implementer."""
+    corrections = 2
+
+    def test_a_staged_edit_waits_for_approval_after_one_implementation(self):
+        pending = self.offered()
+        self.assertEqual((self.model.implement_calls, len(pending["attempts"])), (1, 0))
+        self.assertIn(protected_expectations.reply(pending["protected_expectation_review"]), pending["question"])
+        self.assertEqual(pending["protected_expectation_review"]["edit"], EDIT)
+        self.assert_nothing_ran(pending)
+
+    def test_an_unsupported_edit_is_explained_and_kept_blocked(self):
+        weaker = dict(path=PROTECTED, old=OLD_ASSERTION, new='        self.assertTrue(labels.format_label("fern"))\n')
+        self.use(SOURCE_EDIT, weaker)
+        run = self.ws.send(self.chat, REQUEST)
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "protected_edit"), run.get("error"))
+        self.assertEqual(self.model.implement_calls, 1)
+        blocker = run["blocker"]
+        self.assertEqual((blocker["code"], blocker["edit"]), ("unsupported_edit", EDIT))
+        self.assertIn("more of tests/test_labels.py than the expected value on line 7", blocker["reason"])
+        self.assertIn("Only the expected value of that one assertion may change", blocker["action"])
+        # The candidate is kept exactly as staged, for the operator to read, correct or abandon.
+        tree = self.repo.git("write-tree", cwd=Path(run["checkout"])).decode().strip()
+        self.assertEqual((tree, run["attempts"][-1]["tree"]), (run["checkpoint"], run["checkpoint"]))
+        self.assertIn("assertTrue", self.ws.diff("nursery", run["id"]))
+        status = task_status(self.ws.view(self.chat)["turns"][-1])
+        self.assertEqual((status["key"], status["blocker"], status["continuable"]), ("stopped", blocker, True))
+        self.assertIn(blocker["reason"], status["detail"])
+        self.assert_nothing_ran(run)
+        self.assert_target_unchanged()
+
+    def test_a_candidate_without_the_edit_gets_one_correction_and_can_stage_it(self):
+        """A fixable failure keeps its bounded correction: told which literal to change, the implementer stages it."""
+        self.use(rounds=[[SOURCE_EDIT], [EXPECTATION_EDIT]])
         pending = self.ws.send(self.chat, REQUEST)
         self.assertEqual(pending["status"], "needs_input", pending.get("error"))
+        self.assertEqual(self.model.implement_calls, 2)
+        self.assertEqual(self.model.feedback[1]["protected_expectation"]["edit"], EDIT)
+        self.assertEqual(pending["protected_expectation_review"]["edit"], EDIT)
+        self.assert_nothing_ran(pending)
+        run = self.approve(pending)
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(self.model.implement_calls, 2)
+        self.assert_target_unchanged()
+
+    def test_a_candidate_that_never_stages_the_edit_stops_after_that_one_correction(self):
+        """Asked for the one edit, the implementer adds nothing, or sends its first edits again. Either ends it."""
+        for name, rounds, calls in (("nothing more", [[SOURCE_EDIT, ADDED_TEST], []], 2),
+                                    ("the same edits again", [[SOURCE_EDIT, ADDED_TEST]], 2)):
+            with self.subTest(name):
+                self.chat = self.ws.create_conversation("nursery")["id"]
+                self.use(rounds=rounds)
+                run = self.ws.send(self.chat, REQUEST)
+                self.assertEqual((run["status"], run["failure_category"]), ("blocked", "protected_edit"), run.get("error"))
+                self.assertEqual(run["blocker"]["code"], "edit_not_staged")
+                self.assertEqual(self.model.implement_calls, calls)  # Not three.
+                self.assertEqual(self.model.feedback[1]["protected_expectation"]["edit"], EDIT)
+                self.assert_nothing_ran(run)
+                self.assert_target_unchanged()
+
+
+class UnchangedFailures(LabelProject):
+    """A request no protected test pins. The first candidate breaks another label, so the mandatory suite fails."""
+    corrections = 5
+    REQUEST = 'labels.format_label("ivy") should return "IVY".'
+    IVY = REQUESTED.replace("fern", "ivy").replace("FERN", "IVY")
+    TEST = dict(path=ADDED, old="", new=IVY)
+    NARROW = dict(path=SOURCE, old="    return text.upper()\n",
+                  new='    return text.capitalize().replace("Ivy", "IVY")\n')
+
+    def failed(self, rounds):
+        self.use(rounds=rounds)
+        pending = self.ws.send(self.chat, self.REQUEST)
+        self.assertEqual(pending["status"], "needs_input", pending.get("error"))
         self.assertNotIn("protected_expectation_review", pending)
-        run = self.ws.send(self.chat, approval(pending))
-        # The original suite passed on the original revision: the protected assertion is not a stale failure.
-        original = run["baseline_checks"]["regression"]
-        self.assertEqual((original["tree"], original["code"]), (self.base, 0))
-        self.assertEqual(original["unittest_outcomes"]["test_labels.Labels.test_fern"]["status"], "ok")
-        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
-        self.assertIn("no longer pass: test_labels.Labels.test_fern", run["error"])
+        return self.ws.send(self.chat, approval(pending))
+
+    def checked(self, run):
+        return [attempt["tree"] for attempt in run["attempts"] if "checks" in attempt]
+
+    def test_a_correction_that_changes_nothing_ends_the_run(self):
+        run = self.failed([[SOURCE_EDIT, self.TEST], []])
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "unchanged_failure"), run.get("error"))
+        self.assertEqual(self.model.implement_calls, 2)  # Not six.
+        self.assertEqual(len(self.checked(run)), 1)  # The failing suite was not run again on the same tree.
+        blocker = run["blocker"]
+        self.assertEqual((blocker["kind"], blocker["code"]), ("unchanged_failure", "repeated"))
+        for shown in ("the correction left the candidate identical to the one that already failed", run["checkpoint"][:12],
+                      "The last checked candidate did not pass: regression"):
+            self.assertIn(shown, run["error"])
+        self.assertIn("failed_checks", self.model.feedback[1])
         self.assertFalse(self.ws.acceptance("nursery", run["id"])["eligible"])
         self.assert_target_unchanged()
 
-    def test_a_source_only_candidate_is_not_proof(self):
-        self.use(SOURCE_EDIT)
-        run = self.ws.send(self.chat, REQUEST)
-        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
-        self.assertIn('Missing: labels.format_label("fern") → "FERN"', run["error"])
-        self.assertNotIn("test_review_tree", run)
+    def test_the_same_refused_edits_twice_end_the_run(self):
+        """Sent again, the first edits no longer apply. Told why once, the implementer sends them a third time."""
+        run = self.failed([[SOURCE_EDIT, self.TEST]])
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "unchanged_failure"), run.get("error"))
+        self.assertEqual(self.model.implement_calls, 3)  # The first candidate, one explained refusal, one repeat.
+        self.assertEqual(len(self.checked(run)), 1)
+        self.assertIn("repeated edits that were already refused", run["error"])
+        self.assertIn("edit_error", self.model.feedback[2])
+        self.assert_target_unchanged()
+
+    def test_a_correction_that_fixes_the_failure_is_still_allowed(self):
+        run = self.failed([[SOURCE_EDIT, self.TEST], [self.NARROW]])
+        # A different candidate: it needs its own approval, then passes.
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+        self.assertEqual(self.model.implement_calls, 2)
+        run = self.ws.send(self.chat, approval(run))
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual((self.model.implement_calls, len(self.checked(run))), (2, 2))
+        self.assertEqual(run["proof_of_fix"]["status"], "requested_examples_demonstrated")
         self.assert_target_unchanged()
 
 
@@ -454,8 +575,9 @@ class UnsupportedEdits(LabelProject):
             with self.subTest(name):
                 run = self.refused(edit)
                 self.assertEqual(run["failure_category"], "protected_edit", run["error"])
-                blocker = run["protected_edit_blocker"]
-                self.assertEqual((blocker["code"], blocker["edit"]), ("unsupported_edit", EDIT))
+                blocker = run["blocker"]
+                self.assertEqual((blocker["kind"], blocker["code"], blocker["edit"]),
+                                 ("protected_edit", "unsupported_edit", EDIT))
                 self.assertIn(reason, blocker["reason"])
                 self.assertIn(reason, run["error"])
                 self.assertIn("nothing was run on it", run["error"])
@@ -493,6 +615,7 @@ class TwoPinnedAssertions(LabelProject):
 
 class OriginalSuiteFailing(LabelProject):
     """The original suite must pass on the original revision. Here another protected test already fails there."""
+    corrections = 2
     expectations = EXPECTATIONS.replace('""), ""', '""), "-"')
 
     def test_the_edit_is_not_offered_when_its_proof_cannot_start(self):
@@ -502,9 +625,12 @@ class OriginalSuiteFailing(LabelProject):
         self.assertNotIn("protected_expectation_review", run)
         self.assert_nothing_ran(run)
         self.assert_target_unchanged()
-        if run["failure_category"] == "protected_edit":
-            self.assertEqual(run["protected_edit_blocker"]["code"], "proof_unavailable")
-            self.assertIn("original suite does not pass on the original revision", run["error"])
+        self.assertEqual((run["failure_category"], run["blocker"]["code"]), ("protected_edit", "proof_unavailable"))
+        self.assertIn("original suite does not pass on the original revision", run["error"])
+        self.assertIn("Another attempt on this base cannot help", run["blocker"]["action"])
+        self.assertEqual(self.model.implement_calls, 1)
+        # Continue is not offered: the same base would stop the same way.
+        self.assertFalse(task_status(self.ws.view(self.chat)["turns"][-1])["continuable"])
 
 
 class Evidence(unittest.TestCase):
@@ -555,6 +681,28 @@ class Evidence(unittest.TestCase):
 
 @unittest.skipUnless(HAS_STREAMLIT, "Streamlit is not installed")
 class Dashboard(LabelProject):
+    def test_a_blocked_edit_shows_the_reason_the_edit_and_what_to_do(self):
+        from streamlit.testing.v1 import AppTest
+        self.use(SOURCE_EDIT, dict(path=PROTECTED, old=OLD_ASSERTION,
+                                   new='        self.assertTrue(labels.format_label("fern"))\n'))
+        with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
+            at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
+            at.button(key="project-tab-nursery").click().run()
+            at.chat_input(key="composer").set_value(REQUEST).run()
+            self.assertTrue(RUNNER.wait(60))
+            at.run()
+            self.assertFalse(list(at.exception))
+            shown = [m.value.replace(chr(92), "") for m in at.markdown]
+            self.assertTrue(any("This candidate is blocked and needs your decision" in text for text in shown))
+            self.assertTrue(any("more of tests/test_labels.py than the expected value on line 7" in text for text in shown))
+            self.assertTrue(any(text.startswith("**What you can do**") and "Only the expected value" in text for text in shown))
+            values, = [c.value for c in at.code if c.value.startswith("labels.format_label('fern')")]
+            self.assertEqual(values.splitlines()[1:], ["Expected before 'Fern'", "Expected now 'FERN'"])
+            keys = [b.key or "" for b in at.button]
+            self.assertTrue(any(key.startswith("continue-") for key in keys))
+            self.assertFalse(any(key.startswith(("expectation-review-", "test-review-", "accept-", "review-")) for key in keys))
+        self.assert_target_unchanged()
+
     def test_the_edit_is_approved_and_accepted_from_the_dashboard(self):
         from streamlit.testing.v1 import AppTest
         self.use(SOURCE_EDIT, EXPECTATION_EDIT)

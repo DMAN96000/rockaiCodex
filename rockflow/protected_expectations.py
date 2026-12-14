@@ -124,6 +124,13 @@ def describe(edit):
             f'{json.dumps(edit["new"], ensure_ascii=False)}')
 
 
+def conflict(edit):
+    """Why a request and a protected assertion cannot both hold, in one sentence."""
+    return (f'The request asks {edit["operation"]}({json.dumps(edit["input"], ensure_ascii=False)}) to return '
+            f'{json.dumps(edit["new"], ensure_ascii=False)}, and a protected test pins '
+            f'{json.dumps(edit["old"], ensure_ascii=False)}: {edit["path"]} line {edit["line"]} ({edit["test"]})')
+
+
 def staged(repo, base, tree, row):
     """Why the candidate's copy of a protected test is not the supported edit. Empty when it is exactly that edit.
 

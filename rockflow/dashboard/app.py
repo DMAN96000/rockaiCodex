@@ -682,7 +682,18 @@ def main():
                               on_click=start, args=("continue",), help="Restores this candidate, corrects the open "
                                                                      "findings and has it reviewed again.")
         elif key == "stopped":
-            st.markdown(md(status["detail"]))
+            blocker = status.get("blocker")
+            if blocker:
+                # Why it stopped, the exact edit when one is involved, and what the operator can do next.
+                st.markdown(":orange[●] **This candidate is blocked and needs your decision**")
+                st.markdown(md(blocker["reason"] + "."))
+                if blocker.get("edit"):
+                    location, values = V.expectation_edit(blocker["edit"])
+                    st.caption(md(location))
+                    st.code(values, language=None, wrap_lines=True)
+                st.markdown("**What you can do**  \n" + md(blocker["action"]))
+            else:
+                st.markdown(md(status["detail"]))
             if latest and status.get("continuable"):
                 st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(RUNNER.active()),
                           on_click=start, args=("continue",))
@@ -762,6 +773,9 @@ def main():
             placeholder = "Answer RockFlow's question…"
         elif status.get("evidence_missing"):
             placeholder = "Verification stopped; what is missing is above. Start with --new for a different request…"
+        elif status.get("blocker"):
+            placeholder = ("Decide above" + (": say “continue”" if status.get("continuable") else "")
+                           + ", or start with --new for a different request…")
         elif status.get("screenshot_gone"):
             placeholder = "Attach the screenshot and send the request again, or start with --new…"
         elif status["key"] == "stopped" and V.separate_request_needed(turn["turn"]):
