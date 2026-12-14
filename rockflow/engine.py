@@ -1335,6 +1335,14 @@ class Engine:
                 if history:
                     block("previously_accepted", "Acceptance was already recorded for this candidate")
                 self._check_proof_policy(state)
+                # A revision can inherit a skip, and other evidence can decide the overall proof status.
+                proof = state.get("proof_of_fix") or {}
+                observations = (proof.get("ui_behavior") or {}).get("observations") or {}
+                if ((state.get("manual_preview") or {}).get("status") == "needed"
+                        or proof.get("status") == ui_observations.MANUAL
+                        or any(row.get("outcome") == "skipped" for row in observations.values())):
+                    block("manual_preview", "Accept is blocked because a required UI check was skipped. "
+                          "Run the check where it can observe the displayed result.")
                 permitted = self._permitted_bases(state)
                 report["permitted_bases"] = sorted(permitted)
                 if target_head not in permitted:

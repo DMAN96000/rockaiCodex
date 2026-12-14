@@ -257,16 +257,16 @@ def task_status(view, *, live=False, eligibility=None):
             return result("accepted", acceptance_detail(acceptance, eligibility))
         if eligibility and eligibility.get("state") == "accepted":
             return result("accepted", eligibility.get("reason", ""))
+        if (state.get("manual_preview") or {}).get("status") == "needed":
+            return result("ready", "A manual Preview check is listed: the UI behavior was not verified by automation. "
+                                   "Accept is blocked until the required UI check runs and verifies the result.",
+                          manual_preview=True, blocked=True)
         if eligibility and not eligibility.get("eligible"):
             moved = eligibility.get("state") == "target_moved"
             return result("ready", f"{eligibility.get('target', 'The target branch')} has moved since this was reviewed"
                           if moved else eligibility.get("reason", ""), blocked=True,
                           recheck_request=eligibility.get("state") == "outdated_proof" and not state.get("trigger")
                           and not state.get("forced_checks") and not screenshots.attached(state))
-        if (state.get("manual_preview") or {}).get("status") == "needed":
-            # Still an ordinary ready candidate. The listed check is a person's to do, and is said to be exactly that.
-            return result("ready", "Checked and reviewed. A manual Preview check is listed: the UI behavior was not "
-                                   "verified by automation. Nothing has touched the target branch", manual_preview=True)
         return result("ready", "Checked and reviewed. Nothing has touched the target branch")
     if status == "abandoned" and state:
         # The operator ended this candidate. Nothing waits on it and nothing of it can be continued or accepted.

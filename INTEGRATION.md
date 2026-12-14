@@ -646,8 +646,8 @@ published with new identities. The older record is not changed.
 `Engine.acceptance_status(run)` is read-only. It reports `eligible`, a `state`,
 every blocker as `{code, message}`, the target and its head, the candidate
 commit and the permitted bases. The codes are `not_ready`, `wrong_branch`,
-`candidate_changed`, `target_moved`, `dirty_checkout`, `operation_in_progress`
-and `unavailable`. The optional `include_diff=True` requests a complete Git diff.
+`candidate_changed`, `target_moved`, `dirty_checkout`, `operation_in_progress`,
+`manual_preview` and `unavailable`. The optional `include_diff=True` requests a complete Git diff.
 An eligible preview includes a `preview_id` bound to the project, run, checked-out
 ref, head, candidate and diff. Pass it with the exact commit to `accept` so the
 engine checks the same preview under the run lock. A `preview_unavailable`
@@ -665,8 +665,7 @@ code and show the reason. Records written before the code existed have none.
 ## Verification and recovery
 
 Five additions to how a candidate is verified and how a stopped run goes on.
-None changes an existing project configuration, the runner protocol or what
-Accept requires.
+They preserve existing project configuration and the runner protocol.
 
 ### Approving an edit to a protected test expectation
 
@@ -798,14 +797,17 @@ the original run as well), both sides' status and displayed value, and an
 | `not_demonstrated` | `ui_unchanged` | The original already displayed the expected result. |
 | `manual_preview` | `ui_check_not_automated` | The declared check was skipped here. |
 
-`manual_preview` is its own status and is never worded as proof. The
-candidate still has to pass its mandatory checks and the independent review,
-and Accept is unchanged. `state["manual_preview"]` holds a short `checklist`
-for the operator, and `task_status` adds `manual_preview: True`. Only a
-declared UI check is treated this way: any other newly added test that is
-skipped is refused as before. Source text is never evidence, and the displayed
-value is the one the project's test reported; RockFlow checks that the same
+A candidate that passes its mandatory checks and independent review can
+still be `ready` for inspection with a skipped UI check. The dashboard shows
+the `state["manual_preview"]` checklist under Proof and Decision. While that
+check is outstanding, `task_status` reports `manual_preview: True` and
+`blocked: True`, and the engine refuses Accept with the `manual_preview`
+blocker. Completing the checklist by hand cannot authorize acceptance.
+Any other newly added test that is skipped is refused as before.
+
+The project test reports the displayed value. RockFlow checks that the same
 command, the same fixture and a failing-then-passing run stand behind it.
+Source text alone cannot establish what the UI displayed.
 
 Where other evidence decides the proof (requested examples, a registered
 example), a declared observation is still assessed beside it: it can take the

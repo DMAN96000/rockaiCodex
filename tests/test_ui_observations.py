@@ -8,6 +8,7 @@ Team control and compares the rows and count the page then displays. The applica
 Model replies are scripted. Git, the unittest runs on the local runner, approvals and acceptance are real and stay
 inside the temporary directory.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -676,8 +677,18 @@ class ManualPreview(OrchardProject):
         status = task_status(self.ws.view(self.chat)["turns"][-1])
         self.assertEqual((status["key"], status["manual_preview"]), ("ready", True))
         self.assertIn("manual Preview check", status["detail"])
-        # Accept is the normal one: nothing touched the target, a stale preview is refused, the exact one goes in.
-        self.accept(ready)
+        self.assert_accept_blocked(ready)
+
+    def assert_accept_blocked(self, run):
+        report = self.ws.acceptance("orchard", run["id"], include_diff=True)
+        self.assertEqual((report["eligible"], report["state"]), (False, "manual_preview"))
+        self.assertNotIn("preview_id", report)
+        with self.assertRaisesRegex(Stop, "required UI check was skipped"):
+            self.ws.accept("orchard", run["id"], run["commit"])
+        self.assertNotIn("acceptance", self.ws.engine("orchard").status(run["id"]))
+        self.assertEqual(self.repo.head("main"), self.base)
+        self.assertEqual((self.repo.root / SOURCE).read_text(), APP)
+        self.assertFalse((self.repo.root / ADDED).exists())
 
     def test_a_revision_of_the_candidate_still_carries_the_manual_check(self):
         """Accepting a revision brings the never-observed UI change too, so the check owed on it stays listed."""
@@ -714,9 +725,7 @@ class ManualPreview(OrchardProject):
         self.assertEqual(view.manual_preview(revised), ("Manual Preview check needed · not automated proof", owed["checklist"]))
         self.assertTrue(any("A manual Preview check is listed" in caveat and "earlier candidate" in caveat
                             for caveat in view.caveats(revised)))
-        accepting = self.ws.acceptance("orchard", revised["id"], include_diff=True)
-        self.assertTrue(accepting["eligible"], accepting.get("reason"))
-        self.assertIn("orchard-ui-driver", accepting["diff"])  # The skipped check goes in with it.
+        self.assert_accept_blocked(revised)
 
     def test_unusable_paired_runs_are_not_renamed_a_manual_check(self):
         """Another changed test module cannot be compared. That stays the reason; the skip is not the excuse."""
@@ -773,16 +782,14 @@ class ManualPreview(OrchardProject):
 
 @unittest.skipUnless(HAS_STREAMLIT, "Streamlit is not installed")
 class Dashboard(OrchardProject):
-    def test_the_manual_checklist_is_shown_apart_from_the_evidence_and_accept_is_the_usual_one(self):
+    @contextmanager
+    def dashboard(self, test):
         from streamlit.testing.v1 import AppTest
-        self.use(FIX, added(SKIPPED_TEST))
+        self.use(FIX, added(test))
 
         def button(prefix):
             found, = [b for b in at.button if (b.key or "").startswith(prefix)]
             return found
-
-        def shown():
-            return [m.value.replace(chr(92), "") for m in at.markdown]
 
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
             at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
@@ -795,26 +802,51 @@ class Dashboard(OrchardProject):
             at.run()
             self.assertFalse(list(at.exception))
             run = self.ws.view(at.session_state["conversation"])["turns"][-1]["run"]
+            yield at, button, run
+
+    def test_the_manual_checklist_stays_visible_but_accept_is_unavailable(self):
+        with self.dashboard(SKIPPED_TEST) as (at, button, run):
+            def shown():
+                return [m.value.replace(chr(92), "") for m in at.markdown]
+
             self.assertEqual((run["status"], run["proof_of_fix"]["status"]), ("ready", "manual_preview"), run.get("error"))
             self.assertTrue(any("A manual Preview check is listed: the UI behavior was not verified by automation" in text
                                 for text in shown()))
             # The conversation names the status beside the checks and the review, in its own words.
             self.assertTrue(any("**Proof** :orange[●] Manual Preview check needed" in text for text in shown()))
-            for opened in (("review-", "tab-proof"), ("tab-decision", "accept-open-")):
-                for prefix in opened:
-                    button(prefix).click().run()
+            self.assertEqual(button("review-").label, "Why it cannot be accepted")
+            for prefix in ("review-", "tab-proof"):
+                button(prefix).click().run()
                 self.assertFalse(list(at.exception))
+                self.assertFalse(any((b.key or "").startswith("accept-") for b in at.button))
+                self.assertFalse(any(b.label == "Review and accept…" for b in at.button))
+                if prefix == "review-":
+                    self.assertTrue(any("required UI check was skipped" in w.value for w in at.warning))
                 text = shown()
                 # Its own heading and steps, and the proof line never says demonstrated or observed.
                 self.assertIn(":orange[●] **Manual Preview check needed · not automated proof**", text)
                 steps, = [t for t in text if t.startswith("1. Open the app in Preview with the fixture " + FIXTURE)]
                 self.assertEqual(steps.splitlines()[1:], ["2. In Team: select Garden.",
                                                           "3. Confirm it shows " + json.dumps(EXPECTED) + "."])
-                self.assertTrue(any("Manual Preview check needed" in t and "It is not automated proof" in t for t in text))
+                if prefix == "tab-proof":
+                    self.assertTrue(any("Manual Preview check needed" in t and "It is not automated proof" in t
+                                        for t in text))
                 self.assertFalse(any("Displayed result observed" in t or "Fix demonstrated" in t for t in text))
                 skipped, = [c.value for c in at.code if c.value.startswith("Team · select Garden")]
                 self.assertIn("Original: nothing displayed was reported (skipped", skipped)
                 self.assertIn("Candidate: nothing displayed was reported (skipped", skipped)
+            self.assertNotIn("acceptance", self.ws.engine("orchard").status(run["id"]))
+        self.assertEqual(self.repo.head("main"), self.base)
+        self.assertEqual((self.repo.root / SOURCE).read_text(), APP)
+        self.assertFalse((self.repo.root / ADDED).exists())
+
+    def test_the_observed_result_can_be_accepted(self):
+        with self.dashboard(UI_TEST) as (at, button, run):
+            self.assertEqual(run["proof_of_fix"]["status"], "ui_behavior_demonstrated")
+            for prefix in ("review-", "accept-open-"):
+                button(prefix).click().run()
+                self.assertFalse(list(at.exception))
+            self.assertTrue(any("Displayed result observed" in m.value for m in at.markdown))
             self.assertEqual(self.repo.head("main"), self.base)
             button("accept-confirm-").click().run()
             at.run()
@@ -877,7 +909,9 @@ class BesideRequestedExamples(unittest.TestCase):
         self.assertIn("manual Preview check", status["detail"])
         self.assertEqual(view.proof_copy(run)[0], "Requested examples observed")
         self.assertTrue(any("A manual Preview check is listed" in caveat for caveat in view.caveats(run)))
-        self.assertTrue(self.ws.acceptance("pigments", run["id"])["eligible"])
+        report = self.ws.acceptance("pigments", run["id"])
+        self.assertEqual((report["eligible"], report["state"]), (False, "manual_preview"))
+        self.assertEqual(self.repo.head("main"), self.base)
 
     def test_the_same_skipped_test_without_a_declaration_is_refused(self):
         run = self.with_page(self.declared.replace("ROCKFLOW_UI_OBSERVATIONS", "NOTES"))
