@@ -30,6 +30,7 @@ from test_verification_workflow import HAS_STREAMLIT, ROOT, approval
 
 REQUEST = ("In the Breakdown view, selecting a team in the Team filter shows no tasks. "
            "Fix it so that team's tasks and their count are shown.")
+FEATURE = "Add a Team filter to the Breakdown view so choosing a team lists only that team's tasks."
 SOURCE = "breakdown.py"
 DRIVER = "tests/browser.py"
 FIXTURE = "tests/fixtures/orchard_tasks.json"
@@ -310,6 +311,36 @@ class OrchardProject(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), self.base)
         return proof["ui_behavior"]["observations"][LABEL]
 
+    def assert_accept_blocked(self, run):
+        report = self.ws.acceptance("orchard", run["id"], include_diff=True)
+        self.assertEqual((report["eligible"], report["state"]), (False, "manual_preview"))
+        self.assertNotIn("preview_id", report)
+        with self.assertRaisesRegex(Stop, "required UI check"):
+            self.ws.accept("orchard", run["id"], run["commit"])
+        self.assertNotIn("acceptance", self.ws.engine("orchard").status(run["id"]))
+        self.assertEqual(self.repo.head("main"), self.base)
+        self.assertEqual((self.repo.root / SOURCE).read_text(), APP)
+        self.assertFalse((self.repo.root / ADDED).exists())
+
+    def assert_required_ui(self, *edits, origin):
+        for request in (FEATURE, BehaviorPreserving.KEEP):
+            with self.subTest(request=request):
+                self.chat = self.ws.create_conversation("orchard")["id"]
+                run = self.checked(FIX, *edits, request=request)
+                self.assertEqual(run["status"], "ready", run.get("error"))
+                row = run["proof_of_fix"]["ui_behavior"]["observations"][LABEL]
+                self.assertEqual((row["outcome"], row["fixture"]["origin"]), ("unobserved", origin))
+                self.assertEqual(run["attempts"][-1]["ui_not_automated"], [LABEL])
+                self.assert_accept_blocked(run)
+                self.assertEqual([item["test"] for item in run["manual_preview"]["items"]], [LABEL])
+                steps = run["manual_preview"]["checklist"]
+                self.assertIn(row["fixture"]["path"], steps[0])
+                self.assertIn("select Garden", steps[1])
+                self.assertIn(json.dumps(EXPECTED), steps[2])
+                status = task_status(self.ws.view(self.chat)["turns"][-1])
+                self.assertTrue(status["blocked"] and status["manual_preview"])
+                self.assertIn("new request", status["detail"])
+
     def accept(self, run):
         preview = self.ws.acceptance("orchard", run["id"], include_diff=True)
         self.assertTrue(preview["eligible"], preview.get("reason"))
@@ -534,6 +565,11 @@ class LongReports(OrchardProject):
 class DataOutsideTheTests(OrchardProject):
     fixture = "data/orchard_tasks.json"  # In the write scope, and not a file the check policy protects.
 
+    def test_skipped_check_with_changed_project_fixture(self):
+        original = json.dumps(TASKS, indent=1) + "\n"
+        self.assert_required_ui(added(self.located(SKIPPED_TEST)),
+                                dict(path=self.fixture, old=original, new=json.dumps(TASKS) + "\n"), origin="changed")
+
     def test_a_fixture_rewritten_to_fit_the_candidate_is_not_the_same_check(self):
         """The bug stays and the data is edited until the page looks right: the two runs did not read one file."""
         original = json.dumps(TASKS, indent=1) + "\n"
@@ -574,6 +610,7 @@ class BehaviorPreserving(OrchardProject):
         self.assertEqual(view.proof_copy(ready)[:2], ("No before/after test expected", "gray"))
         self.assertEqual(view.caveats(ready), [])
         self.assertNotIn("manual_preview", ready)
+        self.assertTrue(self.ws.acceptance("orchard", ready["id"])["eligible"])
 
     def test_the_observation_beside_that_proof_is_bound_to_its_candidate_too(self):
         """The proof status is not a UI one here. What was observed still names one base and one tree."""
@@ -639,7 +676,40 @@ class MissingControl(OrchardProject):
                          ("missing_control", {"status": "FAIL", "reported": "missing_control"}, EXPECTED))
 
 
+NOTES = added('{"note": "orchard team"}\n', "tests/fixtures/notes.json")
+
+
 class ManualPreview(OrchardProject):
+    def test_skipped_check_with_missing_fixture(self):
+        self.assert_required_ui(added(SKIPPED_TEST.replace(FIXTURE, "tests/fixtures/garden.json")), origin="missing")
+
+    def test_skipped_check_without_a_paired_run(self):
+        self.assert_required_ui(added(SKIPPED_TEST), NOTES, origin="project")
+
+    def test_an_unreported_display_still_needs_evidence_when_the_suite_passes(self):
+        run = self.checked(FIX, added(UNREPORTED_TEST), request=FEATURE)
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertNotIn("ui_not_automated", run["attempts"][-1])
+        self.assert_accept_blocked(run)
+
+    def test_a_different_observed_filter_does_not_clear_an_unreported_one(self):
+        test = many_test(TASKS, ("garden", "cellar")).replace(
+            "        browser.report(self, displayed=displayed)\n", "", 1)
+        ready = self.checked(FIX, added(test), added(json.dumps(TASKS) + "\n", MANY), request=FEATURE)
+        rows = ready["proof_of_fix"]["ui_behavior"]["observations"]
+        self.assertEqual(rows[LABEL]["outcome"], "unobserved")
+        self.assertEqual(rows[LABEL.replace("garden", "cellar")]["outcome"], "demonstrated")
+        self.assertEqual([item["test"] for item in ready["manual_preview"]["items"]], [LABEL])
+        self.assert_accept_blocked(ready)
+
+    def test_accept_rechecks_the_approved_observation_if_its_row_is_missing(self):
+        ready = self.checked(FIX, added(UI_TEST))
+        path = Path(ready["checkout"]).parent / "run.json"
+        record = load(path)
+        record["proof_of_fix"]["ui_behavior"]["observations"].clear()
+        save(path, record)
+        self.assert_accept_blocked(ready)
+
     def test_a_check_that_cannot_run_here_leaves_a_manual_checklist_and_no_proof(self):
         ready = self.checked(FIX, added(SKIPPED_TEST))
         self.assertEqual(ready["status"], "ready", ready.get("error"))
@@ -679,21 +749,28 @@ class ManualPreview(OrchardProject):
         self.assertIn("manual Preview check", status["detail"])
         self.assert_accept_blocked(ready)
 
-    def assert_accept_blocked(self, run):
-        report = self.ws.acceptance("orchard", run["id"], include_diff=True)
-        self.assertEqual((report["eligible"], report["state"]), (False, "manual_preview"))
-        self.assertNotIn("preview_id", report)
-        with self.assertRaisesRegex(Stop, "required UI check was skipped"):
-            self.ws.accept("orchard", run["id"], run["commit"])
-        self.assertNotIn("acceptance", self.ws.engine("orchard").status(run["id"]))
-        self.assertEqual(self.repo.head("main"), self.base)
-        self.assertEqual((self.repo.root / SOURCE).read_text(), APP)
-        self.assertFalse((self.repo.root / ADDED).exists())
-
     def test_a_revision_of_the_candidate_still_carries_the_manual_check(self):
         """Accepting a revision brings the never-observed UI change too, so the check owed on it stays listed."""
         first = self.checked(FIX, added(SKIPPED_TEST))
         self.assertEqual(first["proof_of_fix"]["status"], "manual_preview", first.get("error"))
+        self.assert_revision_blocked(first)
+
+    def test_a_revision_inherits_an_unpaired_observation(self):
+        first = self.checked(FIX, added(SKIPPED_TEST), NOTES, request=FEATURE)
+        self.assertEqual(first["proof_of_fix"]["reason_code"], "ui_unobserved")
+        revised = self.assert_revision_blocked(first)
+        # The previous release saved neither checklist in this case. Reassess both records read-only.
+        for run in (first, revised):
+            path = Path(run["checkout"]).parent / "run.json"
+            state = load(path)
+            del state["manual_preview"]
+            for declaration in state["evidence_plan"].get("ui_observations", ()):
+                declaration.pop("module", None)
+            save(path, state)
+            self.assert_accept_blocked(run)
+            self.assertEqual(load(path), state)
+
+    def assert_revision_blocked(self, first):
         docstring = '"""The Breakdown view of a fictional orchard work board, as the page a browser is sent."""'
         shorter = dict(path=SOURCE, old=docstring, new='"""The Breakdown view of a fictional orchard work board."""')
         original = self.model.complete
@@ -715,6 +792,7 @@ class ManualPreview(OrchardProject):
         self.assertEqual(revised["trigger"]["prior_change"]["id"], first["id"])
         # Its own proof is about its own change. The earlier candidate's unobserved UI behavior is still owed.
         self.assertNotEqual(revised["proof_of_fix"]["status"], "manual_preview")
+        self.assert_accept_blocked(revised)
         owed = revised["manual_preview"]
         self.assertEqual((owed["status"], owed["inherited_from"], owed["tree"]),
                          ("needed", first["id"], revised["candidate_tree"]))
@@ -725,7 +803,7 @@ class ManualPreview(OrchardProject):
         self.assertEqual(view.manual_preview(revised), ("Manual Preview check needed · not automated proof", owed["checklist"]))
         self.assertTrue(any("A manual Preview check is listed" in caveat and "earlier candidate" in caveat
                             for caveat in view.caveats(revised)))
-        self.assert_accept_blocked(revised)
+        return revised
 
     def test_unusable_paired_runs_are_not_renamed_a_manual_check(self):
         """Another changed test module cannot be compared. That stays the reason; the skip is not the excuse."""
@@ -758,7 +836,7 @@ class ManualPreview(OrchardProject):
         self.assertEqual((proof["status"], proof["reason_code"]), ("not_demonstrated", "ui_unobserved"))
         self.assertEqual({label: seen["outcome"] for label, seen in proof["ui_behavior"]["observations"].items()},
                          {LABEL: "skipped", cellar: "unobserved"})
-        self.assertEqual([item["test"] for item in ready["manual_preview"]["items"]], [LABEL])
+        self.assertCountEqual([item["test"] for item in ready["manual_preview"]["items"]], [LABEL, cellar])
         self.assertTrue(task_status(self.ws.view(self.chat)["turns"][-1])["manual_preview"])
         self.assertEqual(view.manual_preview(ready)[0], "Manual Preview check needed · not automated proof")
         self.assertTrue(any("A manual Preview check is listed" in caveat for caveat in view.caveats(ready)))
@@ -783,9 +861,9 @@ class ManualPreview(OrchardProject):
 @unittest.skipUnless(HAS_STREAMLIT, "Streamlit is not installed")
 class Dashboard(OrchardProject):
     @contextmanager
-    def dashboard(self, test):
+    def dashboard(self, test, *extra, request=REQUEST):
         from streamlit.testing.v1 import AppTest
-        self.use(FIX, added(test))
+        self.use(FIX, added(test), *extra)
 
         def button(prefix):
             found, = [b for b in at.button if (b.key or "").startswith(prefix)]
@@ -794,7 +872,7 @@ class Dashboard(OrchardProject):
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
             at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
             at.button(key="project-tab-orchard").click().run()
-            at.chat_input(key="composer").set_value(REQUEST).run()
+            at.chat_input(key="composer").set_value(request).run()
             self.assertTrue(RUNNER.wait(60))
             at.run()
             button("test-review-").click().run()
@@ -821,7 +899,7 @@ class Dashboard(OrchardProject):
                 self.assertFalse(any((b.key or "").startswith("accept-") for b in at.button))
                 self.assertFalse(any(b.label == "Review and accept…" for b in at.button))
                 if prefix == "review-":
-                    self.assertTrue(any("required UI check was skipped" in w.value for w in at.warning))
+                    self.assertTrue(any("required UI check lacks a valid comparison" in w.value for w in at.warning))
                 text = shown()
                 # Its own heading and steps, and the proof line never says demonstrated or observed.
                 self.assertIn(":orange[●] **Manual Preview check needed · not automated proof**", text)
@@ -839,6 +917,18 @@ class Dashboard(OrchardProject):
         self.assertEqual(self.repo.head("main"), self.base)
         self.assertEqual((self.repo.root / SOURCE).read_text(), APP)
         self.assertFalse((self.repo.root / ADDED).exists())
+
+    def test_unpaired_check_shows_the_checklist_and_a_fresh_start(self):
+        with self.dashboard(SKIPPED_TEST, NOTES, request=FEATURE) as (at, button, run):
+            self.assertEqual(button("review-").label, "Why it cannot be accepted")
+            for prefix in ("review-", "tab-proof"):
+                button(prefix).click().run()
+                self.assertFalse(list(at.exception))
+                self.assertFalse(any((b.key or "").startswith("accept-") for b in at.button))
+                if prefix == "review-":
+                    self.assertTrue(any("new request" in w.value for w in at.warning))
+                self.assertTrue(any(view.md("In Team: select Garden") in m.value for m in at.markdown))
+            self.assert_accept_blocked(run)
 
     def test_the_observed_result_can_be_accepted(self):
         with self.dashboard(UI_TEST) as (at, button, run):

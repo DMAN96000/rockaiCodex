@@ -193,7 +193,7 @@ def caveats(run):
     listed = (run or {}).get("manual_preview") or {}
     if listed.get("status") == "needed" and proof.get("status") != "manual_preview":
         # The proof is about other evidence. The declared UI check that did not run is said beside it, every time.
-        out.append("A manual Preview check is listed: a declared UI check did not run here, so that behavior is not "
+        out.append("A manual Preview check is listed: a required UI comparison is incomplete, so that behavior is not "
                    "part of the automated evidence." + (" It comes from the earlier candidate this one revises."
                                                        if listed.get("inherited_from") else ""))
     attempt = last_with(run, "checks")

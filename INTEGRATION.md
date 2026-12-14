@@ -798,11 +798,20 @@ the original run as well), both sides' status and displayed value, and an
 | `manual_preview` | `ui_check_not_automated` | The declared check was skipped here. |
 
 A candidate that passes its mandatory checks and independent review can
-still be `ready` for inspection with a skipped UI check. The dashboard shows
-the `state["manual_preview"]` checklist under Proof and Decision. While that
-check is outstanding, `task_status` reports `manual_preview: True` and
-`blocked: True`, and the engine refuses Accept with the `manual_preview`
+still be `ready` for inspection while Accept is blocked. Each required UI
+check needs a comparison on its own base and candidate with the same
+fixture and a reported display on both versions. The candidate must pass
+with the expected display. If both versions already show that display,
+the observation shows unchanged behavior and cannot demonstrate a fix.
+A skipped check remains outstanding even when a missing or changed fixture
+or an unavailable paired run gives it the outcome `unobserved`.
+
+The dashboard shows the `manual_preview` checklist under Proof and Decision.
+While any comparison is outstanding, `task_status` reports `manual_preview: True`
+and `blocked: True`, and the engine refuses Accept with the `manual_preview`
 blocker. Completing the checklist by hand cannot authorize acceptance.
+Leave the candidate unaccepted and start a new request from the target branch
+where the UI check can run against both versions with the same fixture.
 Any other newly added test that is skipped is refused as before.
 
 The project test reports the displayed value. RockFlow checks that the same
@@ -817,8 +826,10 @@ the other observations and the proof say. A
 request to keep behavior the same keeps its own wording too: a page that
 displays the same on both versions is recorded as `unchanged` without
 becoming `not_demonstrated`. A revision of a candidate that still owes a
-manual check carries the check (`manual_preview.inherited_from`) until one
-of its own observations demonstrates that test.
+manual check carries the check (`manual_preview.inherited_from`). A revision
+compares against its parent's commit and cannot supply the missing comparison
+against the original base. Acceptance rechecks earlier records even if they
+were saved without a checklist.
 
 ### Temporary model failures
 

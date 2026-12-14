@@ -1,5 +1,43 @@
 # Verification record
 
+## Required UI evidence at Accept
+
+Parent `4b31c746d2ec75a253bb82cec71c10e288b79ea4` contains the runtime from
+`7b921132a2f7423768bf4593c1078ce9fed63bff`. This change supersedes the
+milestone 4 rule that allowed a manual Preview checklist through Accept.
+
+Before the change, six new tests produced nine failures in 20.663 seconds.
+With both feature and refactor wording the engine offered Accept for a skipped
+UI check with a missing declared fixture (A), extra test data that prevented a
+paired run (B), or changed project fixture data (C). Each was recorded as
+`unobserved`. A revision of B and a test that passed without reporting a display
+were also eligible. The dashboard offered “Review and accept…” for B.
+
+After the change, **87 focused tests passed in 127.850 seconds with zero skips**
+on Python 3.9.25, Git 2.25.1 first on PATH, isolated HOME and Streamlit 1.50.0.
+
+- All six A/B/C scenarios kept their diagnostic and checklist, withheld a preview
+  ID and refused the exact commit. The original target and files stayed intact.
+  A second filter's observed result and passing requested calls could not clear
+  a missing comparison. A revision carried the requirement. Older record shapes
+  simulated by removing the saved checklists still blocked without a record write.
+- Streamlit AppTest showed the checklist under Decision and Proof and directed
+  the operator to a new request from the target with the same fixture and a
+  working UI check. A valid paired display reached final Accept. Approving a
+  protected expectation still required a separate acceptance decision.
+- Checks used disposable repositories, scripted models and the project's fictional
+  browser. The full suite, hosted Studio, a live browser driver and real models
+  were outside this focused run.
+
+```sh
+PYTHONPATH=tests python -m unittest -v \
+  test_ui_observations test_acceptance \
+  test_protected_expectations.Approval test_protected_expectations.ApprovedChange \
+  test_protected_expectations.Dashboard \
+  test_dashboard_app.DashboardAppTests.test_options_follow_up_and_acceptance_through_the_dialog \
+  test_dashboard_app.DashboardAppTests.test_moved_target_blocks_acceptance_with_an_explanation
+```
+
 ## Skipped UI observations block Accept
 
 Tested commit `7b921132a2f7423768bf4593c1078ce9fed63bff` on
@@ -47,7 +85,7 @@ live driver, full suite or Python 3.9 / Git 2.25.1 run.
 | 1. Approve an intentional edit to a protected test expectation | `6fddd23` (reproduction), `6927141`, `ccdc2e4`, `bdcd18d`, `7a9b4c7` | A direct request for a new expected value that a protected assertion pins stops as `needs_input` with the one edit shown (path, test, line, old, new). The operator approves that exact edit on that exact tree before anything runs. The original suite runs unchanged first; the revised assertion must fail on the original and pass on the candidate. The approval is bound to project, base, tree and check configuration and is checked again at Accept. | `tests/test_protected_expectations.py`, 41 tests. `Dashboard.test_the_edit_is_approved_and_accepted_from_the_dashboard` drives the Streamlit app from the request through approval, review and the final Accept on a disposable project. |
 | 2. Stop retrying blockers that need a decision | `f02baa8` | A stop that another model attempt cannot resolve is recorded as `blocker` (`kind`, `code`, `reason`, `action`) and is not retried. An identical failure is not repeated. The candidate is kept as staged. | `DecisionsAreNotRetried`, `UnchangedFailures`, `WithoutTheEdit`, `UnsupportedEdits` in the same module; two updated cases in `tests/test_workflow.py`. |
 | 3. Resume blocked candidates without rebuilding | `810bd54`, `f24b213`, `ae333bc`, `fca3d68`, `0aac286` | `continue` goes on in the same run, checkout and tree. A passing check result is reused only for the identical tree and check; review calls are never reused. A candidate changed by hand, or a target that moved, keeps no approval or result. An unstaged checkout is refused unless the engine itself stopped while writing it (an edit, or the restore of a recorded candidate). `abandon` and `revise: <request>` end a stopped candidate without a target write. | `tests/test_resume_blocked.py`, 31 tests. |
-| 4. Verify one fixture-dependent UI behavior | `c8a8e94`, `f24b213`, `fca3d68`, `0aac286`, `f8348a7` | A test module declares one UI observation (fixture, control, action, expected displayed result). The same command runs on the original, with the candidate's test, and on the candidate, with the same fixture. The proof is what the page displayed, never source text. A wrong result, an import or setup failure, a missing control, an unobserved check and a skipped check each have their own status. A skipped check leaves a short manual Preview checklist under the distinct status `manual_preview`, never labeled as proof; mandatory checks, the independent review and Accept still apply. | `tests/test_ui_observations.py`, 39 tests: selecting the Team filter on the fictional Breakdown view changes the rows and the count shown. |
+| 4. Verify one fixture-dependent UI behavior | `c8a8e94`, `f24b213`, `fca3d68`, `0aac286`, `f8348a7` | A test module declares one UI observation (fixture, control, action, expected displayed result). The same command runs on the original, with the candidate's test, and on the candidate, with the same fixture. The proof is what the page displayed, never source text. A wrong result, an import or setup failure, a missing control, an unobserved check and a skipped check each have their own status. **Superseded acceptance rule.** A required UI check without valid evidence now blocks Accept. The manual Preview checklist remains available for inspection. | `tests/test_ui_observations.py`, 39 tests: selecting the Team filter on the fictional Breakdown view changes the rows and the count shown. |
 | 5. Recover from clearly temporary model failures | `7eb3647`, `fca3d68` | Only a failure the adapter reports as temporary (a timeout, or HTTP 408, 502, 503 or 504 without a named provider error) is retried, within the existing bound (one retry by default, two at most), and only the failed call. Authentication, permission, validation, unknown process failures, rate limits and cancellation are not retried. Each attempt and the final cause are in Run Diagnostics as typed facts, without provider text. | `tests/test_transient_recovery.py`, 13 tests (recovery, exhaustion, not retried, adapter contract, waiting status); the HTTP 504 and HTTP 500 cases in `tests/test_model_diagnostics.py`. |
 
 Review: separate agents reviewed milestones 1 and 2, then 3 and 4, then 5, then each fix commit in turn. A second agent had to reproduce a finding before it was acted on. `ccdc2e4`, `bdcd18d`, `7a9b4c7`, `f24b213`, `ae333bc`, `fca3d68`, `0aac286` and `f8348a7` fix what was confirmed. The last commit, `f8348a7`, was checked the same way and nothing of high or medium severity was found: the stored proof, the events and Accept are the same as on `0aac286`, except that the review context is smaller.
@@ -74,7 +112,7 @@ The full suite never failed. It was run again after each fix a review confirmed:
 - An original suite run that did not complete (a timeout, a runner that never started) is no longer the decision blocker `proof_unavailable`; it stops as a verification failure that `continue` runs again.
 - A moved target is rebuilt in place only for a directly typed request. Review calls and failing or observed check results are never reused. A run that stopped before it staged a candidate of its own restarts from its pinned base; if the target moved meanwhile, Accept refuses it as moved, as before.
 - The UI example is one synthetic view driven by the project's own stand-in for a browser. The displayed value is the one the project's test reports, within fixed bounds (500 items, 4000 characters a text, 20000 characters a report); RockFlow checks that the same command, the same fixture and a failing-then-passing run stand behind it. The reviewer is given the first 600 characters of a longer value.
-- **Changed rule, for the owner to confirm.** A newly added declared UI check that is skipped is the one case that neither the rule against skipped new tests nor the rule against an unproven bug fix stops. When the mandatory checks and the independent review pass, the candidate reaches Accept with the status `manual_preview` and its checklist, shown as not automated proof. RockFlow shows the checklist; it does not record that the manual check was done. The same skipped test without a declaration, a skipped check beside a worse outcome and unusable paired runs are still refused.
+- **Superseded milestone 4 rule.** This version allowed Accept after mandatory checks and review with a skipped UI check and a `manual_preview` checklist. The required UI evidence gate above now blocks that path, including skipped checks recorded as `unobserved` and inherited checks on revisions.
 - Temporary failures: waits are fixed at 2 and 5 seconds and a provider's `retry_after` is not used for them. Rate limits keep their existing wait-until behavior and are not retried automatically.
 
 ### Not verified here

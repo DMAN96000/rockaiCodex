@@ -1227,16 +1227,27 @@ class Engine:
 
     GIT_OPERATIONS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer")
 
-    def _permitted_bases(self, record):
-        """The reviewed base, plus the bases of the reviewed changes this candidate revised."""
-        permitted = {record["base"]}
-        previous = record.get("trigger") or {}
+    def _acceptance_requirements(self, state):
+        """Collect permitted bases and unverified UI checks across the changes Accept would bring in."""
+        permitted = {state["base"]}
+        items = {item["test"]: item for item in ui_observations.pending_items(state)}
+        previous = state.get("trigger") or {}
         while previous.get("prior_change"):
             parent = self.status(previous["prior_change"]["id"])
             self._check_proof_policy(parent)
             permitted.add(parent["base"])
+            # Reconstruct missing checklists on older revisions too. A later run compares a different base.
+            for item in ui_observations.pending_items(parent):
+                items.setdefault(item["test"], dict(item, earlier=parent["id"]))
             previous = parent.get("trigger") or {}
-        return permitted
+        if not items:
+            return permitted, None
+        owed = dict(status="needed", items=list(items.values()), tree=state.get("candidate_tree"),
+                    checklist=[step for item in items.values() for step in item["steps"]])
+        inherited = next((item["earlier"] for item in items.values() if item.get("earlier")), None)
+        if inherited:
+            owed["inherited_from"] = inherited
+        return permitted, owed
 
     @staticmethod
     def _unclean(repo):
@@ -1335,15 +1346,11 @@ class Engine:
                 if history:
                     block("previously_accepted", "Acceptance was already recorded for this candidate")
                 self._check_proof_policy(state)
-                # A revision can inherit a skip, and other evidence can decide the overall proof status.
-                proof = state.get("proof_of_fix") or {}
-                observations = (proof.get("ui_behavior") or {}).get("observations") or {}
-                if ((state.get("manual_preview") or {}).get("status") == "needed"
-                        or proof.get("status") == ui_observations.MANUAL
-                        or any(row.get("outcome") == "skipped" for row in observations.values())):
-                    block("manual_preview", "Accept is blocked because a required UI check was skipped. "
-                          "Run the check where it can observe the displayed result.")
-                permitted = self._permitted_bases(state)
+                permitted, owed = self._acceptance_requirements(state)
+                if owed:
+                    report["manual_preview"] = owed
+                    block("manual_preview", "Accept is blocked because a required UI check lacks a valid comparison. "
+                          + ui_observations.NEXT_STEP)
                 report["permitted_bases"] = sorted(permitted)
                 if target_head not in permitted:
                     block("target_moved", "Destination branch diverged from the reviewed base")
@@ -2343,7 +2350,7 @@ class Engine:
                     state["evidence_plan"]["assertion_scopes"] = bindings
                 if ui_declared:
                     state["evidence_plan"]["ui_observations"] = [
-                        {field: row[field] for field in ("test", "control", "action", "fixture")}
+                        {field: row[field] for field in ("module", "test", "control", "action", "fixture")}
                         for row in ui_declared.values()]
                 state["attempts"].pop()  # Waiting for the operator does not consume a correction.
                 earlier = next((a for a in reversed(state["attempts"]) if a.get("checks")), None)
@@ -2545,12 +2552,12 @@ class Engine:
             commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
             state.pop("manual_preview", None)
-            owed = self._owed_manual_preview(state, proof, tree)
+            state["candidate_tree"] = tree
+            _, owed = self._acceptance_requirements(state)
             if owed:
-                # Whatever the proof says, a declared UI check that did not run here is listed for the operator.
                 state["manual_preview"] = owed
                 record.note("manual_preview_needed", tree=tree, checklist=owed["checklist"])
-            state.update(candidate_tree=tree, files_modified=paths, verification=evidence,
+            state.update(files_modified=paths, verification=evidence,
                          commit_message=message)
             state["pending_commit"] = commit
             record.finish("finalizing")
@@ -2566,35 +2573,6 @@ class Engine:
         failed = self._failed_checks(verified_attempt.get("checks", []))
         raise Stop("Correction limit reached. " + (f"The last checked candidate did not pass: {failed}. " if failed else "")
                    + "See the last verification or review in the run record.", category="budget")
-
-    def _owed_manual_preview(self, state, proof, tree):
-        """The manual Preview checks this candidate carries, or None.
-
-        Its own declared UI checks that were skipped here, and those of the reviewed candidate it revises:
-        accepting a revision brings that candidate's change too, so a check still owed on it stays listed until an
-        observation of this run demonstrates the same test.
-        """
-        seen = proof.get("ui_behavior") or {}
-        items = [dict(item) for item in (seen.get("manual_preview") or {}).get("items", ())]
-        demonstrated = {label for label, row in (seen.get("observations") or {}).items() if row["outcome"] == "demonstrated"}
-        earlier = ((state.get("trigger") or {}).get("prior_change") or {}).get("id")
-        inherited = []
-        if earlier:
-            try:
-                listed = self.status(earlier).get("manual_preview") or {}
-            except Stop:
-                listed = {}
-            if listed.get("status") == "needed":
-                own = {item["test"] for item in items}
-                inherited = [dict(item, earlier=earlier) for item in listed.get("items", ())
-                             if item.get("test") not in own and item.get("test") not in demonstrated]
-        if not items and not inherited:
-            return None
-        found = dict(status="needed", items=items + inherited, tree=tree,
-                     checklist=[step for item in items + inherited for step in item["steps"]])
-        if inherited:
-            found["inherited_from"] = earlier
-        return found
 
     def _pinned_expectation(self, repo, base, examples):
         """The one protected assertion that pins another return for a requested call, when exactly one does.

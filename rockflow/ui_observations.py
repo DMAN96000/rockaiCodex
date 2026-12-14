@@ -36,6 +36,8 @@ MARKER = "ROCKFLOW_UI_OBSERVATION"
 DECLARATION = "ROCKFLOW_UI_OBSERVATIONS"
 DEMONSTRATED = "ui_behavior_demonstrated"
 MANUAL = "manual_preview"
+NEXT_STEP = ("Leave this candidate unaccepted. Start a new request from the target branch where the UI check can "
+             "run on both versions with the same fixture. Revising this candidate cannot clear the missing comparison.")
 FIELDS = ("fixture", "control", "action", "expected")
 # From the outcome that decides least to the one that decides most when a candidate declares several observations.
 SEVERITY = ("demonstrated", "skipped", "unchanged", "unobserved", "wrong_result", "missing_control", "setup_failure")
@@ -325,8 +327,13 @@ def assess(repo, base, tree, declared, report):
 
 
 def _steps(row):
-    owner = "the project's own" if row["fixture"]["origin"] == "project" else "approved with this candidate"
-    return [f"Open the app in Preview with the fixture {row['fixture']['path']} ({owner}).",
+    path, origin = row["fixture"]["path"], row["fixture"]["origin"]
+    if origin in ("missing", "changed"):
+        first = f"The fixture {path} is {origin}. Use the same fixture on both versions before inspecting the app in Preview."
+    else:
+        owner = "the project's own" if origin == "project" else "approved with this candidate"
+        first = f"Open the app in Preview with the fixture {path} ({owner})."
+    return [first,
             f"In {row['control']}: {row['action']}.",
             "Confirm it shows " + json.dumps(row["expected"], ensure_ascii=False)[:600] + "."]
 
@@ -367,6 +374,50 @@ def binding_matches(state, proof):
     """The observations were made for exactly this base and this candidate tree."""
     tree = state.get("candidate_tree")
     return bool(tree) and (proof.get("ui_behavior") or {}).get("binding") == dict(base=state.get("base"), tree=tree)
+
+
+def pending_items(state):
+    """Recheck each declared comparison, including records written before unpaired checks had a checklist."""
+    proof = state.get("proof_of_fix") or {}
+    rows = (proof.get("ui_behavior") or {}).get("observations") or {}
+    tree = state.get("candidate_tree")
+    attempt = next((a for a in reversed(state.get("attempts", ())) if a.get("tree") == tree and a.get("checks")), {})
+    skipped = set(attempt.get("ui_not_automated", ()))
+    items = {}
+    for label, row in rows.items():
+        fixture = row["fixture"]
+        paired = (binding_matches(state, proof) and row.get("check") and fixture.get("blob")
+                  and fixture.get("origin") in ("approved", "project")
+                  and label == row["module"] + "::" + row["test"]
+                  and all("displayed" in row[side] and row[side].get("reported") == "displayed"
+                          for side in ("baseline", "candidate")))
+        # Both sides may already show the right result. This satisfies the observation only,
+        # and never supplies a failing original for a fix.
+        if paired and label not in skipped:
+            result, _ = _outcome(row, label in proof.get("fail_to_pass", ()))
+            if result in ("demonstrated", "unchanged"):
+                continue
+        items[label] = dict(test=label, steps=_steps(row))
+
+    # A missing row cannot discharge an approved declaration or an excused suite skip.
+    for label in sorted(skipped.difference(rows)):
+        items[label] = dict(test=label, steps=[f"Check {label} in Preview. Its displayed result is missing."])
+    plan = (state.get("evidence_plan") or {}).get("ui_observations", ())
+    for declared in plan:
+        if not any(row["test"] == declared["test"] and row["fixture"]["path"] == declared["fixture"]
+                   and row["control"] == declared["control"] and row["action"] == declared["action"]
+                   and declared.get("module", row["module"]) == row["module"] for row in rows.values()):
+            label = declared.get("module", "") + "::" + declared["test"]
+            step = (f"Check {declared['control']} ({declared['action']}) in Preview with {declared['fixture']}. "
+                    "Its displayed result is missing.")
+            items[label] = dict(test=label, steps=[step])
+    listed = state.get("manual_preview") or {}
+    if listed.get("status") == "needed":
+        for item in listed.get("items", ()):
+            items.setdefault(item["test"], item)
+    if not items and (listed.get("status") == "needed" or proof.get("status") == MANUAL):
+        return [dict(test="UI check", steps=listed.get("checklist") or ["Check the required UI behavior in Preview."])]
+    return list(items.values())
 
 
 def apply(proof, rows, binding=None, *, decides=True, preserving=False):

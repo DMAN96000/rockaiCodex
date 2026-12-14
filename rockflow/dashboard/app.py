@@ -1358,6 +1358,9 @@ def main():
     run = (selected or {}).get("run") or {}
     diff = ws.diff(project["id"], run["id"]) if run.get("id") and not selected["status"]["live"] else ""
     eligibility = ws.acceptance(project["id"], run["id"]) if run.get("status") == "ready" else None
+    if (eligibility or {}).get("manual_preview"):
+        # Older runs can lack the checklist. Use the engine's current assessment without rewriting history.
+        selected["run"] = dict(run, manual_preview=eligibility["manual_preview"])
     rows = V.summary_rows(selected, diff, eligibility) if selected else []
     with st.container(horizontal=True, key="workspace", gap=None):
         with st.container(key="chat-lane"):

@@ -27,7 +27,7 @@ import re
 import threading
 import time
 
-from . import attachments as screenshots
+from . import attachments as screenshots, ui_observations
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
                            separate, smaller_step)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
@@ -257,9 +257,9 @@ def task_status(view, *, live=False, eligibility=None):
             return result("accepted", acceptance_detail(acceptance, eligibility))
         if eligibility and eligibility.get("state") == "accepted":
             return result("accepted", eligibility.get("reason", ""))
-        if (state.get("manual_preview") or {}).get("status") == "needed":
+        if (state.get("manual_preview") or {}).get("status") == "needed" or (eligibility or {}).get("manual_preview"):
             return result("ready", "A manual Preview check is listed: the UI behavior was not verified by automation. "
-                                   "Accept is blocked until the required UI check runs and verifies the result.",
+                          + ui_observations.NEXT_STEP,
                           manual_preview=True, blocked=True)
         if eligibility and not eligibility.get("eligible"):
             moved = eligibility.get("state") == "target_moved"
