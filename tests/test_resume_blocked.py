@@ -530,8 +530,8 @@ class ChangedBaseline(Stopped):
 class EngineStop(Stopped):
     corrections = 1
 
-    def test_a_checkout_the_engine_left_unstaged_is_not_the_operators_to_finish(self):
-        """Git failed under the engine after a correction wrote its files. Continue restores the recorded candidate."""
+    def stopped_while_staging(self):
+        """Git failed under the engine after a correction wrote its files: they are in place and were never staged."""
         lower = AFTER.replace("text.upper()", "text.lower()")
         self.use(rounds=[[dict(path=SOURCE, old=BEFORE, new=lower), EXPECTATION_EDIT], [dict(path=SOURCE, old=lower, new=AFTER)]])
         pending = self.ws.send(self.chat, REQUEST)
@@ -550,6 +550,11 @@ class EngineStop(Stopped):
         self.assertEqual((blocked["status"], blocked["failure_category"], blocked.get("mid_write")),
                          ("blocked", "git_tool", True), blocked.get("error"))
         self.assertEqual(self.model.implement_calls, 2)
+        return blocked
+
+    def test_a_checkout_the_engine_left_unstaged_is_not_the_operators_to_finish(self):
+        """Continue restores the recorded candidate in a separate run."""
+        blocked = self.stopped_while_staging()
         checkout = Path(blocked["checkout"])
         self.assertNotEqual(self.repo.git("status", "--porcelain", cwd=checkout), b"")  # Written, never staged.
         engine = self.ws.engine("nursery")
@@ -558,6 +563,118 @@ class EngineStop(Stopped):
         again = self.ws.send(self.chat, "continue")
 
         self.separate_run(blocked, again)
+
+    def restore_fails(self, blocked, written):
+        """Continue while Git still cannot write: the separate run stops while it restores the recorded candidate.
+
+        written: Git put the first file in place before it was refused. Otherwise nothing reached the checkout.
+        """
+        actual = GitRepo.git
+
+        def failing(repo, *args, **options):
+            if args[:3] == ("read-tree", "--reset", "-u") and args[3] == blocked["checkpoint"]:
+                if written:
+                    content = actual(repo, "show", blocked["checkpoint"] + ":" + SOURCE)
+                    (Path(options["cwd"]) / SOURCE).write_bytes(content)
+                raise Stop("Git read-tree exited 128: error: unable to write file on the fictional device",
+                           category="git_tool")
+            return actual(repo, *args, **options)
+
+        with patch.object(GitRepo, "git", failing):
+            stopped = self.ws.send(self.chat, "continue")
+        self.assertNotEqual(stopped["id"], blocked["id"])
+        self.assertEqual((stopped["status"], stopped["failure_category"], stopped["checkpoint"]),
+                         ("blocked", "git_tool", blocked["checkpoint"]), stopped.get("error"))
+        self.assertNotIn("mid_write", stopped)
+        status = self.repo.git("status", "--porcelain", cwd=Path(stopped["checkout"])).decode().split()
+        self.assertEqual(status, ["M", SOURCE] if written else [])
+        self.assertEqual(self.model.implement_calls, 2)  # The restore asked no model for anything.
+        return stopped
+
+    def restored_again(self, written):
+        blocked = self.stopped_while_staging()
+        stopped = self.restore_fails(blocked, written)
+        self.assertEqual(self.ws.engine("nursery").recovery_mode(stopped["id"]), "retry")
+
+        again = self.ws.send(self.chat, "continue")
+
+        # A separate run again, from the candidate that was recorded, which then makes the owed correction.
+        self.assertNotEqual(again["id"], stopped["id"])
+        self.assertEqual(again["trigger"], {"retry_of": stopped["id"]})
+        self.assertEqual(again["status"], "needs_input", again.get("error"))
+        self.assertEqual((stopped.get("restoring"), again.get("restoring")), (True, None))
+        self.assertEqual(self.model.implement_calls, 3)
+        self.assertNotIn("resume_invalidated", self.stages(again))
+        self.assertEqual(self.repo.git("diff", "--name-only", blocked["checkpoint"], again["test_review_tree"])
+                         .decode().split(), [SOURCE])
+        self.assert_target_unchanged()
+
+    def test_a_restore_the_engine_left_half_written_is_made_again(self):
+        """The half-restored checkout of the separate run is the engine's too. Continue is not refused over it."""
+        self.restored_again(written=True)
+
+    def test_a_restore_that_wrote_nothing_is_not_mistaken_for_an_emptied_candidate(self):
+        self.restored_again(written=False)
+
+    def carried_after_a_failed_restore(self, written):
+        blocked = self.stopped_while_staging()
+        stopped = self.restore_fails(blocked, written)
+        moved = self.advance_target(HARNESS, "PLANTS = ('fern', 'moss', 'ivy')\n")
+        self.assertEqual(self.ws.engine("nursery").recovery_mode(stopped["id"]), "rebase")
+
+        pending = self.ws.send(self.chat, "continue")
+
+        # The recorded candidate is carried, with the correction it owed. No part of the failed restore is.
+        self.assertEqual((pending["status"], pending["base"]), ("needs_input", moved), pending.get("error"))
+        carried = pending["rebased_from"]
+        self.assertEqual((carried["run"], carried["base"], carried["tree"]), (stopped["id"], self.base, blocked["checkpoint"]))
+        self.assertNotIn("changed_from", carried)
+        self.assertEqual((stopped.get("restoring"), pending.get("restoring")), (True, None))
+        self.assertEqual(self.model.implement_calls, 3)
+        self.assertEqual(self.repo.git("diff", "--name-only", moved, pending["test_review_tree"]).decode().split(),
+                         [SOURCE, PROTECTED])
+
+    def test_a_half_restored_checkout_is_not_carried_onto_a_moved_target(self):
+        self.carried_after_a_failed_restore(written=True)
+
+    def test_a_restore_that_wrote_nothing_is_not_carried_as_an_emptied_candidate(self):
+        self.carried_after_a_failed_restore(written=False)
+
+    def test_a_carry_the_engine_could_not_complete_is_made_again(self):
+        """The target moved, and Git failed while the candidate was being carried onto it."""
+        blocked = self.reviewed_offline()
+        moved = self.advance_target(HARNESS, "PLANTS = ('fern', 'moss', 'ivy')\n")
+        actual = GitRepo.git
+
+        def failing(repo, *args, **options):
+            if args[0] == "apply":
+                raise Stop("Git apply exited 128: fatal: unable to write new index file", category="git_tool")
+            if args[:4] == ("read-tree", "--reset", "-u", "HEAD"):
+                (Path(options["cwd"]) / SOURCE).write_text(AFTER)  # Part of the patch reached the files.
+                raise Stop("Git read-tree exited 128: error: unable to write file on the fictional device",
+                           category="git_tool")
+            return actual(repo, *args, **options)
+
+        with patch.object(GitRepo, "git", failing):
+            stopped = self.ws.send(self.chat, "continue")
+        self.assertEqual((stopped["status"], stopped["failure_category"], stopped["base"]),
+                         ("blocked", "git_tool", moved), stopped.get("error"))
+        self.assertNotIn("checkpoint", stopped)
+        self.assertEqual(self.ws.engine("nursery").recovery_mode(stopped["id"]), "retry")
+
+        pending = self.ws.send(self.chat, "continue")
+
+        # The same earlier candidate is carried again: nothing is implemented a second time, nothing is inherited.
+        self.assertEqual((pending["status"], pending["base"]), ("needs_input", moved), pending.get("error"))
+        self.assertEqual(self.model.implement_calls, 1)
+        carried = pending["rebased_from"]
+        self.assertEqual((carried["run"], carried["base"], carried["tree"], carried["carried"]),
+                         (blocked["id"], self.base, blocked["checkpoint"], pending["test_review_tree"]))
+        self.assertIn("candidate_carried", self.stages(pending))
+        self.assertEqual((stopped.get("restoring"), pending.get("restoring")), (True, None))
+        for field in ("approved_test_tree", "approved_expectation", "approved_check_names"):
+            self.assertNotIn(field, pending)
+        self.assertEqual(self.repo.head("main"), moved)
 
     def separate_run(self, blocked, again):
         """A separate run from the recorded candidate. The half-written checkout is kept as it was left."""

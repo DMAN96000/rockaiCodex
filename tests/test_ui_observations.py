@@ -425,6 +425,88 @@ class DisplayedResult(OrchardProject):
         self.assertEqual(self.repo.git("diff", "--name-only", self.base, overlay).decode().split(), [other, ADDED])
         self.assertEqual(seen["baseline"]["displayed"], {"rows": [], "count": "0 of 5 tasks"})
 
+# The original ignores the Team filter altogether and lists every task, so what it displays grows with the data.
+UNFILTERED = APP.replace('[task for task in tasks if selected in ("all", task["owner"])]', "list(tasks)")
+MANY = "tests/fixtures/orchard_many.json"
+TEAMS = ("garden", "cellar", "yard", "press", "hives")
+
+
+def many_tasks(garden, others, width):
+    """`garden` tasks for the garden team and `others` for each other team, with titles of `width` characters."""
+    return [{"title": ("%s task %03d " % (team.title(), n)).ljust(width, "."), "team": team, "owner": "Wren", "hours": 1}
+            for team in TEAMS for n in range(garden if team == "garden" else others)]
+
+
+def many_test(tasks, teams):
+    """A test module with one declared UI check for each of `teams`, on the larger fixture."""
+    declared = {"TeamFilter.test_selecting_%s_shows_its_tasks" % team: {
+        "fixture": MANY, "control": "Team", "action": "select " + team.title(),
+        "expected": {"rows": [task["title"] for task in tasks if task["team"] == team],
+                     "count": "%d of %d tasks" % (sum(task["team"] == team for task in tasks), len(tasks))}}
+        for team in teams}
+    methods = "".join('''
+    def test_selecting_%(team)s_shows_its_tasks(self):
+        page = browser.Browser(breakdown.page, TASKS)
+        page.select("team", "%(team)s")
+        displayed = {"rows": page.rows(), "count": page.text("count")}
+        browser.report(self, displayed=displayed)
+        self.assertEqual(displayed, ROCKFLOW_UI_OBSERVATIONS["TeamFilter.test_selecting_%(team)s_shows_its_tasks"]["expected"])
+''' % {"team": team} for team in teams)
+    return ("import json\nfrom pathlib import Path\nimport unittest\n\nimport breakdown\nimport browser\n\n"
+            "ROCKFLOW_UI_OBSERVATIONS = " + json.dumps(declared, indent=4) + "\n"
+            'TASKS = json.loads((Path(__file__).parent / "fixtures" / "orchard_many.json").read_text())\n\n\n'
+            "class TeamFilter(unittest.TestCase):" + methods)
+
+
+class LongReports(OrchardProject):
+    """What a declared check reported is read from the run's complete output, not from the part kept for display."""
+    app = UNFILTERED
+
+    def many(self, tasks, teams=("garden",)):
+        run = self.checked(dict(path=SOURCE, old=UNFILTERED, new=FIXED), added(many_test(tasks, teams)),
+                           added(json.dumps(tasks) + "\n", MANY))
+        # The narrowed runs of the changed test module: on the original with the candidate's test, then on the candidate.
+        before, after = [e for e in self.events(run)
+                         if e["stage"] == "check_result" and "test_breakdown_filter.py" in e["argv"]]
+        return run, dict(baseline_with_tests=before, candidate=after), run["proof_of_fix"]["ui_behavior"]["observations"]
+
+    def test_a_report_longer_than_the_output_kept_for_display_is_still_read(self):
+        tasks = many_tasks(90, 90, 30)  # The original displays all 450 rows: inside every bound, past the display tail.
+        ready, pair, rows = self.many(tasks)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual(ready["proof_of_fix"]["status"], "ui_behavior_demonstrated")
+        seen = rows[LABEL]
+        self.assertEqual((seen["outcome"], len(seen["baseline"]["displayed"]["rows"]), len(seen["candidate"]["displayed"]["rows"])),
+                         ("demonstrated", 450, 90))
+        line = len("ROCKFLOW_UI_OBSERVATION " + json.dumps(pair["baseline_with_tests"]["ui_reports"][TEST]))
+        self.assertTrue(14000 < line <= ui_observations.MAX_REPORT_LINE, line)
+        # The output kept for display lost that line. The record of what was displayed did not.
+        self.assertTrue(pair["baseline_with_tests"]["output"].startswith("[earlier output omitted]"))
+        self.assertNotIn("ROCKFLOW_UI_OBSERVATION", pair["baseline_with_tests"]["output"])
+        self.accept(ready)
+
+    def test_a_report_over_the_bound_is_named_as_too_large(self):
+        tasks = many_tasks(60, 100, 45)  # 460 rows on the original: no list is too long, the one line is.
+        run, pair, rows = self.many(tasks)
+        seen = self.unverified(run, "ui_unobserved", "reported a displayed result on the original that cannot be recorded",
+                               "20000 characters in all")
+        self.assertNotIn("without reporting", run["error"])
+        self.assertEqual((seen["baseline"]["reported"], "displayed" in seen["baseline"]), ("unusable", False))
+        self.assertEqual(pair["baseline_with_tests"].get("ui_reports"), {TEST: {"test": TEST, "status": "unusable"}})
+        self.assertIn("too large or not plain data, so it was not recorded", view.ui_observations(run["proof_of_fix"])[0])
+
+    def test_several_reports_are_all_read_when_together_they_outgrow_the_display(self):
+        tasks = many_tasks(45, 45, 70)  # Five declared checks. Each expected result is inside the bound of one.
+        ready, pair, rows = self.many(tasks, TEAMS)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual({row["outcome"] for row in rows.values()}, {"demonstrated"})
+        self.assertEqual(len(rows), 5)
+        reports = pair["candidate"]["ui_reports"]
+        self.assertEqual(sorted(reports), sorted(row["test"] for row in rows.values()))
+        self.assertGreater(sum(len(json.dumps(row)) for row in reports.values()), 14000)
+        self.assertTrue(all(len(json.dumps(row["expected"])) <= 4000 for row in rows.values()))
+
+
 class DataOutsideTheTests(OrchardProject):
     fixture = "data/orchard_tasks.json"  # In the write scope, and not a file the check policy protects.
 
@@ -863,10 +945,12 @@ class Declaration(unittest.TestCase):
         self.assertEqual(ui_observations.reported("Ran 1 test\n\nOK\n" + line + "\n")["A.t"]["displayed"], {"count": 2})
         self.assertEqual(ui_observations.reported(line + "\n" + line + "\n")["A.t"], {"status": "ambiguous"})
         for nothing in ("ROCKFLOW_UI_OBSERVATION not json", 'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "passed"}',
-                        '  ' + line, 'ROCKFLOW_UI_OBSERVATION ["A.t"]',
-                        'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": '
-                        + "[" * 100000 + "]" * 100000 + "}"):
+                        '  ' + line, 'ROCKFLOW_UI_OBSERVATION ["A.t"]'):
             self.assertEqual(ui_observations.reported(nothing), {})
+        # Nested as deeply and far past the length bound: a report was made, and it is not parsed to find that out.
+        deep = ('ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": '
+                + "[" * 100000 + "]" * 100000 + "}")
+        self.assertEqual(ui_observations.reported(deep), {"A.t": {"test": "A.t", "status": "unusable"}})
 
     def test_a_report_that_cannot_be_recorded_is_not_mistaken_for_no_report(self):
         """Bounded plain data only is kept. What exceeds it names its test, and none of its content is kept."""
@@ -887,6 +971,29 @@ class Declaration(unittest.TestCase):
         self.assertIn("reported a displayed result on the original that cannot be recorded", reason)
         self.assertIn("at most 500 items in a list, 4000 characters in a text and 20000 characters in all", reason)
         self.assertNotIn("without reporting", reason)
+
+
+    def test_only_the_declared_tests_are_kept_and_a_long_line_is_never_parsed(self):
+        def line(test, displayed, first=True):
+            row = {"test": test, "status": "displayed", "displayed": displayed}
+            return "ROCKFLOW_UI_OBSERVATION " + json.dumps(row if first else dict(reversed(list(row.items()))))
+
+        output = "\n".join([line("A.t", ["one"]), line("B.t", ["two"]), line("C.t", ["three"])])
+        self.assertEqual(sorted(ui_observations.reported(output, {"A.t", "C.t"})), ["A.t", "C.t"])
+        self.assertEqual(sorted(ui_observations.reported(output)), ["A.t", "B.t", "C.t"])
+        # Past the bound the line is not parsed at all: what follows the test's name need not even be JSON.
+        long = 'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": [' + "9" * 30000
+        self.assertEqual(ui_observations.reported(long, {"A.t"}), {"A.t": {"test": "A.t", "status": "unusable"}})
+        self.assertEqual(ui_observations.reported(long, {"B.t"}), {})
+        # A long line that does not name its test first cannot be attributed, and is not searched for a name.
+        self.assertEqual(ui_observations.reported(line("A.t", ["x" * 150] * 150, first=False)), {})
+        # Only what is compared is kept from a report: nothing else a project wrote into the line is recorded.
+        extra = 'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": [1], "note": "\\udc80"}'
+        self.assertEqual(ui_observations.reported(extra), {"A.t": {"test": "A.t", "status": "displayed", "displayed": [1]}})
+        gone = 'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "missing_control", "displayed": [1]}'
+        self.assertEqual(ui_observations.reported(gone), {"A.t": {"test": "A.t", "status": "missing_control"}})
+        # A short report and a long one for the same test observe nothing, as two short ones do.
+        self.assertEqual(ui_observations.reported(line("A.t", ["one"]) + "\n" + long), {"A.t": {"status": "ambiguous"}})
 
 
 class Outcomes(unittest.TestCase):

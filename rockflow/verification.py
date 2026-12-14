@@ -607,9 +607,13 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, 
                 functions = {name: (file, lines[side]) for name, (file, lines) in observation["functions"].items()}
                 return {"observe": dict(tests=tests, functions=functions, examples=observation["examples"])}
 
+            # The declared UI checks of this module: their report lines are read from each run's complete output.
+            declared = sorted(f"{case[1]}.{case[2]}" for label, case in cases.items()
+                              if case[0] == path and label in not_automated)
+            reports = {"ui_tests": declared} if declared else {}
             before = engine._run_check(repo, record, overlay, check, reviewed_paths=modules + initializers + fixtures,
-                                       module_argv=argv, **observed(0))
-            after = engine._run_check(repo, record, tree, check, module_argv=argv, **observed(1))
+                                       module_argv=argv, **observed(0), **reports)
+            after = engine._run_check(repo, record, tree, check, module_argv=argv, **observed(1), **reports)
             comparison = {"check": check.name, "module": path, "baseline_with_tests": before,
                           "candidate": after, "cases": {}}
             report["comparisons"].append(comparison)

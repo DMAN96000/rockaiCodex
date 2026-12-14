@@ -626,7 +626,7 @@ class Engine:
         # The explicit review also covered the named test blobs over this pinned base.
         return bool(reviewed_paths and tree == repo.overlay_tests(base, approved, reviewed_paths, record.directory))
 
-    def _run_check(self, repo, record, tree, check, *, reviewed_paths=(), module_argv=None, observe=None):
+    def _run_check(self, repo, record, tree, check, *, reviewed_paths=(), module_argv=None, observe=None, ui_tests=()):
         admission = check
         if module_argv is not None:
             # A narrowed comparison collects this one module. Admission still uses the owner's full policy.
@@ -637,7 +637,7 @@ class Engine:
         # never reused: their grant is decided inside the run below.
         kept_as = None if observe else _digest(dict(
             tree=tree, check=asdict(check), owner=admission.name, configuration=self.context["checks"],
-            reviewed=sorted(reviewed_paths)))
+            reviewed=sorted(reviewed_paths), **({"ui_tests": sorted(ui_tests)} if ui_tests else {})))
         if kept_as and record.state.get("resume") and self._check_permitted(repo, record, tree, admission, reviewed_paths):
             # Only a run the operator resumed in place looks here, and admission was decided again just now.
             kept = self._kept_checks(record).get(kept_as)
@@ -694,6 +694,10 @@ class Engine:
         }
         if observe and result.call_observations is not None:
             outcome["call_observations"] = result.call_observations
+        if ui_tests:
+            # What the declared UI checks reported, read from the complete output: the part kept above for display
+            # can have lost a report line, or cut one short.
+            outcome["ui_reports"] = ui_observations.reported(result.output, set(ui_tests))
         if evidence["verification_evidence"] == "unittest":
             outcome["unittest_outcomes"] = outcomes
             outcome["errors_attributed"] = errors_attributed(result.output, outcomes)
@@ -1506,6 +1510,10 @@ class Engine:
                 record.state["model_selection"] = selection
             if recovery:
                 record.state.update(recovery)
+                if recovery.get("rebased_from") or recovery.get("checkpoint"):
+                    # The engine is about to write this checkout from a recorded candidate. Until that is complete
+                    # and checked, what is in the checkout is the engine's unfinished work, never the operator's.
+                    record.state["restoring"] = True
             repo = self.repository(self.cfg.repo, record)
             record.note("started", branch=record.state["branch"], base=base, model=self.model.label)
             try:
@@ -1521,6 +1529,7 @@ class Engine:
                         raise Stop("Recovered tree differs from recorded candidate")
                     if paths:
                         self._record_diff(record, repo, checkout)
+                record.state.pop("restoring", None)
                 return self._advance(record, repo)
             except KeyboardInterrupt:
                 return self._interrupt(record)
@@ -1758,7 +1767,16 @@ class Engine:
                 if "blocking_findings" not in state and attempt.get("review", {}).get("verdict") == "block":
                     self._remember_findings(recovery, attempt)
             base = state["base"]
-            if rebase and self._typed(state) and recovery.get("plan") and recovery.get("checkpoint"):
+            unfinished = state.get("rebased_from") if state.get("restoring") else None
+            if unfinished and recovery.get("plan"):
+                # This run was itself carrying a candidate onto a newer target and never completed that. The carry
+                # is made again from the same earlier candidate, not from whatever part of it reached this checkout.
+                for field in ("checkpoint", "verify_checkpoint", "blocked_trees"):
+                    recovery.pop(field, None)
+                recovery["rebased_from"] = {field: value for field, value in unfinished.items() if field != "carried"}
+                if rebase and self._typed(state):
+                    base = self.repository(self.cfg.repo).resolve(self.cfg.base)
+            elif rebase and self._typed(state) and recovery.get("plan") and recovery.get("checkpoint"):
                 source = self.repository(self.cfg.repo)
                 target = source.resolve(self.cfg.base)
                 if target != base:
@@ -1784,10 +1802,11 @@ class Engine:
 
     @staticmethod
     def _stopped_mid_write(state):
-        """The process died, or an edit stopped while its files were being written (a write the operating system
-        refused, a failed git add): the checkout may be the engine's unfinished work. After any other stop, whatever
-        its category, what is in the checkout is the operator's."""
-        return state["status"] != "blocked" or bool(state.get("mid_write"))
+        """The process died, or the engine stopped while it was writing the checkout itself: an edit whose files
+        were being written (a write the operating system refused, a failed git add), or the restore or carry of a
+        recorded candidate that a new run starts with. The checkout may then be the engine's unfinished work.
+        After any other stop, whatever its category, what is in the checkout is the operator's."""
+        return state["status"] != "blocked" or bool(state.get("mid_write") or state.get("restoring"))
 
     def _staged_by_hand(self, repo, state, recorded):
         """The tree staged in a blocked run's kept checkout when the operator changed it, else None.
@@ -1797,8 +1816,8 @@ class Engine:
         (see _stopped_mid_write) is the recorded tree used.
         """
         checkout = Path(state["checkout"])
-        if not checkout.is_dir():
-            return None
+        if not checkout.is_dir() or state.get("restoring"):
+            return None  # Nothing kept, or a restore that never completed: no part of it is anyone's candidate.
         try:
             tree, _ = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
         except Stop:
@@ -1832,6 +1851,10 @@ class Engine:
         repo = self.repository(self.cfg.repo)
         if self._typed(state) and repo.resolve(self.cfg.base) != state["base"]:
             return "rebase"
+        if state.get("restoring"):
+            # The run stopped while the engine was restoring its recorded candidate. Whether that wrote some of the
+            # files or none, the checkout is not that candidate: a separate run restores it again.
+            return "retry"
         if self._stopped_mid_write(state):
             # A process that died mid-edit, or a Git step or a write that failed under the engine, can leave the
             # checkout half written. The recorded tree is restored in a fresh checkout instead. A checkout the

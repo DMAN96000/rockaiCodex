@@ -27,6 +27,7 @@ worded as automated proof.
 import ast
 import json
 from pathlib import PurePosixPath
+import re
 
 from .core import Stop
 from .verification import _discovery, bounded_parse, methods, module_command
@@ -42,6 +43,8 @@ MAX_OBSERVATIONS = 12
 # A fixture is one data file. Nothing that Python could import or run is ever fed to the original as a fixture.
 FIXTURE_SUFFIXES = (".json", ".csv", ".tsv", ".txt", ".yaml", ".yml", ".xml", ".html", ".toml", ".ini")
 MAX_REPORT_LINE = 20000
+# Where a report names its test first, as the protocol writes it. A longer line is never parsed beyond this.
+_NAMED_FIRST = re.compile(r'\s*\{\s*"test"\s*:\s*"([^"\\]{1,200})"')
 
 
 def _text(value, limit):
@@ -171,22 +174,39 @@ def skipped(declared, check, outcome):
                   if reported_as.get(identity, {}).get("status", "").startswith("skipped"))
 
 
-def reported(output):
-    """{test: record} from a check's output. A test reported twice observes nothing, and neither does a report that
-    cannot be recorded as bounded plain data: it is kept as "unusable", so it is not mistaken for no report at all."""
+def reported(output, only=None):
+    """{test: record} from a check's complete output. A test reported twice observes nothing, and neither does a
+    report that cannot be recorded as bounded plain data: it is kept as "unusable", so it is not mistaken for no
+    report at all.
+
+    only: the declared tests whose reports are wanted. What is kept is then bounded by them: at most
+    MAX_OBSERVATIONS records of at most MAX_REPORT_LINE characters each.
+    """
     rows = {}
     for line in output.splitlines():
         if not line.startswith(MARKER + " "):
             continue
-        try:
-            row = json.loads(line[len(MARKER) + 1:])
-        except (ValueError, RecursionError):
+        body = line[len(MARKER) + 1:]
+        if len(line) > MAX_REPORT_LINE:
+            # Too long to record, and not parsed at that length: its test is read from where a report names it.
+            named = _NAMED_FIRST.match(body)
+            row = {"test": named.group(1), "status": "unusable"} if named and _text(named.group(1), 200) else None
+        else:
+            try:
+                row = json.loads(body)
+            except (ValueError, RecursionError):
+                continue
+            if (not isinstance(row, dict) or not _text(row.get("test"), 200)
+                    or row.get("status") not in ("displayed", "missing_control")):
+                row = None
+            elif not _plain(row.get("displayed")):
+                row = {"test": row["test"], "status": "unusable"}
+            else:
+                # Only what is compared is kept. Anything else a project put in the line is not recorded.
+                row = {field: row[field] for field in ("test", "status", "displayed")
+                       if field in row and (field != "displayed" or row["status"] == "displayed")}
+        if row is None or (only is not None and row["test"] not in only):
             continue
-        if (not isinstance(row, dict) or not _text(row.get("test"), 200)
-                or row.get("status") not in ("displayed", "missing_control")):
-            continue
-        if len(line) > MAX_REPORT_LINE or not _plain(row.get("displayed")):
-            row = {"test": row["test"], "status": "unusable"}
         rows[row["test"]] = {"status": "ambiguous"} if row["test"] in rows else row
     return rows
 
@@ -278,7 +298,9 @@ def assess(repo, base, tree, declared, report):
     """One row for each declared observation, from the paired runs of the changed test modules."""
     rows = {}
     for comparison in report.get("comparisons", ()):
-        seen = [reported(comparison[side].get("output") or "") for side in ("baseline_with_tests", "candidate")]
+        # Read from each run's complete output when it ran. The output kept for display is only its last part.
+        seen = [comparison[side]["ui_reports"] if "ui_reports" in comparison[side]
+                else reported(comparison[side].get("output") or "") for side in ("baseline_with_tests", "candidate")]
         for label, case in comparison.get("cases", {}).items():
             row = declared.get(label)
             if not row or label in rows:

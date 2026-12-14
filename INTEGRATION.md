@@ -723,6 +723,11 @@ Continue runs the original suite again.
   being written, recorded as `mid_write`, or an interrupted process):
   `recovery_mode` returns `retry`, and a separate run starts from the
   recorded candidate. The failure category alone never decides this.
+- A separate run that stops while it is still restoring or carrying the
+  recorded candidate into its own checkout is recorded as `restoring`.
+  Whatever reached that checkout is nobody's candidate: Continue restores or
+  carries the same recorded candidate again in another run, and never resumes
+  in place there.
 - `abandon` ends the candidate: run status `abandoned`, nothing written to the
   target, nothing continuable or acceptable afterwards
   (`Engine.abandon(run)`).
@@ -767,6 +772,11 @@ are not bounded plain data are refused. A reported display must be plain data
 with at most 500 items in a list, 4000 characters in a text and 20000
 characters in the report line; a larger one is recorded as `unobserved` with
 that reason, so report a smaller view such as the count and the first rows.
+The report lines of the declared tests are read from the run's complete
+output (`ui_reports` on the check result), not from the last part of it that
+is kept for display. A line over the length bound is not parsed: it is
+attributed to its test only when the line names the test first, as in the
+example above.
 RockFlow runs the same narrowed command on the original, with the candidate's
 test module, and on the candidate. `proof_of_fix.ui_behavior.observations`
 holds, per test, the fixture (`origin` `project` for the project's own file,

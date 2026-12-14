@@ -228,8 +228,10 @@ def ui_observations(proof):
         def shown(side):
             if "displayed" in side:
                 return "displayed " + json.dumps(side["displayed"], ensure_ascii=False)[:400]
-            return {"missing_control": "the control was not found"}.get(side.get("reported"), "nothing displayed was reported"
-                                                                         ) + f" ({side.get('status', '')[:80]})"
+            return {"missing_control": "the control was not found",
+                    "unusable": "what was reported is too large or not plain data, so it was not recorded",
+                    "ambiguous": "the test reported more than once"
+                    }.get(side.get("reported"), "nothing displayed was reported") + f" ({side.get('status', '')[:80]})"
         lines.append(f"{row['control']} · {row['action']} · fixture {row['fixture']['path']} ({row['fixture']['origin']})\n"
                      f"Original: {shown(row['baseline'])}\nCandidate: {shown(row['candidate'])}\n"
                      f"Expected: {json.dumps(row['expected'], ensure_ascii=False)[:400]}")
