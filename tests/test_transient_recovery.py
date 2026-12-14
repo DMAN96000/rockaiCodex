@@ -82,7 +82,7 @@ class Project(unittest.TestCase):
         self.config.write_text(json.dumps(options))
         model_options = {"interpreter": sys.executable, "runner": str(self.runner), "config_path": str(self.config),
                          "models": dict.fromkeys(("plan", "implement", "review", "weekly"), "fixture")}
-        engine = Engine(self.settings(retries, model_options), load_model(ADAPTER, model_options), LocalRunner())
+        self.engine = engine = Engine(self.settings(retries, model_options), load_model(ADAPTER, model_options), LocalRunner())
         state = engine.change(REQUEST)
         self.directory = engine.status_path(state["id"]).parent
         self.events = [json.loads(line) for line in (self.directory / "events.jsonl").read_text().splitlines()]
@@ -158,6 +158,22 @@ class Exhaustion(Project):
         self.assert_no_secret(state, status["detail"], state["error"])
         self.assertEqual(self.repo.head("main"), self.base)
 
+    def test_a_run_that_went_on_no_longer_names_the_outage_as_its_final_cause(self):
+        state = self.run_with_provider(dict(count=2, roles=["review"], fields={"status_code": 503}), retries=1)
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        self.assertIn("Final cause: provider_unavailable (HTTP 503) at review | automatic retries used: 1 of 1\n",
+                      bundle(state, run_directory=self.directory))
+
+        ready = self.engine.resume_blocked(state["id"])  # The operator continues, and the provider answers.
+
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual([row["outcome"] for row in ready["model_retries"]], ["retried", "exhausted"])
+        report = bundle(ready, run_directory=self.directory)
+        self.assertNotIn("Final cause", report)
+        self.assertIn("Last temporary failure: provider_unavailable (HTTP 503) at review | automatic retries used: "
+                      "1 of 1 | the run went on after it\n", report)
+        self.assert_no_secret(ready, report)
+
     def test_no_retry_budget_means_no_retry(self):
         state = self.run_with_provider(dict(count=99, fields={"status_code": 503}), retries=0)
         self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
@@ -166,6 +182,15 @@ class Exhaustion(Project):
 
 
 class NotRetried(Project):
+    def test_an_answer_that_carries_a_transient_status_is_an_answer(self):
+        """Only a failed response is ever classified. A reply the provider completed is used as it is."""
+        state = self.run_with_provider(answer_fields={"status_code": 503}, retries=2)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(self.waits, [])
+        self.assertNotIn("model_retries", state)
+        self.assertEqual(self.calls("temporary_failure"), [])
+        self.assertEqual(self.calls(), ["plan", "plan", "implement", "implement", "review"])  # No call was sent twice.
+
     def test_permanent_unknown_and_cancelled_failures_get_exactly_one_call(self):
         cases = (
             ("authentication", dict(fields={"status_code": 401}), "runner_failure"),
@@ -247,9 +272,18 @@ class AdapterContract(Project):
                  "wait_seconds": MARKER, "outcome": MARKER, "retries": MARKER, "limit": MARKER},
                 {"role": "plan", "call": 2, "attempt": 2, "cause": "timeout", "outcome": "exhausted", "retries": 1,
                  "limit": 1, "error": MARKER}, MARKER]
-        text = "\n".join(model_retries({"model_retries": rows}))
+        stopped = {"model_retries": rows, "status": "blocked", "failure_category": "temporary_failure"}
+        text = "\n".join(model_retries(stopped))
         self.assertNotIn(MARKER, text)
         self.assertIn("Final cause: timeout at plan | automatic retries used: 1 of 1", text)
+        # Only a run stopped on it has it as its final cause: not one that finished, or stopped later on something else.
+        for later in ({"status": "ready"}, {"status": "analyzed"}, {"status": "blocked", "failure_category": "budget"},
+                      {"status": MARKER, "failure_category": MARKER}):
+            text = "\n".join(model_retries(dict(later, model_retries=rows)))
+            self.assertNotIn("Final cause", text)
+            self.assertNotIn(MARKER, text)
+            self.assertIn("Last temporary failure: timeout at plan | automatic retries used: 1 of 1 | "
+                          "the run went on after it", text)
         self.assertEqual(model_retries({}), [])
         self.assertEqual(model_retries({"model_retries": MARKER}), [])
 

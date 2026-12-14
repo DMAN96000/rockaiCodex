@@ -154,6 +154,8 @@ def main():
         output.update(text="  ")
     elif mode == "oversized":
         output.update(text="x" * 200001)
+    if "answer_fields" in options:  # A provider detail beside an answer that is otherwise what the mode gives.
+        output.update(options["answer_fields"])
     if "response_text_key" in options:
         output[options["response_text_key"]] = output.pop("text")
     args.response.write_text(json.dumps(output), encoding="utf-8")

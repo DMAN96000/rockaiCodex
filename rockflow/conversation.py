@@ -397,9 +397,8 @@ class Conversation:
                     if revised is not None:
                         # Whatever would refuse the revised request before it starts refuses it here, while the
                         # candidate still stands: abandoning cannot be undone.
-                        text(revised, "Message", 8000)
                         choice = model_choice(model)
-                        adapter = load_model(engine.cfg.adapter, engine.cfg.model_options) if choice else None
+                        adapter = load_model(engine.cfg.adapter, engine.cfg.model_options)
                         for purpose in ("questions", "changes") if choice else ():
                             bind_model(adapter, choice_selection(choice, purpose))
                     abandoned = stopped[0].abandon(stopped[1]["id"])

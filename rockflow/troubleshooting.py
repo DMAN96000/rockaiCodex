@@ -339,8 +339,12 @@ def model_retries(run):
         final = (role, cause, row)
     if final and final[2].get("outcome") in ("exhausted", "budget"):
         role, cause, row = final
-        lines.append(f"Final cause: {cause} at {role} | automatic retries used: {_integer(row.get('retries'))} of "
-                     f"{_integer(row.get('limit'))}")
+        used = f"automatic retries used: {_integer(row.get('retries'))} of {_integer(row.get('limit'))}"
+        if run.get("status") == "blocked" and run.get("failure_category") == "temporary_failure":
+            lines.append(f"Final cause: {cause} at {role} | {used}")
+        else:
+            # The run went on after it, or stopped later for another reason. It is not what the run ended on.
+            lines.append(f"Last temporary failure: {cause} at {role} | {used} | the run went on after it")
     return lines
 
 

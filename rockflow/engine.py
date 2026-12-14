@@ -1577,10 +1577,6 @@ class Engine:
     @staticmethod
     def _failure(record, exc):
         status = "finalizing" if record.state.get("pending_commit") else "blocked"
-        # An operating-system error under the engine can leave the checkout half written, as a failed Git step can.
-        record.state.pop("engine_error", None)
-        if isinstance(exc, OSError):
-            record.state["engine_error"] = type(exc).__name__
         return record.finish(status, error=str(exc)[:4000], failure_category=getattr(exc, "category", "tool"))
 
     @staticmethod
@@ -1786,15 +1782,12 @@ class Engine:
                 trigger={**(state["trigger"] or {}), "retry_of": key}, recovery=recovery, selection=selection,
             )
 
-    # Stops the engine itself can leave a checkout half written under. The recorded tree is the candidate then.
-    ENGINE_STOPS = ("git_tool",)
-
-    @classmethod
-    def _stopped_mid_write(cls, state):
-        """The process died, a Git step failed or the operating system refused a write: the checkout may be the
-        engine's unfinished work. After any other stop, what is in the checkout is the operator's."""
-        return (state["status"] != "blocked" or state.get("failure_category") in cls.ENGINE_STOPS
-                or bool(state.get("engine_error")))
+    @staticmethod
+    def _stopped_mid_write(state):
+        """The process died, or an edit stopped while its files were being written (a write the operating system
+        refused, a failed git add): the checkout may be the engine's unfinished work. After any other stop, whatever
+        its category, what is in the checkout is the operator's."""
+        return state["status"] != "blocked" or bool(state.get("mid_write"))
 
     def _staged_by_hand(self, repo, state, recorded):
         """The tree staged in a blocked run's kept checkout when the operator changed it, else None.
@@ -1879,7 +1872,7 @@ class Engine:
                                    model_calls=state.get("model_calls", 0), tree=tree, time=now())
             # What only described the stop, or limited the pass that stopped. A failure recorded for a tree is
             # observed again when the operator asks to continue; a tree the review blocked stays blocked.
-            for field in ("failure_category", "engine_error", "retry_at", "evidence_blocker", "failed_trees",
+            for field in ("failure_category", "mid_write", "retry_at", "evidence_blocker", "failed_trees",
                           "rejected_edits", "requested_expectation_edit", "requested_regression_evidence"):
                 state.pop(field, None)
             # A run of the original that did not complete (a timeout, a runner that never started, an inventory cut
@@ -1887,7 +1880,8 @@ class Engine:
             unfinished = set()
             for kept in ("baseline_checks", "original_checks"):
                 for name, row in list((state.get(kept) or {}).items()):
-                    if self._did_not_complete(row) or row.get("inventory_complete") is False:
+                    measured = name in self.checks and measures_inventory(self.checks[name])
+                    if self._did_not_complete(row) or (measured and row.get("inventory_complete") is False):
                         del state[kept][name]
                         unfinished.add(name)
             unfinished = sorted(unfinished)
@@ -2089,8 +2083,13 @@ class Engine:
             record.note("edit_start", attempt=attempt["number"], summary=reply["summary"])
             try:
                 attempt["edited"] = edit(repo, checkout, reply["edits"], plan["paths"], self.cfg.write)
-            except Stop as exc:
-                if exc.category in ("git_tool", "temporary_failure"):
+                state.pop("mid_write", None)
+            except (Stop, OSError) as exc:
+                if getattr(exc, "mid_write", False):
+                    # The batch stopped while it was being written: files can be in place that were never staged.
+                    # Only then is an unstaged checkout the engine's own, and Continue restores the recorded candidate.
+                    state["mid_write"] = True
+                if not isinstance(exc, Stop) or exc.category in ("git_tool", "temporary_failure"):
                     raise
                 attempt["edits_rejected"] = str(exc)
                 asked = (state.get("feedback") or {}).get("protected_expectation")

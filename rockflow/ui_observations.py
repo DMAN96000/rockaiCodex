@@ -172,18 +172,21 @@ def skipped(declared, check, outcome):
 
 
 def reported(output):
-    """{test: record} from a check's output. A test reported twice, or an unusable line, observes nothing."""
+    """{test: record} from a check's output. A test reported twice observes nothing, and neither does a report that
+    cannot be recorded as bounded plain data: it is kept as "unusable", so it is not mistaken for no report at all."""
     rows = {}
     for line in output.splitlines():
-        if not line.startswith(MARKER + " ") or len(line) > MAX_REPORT_LINE:
+        if not line.startswith(MARKER + " "):
             continue
         try:
             row = json.loads(line[len(MARKER) + 1:])
         except (ValueError, RecursionError):
             continue
         if (not isinstance(row, dict) or not _text(row.get("test"), 200)
-                or row.get("status") not in ("displayed", "missing_control") or not _plain(row.get("displayed"))):
+                or row.get("status") not in ("displayed", "missing_control")):
             continue
+        if len(line) > MAX_REPORT_LINE or not _plain(row.get("displayed")):
+            row = {"test": row["test"], "status": "unusable"}
         rows[row["test"]] = {"status": "ambiguous"} if row["test"] in rows else row
     return rows
 
@@ -247,6 +250,12 @@ def _outcome(row, credited):
     for label, side in sides:
         if side["reported"] == "missing_control":
             return "missing_control", f"The control {row['control']} was not found on the {label}, so {row['action']} could not be done."
+    for label, side in sides:
+        if side["reported"] == "unusable":
+            return "unobserved", (f"The test for {name} reported a displayed result on the {label} that cannot be "
+                                  f"recorded: it must be plain data with at most 500 items in a list, 4000 characters "
+                                  f"in a text and {MAX_REPORT_LINE} characters in all. Report a smaller view of what is "
+                                  "displayed, such as the count and the first rows.")
     for label, side in sides:
         if side["reported"] != "displayed":
             return "unobserved", f"The test for {name} ran on the {label} without reporting what the UI displayed."
@@ -328,7 +337,9 @@ def apply(proof, rows, binding=None, *, decides=True, preserving=False):
     decisive = [row["reason"] for row in rows.values() if row["outcome"] == worst]
     proof["ui_behavior"] = dict(version=1, observations=rows, binding=binding)
     skipped = [dict(test=label, steps=_steps(row)) for label, row in rows.items() if row["outcome"] == "skipped"]
-    if skipped and worst in fine:
+    if skipped:
+        # Listed whatever else was observed: a request that its proof does not hold back can still finish, and the
+        # operator was told before approving that a check that cannot run here is listed.
         proof["ui_behavior"]["manual_preview"] = dict(status="needed", checklist=checklist(rows), items=skipped)
     if worst not in fine:
         proof.update(status="not_demonstrated", reason_code="ui_" + worst, request_coverage="unverified",

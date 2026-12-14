@@ -425,7 +425,6 @@ class DisplayedResult(OrchardProject):
         self.assertEqual(self.repo.git("diff", "--name-only", self.base, overlay).decode().split(), [other, ADDED])
         self.assertEqual(seen["baseline"]["displayed"], {"rows": [], "count": "0 of 5 tasks"})
 
-
 class DataOutsideTheTests(OrchardProject):
     fixture = "data/orchard_tasks.json"  # In the write scope, and not a file the check policy protects.
 
@@ -469,6 +468,21 @@ class BehaviorPreserving(OrchardProject):
         self.assertEqual(view.proof_copy(ready)[:2], ("No before/after test expected", "gray"))
         self.assertEqual(view.caveats(ready), [])
         self.assertNotIn("manual_preview", ready)
+
+    def test_the_observation_beside_that_proof_is_bound_to_its_candidate_too(self):
+        """The proof status is not a UI one here. What was observed still names one base and one tree."""
+        unchanged = {"rows": [], "count": "0 of 5 tasks"}
+        ready = self.checked(dict(path=SOURCE, old=APP, new=APP.replace("shown", "visible")),
+                             added(UI_TEST.replace(json.dumps(EXPECTED), json.dumps(unchanged))), request=self.KEEP)
+        self.assertEqual((ready["status"], ready["proof_of_fix"]["status"]), ("ready", "not_applicable"), ready.get("error"))
+        self.assertTrue(self.ws.acceptance("orchard", ready["id"])["eligible"])
+        path = Path(ready["checkout"]).parent / "run.json"
+        state = load(path)
+        state["proof_of_fix"]["ui_behavior"]["binding"]["tree"] = self.repo.git("rev-parse", self.base + "^{tree}").decode().strip()
+        save(path, state)
+        refused = self.ws.acceptance("orchard", ready["id"])
+        self.assertEqual((refused["eligible"], refused["state"]), (False, "outdated_proof"))
+        self.assertEqual(self.repo.head("main"), self.base)
 
     def test_a_page_that_changed_keeps_the_refactor_warning(self):
         ready = self.checked(FIX, added(UI_TEST), request=self.KEEP)
@@ -611,6 +625,29 @@ class ManualPreview(OrchardProject):
         self.assertTrue(proof["incomplete"])
         self.assertNotIn("A manual Preview check is listed instead", run["error"])
         self.assertNotIn("manual_preview", run)
+
+    def test_a_skipped_check_is_listed_beside_one_that_observed_nothing(self):
+        """A feature request is not held back by its proof. The check that did not run here is still listed."""
+        cellar = ADDED + "::TeamFilter.test_selecting_cellar_shows_its_tasks"
+        row = ('    "TeamFilter.test_selecting_cellar_shows_its_tasks": {\n'
+               '        "fixture": "tests/fixtures/orchard_tasks.json", "control": "Team", "action": "select Cellar",\n'
+               '        "expected": {"rows": [], "count": "0 of 5 tasks"},\n    },\n}\nTASKS = ')
+        unreported = ("\n    def test_selecting_cellar_shows_its_tasks(self):\n"
+                      "        page = browser.Browser(breakdown.page, TASKS)\n        page.select(\"team\", \"cellar\")\n"
+                      "        self.assertEqual(page.text(\"count\"), page.text(\"count\"))\n")
+        ready = self.checked(dict(path=SOURCE, old=APP, new=APP.replace("shown", "visible")),
+                             added(SKIPPED_TEST.replace("}\nTASKS = ", row, 1) + unreported),
+                             request="Add a Team filter summary to the Breakdown view.")
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertIn("If it cannot run here it is listed for a manual Preview check", self.pending["question"])
+        proof = ready["proof_of_fix"]
+        self.assertEqual((proof["status"], proof["reason_code"]), ("not_demonstrated", "ui_unobserved"))
+        self.assertEqual({label: seen["outcome"] for label, seen in proof["ui_behavior"]["observations"].items()},
+                         {LABEL: "skipped", cellar: "unobserved"})
+        self.assertEqual([item["test"] for item in ready["manual_preview"]["items"]], [LABEL])
+        self.assertTrue(task_status(self.ws.view(self.chat)["turns"][-1])["manual_preview"])
+        self.assertEqual(view.manual_preview(ready)[0], "Manual Preview check needed · not automated proof")
+        self.assertTrue(any("A manual Preview check is listed" in caveat for caveat in view.caveats(ready)))
 
     def test_a_failing_suite_is_not_excused_by_a_skipped_ui_check(self):
         run = self.checked(dict(path=SOURCE, old=APP, new=FIXED.replace("%d of %d tasks", "%d / %d tasks")),
@@ -781,19 +818,75 @@ class Declaration(unittest.TestCase):
                 self.declared(broken)
             self.assertEqual(refused.exception.category, "verification")
 
+    def test_a_declaration_is_compared_only_together_with_its_test(self):
+        """Which declarations of a changed module are compared, left alone or refused, on a small fictional repository."""
+        from rockflow.verification import changed_cases
+        path = "tests/test_page.py"
+
+        def module(rows, first, second):
+            declared = "".join('    "%s": {"fixture": "tests/names.json", "control": "Name", "action": "type Lime", '
+                               '"expected": "%s"},\n' % row for row in rows)
+            return ("import unittest\n\nROCKFLOW_UI_OBSERVATIONS = {\n" + declared + "}\n\n\nclass Page(unittest.TestCase):\n"
+                    "    def test_a(self):\n        self.assertTrue(%d)\n\n    def test_b(self):\n        self.assertTrue(%d)\n"
+                    % (first, second))
+
+        def compared(before, after):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "pages"
+                (root / "tests").mkdir(parents=True)
+                (root / "tests/names.json").write_text('["Lime"]\n')
+                (root / path).write_text(before)
+                repo = GitRepo(root)
+                repo.init("main")
+                repo.git("config", "user.name", "Fictional page author")
+                repo.git("config", "user.email", "pages@example.invalid")
+                repo.git("add", ".")
+                repo.git("commit", "-m", "A fictional page test")
+                base = repo.head("main")
+                (root / path).write_text(after)
+                repo.git("add", ".")
+                tree = repo.git("write-tree").decode().strip()
+                found = ui_observations.declarations(repo, tree, changed_cases(repo, base, tree, [path]), base)
+                return sorted(label.split("::")[1] for label in found)
+
+        one = [("Page.test_a", "x")]
+        # Changed together with its test: compared. Already there and untouched: not this candidate's observation.
+        self.assertEqual(compared(module(one, 1, 1), module([("Page.test_a", "y")], 2, 1)), ["Page.test_a"])
+        self.assertEqual(compared(module(one, 1, 1), module(one, 1, 2)), [])
+        # Rewritten, or added, for a test the candidate leaves alone: it would never be compared, so the run stops.
+        for refused in (module([("Page.test_a", "y")], 1, 2), module(one + [("Page.test_b", "z")], 2, 1)):
+            with self.assertRaisesRegex(Stop, "is new or changed, but its test is not"):
+                compared(module(one, 1, 1), refused)
+
     def test_report_lines_are_read_from_output_and_duplicates_observe_nothing(self):
         line = 'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": {"count": 2}}'
         self.assertEqual(ui_observations.reported("Ran 1 test\n\nOK\n" + line + "\n")["A.t"]["displayed"], {"count": 2})
         self.assertEqual(ui_observations.reported(line + "\n" + line + "\n")["A.t"], {"status": "ambiguous"})
-        for unusable in ("ROCKFLOW_UI_OBSERVATION not json", 'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "passed"}',
-                         '  ' + line, 'ROCKFLOW_UI_OBSERVATION ["A.t"]',
-                         'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": "\\udc80"}',
-                         'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": '
-                         + "[" * 100000 + "]" * 100000 + "}",
-                         'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": '
-                         + "[" * 30 + "]" * 30 + "}",
-                         'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": 1e999}'):
-            self.assertEqual(ui_observations.reported(unusable), {})
+        for nothing in ("ROCKFLOW_UI_OBSERVATION not json", 'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "passed"}',
+                        '  ' + line, 'ROCKFLOW_UI_OBSERVATION ["A.t"]',
+                        'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": '
+                        + "[" * 100000 + "]" * 100000 + "}"):
+            self.assertEqual(ui_observations.reported(nothing), {})
+
+    def test_a_report_that_cannot_be_recorded_is_not_mistaken_for_no_report(self):
+        """Bounded plain data only is kept. What exceeds it names its test, and none of its content is kept."""
+        def line(displayed):
+            return 'ROCKFLOW_UI_OBSERVATION {"test": "A.t", "status": "displayed", "displayed": ' + displayed + "}"
+
+        rows = ["Task %03d" % n for n in range(501)]
+        self.assertEqual(ui_observations.reported(line(json.dumps(rows[:500])))["A.t"]["displayed"], rows[:500])
+        for unusable in (json.dumps(rows), json.dumps(["x" * 150] * 150), '"\\udc80"', "[" * 30 + "]" * 30, "1e999",
+                         json.dumps("y" * 4001)):
+            self.assertEqual(ui_observations.reported(line(unusable)), {"A.t": {"test": "A.t", "status": "unusable"}})
+        self.assertGreater(len(line(json.dumps(["x" * 150] * 150))), ui_observations.MAX_REPORT_LINE)
+        ok = ui_observations._side("ok", dict(status="displayed", displayed=EXPECTED))
+        row = dict(control="Team", action="select Garden", expected=EXPECTED, fixture=dict(path=FIXTURE, blob="b", origin="project"),
+                   baseline=ui_observations._side("FAIL", {"test": "A.t", "status": "unusable"}), candidate=ok)
+        outcome, reason = ui_observations._outcome(row, True)
+        self.assertEqual(outcome, "unobserved")
+        self.assertIn("reported a displayed result on the original that cannot be recorded", reason)
+        self.assertIn("at most 500 items in a list, 4000 characters in a text and 20000 characters in all", reason)
+        self.assertNotIn("without reporting", reason)
 
 
 class Outcomes(unittest.TestCase):
@@ -827,7 +920,7 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(self.outcome(failed, ok, origin="changed"), "unobserved")  # Not the same fixture on both.
         self.assertEqual(self.outcome(failed, ok, origin="missing"), "unobserved")
 
-    def test_the_worst_outcome_decides_and_only_a_skip_leaves_a_checklist(self):
+    def test_the_worst_outcome_decides_and_a_skip_always_leaves_its_checklist(self):
         def proof(*outcomes):
             rows = {str(n): dict(self.row({}, {}), outcome=o, reason=o + ".") for n, o in enumerate(outcomes)}
             report = {"status": "demonstrated", "fail_to_pass": []}
@@ -841,7 +934,9 @@ class Outcomes(unittest.TestCase):
         for worst in ("unchanged", "unobserved", "wrong_result", "missing_control", "setup_failure"):
             blocked = proof("demonstrated", "skipped", worst)
             self.assertEqual((blocked["status"], blocked["reason_code"]), ("not_demonstrated", "ui_" + worst))
-            self.assertNotIn("manual_preview", blocked["ui_behavior"])
+            # The check that did not run is still listed: a request its proof does not hold back can finish.
+            self.assertEqual([item["test"] for item in blocked["ui_behavior"]["manual_preview"]["items"]], ["1"])
+            self.assertNotIn("manual_preview", proof("demonstrated", worst)["ui_behavior"])
         untouched = {"status": "observed_pair"}
         ui_observations.apply(untouched, {})
         self.assertEqual(untouched, {"status": "observed_pair"})

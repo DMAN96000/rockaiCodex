@@ -719,10 +719,10 @@ Continue runs the original suite again.
   in the kept checkout is carried with it (`rebased_from.changed_from`).
 - A checkout with unstaged or untracked changes is refused and changes
   nothing, whether or not the target moved. The exception is a stop the
-  engine itself caused mid-write (`failure_category` `git_tool`, an
-  operating-system error recorded as `engine_error`, or an interrupted
-  process): `recovery_mode` returns `retry`, and a separate run starts from
-  the recorded candidate.
+  engine itself caused mid-write (an edit that stopped while its files were
+  being written, recorded as `mid_write`, or an interrupted process):
+  `recovery_mode` returns `retry`, and a separate run starts from the
+  recorded candidate. The failure category alone never decides this.
 - `abandon` ends the candidate: run status `abandoned`, nothing written to the
   target, nothing continuable or acceptable afterwards
   (`Engine.abandon(run)`).
@@ -762,8 +762,11 @@ A declaration must name tests the module itself defines, as
 test is compared; anything else stops the run instead of being dropped. The
 fixture is one regular data file named by a normalized relative path with a
 data suffix (`.json`, `.csv`, `.tsv`, `.txt`, `.yaml`, `.yml`, `.xml`,
-`.html`, `.toml`, `.ini`): never a directory or a module. Declarations and
-report lines that are not bounded plain data are refused.
+`.html`, `.toml`, `.ini`): never a directory or a module. Declarations that
+are not bounded plain data are refused. A reported display must be plain data
+with at most 500 items in a list, 4000 characters in a text and 20000
+characters in the report line; a larger one is recorded as `unobserved` with
+that reason, so report a smaller view such as the count and the first rows.
 RockFlow runs the same narrowed command on the original, with the candidate's
 test module, and on the candidate. `proof_of_fix.ui_behavior.observations`
 holds, per test, the fixture (`origin` `project` for the project's own file,
@@ -792,8 +795,9 @@ command, the same fixture and a failing-then-passing run stand behind it.
 
 Where other evidence decides the proof (requested examples, a registered
 example), a declared observation is still assessed beside it: it can take the
-proof away and a skipped one still leaves its checklist in
-`state["manual_preview"]`, but it never replaces that evidence's status. A
+proof away, but it never replaces that evidence's status. A skipped check is
+listed in `state["manual_preview"]` whenever the candidate finishes, whatever
+the other observations and the proof say. A
 request to keep behavior the same keeps its own wording too: a page that
 displays the same on both versions is recorded as `unchanged` without
 becoming `not_demonstrated`. A revision of a candidate that still owes a
@@ -805,7 +809,9 @@ of its own observations demonstrates that test.
 Each temporary model failure is kept in `state["model_retries"]` as typed
 facts (`role`, `call`, `attempt`, `cause`, `status_code`, `wait_seconds`,
 `outcome` of `retried`, `exhausted`, `budget` or `recovered`, `retries`,
-`limit`) and listed in the troubleshooting bundle with the final cause. A run
+`limit`) and listed in the troubleshooting bundle. The bundle names a final
+cause only while the run is stopped on it; once the run went on, the same row
+reads as the last temporary failure. A run
 that used up its retries stops as `blocked` with `failure_category`
 `temporary_failure` and can be continued. What is and is not retried is listed
 in the [runner response contract](SUBPROCESS_RUNNER.md#response-contract).

@@ -527,22 +527,26 @@ def edit(repo, root, edits, plan_paths, scope):
             raise Stop(f"File and directory paths collide: {name}")
         if name not in staged and any(other.startswith(name.casefold() + "/") for other in folded):
             raise Stop(f"File and directory paths collide: {name}")
-    for name, (raw, mode, after) in contents.items():
-        path = safe_file(root, name)
-        if raw is not None and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""):
-            after = after.replace("\n", "\r\n")
-        bom = b"\xef\xbb\xbf" if raw is not None and raw.startswith(b"\xef\xbb\xbf") else b""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temp = tempfile.mkstemp(prefix=".edit-", dir=path.parent)
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(bom + after.encode("utf-8"))
-            os.chmod(temp, mode)
-            os.replace(temp, path)
-        finally:
-            Path(temp).unlink(missing_ok=True)
-    if contents:
-        repo.git("add", "--", *contents, cwd=root)
+    try:
+        for name, (raw, mode, after) in contents.items():
+            path = safe_file(root, name)
+            if raw is not None and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b""):
+                after = after.replace("\n", "\r\n")
+            bom = b"\xef\xbb\xbf" if raw is not None and raw.startswith(b"\xef\xbb\xbf") else b""
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp = tempfile.mkstemp(prefix=".edit-", dir=path.parent)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(bom + after.encode("utf-8"))
+                os.chmod(temp, mode)
+                os.replace(temp, path)
+            finally:
+                Path(temp).unlink(missing_ok=True)
+        if contents:
+            repo.git("add", "--", *contents, cwd=root)
+    except (Stop, OSError) as exc:
+        exc.mid_write = True  # Files of this batch may be in place and never staged. The caller records that.
+        raise
     return list(contents)
 
 

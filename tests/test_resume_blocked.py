@@ -12,11 +12,13 @@ inside the temporary directory.
 import json
 import os
 from pathlib import Path
+import sys
 from unittest.mock import patch
 
 from rockflow import protected_expectations
-from rockflow.core import LocalRunner, Result, Stop
+from rockflow.core import LocalRunner, Result, Stop, TemporaryFailure
 from rockflow.dashboard import view
+from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.workspace import Workspace, task_status
 from test_protected_expectations import (ADDED, AFTER, BEFORE, EDIT, EXPECTATION_EDIT, HARNESS, MODELS,
@@ -28,15 +30,16 @@ from test_verification_workflow import approval
 class Unavailable(Model):
     """The scripted implementer, with a reviewer that cannot be reached for its first `outages` calls."""
 
-    def __init__(self, edits, outages=1, **options):
+    def __init__(self, edits, outages=1, failure=None, **options):
         super().__init__(edits, **options)
         self.outages, self.review_calls = outages, 0
+        self.failure = failure or (lambda: Stop("Reviewer offline"))
 
     def complete(self, role, system, ctx):
         if role == "review":
             self.review_calls += 1
             if self.review_calls <= self.outages:
-                raise Stop("Reviewer offline")
+                raise self.failure()
         return super().complete(role, system, ctx)
 
 
@@ -235,6 +238,26 @@ class UnfinishedOriginal(Stopped):
         self.assertEqual(ready["status"], "ready", ready.get("error"))
 
 
+class OtherBaselineCheck(Stopped):
+    """A mandatory baseline check that is not unittest discovery: it has no inventory to cut short."""
+    extra_checks = (dict(name="smoke", kind="behavioral", baseline=True,
+                         argv=[sys.executable, "-m", "unittest", "tests.test_tags"]),)
+
+    def test_its_completed_original_run_is_not_taken_for_an_unfinished_one(self):
+        blocked = self.reviewed_offline()
+        kept = blocked["baseline_checks"]["smoke"]
+        self.assertEqual((kept["code"], kept["tree"], kept.get("inventory_complete")), (0, self.base, False))
+        before = len(self.events(blocked))
+
+        ready = self.ws.send(self.chat, "continue")
+
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        later = self.events(ready)[before:]
+        self.assertNotIn("baseline_rerun", next(event for event in later if event["stage"] == "resumed"))
+        self.assertNotIn(self.base, [event["tree"] for event in later if event["stage"] == "check_start"])
+        self.assertEqual(ready["baseline_checks"]["smoke"], kept)
+
+
 class ChangedCandidate(Stopped):
     def test_a_candidate_changed_in_its_checkout_keeps_no_approval_or_result(self):
         blocked = self.reviewed_offline()
@@ -325,6 +348,25 @@ class ChangedCandidate(Stopped):
         self.assertEqual((still["status"], still["id"]), ("blocked", blocked["id"]))
         self.assertIn("Reviewer offline", still["error"])
         self.assertEqual(still["approved_expectation"], blocked["approved_expectation"])
+
+    def test_the_category_of_a_stop_never_makes_an_unstaged_checkout_the_engines(self):
+        """A Git step or a provider that failed without writing anything leaves the checkout the operator's."""
+        for failure, category, outages in ((lambda: Stop("Git diff exited 2: ", category="git_tool"), "git_tool", 1),
+                                           (lambda: TemporaryFailure("Provider unavailable"), "temporary_failure", 2)):
+            with self.subTest(category=category), patch.object(Engine, "pause", staticmethod(lambda seconds: None)):
+                chat = self.ws.create_conversation("nursery")["id"]
+                self.unavailable(outages=outages, failure=failure)
+                blocked = self.ws.send(chat, protected_expectations.reply(
+                    self.ws.send(chat, REQUEST)["protected_expectation_review"]))
+                self.assertEqual((blocked["status"], blocked["failure_category"]), ("blocked", category), blocked.get("error"))
+                self.assertNotIn("mid_write", blocked)
+                (Path(blocked["checkout"]) / SOURCE).write_text(AFTER + "# the operator's unstaged work\n")
+                self.assertEqual(self.ws.engine("nursery").recovery_mode(blocked["id"]), "resume")
+                with self.assertRaisesRegex(Stop, "unstaged or untracked changes"):
+                    self.ws.send(chat, "continue")
+                turns = self.ws.view(chat)["turns"]
+                self.assertEqual((len(turns), turns[-1]["run"]["id"], turns[-1]["run"]["status"]),
+                                 (1, blocked["id"], "blocked"))
 
 
 class ChangedBaseline(Stopped):
@@ -419,6 +461,9 @@ class ChangedBaseline(Stopped):
         self.assertNotEqual(pending["test_review_tree"], carried["tree"])
         self.assertIn(carried["tree"], pending["blocked_trees"])
         self.assertIn("Capitals, as requested", (Path(pending["checkout"]).parent / "candidate.diff").read_text())
+        note = view.approval_notes(pending)[0]  # Not "unchanged": what is offered is the corrected candidate.
+        self.assertIn("Its changes were carried onto the new base and then corrected", note)
+        self.assertNotIn("unchanged", note)
         ready = self.approve(pending)
         self.assertEqual(ready["status"], "ready", ready.get("error"))
         self.assertEqual(len(self.model.reviewed), 2)
@@ -443,6 +488,34 @@ class ChangedBaseline(Stopped):
         self.assertEqual(self.model.implement_calls, 1)
         self.assertNotIn("approved_expectation", pending)
         self.assertFalse(any("checks" in attempt for attempt in pending["attempts"]))
+        note = view.approval_notes(pending)[0]
+        self.assertIn("carried onto the new base unchanged. They include what was staged by hand in its checkout", note)
+
+    def test_a_blocked_candidate_the_operator_changed_is_carried_as_the_new_candidate_it_is(self):
+        """The review blocked the recorded tree. What the operator staged since is another candidate: nothing the
+        review said about the earlier one is owed by it, and it gets its own approval, checks and review."""
+        self.model = BlockedOnce([SOURCE_EDIT, EXPECTATION_EDIT])
+        patcher = patch("rockflow.conversation.load_model", return_value=self.model)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        blocked = self.approve(self.ws.send(self.chat, REQUEST))
+        self.assertEqual((blocked["status"], blocked["blocked_trees"]), ("blocked", [blocked["checkpoint"]]))
+        self.stage_in_checkout(blocked, SOURCE, AFTER.replace("def format_label(text):\n",
+                                                              "def format_label(text):\n    # Capitals, by hand.\n"))
+        moved = self.advance_target(HARNESS, "PLANTS = ('fern', 'moss', 'ivy')\n")
+
+        pending = self.ws.send(self.chat, "continue")
+
+        self.assertEqual((pending["status"], pending["base"]), ("needs_input", moved), pending.get("error"))
+        self.assertEqual((self.model.implement_calls, len(self.model.reviewed)), (1, 1))  # No correction was asked for.
+        self.assertFalse(pending.get("blocked_trees"))
+        carried, = [event for event in self.events(pending) if event["stage"] == "candidate_carried"]
+        self.assertIs(carried["correction_owed"], False)
+        self.assertEqual(pending["test_review_tree"], carried["tree"])
+        self.assertIn("Capitals, by hand", (Path(pending["checkout"]).parent / "candidate.diff").read_text())
+        ready = self.approve(pending)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual(len(self.model.reviewed), 2)  # Reviewed itself, on the new base.
 
     def test_an_unstaged_checkout_is_refused_on_a_moved_target_too(self):
         blocked = self.reviewed_offline()
@@ -474,7 +547,8 @@ class EngineStop(Stopped):
 
         with patch.object(GitRepo, "git", failing):
             blocked = self.approve(pending)
-        self.assertEqual((blocked["status"], blocked["failure_category"]), ("blocked", "git_tool"), blocked.get("error"))
+        self.assertEqual((blocked["status"], blocked["failure_category"], blocked.get("mid_write")),
+                         ("blocked", "git_tool", True), blocked.get("error"))
         self.assertEqual(self.model.implement_calls, 2)
         checkout = Path(blocked["checkout"])
         self.assertNotEqual(self.repo.git("status", "--porcelain", cwd=checkout), b"")  # Written, never staged.
@@ -511,8 +585,8 @@ class EngineStop(Stopped):
 
         with patch.object(os, "replace", full):
             blocked = self.approve(pending)
-        self.assertEqual((blocked["status"], blocked["failure_category"], blocked["engine_error"]),
-                         ("blocked", "tool", "OSError"), blocked.get("error"))
+        self.assertEqual((blocked["status"], blocked["failure_category"], blocked.get("mid_write")),
+                         ("blocked", "tool", True), blocked.get("error"))
         # The first file was rewritten and never staged: the checkout is no longer the candidate that was checked.
         self.assertEqual(self.repo.git("diff", "--name-only", cwd=Path(blocked["checkout"])).decode().split(), [SOURCE])
         self.assertEqual(self.ws.engine("nursery").recovery_mode(blocked["id"]), "retry")
@@ -614,14 +688,21 @@ class Revised(Stopped):
         patcher = patch("rockflow.conversation.load_model", return_value=NoPick([SOURCE_EDIT]))
         patcher.start()
         self.addCleanup(patcher.stop)
-        for refused, options in (("revise: " + self.IVY, dict(model=MODELS["models"][0]["name"])),
-                                 ("revise: " + "ivy " * 2001, {})):
-            with self.assertRaises(Stop):
-                self.ws.send(self.chat, refused, **options)
-            still = self.ws.engine("nursery").status(blocked["id"])
-            self.assertEqual((still["status"], still["blocker"]["code"]), ("blocked", "edit_not_staged"))
-            self.assertEqual([turn["turn"]["message"] for turn in self.ws.view(self.chat)["turns"]], [REQUEST])
-            self.assertNotIn("abandoned", self.stages(still))
+        with self.assertRaisesRegex(Stop, "cannot run a selected model"):
+            self.ws.send(self.chat, "revise: " + self.IVY, model=MODELS["models"][0]["name"])
+        self.still_standing(blocked)
+        # The default setup has no model list, and the adapter itself cannot be loaded here.
+        (self.ws.home / "models.json").unlink()
+        with patch("rockflow.conversation.load_model", side_effect=Stop("Could not import model adapter")):
+            with self.assertRaisesRegex(Stop, "Could not import model adapter"):
+                self.ws.send(self.chat, "revise: " + self.IVY)
+        self.still_standing(blocked)
+
+    def still_standing(self, blocked):
+        still = self.ws.engine("nursery").status(blocked["id"])
+        self.assertEqual((still["status"], still["blocker"]["code"]), ("blocked", "edit_not_staged"))
+        self.assertEqual([turn["turn"]["message"] for turn in self.ws.view(self.chat)["turns"]], [REQUEST])
+        self.assertNotIn("abandoned", self.stages(still))
         self.assertTrue(task_status(self.ws.view(self.chat)["turns"][-1])["continuable"])
 
 

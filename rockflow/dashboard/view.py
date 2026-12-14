@@ -637,10 +637,16 @@ def approval_notes(run):
     moved = run.get("rebased_from")
     if moved and not replaced:
         # The target moved under the earlier candidate. What it was approved and checked against is gone.
+        if not moved.get("carried"):
+            carried = "Its changes did not apply to the new base and were made again. "
+        elif run.get("test_review_tree") not in (None, moved["carried"]):
+            carried = "Its changes were carried onto the new base and then corrected. "
+        else:
+            carried = "Its changes were carried onto the new base unchanged. "
+        if moved.get("carried") and moved.get("changed_from"):
+            carried += "They include what was staged by hand in its checkout. "
         note = (f"The target branch moved since the earlier candidate was built ({moved['base'][:12]} to "
-                f"{run['base'][:12]}). " + ("Its changes were carried onto the new base unchanged. " if moved.get("carried")
-                                            else "Its changes did not apply to the new base and were made again. ")
-                + "The earlier approval and check results were not reused.")
+                f"{run['base'][:12]}). " + carried + "The earlier approval and check results were not reused.")
     plan = run.get("evidence_plan")
     return note, evidence_statement(plan), isinstance(plan, dict) and plan.get("status") == "assembled"
 
