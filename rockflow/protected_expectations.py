@@ -16,7 +16,7 @@ from .verification import bounded_parse, test_module
 
 VERSION = 1
 REPLY = "Approve protected expectation"
-MAX_FILES = 400  # Test modules read for one request. A larger suite is searched up to here, in path order.
+MAX_FILES = 400  # Test modules read for one request. A larger eligible suite is not searched, and no edit is offered.
 # One plain quoted string: no prefix, no continuation, no adjacent literal.
 _LITERAL = re.compile(r'"(?:[^"\\\r\n]|\\.)*"|\'(?:[^\'\\\r\n]|\\.)*\'')
 EDIT_FIELDS = ("path", "test", "label", "line", "operation", "input", "old", "new")
@@ -106,7 +106,10 @@ def pinned(repo, base, examples, eligible):
     leaves = {operation.rpartition(".")[2].encode("utf-8") for operation, _ in wanted}
     tracked = repo.entries(base)
     rows = []
-    for path in sorted(p for p in tracked if test_module(p) and tracked[p] in ("100644", "100755") and eligible(p))[:MAX_FILES]:
+    found = sorted(p for p in tracked if test_module(p) and tracked[p] in ("100644", "100755") and eligible(p))
+    if len(found) > MAX_FILES:
+        return []  # Not all of them can be read, so a second assertion pinning the call could go unseen. None is offered.
+    for path in found:
         source = repo.git("cat-file", "blob", base + ":" + path, max_stdout=300001)
         if not any(leaf in source for leaf in leaves):
             continue

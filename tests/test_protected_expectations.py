@@ -149,6 +149,10 @@ class LabelProject(unittest.TestCase):
     def assert_nothing_ran(self, run):
         """No check ran on the candidate, nothing was reviewed, and nothing is offered for acceptance."""
         self.assertFalse(any("checks" in attempt for attempt in run["attempts"]), run["attempts"])
+        # A waiting run has no attempt to look at, so the events decide: only the original revision was ever run.
+        events = (Path(run["checkout"]).parent / "events.jsonl").read_text().splitlines()
+        started = {event["tree"] for event in map(json.loads, events) if event["stage"] == "check_start"}
+        self.assertEqual(started - {run["base"]}, set())
         self.assertEqual(self.model.reviewed, [])
         self.assertNotIn("commit", run)
         self.assertFalse(self.ws.acceptance("nursery", run["id"])["eligible"])

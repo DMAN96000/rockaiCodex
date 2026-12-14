@@ -2421,7 +2421,8 @@ class Engine:
             return (scoped(path, self.cfg.read) and scoped(path, self.cfg.write) and path not in self.cfg.local_read
                     and not matches(path, self.hidden_paths) and any(discovered_module(c, path) for c in supported))
 
-        rows = protected_expectations.pinned(repo, base, examples, eligible)
+        # Read through a repository without the run record: hundreds of blob reads are not events of this run.
+        rows = protected_expectations.pinned(self.repository(self.cfg.repo), base, examples, eligible)
         if len(rows) != 1:
             return None
         check = next(c for c in supported if discovered_module(c, rows[0]["path"]))
