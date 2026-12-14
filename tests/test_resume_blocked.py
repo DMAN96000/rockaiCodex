@@ -10,6 +10,7 @@ Model replies are scripted. Git, the unittest runs on the local runner, approval
 inside the temporary directory.
 """
 import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -482,13 +483,40 @@ class EngineStop(Stopped):
 
         again = self.ws.send(self.chat, "continue")
 
-        # A separate run from the recorded candidate. The half-written checkout is kept as it was left.
+        self.separate_run(blocked, again)
+
+    def separate_run(self, blocked, again):
+        """A separate run from the recorded candidate. The half-written checkout is kept as it was left."""
         self.assertNotEqual(again["id"], blocked["id"])
         self.assertEqual(again["trigger"], {"retry_of": blocked["id"]})
         self.assertNotIn(again["status"], ("blocked", "failed"), again.get("error"))
         self.assertNotEqual(again["checkout"], blocked["checkout"])
-        self.assertNotEqual(self.repo.git("status", "--porcelain", cwd=checkout), b"")
+        self.assertNotEqual(self.repo.git("status", "--porcelain", cwd=Path(blocked["checkout"])), b"")
         self.assert_target_unchanged()
+
+    def test_a_write_the_operating_system_refused_mid_edit_is_not_the_operators_to_finish(self):
+        lower = AFTER.replace("text.upper()", "text.lower()")
+        self.use(rounds=[[dict(path=SOURCE, old=BEFORE, new=lower), EXPECTATION_EDIT],
+                         [dict(path=SOURCE, old=lower, new=AFTER), dict(path=ADDED, old="", new=REQUESTED)]])
+        pending = self.ws.send(self.chat, REQUEST)
+        self.assertEqual(pending["status"], "needs_input", pending.get("error"))
+        written, actual = [], os.replace
+
+        def full(source, target, **options):
+            if str(target).startswith(pending["checkout"] + os.sep):
+                written.append(target)
+                if len(written) == 2:  # The first file of the correction is in place. The second is refused.
+                    raise OSError(28, "No space left on the fictional device")
+            return actual(source, target, **options)
+
+        with patch.object(os, "replace", full):
+            blocked = self.approve(pending)
+        self.assertEqual((blocked["status"], blocked["failure_category"], blocked["engine_error"]),
+                         ("blocked", "tool", "OSError"), blocked.get("error"))
+        # The first file was rewritten and never staged: the checkout is no longer the candidate that was checked.
+        self.assertEqual(self.repo.git("diff", "--name-only", cwd=Path(blocked["checkout"])).decode().split(), [SOURCE])
+        self.assertEqual(self.ws.engine("nursery").recovery_mode(blocked["id"]), "retry")
+        self.separate_run(blocked, self.ws.send(self.chat, "continue"))
 
 
 class Abandoned(Stopped):

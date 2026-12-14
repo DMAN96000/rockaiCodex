@@ -1577,6 +1577,10 @@ class Engine:
     @staticmethod
     def _failure(record, exc):
         status = "finalizing" if record.state.get("pending_commit") else "blocked"
+        # An operating-system error under the engine can leave the checkout half written, as a failed Git step can.
+        record.state.pop("engine_error", None)
+        if isinstance(exc, OSError):
+            record.state["engine_error"] = type(exc).__name__
         return record.finish(status, error=str(exc)[:4000], failure_category=getattr(exc, "category", "tool"))
 
     @staticmethod
@@ -1783,14 +1787,21 @@ class Engine:
             )
 
     # Stops the engine itself can leave a checkout half written under. The recorded tree is the candidate then.
-    ENGINE_STOPS = ("git_tool", "temporary_failure")
+    ENGINE_STOPS = ("git_tool",)
+
+    @classmethod
+    def _stopped_mid_write(cls, state):
+        """The process died, a Git step failed or the operating system refused a write: the checkout may be the
+        engine's unfinished work. After any other stop, what is in the checkout is the operator's."""
+        return (state["status"] != "blocked" or state.get("failure_category") in cls.ENGINE_STOPS
+                or bool(state.get("engine_error")))
 
     def _staged_by_hand(self, repo, state, recorded):
         """The tree staged in a blocked run's kept checkout when the operator changed it, else None.
 
         A checkout that is not a candidate of the plan is refused, as Continue in place refuses it, instead of
         being silently replaced by the recorded tree. Only where the engine itself may have left it unfinished
-        (it did not stop as blocked, or it stopped on a Git or temporary failure) is the recorded tree used.
+        (see _stopped_mid_write) is the recorded tree used.
         """
         checkout = Path(state["checkout"])
         if not checkout.is_dir():
@@ -1798,7 +1809,7 @@ class Engine:
         try:
             tree, _ = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
         except Stop:
-            if state["status"] != "blocked" or state.get("failure_category") in self.ENGINE_STOPS:
+            if self._stopped_mid_write(state):
                 return None
             raise
         return tree if tree != recorded else None
@@ -1828,10 +1839,11 @@ class Engine:
         repo = self.repository(self.cfg.repo)
         if self._typed(state) and repo.resolve(self.cfg.base) != state["base"]:
             return "rebase"
-        if state["status"] != "blocked" or state.get("failure_category") in self.ENGINE_STOPS:
-            # A process that died mid-edit, or a Git step that failed under the engine, can leave the checkout half
-            # written. The recorded tree is restored in a fresh checkout instead. A checkout the operator left
-            # unfinished after any other stop is theirs to finish: Continue in place says so and changes nothing.
+        if self._stopped_mid_write(state):
+            # A process that died mid-edit, or a Git step or a write that failed under the engine, can leave the
+            # checkout half written. The recorded tree is restored in a fresh checkout instead. A checkout the
+            # operator left unfinished after any other stop is theirs to finish: Continue in place says so and
+            # changes nothing.
             try:
                 repo.candidate(Path(state["checkout"]), state["branch"], state["base"], state["plan"]["paths"])
             except Stop:
@@ -1867,8 +1879,8 @@ class Engine:
                                    model_calls=state.get("model_calls", 0), tree=tree, time=now())
             # What only described the stop, or limited the pass that stopped. A failure recorded for a tree is
             # observed again when the operator asks to continue; a tree the review blocked stays blocked.
-            for field in ("failure_category", "retry_at", "evidence_blocker", "failed_trees", "rejected_edits",
-                          "requested_expectation_edit", "requested_regression_evidence"):
+            for field in ("failure_category", "engine_error", "retry_at", "evidence_blocker", "failed_trees",
+                          "rejected_edits", "requested_expectation_edit", "requested_regression_evidence"):
                 state.pop(field, None)
             # A run of the original that did not complete (a timeout, a runner that never started, an inventory cut
             # short) is not a result of the original. Kept, it would stop every Continue the same way.

@@ -719,9 +719,10 @@ Continue runs the original suite again.
   in the kept checkout is carried with it (`rebased_from.changed_from`).
 - A checkout with unstaged or untracked changes is refused and changes
   nothing, whether or not the target moved. The exception is a stop the
-  engine itself caused mid-write (`failure_category` `git_tool` or
-  `temporary_failure`, or an interrupted process): `recovery_mode` returns
-  `retry`, and a separate run starts from the recorded candidate.
+  engine itself caused mid-write (`failure_category` `git_tool`, an
+  operating-system error recorded as `engine_error`, or an interrupted
+  process): `recovery_mode` returns `retry`, and a separate run starts from
+  the recorded candidate.
 - `abandon` ends the candidate: run status `abandoned`, nothing written to the
   target, nothing continuable or acceptable afterwards
   (`Engine.abandon(run)`).
