@@ -204,7 +204,7 @@ class ModelSelectionTests(unittest.TestCase):
         self.script.log.clear()
         recovered = self.send("continue", {"mode": "manual", **LARGE})  # A new pick does not move a pending task.
         self.assertEqual(recovered["status"], "ready", recovered.get("error"))
-        self.assertEqual(recovered["trigger"]["retry_of"], blocked["id"])
+        self.assertEqual((recovered["id"], len(recovered["attempts"])), (blocked["id"], 4))  # The same run went on.
         self.assertEqual({name for _, name in self.script.log}, {"Birch"})
         self.assertEqual(recovered["model_selection"], {"mode": "manual", **BIRCH})
         assessments = recovered["attempts"][-1]["review"]["assessments"]

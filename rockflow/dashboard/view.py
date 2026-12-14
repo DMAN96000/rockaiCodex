@@ -593,6 +593,13 @@ def approval_notes(run):
     replaced = run.get("test_review_supersedes")
     note = (f"This replaces the candidate checked earlier ({replaced['tree'][:12]}): {replaced['reason']}. "
             "That approval does not cover this revision.") if replaced else ""
+    moved = run.get("rebased_from")
+    if moved and not replaced:
+        # The target moved under the earlier candidate. What it was approved and checked against is gone.
+        note = (f"The target branch moved since the earlier candidate was built ({moved['base'][:12]} to "
+                f"{run['base'][:12]}). " + ("Its changes were carried onto the new base unchanged. " if moved.get("carried")
+                                            else "Its changes did not apply to the new base and were made again. ")
+                + "The earlier approval and check results were not reused.")
     plan = run.get("evidence_plan")
     return note, evidence_statement(plan), isinstance(plan, dict) and plan.get("status") == "assembled"
 

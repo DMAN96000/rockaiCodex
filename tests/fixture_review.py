@@ -20,7 +20,7 @@ def approve_scripted_candidates(test, root):
             return result
         return run
 
-    for name in ("change", "resume", "retry"):
+    for name in ("change", "resume", "retry", "resume_blocked"):
         mocked = patch.object(Engine, name, operator(getattr(Engine, name)))
         mocked.start()
         test.addCleanup(mocked.stop)

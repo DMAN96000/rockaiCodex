@@ -130,7 +130,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual((recovered["retry_of"], recovered["base"]), (old["id"], old["base"]))
         self.assertEqual(recovered["status"], "analyzed")
 
-    def test_retry_after_edit_keeps_old_candidate_and_new_checks(self):
+    def test_continue_after_edit_keeps_the_candidate_its_run_and_its_checks(self):
         actual = JourneyModel.complete
 
         def broken(model, role, system, context):
@@ -144,10 +144,11 @@ class ConversationTests(unittest.TestCase):
         diff = (Path(old["checkout"]).parent / "candidate.diff").read_bytes()
         self.talk("continue")
         new = current(self.root)
-        self.assertEqual(new["trigger"]["retry_of"], old["id"])
-        self.assertEqual(new["base"], old["base"])
+        # The candidate is still staged, so the same run goes on: nothing is rebuilt in another checkout.
+        self.assertEqual((new["id"], new["base"], new["checkout"]), (old["id"], old["base"], old["checkout"]))
+        self.assertEqual((new["status"], new["trigger"], new["resume"]["count"]), ("ready", None, 1), new.get("error"))
         self.assertEqual((Path(old["checkout"]).parent / "candidate.diff").read_bytes(), diff)
-        self.assertNotEqual(old["checkout"], new["checkout"])
+        self.assertEqual(new["candidate_tree"], old["checkpoint"])
         self.assertEqual(new["attempts"][-1]["checks"][0]["tests_run"], 2)
 
     def test_continue_requires_each_prior_finding_even_after_partial_fix(self):
@@ -212,7 +213,9 @@ class ConversationTests(unittest.TestCase):
         final = current(self.root)
         self.assertEqual(repo.head("main"), base)
         self.assertEqual(repo.head(final["commit"] + "^"), base)
-        self.assertIn(broad, (Path(original["checkout"]) / "tracker.py").read_text())
+        # One run and one checkout throughout. The first attempt's recorded tree still holds what the review blocked.
+        self.assertEqual((final["id"], final["checkout"]), (original["id"], original["checkout"]))
+        self.assertIn(broad, repo.git("show", original["attempts"][0]["tree"] + ":tracker.py").decode())
         self.assertIn(precise, (Path(final["checkout"]) / "tracker.py").read_text())
         self.assertIn(final["commit"], self.talk("show"))
 

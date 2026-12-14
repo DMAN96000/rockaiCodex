@@ -697,6 +697,10 @@ def main():
             if latest and status.get("continuable"):
                 st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(RUNNER.active()),
                           on_click=start, args=("continue",))
+            if latest and blocker:
+                st.button("Abandon this candidate", key=f"abandon-{turn['id']}", type="tertiary",
+                          disabled=bool(RUNNER.active()), on_click=start, args=("abandon",),
+                          help="Ends this candidate. Its record is kept and nothing is written to the target branch.")
         elif key in ("ready", "accepted"):
             candidate_review(turn, run, latest, current or status)
         elif key == "no_change":
@@ -757,7 +761,8 @@ def main():
             S["model_pick"] = S["model_saved"]
         turn = view["turns"][-1] if view and view["turns"] else None
         status = turn["status"] if turn else None
-        pending = status and status["key"] in ("needs_answer", "review_blocked", "stopped") and not view["live"]
+        pending = (status and status["key"] in ("needs_answer", "review_blocked", "stopped") and not view["live"]
+                   and not status.get("abandoned"))
         busy = RUNNER.active()
         if view and view["live"]:
             placeholder = "RockFlow is working…"
@@ -774,8 +779,10 @@ def main():
         elif status.get("evidence_missing"):
             placeholder = "Verification stopped; what is missing is above. Start with --new for a different request…"
         elif status.get("blocker"):
-            placeholder = ("Decide above" + (": say “continue”" if status.get("continuable") else "")
-                           + ", or start with --new for a different request…")
+            placeholder = ("Decide above" + (": say “continue”, " if status.get("continuable") else ": say ")
+                           + "“abandon”, or “revise: …” with the request as it should be…")
+        elif status.get("abandoned"):
+            placeholder = "Abandoned. Send the request again, or a revised one…"
         elif status.get("screenshot_gone"):
             placeholder = "Attach the screenshot and send the request again, or start with --new…"
         elif status["key"] == "stopped" and V.separate_request_needed(turn["turn"]):
@@ -1130,21 +1137,36 @@ def main():
                     outcome = "interrupted"
                 lines.append(f"- **Analysis run** `{run['id']}` · {md(outcome)}")
                 continue
-            if index:
+            moved = run.get("rebased_from")
+            if index and moved:
+                lines.append("- **Continued** on the moved target branch: the earlier candidate's changes were "
+                             + ("carried onto the new base unchanged" if moved.get("carried") else "made again on the new base")
+                             + ". Its approval and check results were not reused.")
+            elif index:
                 lines.append("- **Continued**: the last candidate and plan were restored in a fresh checkout, the "
                              "checks ran again, and each earlier finding needed the reviewer's explicit answer.")
+            resumed = run.get("resume") or {}
+            in_place = ("- **Continued** in place" + (f" ({resumed['count']} times)" if resumed.get("count", 1) > 1 else "")
+                        + ": the same candidate, checkout and records. Passing results recorded for an unchanged "
+                        "candidate were reused, and each earlier finding needed the reviewer's explicit answer.")
             for answer in run.get("answers", []):
                 lines.append(f"- **You were asked**: {md(answer['question'])} **You said**: {md(answer['answer'])}")
             if run.get("plan") and (index == 0 or run["plan"] != runs[index - 1].get("plan")):
                 lines.append(f"- **Plan**: {md(run['plan']['summary'])}")
-            for attempt in run.get("attempts", []):
+            for position, attempt in enumerate(run.get("attempts", [])):
+                if resumed and position == resumed.get("attempts"):
+                    lines.append(in_place)
                 checks = attempt.get("checks")
                 outcome = ("checks failed" if any(V.check_outcome(r) != "Passed" for r in checks)
                            else "checks passed") if checks else ""
                 review = attempt.get("review", {}).get("verdict")
                 outcome += (", review " + ("passed" if review == "pass" else "blocked")) if review else ""
                 lines.append(f"- **Attempt {attempt['number']}**: {md(attempt['summary'])} :gray[{outcome}]")
-            if run.get("status") in ("blocked", "interrupted") or index < len(runs) - 1:
+            if resumed and resumed.get("attempts", 0) >= len(run.get("attempts", [])):
+                lines.append(in_place)
+            if run.get("status") == "abandoned":
+                lines.append(f"- **Abandoned**: {md(run.get('error', ''))}")
+            elif run.get("status") in ("blocked", "interrupted") or index < len(runs) - 1:
                 lines.append(f"- **Stopped**: {md(run.get('error', ''))}")
         final = turn.get("run") or {}
         if final.get("status") == "ready":

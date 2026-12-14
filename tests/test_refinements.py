@@ -302,7 +302,7 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(ready["status"], "ready")
         self.assertEqual([role for role, _ in self.model.calls[calls:]], ["review"])
         self.assertEqual(ready["candidate_tree"], old["checkpoint"])
-        self.assertNotEqual(ready["checkout"], old["checkout"])
+        self.assertEqual((ready["id"], ready["checkout"]), (old["id"], old["checkout"]))  # The same run went on.
         self.assertTrue(ready["attempts"][-1]["checks"])
         self.assertEqual(self.repo.head("main"), self.original)
 

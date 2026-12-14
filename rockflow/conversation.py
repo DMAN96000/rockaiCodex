@@ -384,6 +384,20 @@ class Conversation:
                     raise Stop(reviews.SCOPE, category="review")
                 engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
                 return engine, self._continue(previous, engine, config, message, status, explicit_config)
+            command = message.strip()
+            if previous and not fresh and attachment is None and selection is None and (
+                    command.lower() == "abandon" or command.lower().startswith("revise:")):
+                stopped = self._stopped_candidate(previous)
+                if stopped:
+                    # The candidate ends here, by the operator's decision. Nothing of it reaches the target, and a
+                    # revised request starts on its own: no approval, plan or result of the abandoned one goes with it.
+                    revised = command[len("revise:"):].strip() if command.lower() != "abandon" else None
+                    if revised == "":
+                        raise Stop("Say what the request should be now: revise: <the revised request>")
+                    abandoned = stopped[0].abandon(stopped[1]["id"])
+                    if revised is None:
+                        return stopped[0], abandoned
+                    message, fresh = revised, True
             # A clarification answer settles its own request and stays with its run. It is not saved as one of the
             # project_decisions for later requests: "assume one open rule" would become a decision. A decisions file
             # written before this is still read, and never rewritten.
@@ -532,6 +546,20 @@ class Conversation:
             record.finish("handoff_stopped", error=screenshots.SEPARATE_REQUEST, failure_category="unsupported")
             raise Stop(screenshots.SEPARATE_REQUEST, category="unsupported")
 
+    def _stopped_candidate(self, previous):
+        """(engine, run) when the previous turn is a candidate that stopped or waits for an approval. Else None."""
+        old = previous.state
+        if old.get("status") != "dispatched" or "review_preset" in old:
+            return None
+        engine = project(Path(old["config"]))
+        if not engine.matches_policy(old):
+            return None
+        run = self._result(previous, engine)
+        waiting = run["status"] == "needs_input" and run.get("test_review_tree")
+        if "checkout" in run and (run["status"] in ("blocked", "interrupted", "running") or waiting):
+            return engine, run
+        return None
+
     def _continue(self, record, engine, config, message, status, explicit_config, *, scope_confirmation=None):
         state = record.state
         self._authorize(record)  # Before the waiting turn is touched: a refused one is not retried or resumed.
@@ -564,11 +592,23 @@ class Conversation:
         elif status == "finalizing":
             return engine.resume(state["run"])
         elif status in ("running", "interrupted", "blocked"):
-            # Journal the replacement pointer before starting a fresh run against the preserved base.
             state["recovery_policy"] = engine.recovery_policy
             state.update(engine.recorded_context())
+            try:
+                mode = engine.recovery_mode(state["run"])
+            except Stop:
+                mode = "retry"
+            if mode == "resume":
+                # The candidate is still staged in its checkout: the same run goes on, with its records.
+                record.finish("dispatched")
+                return engine.resume_blocked(state["run"])
+            # Journal the replacement pointer before starting a fresh run against the preserved base, or against
+            # the target as it is now when it moved under this candidate.
             state["retry_of"] = state["run"]
             state["run"] = run_id()
+            state.pop("retry_rebase", None)
+            if mode == "rebase":
+                state["retry_rebase"] = True
             record.finish("dispatched")
         return self._dispatch(engine, record)
 
@@ -714,7 +754,7 @@ class Conversation:
         if state.get("retry_of"):
             old_key = state["retry_of"]
             try:
-                return engine.retry(old_key, new_key=state["run"])
+                return engine.retry(old_key, new_key=state["run"], rebase=bool(state.get("retry_rebase")))
             except Stop:
                 # A separate engine client can still own or finish the original run.
                 if not engine.status_path(state["run"]).exists():

@@ -877,6 +877,19 @@ class Dashboard(LabelProject):
             keys = [b.key or "" for b in at.button]
             self.assertTrue(any(key.startswith("continue-") for key in keys))
             self.assertFalse(any(key.startswith(("expectation-review-", "test-review-", "accept-", "review-")) for key in keys))
+            # The other decision: end this candidate. Its record stays, and nothing is offered on it afterwards.
+            abandon, = [b for b in at.button if (b.key or "").startswith("abandon-")]
+            self.assertEqual(abandon.label, "Abandon this candidate")
+            abandon.click().run()
+            self.assertTrue(RUNNER.wait(60))
+            at.run()
+            self.assertFalse(list(at.exception))
+            run = self.ws.view(at.session_state["conversation"])["turns"][-1]["run"]
+            self.assertEqual((run["status"], run["stopped"]), ("abandoned", "blocked"))
+            self.assertTrue(any("You abandoned this candidate" in m.value for m in at.markdown))
+            keys = [b.key or "" for b in at.button]
+            self.assertFalse(any(key.startswith(("continue-", "abandon-", "accept-", "review-")) for key in keys))
+            self.assertIn("Abandoned", at.chat_input(key="composer").placeholder)
         self.assert_target_unchanged()
 
     def test_the_edit_is_approved_and_accepted_from_the_dashboard(self):

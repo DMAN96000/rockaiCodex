@@ -120,7 +120,7 @@ class WorkspaceTests(unittest.TestCase):
         self.ws.send(crash, "continue")
         recovered = self.latest(crash)
         self.assertEqual(recovered["status"]["key"], "stopped")
-        self.assertEqual(len(recovered["earlier"]), 1)
+        self.assertEqual((recovered["earlier"], recovered["run"]["id"]), ([], blocked["run"]["id"]))  # The same run went on.
         self.assertIn("Required tests did not produce passing evidence", recovered["run"]["error"])
         self.assertEqual({name for _, name in scripted.LOG}, {"Birch Large"})
         self.assertIn(("review", "Birch Large"), scripted.LOG)

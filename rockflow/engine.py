@@ -187,10 +187,12 @@ class Engine:
         limit = min(attempts, budgets.calls_per_role) if attempts else budgets.calls_per_role
         for call in range(1, limit + 1):
             run_calls = record.state.get("model_calls", 0)
-            if run_calls >= budgets.calls_per_run:
+            # A resume the operator asked for starts its own bounded count, as the retry run it replaces did.
+            spent = run_calls - (record.state.get("resume") or {}).get("model_calls", 0)
+            if spent >= budgets.calls_per_run:
                 raise Stop(f"{role} reached the run model call limit", category="budget")
             progress = {
-                "calls_remaining": min(limit - call, budgets.calls_per_run - run_calls - 1),
+                "calls_remaining": min(limit - call, budgets.calls_per_run - spent - 1),
                 "inspections_remaining": budgets.inspections_per_role - len(requests),
                 "omitted_observations": omitted,
             }
@@ -599,6 +601,17 @@ class Engine:
             check = replace(check, argv=module_argv, regression_cases="", case_test_class="", literal_choices=())
         if measures_inventory(check) and not any(arg in ("-v", "--verbose") for arg in check.argv):
             check = replace(check, argv=(*check.argv, "-v"))
+        # A result is bound to the exact tree, the command as run and the check configuration. Observed runs are
+        # never reused: their grant is decided inside the run below.
+        kept_as = None if observe else _digest(dict(
+            tree=tree, check=asdict(check), owner=admission.name, configuration=self.context["checks"],
+            reviewed=sorted(reviewed_paths)))
+        if kept_as and record.state.get("resume") and self._check_permitted(repo, record, tree, admission, reviewed_paths):
+            # Only a run the operator resumed in place looks here, and admission was decided again just now.
+            kept = self._kept_checks(record).get(kept_as)
+            if kept:
+                record.note("check_reused", tree=tree, name=check.name, kind=check.kind)
+                return json.loads(json.dumps(kept))
         record.note("check_start", tree=tree, name=check.name, kind=check.kind, argv=check.argv, timeout=check.timeout)
         invoked = False
         examples = []
@@ -674,7 +687,24 @@ class Engine:
             if result.code == 0 and gaps:
                 outcome["error"] = "Missing passing evidence for regression examples: " + ", ".join(gaps)
         record.note("check_result", **outcome)
+        if (kept_as and invoked and outcome["code"] == 0 and not outcome["error"]
+                and outcome.get("inventory_complete", True)):
+            # Kept as observed, before any caller annotates it. Only a completed, passing run is ever reused: a
+            # failure is observed again.
+            kept = self._kept_checks(record)
+            kept[kept_as] = outcome
+            save(record.directory / self.KEPT_CHECKS, kept)
         return outcome
+
+    KEPT_CHECKS = "check_results.json"
+
+    def _kept_checks(self, record):
+        path = record.directory / self.KEPT_CHECKS
+        try:
+            kept = load(path) if path.exists() else {}
+        except (OSError, ValueError):
+            return {}  # An unreadable memo reuses nothing. The checks run.
+        return kept if isinstance(kept, dict) else {}
 
     def _check_context(self, results):
         evidence = []
@@ -1448,6 +1478,8 @@ class Engine:
             record.note("started", branch=record.state["branch"], base=base, model=self.model.label)
             try:
                 repo.worktree(checkout, record.state["branch"], base)
+                if recovery and recovery.get("rebased_from"):
+                    self._carry(record, repo, checkout)
                 if recovery and recovery.get("checkpoint"):
                     tree = recovery["checkpoint"]
                     repo.candidate(checkout, record.state["branch"], base, ())
@@ -1462,6 +1494,41 @@ class Engine:
                 return self._interrupt(record)
             except (Stop, OSError, UnicodeError) as exc:
                 return self._failure(record, exc)
+
+    def _carry(self, record, repo, checkout):
+        """Stage the earlier candidate's changes on the target as it is now, when they apply exactly.
+
+        The result is a new candidate on a new base. It is verified from the approval on, and the earlier run's
+        approval and results are named as not reused. Changes that do not apply exactly are not merged: the
+        implementer is asked to make the planned change on this base.
+        """
+        state = record.state
+        earlier = state["rebased_from"]
+        record.note("resume_invalidated", reason="baseline_moved", previous_base=earlier["base"], base=state["base"],
+                    run=earlier["run"], dropped=["approval", "baseline results", "candidate results", "review"])
+        patch = repo.git("diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
+                         earlier["base"], earlier["tree"])
+        repo.candidate(checkout, state["branch"], state["base"], ())
+        applied, tree, paths = False, None, []
+        if patch:
+            try:
+                # All or nothing: a patch that does not apply exactly leaves the index and the files untouched.
+                repo.git("apply", "--index", cwd=checkout, data=patch)
+                tree, paths = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
+                applied = True
+            except Stop:
+                repo.git("read-tree", "--reset", "-u", "HEAD", cwd=checkout)
+        if applied and paths:
+            state.update(checkpoint=tree, verify_checkpoint=True)
+            earlier["carried"] = tree
+            self._record_diff(record, repo, checkout)
+            record.note("candidate_carried", tree=tree, paths=paths)
+        else:
+            earlier["carried"] = ""
+            state["feedback"] = {"rebased": "The target branch moved since the earlier candidate was built, and its "
+                                 "changes do not apply to the new base as they were. Make the planned change on this base.",
+                                 **({"earlier": state["feedback"]} if state.get("feedback") else {})}
+            record.note("candidate_not_carried")
 
     @staticmethod
     def _interrupt(record):
@@ -1579,7 +1646,13 @@ class Engine:
                 return self._failure(record, exc)
             raise
 
-    def retry(self, key, *, new_key=None):
+    def retry(self, key, *, new_key=None, rebase=False):
+        """Start a new run of a stopped request from its preserved base and candidate.
+
+        rebase: the target moved since the candidate was built (recovery_mode said so). The new run starts from the
+        target as it is now and carries the candidate's changes over when they apply exactly. The approval and
+        every result of the earlier run named the earlier base, so none of them is carried.
+        """
         directory = self._run_directory(key)
         if not directory.is_dir():
             raise Stop(f"Unknown run {key}")
@@ -1641,10 +1714,123 @@ class Engine:
                     recovery["checkpoint"] = attempt["tree"]
                 if "blocking_findings" not in state and attempt.get("review", {}).get("verdict") == "block":
                     self._remember_findings(recovery, attempt)
+            base = state["base"]
+            if rebase and self._typed(state) and recovery.get("plan") and recovery.get("checkpoint"):
+                target = self.repository(self.cfg.repo).resolve(self.cfg.base)
+                if target != base:
+                    # Trees and tree-keyed decisions of the earlier base describe nothing on this one.
+                    carried = dict(run=key, base=base, tree=recovery.pop("checkpoint"))
+                    for field in ("verify_checkpoint", "blocked_trees", "intentional_tests"):
+                        recovery.pop(field, None)
+                    recovery["rebased_from"] = carried
+                    base = target
             return self._start(
-                state["request"], state["base"], key=new_key, forced=state["forced_checks"], answers=state["answers"],
+                state["request"], base, key=new_key, forced=state["forced_checks"], answers=state["answers"],
                 trigger={**(state["trigger"] or {}), "retry_of": key}, recovery=recovery, selection=selection,
             )
+
+    @staticmethod
+    def _typed(state):
+        """A request the operator typed directly: no weekly repair, follow-up, selected option or earlier candidate."""
+        return not state["forced_checks"] and not set(state.get("trigger") or {}) - {"retry_of"}
+
+    # What an approval, or a review waiting for one, names: one exact candidate. A changed candidate keeps none.
+    CANDIDATE_GRANTS = ("approved_test_tree", "approved_check_names", "approved_call_observation", "approved_expectation",
+                        "test_review_tree", "test_review_digest", "test_review_summary", "test_review_supersedes",
+                        "protected_expectation_review", "evidence_plan")
+
+    def recovery_mode(self, key):
+        """How Continue goes on with a stopped run. Read-only.
+
+        "resume": in place, on the candidate that is still staged in its checkout. "rebase": a new run on the
+        target as it is now, because it moved under a directly typed request. "retry": a new run from the preserved
+        base, as before, for everything else (an analysis, a run that stopped before staging a candidate).
+        """
+        state = self.status(key)
+        if (state.get("kind") == "analysis" or state["status"] not in ("running", "interrupted", "blocked")
+                or screenshots.attached(state) or not state.get("plan") or not state.get("checkpoint")
+                or not Path(state["checkout"]).is_dir()):
+            return "retry"
+        repo = self.repository(self.cfg.repo)
+        if self._typed(state) and repo.resolve(self.cfg.base) != state["base"]:
+            return "rebase"
+        if state["status"] != "blocked":
+            # A process that died mid-edit can leave its checkout half written. The recorded tree is restored instead.
+            try:
+                repo.candidate(Path(state["checkout"]), state["branch"], state["base"], state["plan"]["paths"])
+            except Stop:
+                return "retry"
+        return "resume"
+
+    def resume_blocked(self, key):
+        """Continue a stopped candidate where it stopped: the same run, checkout, staged tree, diff and records.
+
+        Nothing is rebuilt. An approval and the passing results recorded for a tree stay valid for that tree,
+        because the run, its base and the project configuration are the ones they were given under (status()
+        refuses any other configuration). A candidate that changed in its checkout keeps none of them: it is
+        verified as the new candidate it is, from the approval on. A correction, when one is needed, gets its own
+        bounded budget, and every earlier attempt stays in the record.
+        """
+        directory = self._run_directory(key)
+        if not directory.is_dir():
+            raise Stop(f"Unknown run {key}")
+        with lock(directory / "run.lock"):
+            if self.recovery_mode(key) != "resume":
+                raise Stop("This run has no staged candidate to continue in place. Use retry.")
+            state = self.status(key)
+            require_recoverable_evidence(state)
+            self.check_retry_time(state)
+            record = Record(directory, state)
+            repo = self.repository(self.cfg.repo, record)
+            checkout = Path(state["checkout"])
+            # Read before anything is recorded: a checkout that is not a candidate of this plan changes nothing.
+            tree, paths = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
+            previous, stopped = state["checkpoint"], state["status"]
+            earlier = state.get("resume") or {}
+            state["resume"] = dict(count=earlier.get("count", 0) + 1, attempts=len(state["attempts"]),
+                                   model_calls=state.get("model_calls", 0), tree=tree, time=now())
+            # What only described the stop, or limited the pass that stopped. A failure recorded for a tree is
+            # observed again when the operator asks to continue; a tree the review blocked stays blocked.
+            for field in ("failure_category", "retry_at", "evidence_blocker", "failed_trees", "rejected_edits",
+                          "requested_expectation_edit", "requested_regression_evidence"):
+                state.pop(field, None)
+            record.note("resumed", tree=tree, stopped=stopped, blocker=(state.get("blocker") or {}).get("code", ""),
+                        candidate_changed=tree != previous)
+            if tree != previous:
+                dropped = sorted(field for field in self.CANDIDATE_GRANTS if state.pop(field, None) is not None)
+                state.update(checkpoint=tree, verify_checkpoint=bool(paths))
+                self._record_diff(record, repo, checkout)
+                record.note("resume_invalidated", reason="candidate_changed", previous=previous, tree=tree, dropped=dropped)
+            with self.using_model(state.get("model_selection")):
+                record.finish("running", error="")
+                try:
+                    return self._advance(record, repo)
+                except KeyboardInterrupt:
+                    return self._interrupt(record)
+                except (Stop, OSError, UnicodeError) as exc:
+                    return self._failure(record, exc)
+
+    def abandon(self, key):
+        """End a stopped or waiting candidate for good. Nothing is deleted and the target is never touched.
+
+        The run, its events, diff and checkout stay to read. Its approvals are withdrawn, and an abandoned run is
+        not resumed, retried or accepted.
+        """
+        directory = self._run_directory(key)
+        if not directory.is_dir():
+            raise Stop(f"Unknown run {key}")
+        with lock(directory / "run.lock"):
+            state = self.status(key)
+            if state.get("kind") == "analysis" or state["status"] not in ("running", "interrupted", "blocked", "needs_input"):
+                raise Stop("Only a candidate that stopped or is waiting for you can be abandoned.")
+            record = Record(directory, state)
+            dropped = sorted(field for field in self.CANDIDATE_GRANTS if state.pop(field, None) is not None)
+            for field in ("question", "blocker", "pending_test_conflicts"):
+                state.pop(field, None)
+            return record.finish(
+                "abandoned", stopped=state["status"], withdrawn=dropped, failure_category="abandoned",
+                error="You abandoned this candidate. Nothing was written to the target branch. Its record and "
+                      "checkout are kept to read. Send the request again, or a revised one, to start over.")
 
     @staticmethod
     def _remember_findings(state, attempt):
@@ -1660,6 +1846,10 @@ class Engine:
                 existing["tree"] = attempt["tree"]
             else:
                 prior.append(dict(finding, id=f"F{len(prior) + 1}", tree=attempt["tree"]))
+
+    def _may_correct(self, state):
+        """Whether another correction fits the budget. A resume the operator asked for starts its own bounded count."""
+        return len(state["attempts"]) - (state.get("resume") or {}).get("attempts", 0) <= self.cfg.corrections
 
     @staticmethod
     def _record_diff(record, repo, checkout):
@@ -1702,8 +1892,7 @@ class Engine:
                                 "methods in a discoverable test module within the project's write scope. Preserve the harness."}
             # Only a request the operator typed can open a protected test. A weekly repair task or a follow-up is
             # written by a model or from an earlier answer: its value is not one the operator stated.
-            typed = not state["forced_checks"] and not set(trigger) - {"retry_of"}
-            pinned = self._pinned_expectation(repo, state["base"], literal_request) if typed else None
+            pinned = self._pinned_expectation(repo, state["base"], literal_request) if self._typed(state) else None
             if pinned:
                 state["pinned_expectation"] = protected_expectations.edit_view(pinned)
                 # The one protected file a plan may name, and only for this one literal. Everything else stays refused.
@@ -1750,7 +1939,7 @@ class Engine:
                        "the complete intended calls, inputs and expected returns.", category="verification")
         self._ensure_unprotected(plan["paths"])
 
-        while (len(state["attempts"]) <= self.cfg.corrections or state.get("verify_checkpoint")
+        while (self._may_correct(state) or state.get("verify_checkpoint")
                or state.get("clarified_correction")):
             selected = [c for c in self.checks.values()
                         if c.always or c.name in plan["checks"] or c.name in state["forced_checks"]]
@@ -1893,7 +2082,7 @@ class Engine:
                 # The request contradicts that assertion, so no candidate can pass the mandatory suite with it in
                 # place. Known before anything runs: asking for an approval now would only lead to that failure.
                 edit_needed = protected_expectations.edit_view(pinned)
-                if not state.get("requested_expectation_edit") and len(state["attempts"]) <= self.cfg.corrections:
+                if not state.get("requested_expectation_edit") and self._may_correct(state):
                     state.update(verify_checkpoint=False, requested_expectation_edit=True, feedback={"protected_expectation": dict(
                         edit=edit_needed, instruction="This protected assertion pins the value the request changes. Stage "
                         "exactly one more edit: replace only that expected string literal with the requested value. "
@@ -2409,7 +2598,7 @@ class Engine:
 
     def _request_case(self, record, plan, selected, base_files, *, optional=False, direct_examples=()):
         state = record.state
-        if state.get("requested_regression_evidence") or len(state["attempts"]) > self.cfg.corrections:
+        if state.get("requested_regression_evidence") or not self._may_correct(state):
             return False
         if direct_examples:
             state.update(verify_checkpoint=False, requested_regression_evidence=True, feedback={"regression_evidence":

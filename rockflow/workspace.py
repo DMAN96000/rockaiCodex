@@ -261,6 +261,9 @@ def task_status(view, *, live=False, eligibility=None):
                           recheck_request=eligibility.get("state") == "outdated_proof" and not state.get("trigger")
                           and not state.get("forced_checks") and not screenshots.attached(state))
         return result("ready", "Checked and reviewed. Nothing has touched the target branch")
+    if status == "abandoned" and state:
+        # The operator ended this candidate. Nothing waits on it and nothing of it can be continued or accepted.
+        return result("stopped", state.get("error") or "This candidate was abandoned", abandoned=True)
     if status == "blocked" and state:
         reviewed = state.get("attempts", [])[-1:] or [{}]
         if state.get("failure_category") == "budget" and reviewed[0].get("review", {}).get("verdict") == "block":
