@@ -1,5 +1,41 @@
 # Verification record
 
+## Skipped UI observations block Accept
+
+Tested commit `7b921132a2f7423768bf4593c1078ce9fed63bff` on
+`review/rockflow-protected-expectations`, based on reviewed tip
+`960e52f2cefca79fcf2c1d3006962896f36d4337`. This supersedes the manual
+Preview acceptance rule recorded for milestone 4 below.
+
+The first four tests failed against the reviewed code with the updated
+assertions. The engine allowed all three candidates and the dashboard offered
+“Review and accept…”. On the tested commit, **7 passed, 0 failed, 0 errors,
+0 skipped** in 19.164 seconds (Python 3.12.14, Git 2.56.1, Streamlit 1.50.0).
+
+- The dashboard kept all three checklist steps visible in Decision and Proof
+  without an Accept action. The target commit and files stayed unchanged.
+- The engine withheld the preview ID and refused direct acceptance of the
+  exact commit, including a revision carrying the skipped check. Passing
+  requested examples also left acceptance blocked.
+- A displayed result that failed on the original and passed on the candidate
+  reached normal Accept through the engine and dashboard. The protected
+  expectation still required explicit approval and a separate final Accept.
+
+```sh
+PYTHONPATH=tests python -m unittest -v \
+  test_ui_observations.ManualPreview.test_a_check_that_cannot_run_here_leaves_a_manual_checklist_and_no_proof \
+  test_ui_observations.ManualPreview.test_a_revision_of_the_candidate_still_carries_the_manual_check \
+  test_ui_observations.BesideRequestedExamples.test_a_skipped_declared_check_leaves_its_checklist_beside_the_observed_examples \
+  test_ui_observations.Dashboard.test_the_manual_checklist_stays_visible_but_accept_is_unavailable \
+  test_ui_observations.DisplayedResult.test_the_filter_fix_is_demonstrated_by_what_the_page_displays \
+  test_ui_observations.Dashboard.test_the_observed_result_can_be_accepted \
+  test_protected_expectations.Dashboard.test_the_edit_is_approved_and_accepted_from_the_dashboard
+```
+
+Only these focused checks ran. They used scripted models, disposable Git
+repositories, the fixture's stand-in browser and Streamlit AppTest. No Studio,
+live driver, full suite or Python 3.9 / Git 2.25.1 run.
+
 ## Protected expectations, decision blockers, continuing in place, one UI observation and temporary model failures
 
 **READY FOR INDEPENDENT REVIEW.** Base `fa5e834d63339555ceaac17e2112a7c6bc054390` (`review/rockflow-request-scope`, the Studio-piloted commit). Branch `review/rockflow-protected-expectations`. Tested code commit `f8348a7523b622d06e5fa8eda6f23d94ce4ba5ae`, from a clean export; the commit that adds this section changes only this file. Every project and fixture is fictional: a nursery label formatter, an orchard work board, two pigment parsers. Model replies are scripted. Git, the unittest runs on the local runner, approvals and acceptance are real and stay in temporary directories. Nothing here ran in Studio or against a real model.
