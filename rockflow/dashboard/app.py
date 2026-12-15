@@ -901,12 +901,28 @@ def main():
         label("Files it may change")
         st.markdown("\n".join(f"- `{path}`" for path in plan["paths"]))
 
-    def detail_changes(turn, run, diff):
-        files = V.diff_files(diff)
-        st.markdown(f"{V.plural(len(files), 'file')}, +{sum(f[1] for f in files)} −{sum(f[2] for f in files)}")
-        for path, added, removed, new, text in files:
-            with st.expander(f"{path}  +{added} −{removed}" + ("  (new)" if new else ""), expanded=len(files) <= 2):
-                st.code(text, language="diff")
+    def detail_changes(turn, run, patch):
+        """The exact current candidate patch, read from Git, and its download. Never the cached review diff."""
+        if not patch:
+            st.markdown("No candidate has been recorded yet.")
+        else:
+            st.caption(f"{md(patch['label'])}. Read from Git for this run's recorded base and candidate, "
+                       "not the branch tip or a saved copy.")
+            if patch["state"] == "none":
+                st.markdown("**No changes**  \nThe candidate is identical to its base.")
+            elif patch["state"] == "unavailable":
+                st.warning("**Exact patch unavailable**  \n" + md(patch["reason"]) + "  \nNo patch is offered, "
+                           "because anything shown here would not be the exact candidate.")
+            else:
+                files = V.diff_files(patch["diff"])
+                st.markdown(f"{V.plural(len(files), 'file')}, +{sum(f[1] for f in files)} −{sum(f[2] for f in files)}")
+                st.download_button("Download patch", patch["diff"].encode("utf-8"), mime="text/x-diff",
+                                   file_name=f"{run['id']}-{patch['base'][:12]}-{patch['tree'][:12]}.patch",
+                                   key=f"download-patch-{run['id']}-{patch['tree']}", on_click="ignore")
+                for path, added, removed, new, text in files:
+                    with st.expander(f"{path}  +{added} −{removed}" + ("  (new)" if new else ""),
+                                     expanded=len(files) <= 2):
+                        st.code(text, language="diff")
         if run.get("commit"):
             st.markdown(f"Branch `{run['branch']}`  \nCommit `{run['commit']}`")
 
@@ -1279,7 +1295,7 @@ def main():
             elif chosen == "plan":
                 detail_plan(turn, run)
             elif chosen == "changes":
-                detail_changes(turn, run, diff)
+                detail_changes(turn, run, patch)
             elif chosen == "checks":
                 detail_checks(run)
             elif chosen == "review":
@@ -1356,12 +1372,14 @@ def main():
     selected = next((t for t in turns if sheet == "task" and t["id"] == S.get("sheet_task")),
                     turns[-1] if turns else None)
     run = (selected or {}).get("run") or {}
-    diff = ws.diff(project["id"], run["id"]) if run.get("id") and not selected["status"]["live"] else ""
+    # Changes and its download read the exact candidate from Git. The approval screens keep their recorded diff.
+    patch = ws.candidate_patch(project["id"], run["id"]) if run.get("id") and not selected["status"]["live"] else None
+    diff = (patch or {}).get("diff", "")
     eligibility = ws.acceptance(project["id"], run["id"]) if run.get("status") == "ready" else None
     if (eligibility or {}).get("manual_preview"):
         # Older runs can lack the checklist. Use the engine's current assessment without rewriting history.
         selected["run"] = dict(run, manual_preview=eligibility["manual_preview"])
-    rows = V.summary_rows(selected, diff, eligibility) if selected else []
+    rows = V.summary_rows(selected, diff, eligibility, patch) if selected else []
     with st.container(horizontal=True, key="workspace", gap=None):
         with st.container(key="chat-lane"):
             conversation_bar()

@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from example.dashboard import fixture, scripted
 from rockflow.core import Record, Stop, TemporaryFailure, load, save
+from rockflow.dashboard import view as V
 from rockflow.git import GitRepo
 from rockflow.workspace import AUTOMATIC, RUNNER, Workspace, short_title, task_status
 
@@ -101,6 +102,64 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.ws.conversation(conversation)["status"], "Accepted")
         self.assertEqual([t["message"] for t in self.ws.history("pantry-planner")],
                          ["Implement recommendation 2", scripted.ASK])
+
+    def test_changes_read_the_exact_candidate_from_git_never_the_cached_diff(self):
+        conversation = self.new()
+        self.ws.send(conversation, scripted.ASK)
+        self.ws.send(conversation, "Implement recommendation 2")
+        turn = self.latest(conversation)
+        run, directory = turn["run"], Path(turn["run_directory"])
+        path, cache = directory / "run.json", directory / "candidate.diff"
+        repo = GitRepo(self.root / "demo" / "pantry-planner")
+        exact = repo.diff(run["base"], run["candidate_tree"], complete=True)
+        self.assertIn("diff --git", exact)
+        ready = self.ws.candidate_patch("pantry-planner", run["id"])
+        self.assertEqual((ready["state"], ready["source"], ready["base"], ready["tree"], ready["diff"]),
+                         ("changes", "reviewed tree", run["base"], run["candidate_tree"], exact))
+        self.assertEqual(ready["label"], f"Base {run['base'][:12]} → reviewed tree {run['candidate_tree'][:12]}")
+        stale = cache.read_text(encoding="utf-8")
+        self.assertTrue(stale)
+
+        def restarted(**changes):
+            """The run record as it would be after a later pass, read by a freshly started dashboard."""
+            record = load(path)
+            record.pop("checkpoint", None)
+            record.update(status="stopped", error="There is no change to verify", **changes)
+            save(path, record)
+            before = (path.read_bytes(), cache.read_bytes() if cache.exists() else None, repo.output("show-ref"))
+            patch = Workspace(self.home).candidate_patch("pantry-planner", run["id"])
+            self.assertEqual((path.read_bytes(), cache.read_bytes() if cache.exists() else None,
+                              repo.output("show-ref")), before)  # Read-only: no record, cache or ref repaired.
+            return patch
+
+        # Every edit undone: the checkpoint is the base tree while the cached diff still holds the earlier edits.
+        undone = restarted(checkpoint=repo.head(run["base"] + "^{tree}"))
+        self.assertEqual((undone["state"], undone["diff"], undone["source"]), ("none", "", "checkpoint"))
+        self.assertEqual(cache.read_text(encoding="utf-8"), stale)
+        self.assertEqual(self.ws.diff("pantry-planner", run["id"]), stale)  # Approval evidence is left as it was.
+        undone_turn = dict(turn, run=load(path), status={"key": "stopped"})
+        self.assertIn(("changes", "Changes", "No changes"), V.summary_rows(undone_turn, undone["diff"], None, undone))
+        self.assertNotIn("diff --git", " ".join(row[2] for row in V.summary_rows(undone_turn, undone["diff"], None,
+                                                                                  undone)))
+
+        # A nonempty checkpoint with no cached diff: the exact Git diff is still shown and exported.
+        cache.unlink()
+        kept = restarted(checkpoint=run["candidate_tree"])
+        self.assertEqual((kept["state"], kept["diff"], kept["tree"]), ("changes", exact, run["candidate_tree"]))
+        self.assertFalse(cache.exists())
+        self.assertEqual(self.ws.diff("pantry-planner", run["id"]), "")
+
+        # A recorded tree Git no longer has is unavailable, never an approximation.
+        missing = restarted(checkpoint="0" * 40)
+        self.assertEqual((missing["state"], missing["diff"]), ("unavailable", ""))
+        self.assertIn("no longer in the repository", missing["reason"])
+        self.assertIn(("changes", "Changes", "Exact patch unavailable"),
+                      V.summary_rows(dict(turn, run=load(path), status={"key": "stopped"}), "", None, missing))
+        cache.write_text(stale, encoding="utf-8")
+        untracked = restarted()  # An older record with a cached diff but no candidate tree.
+        self.assertEqual((untracked["state"], untracked["diff"]), ("unavailable", ""))
+        cache.unlink()
+        self.assertIsNone(restarted())  # No candidate at all: no Changes, as before.
 
     def test_answers_and_review_recovery_keep_the_chosen_model(self):
         conversation = self.new()

@@ -729,8 +729,15 @@ def clip(value, limit=150):
     return value if len(value) <= limit else value[:limit - 1].rsplit(" ", 1)[0] + "…"
 
 
-def summary_rows(view, diff_text, eligibility=None):
-    """The artifact panel's summary: (id, label, one or two lines). Rows exist only for recorded evidence."""
+PATCH_STATES = {"none": "No changes", "unavailable": "Exact patch unavailable"}
+
+
+def summary_rows(view, diff_text, eligibility=None, patch=None):
+    """The artifact panel's summary: (id, label, one or two lines). Rows exist only for recorded evidence.
+
+    patch, when given, is Workspace.candidate_patch's reading; its diff_text is that patch's exact diff. A candidate
+    equal to its base, or one whose exact patch cannot be read, still has a Changes row that says so.
+    """
     run, turn = view.get("run") or {}, view["turn"]
     rows = []
     analysis = run.get("analysis") if run.get("status") == "analyzed" else None
@@ -752,6 +759,8 @@ def summary_rows(view, diff_text, eligibility=None):
         removed = sum(f[2] for f in files)
         names = ", ".join(path.rsplit("/", 1)[-1] for path, *_ in files[:4]) + (" …" if len(files) > 4 else "")
         rows.append(("changes", "Changes", f"{plural(len(files), 'file')}, +{added} −{removed}: {names}"))
+    elif patch and patch["state"] in PATCH_STATES:
+        rows.append(("changes", "Changes", PATCH_STATES[patch["state"]]))
     if last_with(run, "checks"):
         rows.append(("checks", "Checks", checks_summary(run)))
     if last_with(run, "review"):

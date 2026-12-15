@@ -42,7 +42,9 @@ AUTOMATIC = "Automatic"
 HOME_VARIABLE = "ROCKFLOW_DASHBOARD_HOME"
 NEW_TITLE = "New conversation"
 PREVIEW_LIMIT = 300000
+PATCH_LIMIT = 1000000  # Characters of an exact patch shown and offered for download.
 _RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{10}")
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _PROJECT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 
 STATUS_LABELS = {
@@ -733,6 +735,54 @@ class Workspace:
             return path.read_text(encoding="utf-8", errors="replace") if path else ""
         except OSError:
             return ""
+
+    def candidate_patch(self, project_id, run_key):
+        """The exact current candidate patch for Changes and its download, read from Git. Read-only.
+
+        Compares the run's recorded base commit with its recorded candidate tree: the reviewed tree once the run is
+        ready, otherwise the latest checkpoint. Never the branch tip, never the cached candidate.diff (which approval
+        keeps as its own evidence), and nothing is repaired or written. Returns None when the run records no
+        candidate, else {"state": "changes" | "none" | "unavailable", "diff", "base", "tree", "source", "label",
+        "reason"}. "unavailable" carries no diff: a partial or approximate patch is never offered as the exact one.
+        """
+        entry = self.project(project_id)
+        run = self.read_run(self._storage(entry), run_key)
+        if not run:
+            return None
+        base = run.get("base") or ""
+        if run.get("status") == "ready" and run.get("candidate_tree"):
+            tree, source = run["candidate_tree"], "reviewed tree"
+        else:
+            tree, source = run.get("checkpoint") or "", "checkpoint"
+        patch = {"state": "unavailable", "diff": "", "base": base, "tree": tree, "source": source, "reason": "",
+                 "label": f"Base {base[:12] or 'unrecorded'} → {source} {tree[:12] or 'unrecorded'}"}
+        if not tree:
+            cached = Path(self._storage(entry)) / "runs" / run_key / "candidate.diff"
+            if not cached.is_file():
+                return None  # No candidate yet, as before: nothing to show.
+            patch["reason"] = "This run records no candidate tree, so its exact patch cannot be read from Git."
+            return patch
+        if not (_OBJECT_ID.fullmatch(base) and _OBJECT_ID.fullmatch(tree)):
+            patch["reason"] = "This run does not record an exact base commit and candidate tree."
+            return patch
+        try:
+            repo = GitRepo(entry["repo"])
+            for name, rev in (("base commit", base + "^{commit}"), (source, tree + "^{tree}")):
+                if not repo.output("rev-parse", "--verify", "-q", "--end-of-options", rev, ok=(0, 1)):
+                    patch["reason"] = f"The recorded {name} is no longer in the repository."
+                    return patch
+            diff = repo.diff(base, tree, complete=True, limit=PATCH_LIMIT)
+        except Stop as exc:
+            reason = str(exc)
+            if getattr(exc, "category", "") == "diff_size":
+                reason = f"The patch is larger than {PATCH_LIMIT:,} characters."
+            patch["reason"] = reason[:500]
+            return patch
+        except OSError as exc:
+            patch["reason"] = f"Git could not be read: {exc}"[:500]
+            return patch
+        patch.update(state="changes" if diff else "none", diff=diff)
+        return patch
 
     def previews(self, project_id, run):
         """HTML files the reviewed candidate added or changed, read from its commit. Never rendered here."""

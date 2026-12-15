@@ -946,6 +946,98 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(ready["attempts"][-1]["checks"][0]["tree"], tree)
         self.assertEqual(GitRepo(self.root / "pantry-planner").head("main"), run["base"])
 
+    def restart(self):
+        """A freshly started dashboard: new session, nothing kept from the earlier one."""
+        self.at = self.make_app()
+        self.run_app()
+
+    def open_changes(self):
+        """Open Changes and return (page text, code blocks, each download offered as (file name, bytes))."""
+        import streamlit
+        offered = []
+        original = streamlit.download_button
+
+        def download(label, data, *args, **kwargs):
+            offered.append((kwargs.get("file_name"), data))
+            return original(label, data, *args, **kwargs)
+
+        self.click(key="toggle-details")
+        with patch.object(streamlit, "download_button", download):  # Only what the Changes tab itself offers.
+            self.click(key="tab-changes")
+        page = "\n".join([self.page(), *(c.value for c in self.at.caption), *(w.value for w in self.at.warning)])
+        return page, [c.value for c in self.at.code], offered
+
+    def test_changes_and_download_show_the_exact_candidate_after_a_restart(self):
+        self.say(scripted.ASK)
+        self.click("Implement option 2")
+        self.wait()
+        turn = self.latest_turn()
+        run, directory = turn["run"], Path(turn["run_directory"])
+        path, cache = directory / "run.json", directory / "candidate.diff"
+        repo = GitRepo(self.root / "pantry-planner")
+        exact = repo.diff(run["base"], run["candidate_tree"], complete=True)
+        stale = cache.read_text(encoding="utf-8")
+        self.assertIn("scale_recipe", stale)
+        record = load(path)
+        # Every edit undone: a later pass left the checkpoint at the base tree; the cached diff still has the edits.
+        record.update(status="stopped", error="There is no change to verify",
+                      checkpoint=repo.head(run["base"] + "^{tree}"))
+        save(path, record)
+        before = (path.read_bytes(), cache.read_bytes(), repo.output("show-ref"))
+        self.restart()
+        page, codes, offered = self.open_changes()
+        self.assertIn("No changes", page)
+        self.assertIn(f"Base {run['base'][:12]} → checkpoint {record['checkpoint'][:12]}", page)
+        self.assertNotIn("Exact patch unavailable", page)
+        self.assertFalse(any("diff --git" in code for code in codes))  # No stale preview.
+        self.assertEqual(offered, [])  # No stale export.
+        self.assertFalse(self.at.get("download_button"))
+        self.assertEqual((path.read_bytes(), cache.read_bytes(), repo.output("show-ref")), before)
+
+        # A nonempty checkpoint with no cached diff still shows and exports the exact Git diff.
+        cache.unlink()
+        record.update(checkpoint=run["candidate_tree"])
+        save(path, record)
+        self.restart()
+        page, codes, offered = self.open_changes()
+        self.assertIn(f"checkpoint {run['candidate_tree'][:12]}", page)
+        self.assertNotIn("No changes", page)
+        self.assertIn("scale_recipe", "\n".join(codes))
+        self.assertEqual(offered, [(f"{run['id']}-{run['base'][:12]}-{run['candidate_tree'][:12]}.patch",
+                                    exact.encode("utf-8"))])
+        self.assertFalse(cache.exists())  # Nothing repaired on read.
+
+        # A recorded tree Git cannot find is unavailable: no preview and no export.
+        record.update(checkpoint="0" * 40)
+        save(path, record)
+        self.restart()
+        page, codes, offered = self.open_changes()
+        self.assertIn("Exact patch unavailable", page)
+        self.assertFalse(any("diff --git" in code for code in codes))
+        self.assertEqual(offered, [])
+
+    def test_missing_approval_evidence_still_blocks_approval(self):
+        self.say(scripted.REPEATS)
+        self.at.chat_input(key="composer").set_value("Only the same recipe counts.").run()
+        self.wait(review_fixture=False)
+        turn = self.latest_turn()
+        run, directory = turn["run"], Path(turn["run_directory"])
+        tree = run["test_review_tree"]
+        self.assertTrue(self.buttons(f"test-review-{run['id']}-"))  # The recorded evidence is shown and approvable.
+        (directory / "candidate.diff").unlink()
+        before = (directory / "run.json").read_bytes()
+        self.restart()
+        self.assertIn("The recorded review diff is unavailable. Start a fresh request.",
+                      [w.value for w in self.at.warning])
+        self.assertEqual(self.buttons("test-review-"), [])
+        # Changes still reads the exact candidate from Git, and that does not restore the approval evidence.
+        page, codes, offered = self.open_changes()
+        exact = GitRepo(self.root / "pantry-planner").diff(run["base"], tree, complete=True)
+        self.assertEqual([data for _, data in offered], [exact.encode("utf-8")])
+        self.assertEqual(self.buttons("test-review-"), [])
+        self.assertFalse((directory / "candidate.diff").exists())
+        self.assertEqual((directory / "run.json").read_bytes(), before)
+
     def test_review_blocked_then_continue_recovers(self):
         self.say(scripted.CRASH)
         self.assertIn("**Review blocked**", self.header())
