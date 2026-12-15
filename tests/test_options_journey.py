@@ -396,7 +396,10 @@ class OptionsJourneyTests(unittest.TestCase):
         self.answered()
         actual = options.EDITS[HEADER_TITLE]
         self.addCleanup(options.EDITS.__setitem__, HEADER_TITLE, actual)
-        options.EDITS[HEADER_TITLE] = actual[:2]  # The panel changes; its promised test file is never created.
+        # The panel gains its helper; its promised test file is never created. Only the helper is added, so the
+        # change does not alter existing code and the candidate reaches its checks (a rewrite of render would stop
+        # earlier, before any approval, for want of a check run on both versions).
+        options.EDITS[HEADER_TITLE] = actual[1:2]
         self.talk("Implement option 2", code=None)
         run = self.current()
         self.assert_never_acceptable(run)

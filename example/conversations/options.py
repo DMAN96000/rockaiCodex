@@ -79,9 +79,11 @@ def why_grouped(rule):
 ROW_OLD = '''            parts.append(f'<li class="rule">{escape(rule["name"])}</li>')'''
 ROW_NEW = '''            parts.append(f'<li class="rule">{escape(rule["name"])}'
                          f'<span class="why-grouped">{escape(why_grouped(rule))}</span></li>')'''
+# The rendered panel is compared on both versions: only render, which both have, is imported by the module.
 ROW_TEST = '''import unittest
 
-from rulebook.panel import render, why_grouped
+from rulebook import panel
+from rulebook.panel import render
 
 RULES = [{"name": "Cap A", "type": "concentration", "subgroup": "issuer"},
          {"name": "Floor C", "type": "liquidity", "subgroup": "cash"}]
@@ -89,7 +91,7 @@ RULES = [{"name": "Cap A", "type": "concentration", "subgroup": "issuer"},
 
 class WhyGroupedTest(unittest.TestCase):
     def test_reason_names_type_and_subgroup(self):
-        self.assertEqual(why_grouped(RULES[0]), "Grouped by type concentration and subgroup issuer.")
+        self.assertEqual(panel.why_grouped(RULES[0]), "Grouped by type concentration and subgroup issuer.")
 
     def test_every_row_carries_its_reason(self):
         self.assertEqual(render(RULES).count('class="why-grouped"'), 2)
@@ -108,7 +110,8 @@ HEADER_NEW = '''        parts.append(f'<section class="group"><h3>{escape(kind)}
                      f'<span class="why-summary">{escape(why_summary(members))}</span></h3><ul>')'''
 HEADER_TEST = '''import unittest
 
-from rulebook.panel import render, why_summary
+from rulebook import panel
+from rulebook.panel import render
 
 RULES = [{"name": "Cap A", "type": "concentration", "subgroup": "issuer"},
          {"name": "Cap B", "type": "concentration", "subgroup": "sector"},
@@ -117,7 +120,7 @@ RULES = [{"name": "Cap A", "type": "concentration", "subgroup": "issuer"},
 
 class WhySummaryTest(unittest.TestCase):
     def test_summary_names_what_the_group_shares(self):
-        self.assertEqual(why_summary(RULES[:2]), "All 2 share type concentration; subgroups: issuer, sector.")
+        self.assertEqual(panel.why_summary(RULES[:2]), "All 2 share type concentration; subgroups: issuer, sector.")
 
     def test_each_header_has_one_summary_and_rows_have_none(self):
         html = render(RULES)

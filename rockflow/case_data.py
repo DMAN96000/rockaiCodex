@@ -200,11 +200,21 @@ def evidence_statement(plan):
         role = {"same": " It is declared as a behavior this change keeps: both versions must display the same expected "
                         "result, and a different result on the original stops the candidate.",
                 "absent": " It is declared as a control new with this change: the original's check must run and report "
-                          "the control missing, and the candidate must display the expected result."}.get(row.get("original"), "")
+                          "the control missing, and the candidate must display the expected result.",
+                "moved": " It is declared as a control this change moves: the same check finds it on both versions, the "
+                         "candidate must show it at the expected location and the original elsewhere, and operating it "
+                         "must display the same result on both, different from what each displayed before."
+                }.get(row.get("original"), "")
         lines.append(f"{row['test']} is declared as a UI check: with the fixture {row['fixture']}, {row['control']} "
                      f"({row['action']}) is run the same way on the original and on the candidate, and what each "
                      "displays is compared." + role + " If it cannot run here it is listed for a manual Preview check, "
                      "never counted as proof.")
+    if plan.get("moves") and plan.get("ui_observations") and not any(
+            row.get("original") == "moved" for row in plan["ui_observations"]):
+        # Said before approval: the run can still finish, but this is what Accept will wait for.
+        lines.append("This request moves something, and no declared check is a check of a moved control "
+                     '("original": "moved"). Where a control sits does not show that operating it still does what it '
+                     "did, so a candidate from these checks is kept with its patch but cannot be accepted.")
     failing = plan.get("existing_failures", [])
     if failing or plan.get("retained_failure"):
         lines.append("The original project already fails " + (", ".join(failing[:8]) if failing else "a recorded example")

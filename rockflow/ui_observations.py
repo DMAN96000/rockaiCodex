@@ -26,6 +26,15 @@ compared as such and not as a fix:
     "original": "absent"   a control that is new with this change. The original's test must run and report
                            missing_control; the candidate must display the expected result. A control the original
                            already has is not new.
+    "original": "moved"    an existing control this change moves, which must still do what it did. One check finds the
+                           control, reports where it is, operates it and reports what the page displayed just before
+                           and just after: {"location": ..., "before_action": ..., "result": ...}. Its expected value
+                           is {"location": ..., "result": ...}: where the candidate must show the control and what
+                           operating it must display. The original must show the control somewhere else, operating it
+                           must change what is displayed on both versions, and the result must be the same on both.
+                           So the control that moved is the one that was operated, by the same test with the same
+                           fixture, and its result is the result of operating it, not a table or caption that reads
+                           the same either way.
 
 Without it, the original must display something other than the expected result and fail. What each declaration says
 is checked by running it on both versions; the words of the request decide nothing here. The engine runs the same
@@ -51,12 +60,17 @@ MANUAL = "manual_preview"
 NEXT_STEP = ("Leave this candidate unaccepted. Start a new request from the target branch where the UI check can "
              "run on both versions with the same fixture. Revising this candidate cannot clear the missing comparison.")
 FIELDS = ("fixture", "control", "action", "expected")
-ORIGINAL = ("same", "absent")  # The optional "original" field: what the original is expected to show.
+ORIGINAL = ("same", "absent", "moved")  # The optional "original" field: what the original is expected to show.
+# What a check of a moved control reports, and what it declares as expected.
+MOVE_REPORT = ("location", "before_action", "result")
+MOVE_EXPECTED = ("location", "result")
 # From the outcome that decides least to the one that decides most when a candidate declares several observations.
-SEVERITY = ("kept", "demonstrated", "introduced", "skipped", "unchanged", "not_kept", "not_absent", "unobserved",
-            "wrong_result", "missing_control", "setup_failure")
+SEVERITY = ("kept", "moved", "demonstrated", "introduced", "skipped", "click_unproven", "unchanged", "not_moved",
+            "not_kept", "not_absent", "unobserved", "wrong_result", "missing_control", "setup_failure")
 # Outcomes in which the observation contradicts its own declaration. They stop a candidate whatever the request says.
-CONTRADICTED = ("not_kept", "not_absent")
+CONTRADICTED = ("not_kept", "not_absent", "not_moved")
+# Outcomes that keep the candidate but hold Accept back: automation could not establish what the check needs.
+HELD = ("skipped", "click_unproven")
 # What the operator is told to correct, by the kind of problem an outcome shows.
 CORRECTIONS = {
     "skipped": "Run the check where its UI driver is available, or check it in Preview.",
@@ -82,6 +96,12 @@ CORRECTIONS = {
     "keep_same_control": "The request says a control this change moves keeps what it does. Add a check that operates "
                          'that same control on both versions with the same fixture and declares "original": "same" for '
                          "its result.",
+    "not_moved": "The original already shows the control where the candidate does, so this check shows no move. "
+                 "Correct the candidate, or the declared location if that is what is wrong.",
+    "move_unproven": "Declare one check of the moved control with \"original\": \"moved\". With the same fixture on both "
+                     "versions it finds that control, reports where it is, operates it and reports what the page "
+                     "displayed just before and just after: {\"location\": ..., \"before_action\": ..., \"result\": ...}. "
+                     "Its expected value is {\"location\": ..., \"result\": ...}.",
 }
 MAX_OBSERVATIONS = 12
 # A fixture is one data file. Nothing that Python could import or run is ever fed to the original as a fixture.
@@ -149,11 +169,14 @@ def _declared(path, source):
                     and all(_text(row[field], 300) and row[field].strip() and "\n" not in row[field]
                             for field in ("control", "action"))
                     and _fixture_path(row["fixture"]) and _plain(row["expected"])
-                    and len(json.dumps(row["expected"])) <= 4000):
+                    and len(json.dumps(row["expected"])) <= 4000
+                    and (row.get("original") != "moved" or isinstance(row["expected"], dict)
+                         and sorted(row["expected"]) == sorted(MOVE_EXPECTED))):
                 raise Stop(f"{path}: the UI observation for {ascii(name)[:120]} needs exactly {', '.join(FIELDS)}: the "
                            "path of one fixture data file inside the project ("
                            + ", ".join(FIXTURE_SUFFIXES) + "), the control, the action, and the expected displayed "
-                           'result as plain data; and optionally "original": "same" or "absent".', category="verification")
+                           'result as plain data; and optionally "original": "same", "absent" or "moved". The '
+                           'expected result of a moved control is {"location": ..., "result": ...}.', category="verification")
     except (SyntaxError, ValueError, TypeError, RecursionError, UnicodeError, MemoryError) as exc:
         raise Stop(f"{path}: {DECLARATION} cannot be read as a literal ({ascii(str(exc))[:200]}).",
                    category="verification") from exc
@@ -341,6 +364,8 @@ def _outcome(row, credited):
     for label, side in sides:
         if side["reported"] != "displayed":
             return "unobserved", f"The test for {name} ran on the {label} without reporting what the UI displayed."
+    if role == "moved":
+        return _moved(row, name, credited)
     shown = json.dumps(after["displayed"], ensure_ascii=False)
     if after["status"] != "ok" or after["displayed"] != row["expected"]:
         return "wrong_result", f"After {name} the candidate displayed {shown[:600]}, not the expected {expected[:600]}."
@@ -363,6 +388,48 @@ def _outcome(row, credited):
                             f"the expected {expected[:600]}.")
 
 
+def _moved(row, name, credited):
+    """(outcome, reason) for a moved control: the same control, found and operated by one check on both versions."""
+    control, expected, fixture_path = row["control"], row["expected"], row["fixture"]["path"]
+    before, after = row["baseline"], row["candidate"]
+    shown = {}
+    for label, side in (("original", before), ("candidate", after)):
+        value = side["displayed"]
+        if not (isinstance(value, dict) and sorted(value) == sorted(MOVE_REPORT)):
+            return "click_unproven", (
+                f"The check of {name} did not report, on the {label}, where {control} is and what the page displayed "
+                f"just before and just after it was operated ({', '.join(MOVE_REPORT)}), so it does not establish what "
+                f"operating {control} does.")
+        shown[label] = value
+
+    def text(value):
+        return json.dumps(value, ensure_ascii=False)[:400]
+
+    if after["status"] != "ok" or {key: shown["candidate"][key] for key in MOVE_EXPECTED} != expected:
+        return "wrong_result", (f"After {name} the candidate displayed {text(shown['candidate'])}, not the expected "
+                                f"{text(expected)}.")
+    if shown["original"]["location"] == expected["location"]:
+        return "not_moved", (f"{control} was declared moved, but the original already shows it at "
+                             f"{text(expected['location'])}: this check shows no move.")
+    for label in ("original", "candidate"):
+        if shown[label]["result"] == shown[label]["before_action"]:
+            return "click_unproven", (
+                f"On the {label}, the page displayed {text(shown[label]['result'])} both before and after {name}, so "
+                f"this check does not show what operating {control} does: it may read something that operating it "
+                "does not change.")
+    if shown["original"]["result"] != expected["result"]:
+        return "not_kept", (f"{control} moved, but after {name} the original displayed "
+                            f"{text(shown['original']['result'])} and the candidate displays {text(expected['result'])}: "
+                            "this patch changes what operating it does.")
+    if not (before["status"] == "ok" or before["status"] == "FAIL" and credited):
+        return "unobserved", (f"The original's run of {name} failed for another reason than this check's own "
+                              "assertion, so its displayed result is not attributed to it.")
+    return "moved", (f"{control} moved: the original shows it at {text(shown['original']['location'])} and the candidate "
+                     f"at the expected {text(expected['location'])}. The same check, with {fixture_path}, operated it "
+                     f"({row['action']}) on both versions, and both then display the same {text(expected['result'])}, "
+                     f"which differs from what each displayed just before.")
+
+
 def issue(row, *, fix=False):
     """The kind of problem an assessed row shows, which says what to correct, or None when it shows none."""
     outcome = row["outcome"]
@@ -371,7 +438,8 @@ def issue(row, *, fix=False):
     if outcome == "introduced":
         return "not_a_fix" if fix else None
     return {"skipped": "skipped", "wrong_result": "wrong_result", "missing_control": "control", "setup_failure": "setup",
-            "unchanged": "no_change", "not_kept": "changed_kept", "not_absent": "not_new"}.get(outcome)
+            "unchanged": "no_change", "not_kept": "changed_kept", "not_absent": "not_new", "not_moved": "not_moved",
+            "click_unproven": "move_unproven"}.get(outcome)
 
 
 def assess(repo, base, tree, declared, report):
@@ -413,14 +481,28 @@ def _steps(row):
     else:
         owner = "the project's own" if origin == "project" else "approved with this candidate"
         first = f"Open the app in Preview with the fixture {path} ({owner})."
+    if row.get("original") == "moved" and isinstance(row["expected"], dict):
+        return [first + " Open the original the same way.",
+                f"Find {row['control']} on both: the candidate must show it at "
+                + json.dumps(row["expected"].get("location"), ensure_ascii=False)[:300] + " and the original elsewhere.",
+                f"On both, {row['action']} and confirm both then show "
+                + json.dumps(row["expected"].get("result"), ensure_ascii=False)[:300] + "."]
     return [first,
             f"In {row['control']}: {row['action']}.",
             "Confirm it shows " + json.dumps(row["expected"], ensure_ascii=False)[:600] + "."]
 
 
+def _move_steps(control):
+    """What a person checks for a moved control that no declared check showed still works."""
+    return [f"{control} was moved, and no declared check showed that operating it still does what it did.",
+            f"Open the original and this candidate in Preview with the same data, operate {control} on both, and "
+            "confirm both display the same result.",
+            "This does not make the candidate acceptable: " + CORRECTIONS["move_unproven"]]
+
+
 def checklist(rows):
     """The short manual Preview checklist for the observations automation could not make."""
-    return [step for row in rows.values() if row["outcome"] == "skipped" for step in _steps(row)]
+    return [step for row in rows.values() if row["outcome"] in HELD for step in _steps(row)]
 
 
 MODEL_VIEW = 600
@@ -477,9 +559,14 @@ def pending_items(state):
         # and never supplies a failing original for a fix.
         if paired and label not in skipped:
             result, _ = _outcome(row, label in proof.get("fail_to_pass", ()))
-            if result in ("demonstrated", "unchanged", "kept", "introduced"):
+            if result in ("demonstrated", "unchanged", "kept", "introduced", "moved"):
                 continue
         items[label] = dict(test=label, steps=_steps(row))
+    # A move no declared check showed: the observations themselves may all be satisfied.
+    move = (proof.get("ui_behavior") or {}).get("move") or {}
+    if move.get("status") != "verified" and (move or proof.get("reason_code") == "ui_move_unproven"):
+        for control in move.get("controls") or ["The moved control"]:
+            items.setdefault("move::" + control, dict(test="move::" + control, steps=_move_steps(control)))
 
     # A missing row cannot discharge an approved declaration or an excused suite skip.
     for label in sorted(skipped.difference(rows)):
@@ -502,7 +589,7 @@ def pending_items(state):
     return list(items.values())
 
 
-def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=False, keep=False):
+def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=False, keep=False, moves=False):
     """Record the declared observations in the proof and let them decide it. Without any, the proof is left as it was.
 
     binding: the base and candidate tree the observations were made for, checked again before acceptance.
@@ -513,31 +600,73 @@ def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=Fals
     what was asked for, and one that changed stays the warning the paired runs already gave: neither is renamed.
     fix: the request reports a defect. A control the original does not have cannot show that it was fixed.
     A kept observation ("original": "same") confirms what stays the same and never shows a change by itself.
-    keep: the request (other than a behavior-preserving refactor) says existing behavior stays the same. A check
-    that shows only what changed is then not enough: some declared check must show a result kept on both versions,
-    and every existing control whose display changed (such as a moved button) needs one of its own, so the same
-    control is shown both to move and to work as before. A check of it that cannot run here is listed for a manual
-    Preview check, as any skipped check is.
+    moves: the request (other than a behavior-preserving refactor) moves something. Every existing control whose
+    display changed then needs a check of its own declared "original": "moved", which shows on both versions that
+    this same control moved and that operating it gives the same result. Where it sits, a check of another control,
+    or a result that a check with the same label reads elsewhere does not show it. Without one, the candidate is kept
+    with its patch, but Accept is held back and what is missing is said.
+    keep: the request (other than a behavior-preserving refactor or a move) says existing behavior stays the same. A
+    check that shows only what changed is then not enough: some declared check must show a result kept on both
+    versions, and every existing control whose display changed needs one of its own. A check of it that cannot run
+    here is listed for a manual Preview check, as any skipped check is.
     """
     if not rows:
         return
-    fine = {"kept", "demonstrated", "skipped"} | ({"unchanged"} if preserving else set()) | (set() if fix else {"introduced"})
+    fine = ({"kept", "moved", "demonstrated"} | set(HELD) | ({"unchanged"} if preserving else set())
+            | (set() if fix else {"introduced"}))
     outcomes = {row["outcome"] for row in rows.values()}
     failing = outcomes - fine
     worst = max(failing or outcomes, key=SEVERITY.index)
     for row in rows.values():
         row["issue"] = issue(row, fix=fix)
     decisive = [row["reason"] for row in rows.values() if row["outcome"] == worst]
-    kept = [row["reason"] for row in rows.values() if row["outcome"] == "kept"]
+    kept = [row["reason"] for row in rows.values() if row["outcome"] in ("kept", "moved") and row["outcome"] != worst]
     proof["ui_behavior"] = dict(version=1, observations=rows, binding=binding)
-    skipped = [dict(test=label, steps=_steps(row)) for label, row in rows.items() if row["outcome"] == "skipped"]
-    if skipped:
+    listed = [dict(test=label, steps=_steps(row)) for label, row in rows.items() if row["outcome"] in HELD]
+    if listed:
         # Listed whatever else was observed: a request that its proof does not hold back can still finish, and the
         # operator was told before approving that a check that cannot run here is listed.
-        proof["ui_behavior"]["manual_preview"] = dict(status="needed", checklist=checklist(rows), items=skipped)
-    if keep and not preserving and not failing:
+        proof["ui_behavior"]["manual_preview"] = dict(status="needed", checklist=checklist(rows), items=listed)
+    if failing:
+        kind = next(row["issue"] for row in rows.values() if row["outcome"] == worst)
+        proof["ui_behavior"]["blocker"] = dict(issue=kind, correct=CORRECTIONS.get(kind, ""))
+        code = "ui_introduced" if worst == "introduced" else "ui_" + worst
+        proof.update(status="not_demonstrated", reason_code=code, request_coverage="unverified",
+                     reason=(" ".join(decisive)[:1300] + (" To correct: " + CORRECTIONS[kind] if kind in CORRECTIONS else ""))[:1500])
+        return
+    if moves and not preserving and not (worst == "kept" and decides):
+        # (Checks that all show the same result on both versions stop below: none shows what this change alters.)
+        verified = {row["control"].casefold() for row in rows.values() if row["outcome"] == "moved"}
+        waiting = {row["control"].casefold() for row in rows.values()
+                   if row["outcome"] in HELD and row.get("original") == "moved"}
+        changed = sorted({row["control"] for row in rows.values() if row["outcome"] == "demonstrated"}, key=str.casefold)
+        unproven = [control for control in changed if control.casefold() not in verified | waiting]
+        if unproven or not (verified or waiting):
+            said = ("This request moves a control, and no declared check shows that the control that moved still does "
+                    "what it did: where it sits, a check of another control, or a result read by another check with the "
+                    "same label does not show it." if not (verified or waiting) else
+                    "No declared check of " + ", ".join(unproven) + " with \"original\": \"moved\" shows that it still "
+                    "does what it did: its display changed, and where it sits does not show what operating it does.")
+            controls = unproven or changed or ["The moved control"]
+            proof["ui_behavior"]["move"] = dict(status="unproven", controls=controls, correct=CORRECTIONS["move_unproven"])
+            items = listed + [dict(test="move::" + control, steps=_move_steps(control)) for control in controls]
+            proof["ui_behavior"]["manual_preview"] = dict(
+                status="needed", items=items, checklist=[step for item in items for step in item["steps"]])
+            said += (" The candidate and its patch are kept, but Accept is held back until a check shows it. To correct: "
+                     + CORRECTIONS["move_unproven"])
+            if decides and not proof.get("incomplete"):
+                proof.update(status=MANUAL, reason_code="ui_move_unproven", request_coverage="unverified",
+                             reason=said[:1500])
+            else:
+                # The other evidence keeps its own status. Accept still refuses the move nothing showed.
+                proof.setdefault("warnings", []).append(said[:1500])
+            return
+        if not waiting:
+            proof["ui_behavior"]["move"] = dict(status="verified", controls=sorted(verified))
+    elif keep and not preserving:
         kept_controls = {row["control"].casefold() for row in rows.values()
-                         if row["outcome"] in ("kept", "skipped") and row.get("original") == "same"}
+                         if row["outcome"] in ("kept", "moved", "skipped", "click_unproven")
+                         and row.get("original") in ("same", "moved")}
         moved = sorted({row["control"] for row in rows.values() if row["outcome"] == "demonstrated"})
         unkept = [control for control in moved if control.casefold() not in kept_controls]
         if not kept_controls or unkept:
@@ -549,25 +678,24 @@ def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=Fals
             proof.update(status="not_demonstrated", reason_code="ui_" + kind, request_coverage="unverified",
                          reason=(said + " To correct: " + CORRECTIONS[kind])[:1500])
             return
-    if failing:
-        kind = next(row["issue"] for row in rows.values() if row["outcome"] == worst)
-        proof["ui_behavior"]["blocker"] = dict(issue=kind, correct=CORRECTIONS.get(kind, ""))
-        code = "ui_introduced" if worst == "introduced" else "ui_" + worst
-        proof.update(status="not_demonstrated", reason_code=code, request_coverage="unverified",
-                     reason=(" ".join(decisive)[:1300] + (" To correct: " + CORRECTIONS[kind] if kind in CORRECTIONS else ""))[:1500])
-    elif not decides or preserving or (worst == "skipped" and proof.get("incomplete")):
+    if not decides or preserving or (worst in HELD and proof.get("incomplete")):
         # The other evidence, or the unusable paired runs it reported, stays what the proof says.
         return
-    elif worst in ("demonstrated", "introduced"):
+    if worst in ("demonstrated", "introduced", "moved"):
         shown = " ".join(decisive)[:1100] + (" " + " ".join(kept)[:300] if kept else "")
-        proof.update(status=DEMONSTRATED, request_coverage="declared_ui_observations",
-                     reason_code="ui_displayed_result_changed" if worst == "demonstrated" else "ui_control_introduced",
+        code = {"demonstrated": "ui_displayed_result_changed", "introduced": "ui_control_introduced",
+                "moved": "ui_control_moved"}[worst]
+        proof.update(status=DEMONSTRATED, request_coverage="declared_ui_observations", reason_code=code,
                      reason=shown + " The same check ran on both, with the same fixture.")
     elif worst == "kept":
         proof["ui_behavior"]["blocker"] = dict(issue="nothing_changed", correct=CORRECTIONS["nothing_changed"])
         proof.update(status="not_demonstrated", reason_code="ui_nothing_changed", request_coverage="unverified",
                      reason=("Every declared UI check displayed the same result on both versions, so none shows what "
                              "this change alters. To correct: " + CORRECTIONS["nothing_changed"]))
+    elif worst == "click_unproven":
+        proof.update(status=MANUAL, reason_code="ui_move_unproven", request_coverage="unverified",
+                     reason=(" ".join(decisive)[:1100] + " The candidate and its patch are kept, but Accept is held "
+                             "back until a check shows it. To correct: " + CORRECTIONS["move_unproven"])[:1500])
     else:
         proof.update(status=MANUAL, reason_code="ui_check_not_automated", request_coverage="unverified",
                      reason=" ".join(decisive)[:1500] + " A manual Preview check is listed instead. It is not automated proof.")

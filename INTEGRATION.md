@@ -795,7 +795,41 @@ the original run as well), both sides' status and displayed value, and an
 | `not_demonstrated` | `ui_missing_control` | The control was not found. |
 | `not_demonstrated` | `ui_unobserved` | The test ran without reporting what was displayed, or the two runs were not the same check. |
 | `not_demonstrated` | `ui_unchanged` | The original already displayed the expected result. |
+| `ui_behavior_demonstrated` | `ui_control_introduced` | A control declared `"original": "absent"`: the original's check ran and reported it missing; the candidate displays the expected result. |
+| `ui_behavior_demonstrated` | `ui_control_moved` | A control declared `"original": "moved"` moved and still does what it did (see below). |
+| `not_demonstrated` | `ui_not_kept` | A result declared to stay the same, or a moved control's result, differs on the original. |
+| `not_demonstrated` | `ui_not_moved` | A control declared moved is already where the candidate shows it on the original. |
 | `manual_preview` | `ui_check_not_automated` | The declared check was skipped here. |
+| `manual_preview` | `ui_move_unproven` | A move that no declared check showed still works. The candidate and its patch are kept; Accept is refused. |
+
+A declaration may add `"original"`: `"same"` for a result this change keeps
+(both versions must display it), `"absent"` for a control new with this change
+(the original's check must run and report `missing_control`), or `"moved"` for
+an existing control this change moves. A moved control is one check of one
+control: with the same fixture on both versions it finds the control, reports
+where it is, operates it and reports what the page displayed just before and
+just after, as `{"location": ..., "before_action": ..., "result": ...}`. Its
+expected value is `{"location": ..., "result": ...}`. The candidate must show
+it at the expected location and the original elsewhere, operating it must
+change what is displayed on both versions, and the result must be the same on
+both. When the request asks to move something (other than a
+behavior-preserving refactor), each existing control whose display changed
+needs such a check of its own. A check of where it sits, a separate check that
+operates a control with the same label, or a check that reads a table or
+caption that operating it does not change does not count: the candidate is
+kept with its exact patch, Accept is refused with the `manual_preview`
+blocker, and the proof says what is missing (`ui_move_unproven`).
+
+A request worded as an addition whose patch changes existing program code
+needs a result observed on both versions (a test that fails on the original
+and passes on the candidate, or a declared UI check run on both). RockFlow
+reads this from the parsed program, not from the wording or the diff's lines:
+existing code is untouched only when every existing statement is still there,
+unchanged and in order, and new code next to it binds names the original does
+not use (a new function, class, method, import or constant). An insertion into
+an existing function, such as `len(tasks)` becoming `len(tasks[1:])`, changes
+it. A new parameter with a literal default, used only where that literal was,
+is the one change to an existing function that counts as untouched.
 
 A candidate that passes its mandatory checks and independent review can
 still be `ready` for inspection while Accept is blocked. Each required UI

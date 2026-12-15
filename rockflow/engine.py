@@ -26,7 +26,7 @@ from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
-                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes)
+                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, moves_control, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -36,9 +36,12 @@ OBSERVING_TEST = (
     "No test in this candidate observes the change, and no registered example file applies. Add or change a project "
     "unittest that runs on both the original and the candidate and observes what this change alters. For what a "
     "page displays, declare it in ROCKFLOW_UI_OBSERVATIONS with one fixture data file used on both versions; add "
-    '"original": "same" to a check of behavior this change keeps (such as a moved control\'s action) and '
-    '"original": "absent" to a check of a control that is new with this change. Request a replan if the test file is '
-    "outside the plan. Do not invent a direct-call example the request did not state.")
+    '"original": "same" to a check of behavior this change keeps and "original": "absent" to a check of a control '
+    'that is new with this change. For a control this change moves, declare one check with "original": "moved": with '
+    "the same fixture on both versions it finds that control, reports where it is, operates it and reports what the "
+    'page displayed just before and just after ({"location": ..., "before_action": ..., "result": ...}); its expected '
+    'value is {"location": ..., "result": ...}. Request a replan if the test file is outside the plan. Do not invent a '
+    "direct-call example the request did not state.")
 # The settings a run or conversation turn was recorded under, by group, with the words used to explain a
 # change. Records keep one digest per group (no values), so a change can be named without storing options.
 CONTEXT_GROUPS = (
@@ -2328,8 +2331,9 @@ class Engine:
                     needs_comparison = True
                 else:
                     changes_existing = True
-            # The request says something stays as it is: a declared UI check must then show it kept.
-            keep = keeps_behavior(wording)
+            # The request says something stays as it is, or moves something: a declared UI check must then show it
+            # kept, or show the control that moved still doing what it did.
+            keep, moves = keeps_behavior(wording), moves_control(wording)
             if state.get("approved_test_tree") == tree and (state.get("evidence_plan") or {}).get("required"):
                 # The comparison requirement presented for approval dominates later category inference.
                 needs_comparison = True
@@ -2482,6 +2486,8 @@ class Engine:
                                                   call_observation=grant)
                 if bindings:
                     state["evidence_plan"]["assertion_scopes"] = bindings
+                if ui_declared and moves and intent != "refactor":
+                    state["evidence_plan"]["moves"] = True
                 if ui_declared:
                     state["evidence_plan"]["ui_observations"] = [
                         {field: row[field] for field in ("module", "test", "control", "action", "fixture", "original")
@@ -2603,7 +2609,8 @@ class Engine:
                 # take the proof away and a skipped one still leaves its checklist, but it never replaces theirs.
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
-                                      preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep)
+                                      preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep,
+                                      moves=moves)
             if expectation:
                 protected_expectations.attach(proof, decision, self._original_suite(repo, record, selected, baseline),
                                               expectation["check"], expectation["identity"])
@@ -2621,7 +2628,7 @@ class Engine:
             unverified_fix = unverified_fix or contradicted
             # A declared UI check that could not observe both versions already holds the candidate: it is listed
             # for a manual Preview check and Accept refuses it (see ui_observations.pending_items).
-            held = any(row["outcome"] in ("skipped", "unobserved")
+            held = any(row["outcome"] in ui_observations.HELD + ("unobserved",)
                        for row in ((proof.get("ui_behavior") or {}).get("observations") or {}).values())
             if changes_existing and not manual and not held and not unverified_fix and not self._compared(proof):
                 proof.update(status="not_demonstrated", reason_code="existing_behavior_unproven",
@@ -2901,18 +2908,18 @@ class Engine:
     @staticmethod
     def _replaced_code(repo, base, tree, paths):
         """The sentence that says why an addition is held to evidence from both versions."""
-        return ("This request is worded as an addition, but the candidate replaces existing code in "
-                + ", ".join(rewritten_source(repo, base, tree, paths)[:6]) + " instead of only adding to it, so it "
-                "changes existing behavior and needs a check that shows the result on both versions: a test that fails "
-                "on the original and passes on the candidate, or a declared UI check run on both.")
+        return ("This request is worded as an addition, but the candidate changes existing code in "
+                + ", ".join(rewritten_source(repo, base, tree, paths)[:6]) + " instead of only adding new code next to "
+                "it, so it changes existing behavior and needs a check that shows the result on both versions: a test "
+                "that fails on the original and passes on the candidate, or a declared UI check run on both.")
 
     @staticmethod
     def _compared(proof):
         """Evidence observed on both versions: a demonstrated comparison, a test that failed before and passes after,
         or a declared UI check that displayed an existing control on both. A control new with this change alone
-        does not cover code it replaced."""
+        does not cover code it changed."""
         if proof["status"] == ui_observations.DEMONSTRATED:
-            return any(row["outcome"] in ("demonstrated", "kept")
+            return any(row["outcome"] in ("demonstrated", "kept", "moved")
                        for row in proof["ui_behavior"]["observations"].values())
         if proof.get("incomplete"):
             return False
@@ -2926,8 +2933,8 @@ class Engine:
             return dict(code="observing_test_not_supplied", files=setup["files"], missing=(
                 "no test in the candidate observes this change on both versions. RockFlow asked the model once for one "
                 "and it supplied none. Ask again and name what the test should observe: for a page, a declared UI "
-                "check with one fixture, \"original\": \"same\" for what stays the same and \"original\": \"absent\" for a "
-                "control that is new"))
+                "check with one fixture, \"original\": \"same\" for what stays the same, \"original\": \"absent\" for a "
+                "control that is new and \"original\": \"moved\" for a control that moves"))
         if not setup["ready"]:
             return dict(code=setup["code"], missing=setup["missing"], files=setup["registered"])
         files = ", ".join(setup["files"])

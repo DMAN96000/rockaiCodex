@@ -146,7 +146,7 @@ class EvidenceBeforeApprovalTests(unittest.TestCase):
         run = project.send(INITIATIVES["feature_on_existing"])
         self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
         self.assertEqual(run["evidence_blocker"]["code"], "no_example_file")
-        self.assertIn("worded as an addition, but the candidate replaces existing code in initiatives/status.py",
+        self.assertIn("worded as an addition, but the candidate changes existing code in initiatives/status.py",
                       run["error"])
         self.assertIn("stopped before asking for any approval. What is missing: the project has no registered "
                       "example file", run["error"])

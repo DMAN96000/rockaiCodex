@@ -1,5 +1,6 @@
 """Compare identifiable unittest cases on two isolated Git trees."""
 import ast
+import copy
 from fnmatch import fnmatch
 from pathlib import PurePosixPath
 import re
@@ -389,68 +390,178 @@ def change_intent(request, *, repair=False):
 
 
 def rewritten_source(repo, base, tree, paths):
-    """Existing program source files where the candidate does not keep existing code whole: it removes, reorders or
-    replaces some of it rather than only inserting next to it.
+    """Existing program source files where the candidate changes existing code instead of only adding new code.
 
-    Read from the diff itself, with a fixed format, one hunk at a time: a request's wording ("layout", "add") cannot
-    make a rewrite of existing code additive. A hunk is additive when its new text is its old text with one span
-    inserted (whitespace and line breaks aside), as when a line gains another term or a call another argument. Blank
-    and comment-only lines are not code. One substitution is also additive: a literal replaced by a new parameter
-    that defaults to that same literal, which existing calls cannot tell apart.
+    Read from the parsed program on both versions, not from the request's wording ("layout", "add") and not from the
+    lines of the diff: an insertion can change what existing code does, as inserting [1:] into len(tasks) changes what
+    it counts, and so can a new statement inserted before an existing one. Existing code is untouched when every
+    statement the original has is still there, the same and in the same order, and what the candidate adds next to it
+    only binds names the original does not use at that level: a new function, class, method, import or constant.
+    Docstrings and comments are not code. One change to an existing function counts as untouched too: a new
+    parameter with a literal default, used only where that same literal was, which existing calls cannot tell apart.
+    Anything else inside an existing function, such as a new statement or a changed expression, changes it. A file
+    that cannot be read or parsed on either version counts as changed.
     """
     existing = set(repo.entries(base))
     sources = [p for p in paths if p in existing and p.endswith(".py") and not test_module(p)
                and "tests" not in PurePosixPath(p).parts[:-1]]
     if not sources:
         return []
-    raw = repo.git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--unified=0",
-                   "--src-prefix=a/", "--dst-prefix=b/", base, tree, "--", *sources).decode("utf-8", "replace")
-    hunks, path = [], None
-    for line in raw.splitlines():
-        if line.startswith("diff --git "):
-            path = None
-        elif line.startswith("--- "):
-            path = line[6:] if line.startswith("--- a/") else None
-        elif line.startswith("+++ "):
-            continue
-        elif line.startswith("@@"):
-            if path:
-                hunks.append((path, [], []))
-        elif line[:1] in "-+" and hunks and hunks[-1][0] == path:
-            hunks[-1][1 if line[0] == "-" else 2].append(line[1:])
-    defaults = {}
-    for name, _, added in hunks:
-        for parameter, literal in _DEFAULT.findall(_code(added)):
-            defaults.setdefault(name, {})[parameter] = literal
+    now = repo.entries(tree)
     found = []
-    for name, removed, added in hunks:
-        if name not in found and not _kept_whole(removed, added, defaults.get(name, {})):
-            found.append(name)
+    for path in sources:
+        try:
+            old, new = (_program(repo, version, path) if path in entries else None
+                        for version, entries in ((base, existing), (tree, now)))
+        except (SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+            old = new = None
+        if old is None or new is None or not _keeps_body(old.body, new.body, _used(old)):
+            found.append(path)
     return found
 
 
-# A parameter or keyword with a literal default, read from code with its whitespace removed.
-_DEFAULT = re.compile(r"[(,](\w+)=(\"[^\"]*\"|'[^']*'|-?\d+(?:\.\d+)?|None|True|False)(?=[,)])")
+SOURCE_LIMIT = 2000000
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
-def _code(lines):
-    return re.sub(r"\s+", "", "".join(line for line in lines if line.strip() and not line.strip().startswith("#")))
+def _program(repo, tree, path):
+    source = repo.git("cat-file", "blob", tree + ":" + path, max_stdout=SOURCE_LIMIT + 1)
+    if len(source) > SOURCE_LIMIT:
+        raise ValueError("Source exceeds the comparison limit")
+    return ast.parse(source)
 
 
-def _kept_whole(removed, added, defaults=None):
-    """True when the added lines keep the removed code whole, with at most one span inserted into it."""
-    old, new = _code(removed), _code(added)
-    for parameter, literal in (defaults or {}).items():
-        new = re.sub(r"\b" + re.escape(parameter) + r"\b(?!=)", lambda _: literal, new)
-    if not old:
-        return True
-    prefix = 0
-    while prefix < min(len(old), len(new)) and old[prefix] == new[prefix]:
-        prefix += 1
-    suffix = 0
-    while suffix < min(len(old), len(new)) - prefix and old[-1 - suffix] == new[-1 - suffix]:
-        suffix += 1
-    return prefix + suffix >= len(old)
+def _dump(node):
+    return ast.dump(node, include_attributes=False) if node is not None else None
+
+
+def _dumps(nodes):
+    return [_dump(node) for node in nodes]
+
+
+def _docstring_free(body):
+    """The statements without a leading docstring, which documents code and runs nothing."""
+    if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+            and isinstance(body[0].value.value, str)):
+        return body[1:]
+    return body
+
+
+def _used(module):
+    """Every name the original binds, reads or looks up as an attribute anywhere. A new definition that reuses one
+    of them could shadow a builtin, a global or a method that existing code reaches, so it is not only an addition."""
+    names = set()
+    for node in ast.walk(module):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, _DEFINITIONS):
+            names.add(node.name)
+        elif isinstance(node, ast.alias):
+            names.add((node.asname or node.name).split(".")[0])
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+    return names
+
+
+def _bound(statement):
+    """The names a new statement binds, or None when it can do more than bind new names."""
+    if isinstance(statement, _DEFINITIONS):
+        found = {statement.name}
+    elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+        if any(alias.name == "*" for alias in statement.names):
+            return None
+        found = {(alias.asname or alias.name).split(".")[0] for alias in statement.names}
+    elif isinstance(statement, ast.Assign) and all(isinstance(target, ast.Name) for target in statement.targets):
+        found = {target.id for target in statement.targets}
+    elif isinstance(statement, ast.AnnAssign) and statement.value is not None and isinstance(statement.target, ast.Name):
+        found = {statement.target.id}
+    else:
+        return None
+    # A special name (__eq__, __getattr__, __all__ and the like) changes how existing code behaves without being called.
+    return None if any(name.startswith("__") and name.endswith("__") for name in found) else found
+
+
+def _keeps_body(old, new, taken):
+    """True when the new body keeps every old statement whole and in order, and only adds new names next to them."""
+    old, new = _docstring_free(old), _docstring_free(new)
+    taken = set(taken)
+    position = 0
+    for statement in old + [None]:
+        while position < len(new) and (statement is None or not _same_statement(statement, new[position], taken)):
+            bound = _bound(new[position])
+            if bound is None or bound & taken:
+                return False
+            taken |= bound
+            position += 1
+        if statement is not None:
+            if position == len(new):
+                return False
+            position += 1
+    return True
+
+
+def _same_statement(old, new, taken):
+    if isinstance(old, ast.ClassDef) and isinstance(new, ast.ClassDef):
+        return (old.name == new.name and _dumps(old.bases) == _dumps(new.bases)
+                and _dumps(old.keywords) == _dumps(new.keywords)
+                and _dumps(old.decorator_list) == _dumps(new.decorator_list)
+                and _keeps_body(old.body, new.body, taken))
+    if isinstance(old, (ast.FunctionDef, ast.AsyncFunctionDef)) and type(old) is type(new):
+        return _keeps_function(old, new)
+    return type(old) is type(new) and _dump(old) == _dump(new)
+
+
+def _literal(node):
+    return isinstance(node, ast.Constant) or (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub)
+                                              and isinstance(node.operand, ast.Constant))
+
+
+def _defaults(arguments):
+    """{parameter: default node} for the parameters that have a default."""
+    positional = arguments.posonlyargs + arguments.args
+    found = {arg.arg: node for arg, node in zip(positional[len(positional) - len(arguments.defaults):], arguments.defaults)}
+    found.update((arg.arg, node) for arg, node in zip(arguments.kwonlyargs, arguments.kw_defaults) if node is not None)
+    return found
+
+
+def _keeps_function(old, new):
+    """The same function for every existing call: the same name, decorators, return annotation and parameters, with
+    perhaps new ones that have a literal default, and the same body once each new parameter reads as that default.
+    Nothing is inserted into its body: a new statement there runs on existing calls too."""
+    if (old.name != new.name or _dumps(old.decorator_list) != _dumps(new.decorator_list)
+            or _dump(old.returns) != _dump(new.returns)):
+        return False
+    a, b = old.args, new.args
+    if (_dumps(a.posonlyargs) != _dumps(b.posonlyargs) or _dumps(b.args[:len(a.args)]) != _dumps(a.args)
+            or _dump(a.vararg) != _dump(b.vararg) or _dump(a.kwarg) != _dump(b.kwarg)
+            or _dumps(b.kwonlyargs[:len(a.kwonlyargs)]) != _dumps(a.kwonlyargs)):
+        return False
+    if a.vararg and len(b.args) > len(a.args):
+        return False  # Extra positional arguments that existing calls passed to *args would bind to it now.
+    old_defaults, new_defaults = _defaults(a), _defaults(b)
+    if any(name not in new_defaults or _dump(node) != _dump(new_defaults[name]) for name, node in old_defaults.items()):
+        return False
+    added = {arg.arg: new_defaults.get(arg.arg) for arg in b.args[len(a.args):] + b.kwonlyargs[len(a.kwonlyargs):]}
+    if any(default is None or not _literal(default) for default in added.values()):
+        return False  # A new parameter without a literal default changes how existing calls bind or what they get.
+    body = _docstring_free(new.body)
+    if added:
+        body = [_Defaulted(added).visit(copy.deepcopy(statement)) for statement in body]
+    return _dumps(_docstring_free(old.body)) == _dumps(body)
+
+
+class _Defaulted(ast.NodeTransformer):
+    """Reads each new parameter as its literal default, as every existing call sees it."""
+
+    def __init__(self, defaults):
+        self.defaults = defaults
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, ast.Load) and node.id in self.defaults:
+            return self.defaults[node.id]
+        return node
 
 
 # Words that say existing behavior must stay as it is: a requirement added by the request, never a waiver.
@@ -464,6 +575,15 @@ _KEEP = re.compile(
 def keeps_behavior(request):
     """True when the request says some existing behavior must stay the same."""
     return bool(_KEEP.search(request or ""))
+
+
+# Words that ask to move something. A moved control has to be shown to be the same control, still doing what it did.
+_MOVE = re.compile(r"\b(?:mov(?:e|es|ed|ing)|relocat\w*|reposition\w*)\b", re.I)
+
+
+def moves_control(request):
+    """True when the request asks to move something: a requirement added by the request, never a waiver."""
+    return bool(_MOVE.search(request or ""))
 
 
 def presentation_wording(request):
