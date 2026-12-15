@@ -382,13 +382,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.repo.output("branch", "--list"), "* main")
 
     def test_missing_executable_is_a_tool_error(self):
-        config = replace(self.config, corrections=0, checks=(
-            replace(self.config.checks[0], argv=("rockflow-test-executable-does-not-exist",)),
-        ))
-        state = self.engine(config=config).change(REQUEST)
-        result = state["attempts"][0]["checks"][0]
-        self.assertIsNone(result["code"])
-        self.assertIn("Executable missing", result["error"])
+        check = replace(self.config.checks[0], argv=("rockflow-test-executable-does-not-exist",))
+        result = LocalRunner().run(check, self.config.repo)
+        self.assertIsNone(result.code)
+        self.assertIn("Executable missing", result.error)
+        # A mandatory check that cannot start stops the request before any model call, as a tool error.
+        engine = self.engine(lambda role, ctx: None, config=replace(self.config, corrections=0, checks=(check,)))
+        state = engine.change(REQUEST)
+        self.assertEqual(engine.model.calls, [])
+        self.assertEqual(state["attempts"], [])
+        self.assertEqual(state["blocker"]["code"], "check_program_missing")
+        self.assertIn("Executable missing", state["error"])
         self.assert_no_commit(state)
 
     def test_timeout_is_not_a_test_failure_exit_code(self):

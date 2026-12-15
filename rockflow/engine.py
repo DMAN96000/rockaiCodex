@@ -14,7 +14,7 @@ from . import items as contract
 from . import guidance as specialist
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import (
-    CHECK_OUTPUT_BYTES, Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, load, lock, matches, now, object_keys, run_id, save,
+    CHECK_OUTPUT_BYTES, Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, load, lock, matches, now, object_keys, run_id, save,
     pytest_command, scoped, strings, text,
 )
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
@@ -189,6 +189,7 @@ class Engine:
         error = ""
         invalid = 0
         failed_replies, output_limits = set(), 0  # Consecutive invalid replies: identical ones cannot succeed.
+        failed_errors = set()  # The same refusal after its correction: asking again would repeat the same call.
         review_mode = record.state.get("review_preset") is not None
         notes = {} if review_mode else {k: v[-6:] for k, v in read_notes(self).items() if v}
         while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, budgets.context_bytes // 8):
@@ -425,17 +426,25 @@ class Engine:
                         output_limits += exc.category == "output_limit"
                 invalid += 1
                 error = str(exc)
+                refusal = (exc.category, error)
+                corrected = refusal in failed_errors and not repeated and exc.category != "budget"
+                failed_errors.add(refusal)
                 if exc.category in ("likely_truncation", "output_limit"):
                     error += ". Return a shorter, complete JSON object: fewer or smaller items and no repeated text."
                 if exc.category == "budget":
                     record.note("inspection_budget", role=role, error=error)
                 else:
                     record.note("invalid_response", role=role, error=error, category=exc.category)
-                if invalid >= budgets.invalid_responses or repeated or output_limits >= 2 or (attempts and call >= limit):
+                if (invalid >= budgets.invalid_responses or repeated or corrected or output_limits >= 2
+                        or (attempts and call >= limit)):
                     if exc.category == "budget":
                         raise Stop(f"{role} exhausted its inspection budget", category="budget") from exc
                     raise Stop(f"{role} returned invalid responses: {str(exc).rstrip('.')}." + self._invalid_cause(
-                        exc.category, record.state.get("model_diagnostic", {}), repeated), category=(
+                        exc.category, record.state.get("model_diagnostic", {}), repeated) + (
+                        " The model repeated this after one correction, so RockFlow stopped instead of asking the "
+                        "same question again." + (" Next: ask for a change inside the project's read and write scope "
+                        "and configured checks, or change the project's setup." if exc.category == "policy" else "")
+                        if corrected else ""), category=(
                         exc.category if exc.category in ("policy", "malformed_json", "likely_truncation", "response_size",
                                                          "output_limit") else "invalid_response"
                     )) from exc
@@ -465,6 +474,7 @@ class Engine:
                 error = ""
                 invalid = 0
                 failed_replies, output_limits = set(), 0
+                failed_errors = set()
                 continue
             if review_call is not None:
                 review_call.update(result="verdict", verdict=validated["verdict"])
@@ -503,10 +513,16 @@ class Engine:
         checks = strings(value["checks"], "Planned check", 30)
         if not steps or not paths or len(set(paths)) != len(paths):
             raise Stop("The plan needs concrete steps and unique edit paths")
-        if any(not scoped(path, self.cfg.write) or not scoped(path, self.cfg.read) for path in paths):
-            raise Stop("Planned path outside the configured read or write scope", category="policy")
-        if not set(checks) <= self.checks.keys():
-            raise Stop("The plan named an unconfigured check", category="policy")
+        outside = [path for path in paths if not scoped(path, self.cfg.write) or not scoped(path, self.cfg.read)]
+        if outside:
+            # Named, with the scope, so the one correction the model gets is a specific one.
+            raise Stop("Planned path outside the configured read or write scope: " + ", ".join(outside[:8])
+                       + ". The write scope is " + ", ".join(self.cfg.write[:12]) + ". Plan only paths inside it, or "
+                       "return a question that names the file and why it is needed", category="policy")
+        unknown = [name for name in checks if name not in self.checks]
+        if unknown:
+            raise Stop("The plan named an unconfigured check: " + ", ".join(name[:80] for name in unknown[:8])
+                       + ". The configured checks are " + ", ".join(sorted(self.checks)[:20]), category="policy")
         targets = self.selected_targets
         if targets is not None and not set(paths) <= targets:
             # Two options may edit the same file, so a path inside the targets proves nothing; one outside them is
@@ -1539,6 +1555,10 @@ class Engine:
                     record.state["restoring"] = True
             repo = self.repository(self.cfg.repo, record)
             record.note("started", branch=record.state["branch"], base=base, model=self.model.label)
+            if recovery and recovery.get("replanned_from"):
+                earlier = recovery["replanned_from"]
+                record.note("resume_invalidated", reason="baseline_moved", previous_base=earlier["base"], base=base,
+                            run=earlier["run"], dropped=earlier["dropped"])
             try:
                 repo.worktree(checkout, record.state["branch"], base)
                 if recovery and recovery.get("rebased_from"):
@@ -1713,7 +1733,10 @@ class Engine:
             if not pending and state.get("plan") and state.get("feedback", {}).get("failed_checks"):
                 state["clarified_plan"] = True
             record.finish("running", error="")
-            return self._analyze(record, repo) if state.get("kind") == "analysis" else self._advance(record, repo)
+            if state.get("kind") == "analysis":
+                return self._analyze(record, repo)
+            self._require_current_target(state)
+            return self._advance(record, repo)
         except KeyboardInterrupt:
             return self._interrupt(record)
         except (Stop, OSError, UnicodeError) as exc:
@@ -1799,6 +1822,13 @@ class Engine:
                 recovery["rebased_from"] = {field: value for field, value in unfinished.items() if field != "carried"}
                 if rebase and self._typed(state):
                     base = self.repository(self.cfg.repo).resolve(self.cfg.base)
+            elif rebase and self._typed(state) and not recovery.get("checkpoint"):
+                target = self.repository(self.cfg.repo).resolve(self.cfg.base)
+                if target != base:
+                    # The plan and every correction were made from the earlier commit's source. They are inspected
+                    # again on this one instead of being reused.
+                    recovery = {"replanned_from": dict(run=key, base=base, dropped=sorted(recovery))}
+                    base = target
             elif rebase and self._typed(state) and recovery.get("plan") and recovery.get("checkpoint"):
                 source = self.repository(self.cfg.repo)
                 target = source.resolve(self.cfg.base)
@@ -1818,6 +1848,10 @@ class Engine:
                         carried.update(tree=staged, verify=True, blocked=False, changed_from=recorded)
                     recovery["rebased_from"] = carried
                     base = target
+            if base == state["base"]:
+                moved = self._moved_target(state)
+                if moved:  # The caller chose the preserved base knowing the target had moved: recorded as chosen.
+                    recovery["preserved_base"] = dict(target=moved)
             return self._start(
                 state["request"], base, key=new_key, forced=state["forced_checks"], answers=state["answers"],
                 trigger={**(state["trigger"] or {}), "retry_of": key}, recovery=recovery, selection=selection,
@@ -1863,16 +1897,20 @@ class Engine:
         """How Continue goes on with a stopped run. Read-only.
 
         "resume": in place, on the candidate that is still staged in its checkout. "rebase": a new run on the
-        target as it is now, because it moved under a directly typed request. "retry": a new run from the preserved
-        base, as before, for everything else (an analysis, a run that stopped before staging a candidate).
+        target as it is now, because it moved under a directly typed request; a candidate that was staged is
+        carried, and a run that staged none is planned again there. "retry": a new run from the preserved base, as
+        before, for everything else (an analysis, a run that stopped before staging a candidate on an unmoved target).
         """
         state = self.status(key)
-        if (state.get("kind") == "analysis" or state["status"] not in ("running", "interrupted", "blocked")
-                or screenshots.attached(state) or not state.get("plan") or not state.get("checkpoint")
-                or not Path(state["checkout"]).is_dir()):
+        if state.get("kind") == "analysis" or state["status"] not in ("running", "interrupted", "blocked") or \
+                screenshots.attached(state):
             return "retry"
         repo = self.repository(self.cfg.repo)
-        if self._typed(state) and repo.resolve(self.cfg.base) != state["base"]:
+        moved = self._typed(state) and repo.resolve(self.cfg.base) != state["base"]
+        if not state.get("plan") or not state.get("checkpoint") or not Path(state["checkout"]).is_dir():
+            # Nothing staged to carry: a run on the preserved base could not be accepted, so it starts on the target.
+            return "rebase" if moved and not state.get("checkpoint") else "retry"
+        if moved:
             return "rebase"
         if state.get("restoring"):
             # The run stopped while the engine was restoring its recorded candidate. Whether that wrote some of the
@@ -1941,6 +1979,7 @@ class Engine:
             with self.using_model(state.get("model_selection")):
                 record.finish("running", error="")
                 try:
+                    self._require_current_target(state)
                     return self._advance(record, repo)
                 except KeyboardInterrupt:
                     return self._interrupt(record)
@@ -1995,9 +2034,74 @@ class Engine:
             stream.write(diff)
         return diff
 
+    def _moved_target(self, state):
+        """The configured target's commit when it is none of the bases Accept permits for this run, else None.
+
+        Read-only. A target configured as a fixed commit cannot move.
+        """
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", self.cfg.base):
+            return None
+        head = self.repository(self.cfg.repo).resolve(self.cfg.base)
+        permitted, previous = {state["base"]}, state.get("trigger") or {}
+        while previous.get("prior_change"):  # A revision may be accepted onto the base its first change started from.
+            parent = self.status(previous["prior_change"]["id"])
+            permitted.add(parent["base"])
+            previous = parent.get("trigger") or {}
+        return None if head in permitted else head
+
+    def _require_current_target(self, state):
+        """Before a run goes on in place: stop when its target moved past every base Accept permits.
+
+        Work done on the earlier commit could not be accepted. A new run (retry) still starts from the preserved
+        base as before, and a run started there after the target had moved was started there on purpose, so it is
+        not stopped for it. Continue rebuilds a directly typed request on the current target.
+        """
+        head = None if state.get("preserved_base") else self._moved_target(state)
+        if head:
+            typed = self._typed(state)
+            raise self._early(state, "target_moved", "target_moved", reason=(
+                f"The target branch {self.cfg.base} moved to {head[:12]} since this run started on "
+                f"{state['base'][:12]}, so a candidate built here could not be accepted"), action=(
+                "Continue rebuilds it on the current target. Your answers are kept; the plan, checks and approvals "
+                "made for the earlier commit are not reused." if typed else
+                "Send the request again so it starts on the current target. For a selected option, refresh the "
+                "answer first."), continuable=typed, head=head)
+
+    def _preflight(self, state):
+        """Stop before any model call when no candidate of this pass could be checked.
+
+        Each condition is fixed by the project's configuration, never by what a model writes: a mandatory check
+        runs pytest, or the program of a mandatory check does not exist on this host. The stop names what to
+        correct. Nothing is staged or run.
+        """
+        for check in self.checks.values():
+            if not check.always:
+                continue  # A check the plan may not select cannot stop every candidate.
+            if check.kind == "behavioral" and pytest_command(check.argv):
+                raise self._early(state, "verification", "mandatory_pytest", check=check.name, reason=(
+                    f"{check.name}: pytest coverage comparison is unsupported. Use the project’s trusted pytest "
+                    "workflow to compare collection and outcomes"), action=(
+                    "Register a unittest discovery check as the project's mandatory check, then continue."))
+            if type(self.runner) is LocalRunner:
+                program, refused = check_program(check)
+                if refused or not Path(program).is_file():
+                    named = "{python}" if check.argv[0] == "{python}" else check.argv[0]
+                    raise self._early(state, "verification", "check_program_missing", check=check.name, program=named,
+                                      reason=f"{check.name}: its program {named} cannot be started on this host ("
+                                             f"{refused or 'Executable missing: no such file'})", action=(
+                                          "Install that program at the configured path, or correct the check in the "
+                                          "project's setup, then continue."))
+
+    @staticmethod
+    def _early(state, category, code, *, reason, action, continuable=True, **details):
+        """A stop found before any model call: why, and what the operator can correct. Nothing was staged or run."""
+        state["blocker"] = dict(kind=category, code=code, reason=reason, action=action, continuable=continuable, **details)
+        return Stop(reason + ". RockFlow stopped before any model call. " + action, category=category)
+
     def _advance(self, record, repo):
         state = record.state
         state.pop("blocker", None)  # It described the last stop. This pass records its own.
+        self._preflight(state)
         checkout = Path(state["checkout"])
         request = state["request"]
         self.tests_only = bool(re.search(r"\b(?:tests?[ -]only|only (?:add|write|modify) tests|do not (?:edit|modify|change) (?:application )?source)\b",
@@ -2088,9 +2192,6 @@ class Engine:
             }
             baseline = state.setdefault("baseline_checks", {})
             for check in selected:
-                if check.always and check.kind == "behavioral" and pytest_command(check.argv):
-                    raise Stop(f"{check.name}: pytest coverage comparison is unsupported. Use the project’s "
-                               "trusted pytest workflow to compare collection and outcomes.", category="verification")
                 cached = baseline.get(check.name, {})
                 if (check.baseline or measures_inventory(check)) and (cached.get("tree") != state["base"] or
                         (measures_inventory(check) and "inventory_complete" not in cached)):

@@ -73,6 +73,9 @@ def registration(raw, cfg, repo, base):
 
 class SetupEngine(Engine):
     """Use the standard checkout, exact-tree approval, runner, independent review and Git acceptance."""
+    def _require_current_target(self, state):
+        """Nothing here: every setup pass checks its own start revision first, in its own words (see _advance)."""
+
     def _advance(self, record, repo):
         state = record.state
         info = state["trigger"]["setup"]

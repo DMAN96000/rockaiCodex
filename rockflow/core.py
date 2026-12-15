@@ -582,6 +582,20 @@ def capture(argv, cwd, timeout, env, *, input_text=None, limit=12000):
         return Result(None if error else proc.returncode, report, error, tuple(argv), output_complete=size <= limit and not error)
 
 
+def check_program(check):
+    """The program LocalRunner starts for check, resolved on this host: (path, "") or (None, why it cannot).
+
+    An absolute path is returned as configured; whether it exists is for the caller to ask.
+    """
+    executable = sys.executable if check.argv[0] == "{python}" else check.argv[0]
+    if not Path(executable).is_absolute() and ("/" in executable or "\\" in executable):
+        return None, "Use a PATH executable or an absolute tool path"
+    executable = executable if Path(executable).is_absolute() else shutil.which(executable)
+    if not executable or Path(executable).suffix.lower() in (".bat", ".cmd"):
+        return None, "Executable missing or requires a shell wrapper"
+    return executable, ""
+
+
 class LocalRunner:
     """Run operator-selected tests from a throwaway export of a trusted checkout."""
 
@@ -596,12 +610,9 @@ class LocalRunner:
             )
             argv = tuple(sys.executable if arg == "{python}" else arg for arg in check.argv)
             # Resolve bare executables on the host, before entering the candidate directory.
-            executable = argv[0]
-            if not Path(executable).is_absolute() and ("/" in executable or "\\" in executable):
-                return Result(None, "", "Use a PATH executable or an absolute tool path")
-            executable = executable if Path(executable).is_absolute() else shutil.which(executable)
-            if not executable or Path(executable).suffix.lower() in (".bat", ".cmd"):
-                return Result(None, "", "Executable missing or requires a shell wrapper")
+            executable, refused = check_program(check)
+            if refused:
+                return Result(None, "", refused)
             try:
                 command = (str(Path(executable).absolute()), *argv[1:])
                 if not observe:
