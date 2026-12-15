@@ -25,12 +25,20 @@ from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
-from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, errors_attributed,
-                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, proof_summary, run_counts, test_module, test_outcomes)
+from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
+                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
+# Asked once when a change to existing code has no example file to record a case in. No literal call is required.
+OBSERVING_TEST = (
+    "No test in this candidate observes the change, and no registered example file applies. Add or change a project "
+    "unittest that runs on both the original and the candidate and observes what this change alters. For what a "
+    "page displays, declare it in ROCKFLOW_UI_OBSERVATIONS with one fixture data file used on both versions; add "
+    '"original": "same" to a check of behavior this change keeps (such as a moved control\'s action) and '
+    '"original": "absent" to a check of a control that is new with this change. Request a replan if the test file is '
+    "outside the plan. Do not invent a direct-call example the request did not state.")
 # The settings a run or conversation turn was recorded under, by group, with the words used to explain a
 # change. Records keep one digest per group (no values), so a change can be named without storing options.
 CONTEXT_GROUPS = (
@@ -2203,6 +2211,14 @@ class Engine:
                 # The entire request specifies existing calls. Words inside quoted data cannot turn it into a feature.
                 needs_comparison = True
                 intent = "fix"
+            if (intent == "feature" and existing_source and not needs_comparison and not presentation_only(paths)
+                    and presentation_wording(request if intent == change_intent(request) else recommendation)
+                    and any(measures_inventory(c) for c in selected)
+                    and rewritten_source(repo, state["base"], tree, paths)):
+                # Layout or appearance wording does not waive the comparison that a rewrite of existing program code
+                # needs: only a markup or style change is a presentation change. A control new with this change can
+                # still be shown as new.
+                needs_comparison = True
             if state.get("approved_test_tree") == tree and (state.get("evidence_plan") or {}).get("required"):
                 # The comparison requirement presented for approval dominates later category inference.
                 needs_comparison = True
@@ -2350,8 +2366,8 @@ class Engine:
                     state["evidence_plan"]["assertion_scopes"] = bindings
                 if ui_declared:
                     state["evidence_plan"]["ui_observations"] = [
-                        {field: row[field] for field in ("module", "test", "control", "action", "fixture")}
-                        for row in ui_declared.values()]
+                        {field: row[field] for field in ("module", "test", "control", "action", "fixture", "original")
+                         if field in row} for row in ui_declared.values()]
                 state["attempts"].pop()  # Waiting for the operator does not consume a correction.
                 earlier = next((a for a in reversed(state["attempts"]) if a.get("checks")), None)
                 state.pop("test_review_supersedes", None)
@@ -2469,7 +2485,7 @@ class Engine:
                 # take the proof away and a skipped one still leaves its checklist, but it never replaces theirs.
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
-                                      preserving=proof.get("category") == "refactor")
+                                      preserving=proof.get("category") == "refactor", fix=intent == "fix")
             if expectation:
                 protected_expectations.attach(proof, decision, self._original_suite(repo, record, selected, baseline),
                                               expectation["check"], expectation["identity"])
@@ -2480,6 +2496,11 @@ class Engine:
             # still decide whether there is a candidate at all; it then carries a manual checklist, never a proof.
             manual = proof["status"] == ui_observations.MANUAL and not proof.get("incomplete")
             unverified_fix = needs_comparison and not manual and (not demonstrated or proof.get("incomplete"))
+            # A declared UI check that contradicts its own declaration (a behavior declared to stay the same that
+            # changed, a control declared new that the original has) stops the candidate whatever the request says.
+            contradicted = any(row["outcome"] in ui_observations.CONTRADICTED
+                               for row in ((proof.get("ui_behavior") or {}).get("observations") or {}).values())
+            unverified_fix = unverified_fix or contradicted
             if unverified_fix and demonstrated and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
                              reason="Required comparisons are incomplete: " + "; ".join(proof["incomplete"][:3]))
@@ -2540,7 +2561,8 @@ class Engine:
                         proof["reason"] += " " + SETUP_ACTION
                     state["evidence_blocker"] = {"code": "independent_observation_missing", "missing": proof["reason"]}
                 state.update(proof_of_fix=proof_summary(proof), verification="unverified_fix")
-                raise Stop("Fix unverified. " + proof["reason"], category="verification")
+                raise Stop(("Fix unverified. " if needs_comparison else "Change unverified. ") + proof["reason"],
+                           category="verification")
             record.note("reviewed", **review)
             if repo.candidate(checkout, state["branch"], state["base"], plan["paths"]) != (tree, paths):
                 raise Stop("The task tree changed after verification")
@@ -2752,6 +2774,12 @@ class Engine:
     @staticmethod
     def _evidence_blocker(state, setup):
         """Why no before-and-after case could be assembled: a stable code, and the sentence shown to the operator."""
+        if state.get("requested_observing_test"):
+            return dict(code="observing_test_not_supplied", files=setup["files"], missing=(
+                "no test in the candidate observes this change on both versions. RockFlow asked the model once for one "
+                "and it supplied none. Ask again and name what the test should observe: for a page, a declared UI "
+                "check with one fixture, \"original\": \"same\" for what stays the same and \"original\": \"absent\" for a "
+                "control that is new"))
         if not setup["ready"]:
             return dict(code=setup["code"], missing=setup["missing"], files=setup["registered"])
         files = ", ".join(setup["files"])
@@ -2791,6 +2819,14 @@ class Engine:
                         and editable_literal(self.cfg, base_files, c.regression_cases)
                         and (self.selected_targets is None or c.regression_cases in self.selected_targets)
                         and (not state.get("plan_revised") or c.regression_cases in plan["paths"])})
+        if not files and not optional and self._new_test_module(selected, base_files):
+            # No example file applies, and no literal call example is needed: a project test that runs on both
+            # versions can observe the change, including what a page displays. Asked only where such a test can be
+            # written, so a call is not spent on an answer the write scope or the selected option would refuse.
+            state.update(verify_checkpoint=False, requested_regression_evidence=True, requested_observing_test=True,
+                         feedback={"regression_evidence": OBSERVING_TEST})
+            record.note("verification_incomplete", reason="missing_observing_test")
+            return True
         if not files:
             return False
         state.update(verify_checkpoint=False, requested_regression_evidence=True,
@@ -2800,6 +2836,25 @@ class Engine:
                                    "summary with no edits." if optional else "")})
         record.note("verification_incomplete", reason="missing_regression_example", eligible_files=files)
         return True
+
+    def _new_test_module(self, selected, base_files):
+        """A path for a new test module that a selected unittest check discovers and the write scope allows, or None.
+
+        None also when the selected option limits the plan to its own targets, which name no such module.
+        """
+        if self.selected_targets is not None:
+            return None
+        for check in selected:
+            found = _discovery(check.argv) if measures_inventory(check) else None
+            if not found:
+                continue
+            folder = "" if found["start"] in (".", "") else found["start"].rstrip("/") + "/"
+            for name in ("test_observed_change.py", "observed_change_test.py", "tests.py"):
+                path = folder + name
+                if (path not in base_files and matches(path, self.cfg.write) and not matches(path, self.hidden_paths)
+                        and discovered_module(check, path)):
+                    return path
+        return None
 
     def _revise_plan(self, repo, checkout, staged, record, shared, catalog, reason, *, clarified=False):
         state = record.state

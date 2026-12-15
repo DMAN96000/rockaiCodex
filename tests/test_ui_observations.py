@@ -785,7 +785,7 @@ class ManualPreview(OrchardProject):
             return original(role, system, ctx)
 
         self.model.complete = complete
-        revised = self.ws.send(self.chat, "Also shorten the module docstring of breakdown.py; keep behavior the same.")
+        revised = self.ws.send(self.chat, "Also shorten the module docstring of breakdown.py without changing behavior.")
         if revised["status"] == "needs_input":
             revised = self.ws.send(self.chat, approval(revised))
         self.assertEqual(revised["status"], "ready", revised.get("error"))

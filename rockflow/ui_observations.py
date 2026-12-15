@@ -16,7 +16,19 @@ output, written when the test process ends so that it cannot interleave with uni
 
     ROCKFLOW_UI_OBSERVATION {"test": "TeamFilter.test_selecting_garden_shows_its_tasks", "status": "displayed", "displayed": {...}}
 
-or {"status": "missing_control"} when the control it would operate is not on the page. The engine runs the same
+or {"status": "missing_control"} when the control it would operate is not on the page.
+
+A declaration may also say what the original is expected to show, so that a change that keeps or adds behavior is
+compared as such and not as a fix:
+
+    "original": "same"     a behavior this change keeps, such as a moved button's action. Both versions must display
+                           the expected result and pass. A different result on the original means the patch changes it.
+    "original": "absent"   a control that is new with this change. The original's test must run and report
+                           missing_control; the candidate must display the expected result. A control the original
+                           already has is not new.
+
+Without it, the original must display something other than the expected result and fail. What each declaration says
+is checked by running it on both versions; the words of the request decide nothing here. The engine runs the same
 narrowed command on the original with the candidate's test module and on the candidate, checks that the fixture is
 one and the same file on both, and compares what was displayed with the declared expectation.
 
@@ -39,8 +51,33 @@ MANUAL = "manual_preview"
 NEXT_STEP = ("Leave this candidate unaccepted. Start a new request from the target branch where the UI check can "
              "run on both versions with the same fixture. Revising this candidate cannot clear the missing comparison.")
 FIELDS = ("fixture", "control", "action", "expected")
+ORIGINAL = ("same", "absent")  # The optional "original" field: what the original is expected to show.
 # From the outcome that decides least to the one that decides most when a candidate declares several observations.
-SEVERITY = ("demonstrated", "skipped", "unchanged", "unobserved", "wrong_result", "missing_control", "setup_failure")
+SEVERITY = ("kept", "demonstrated", "introduced", "skipped", "unchanged", "not_kept", "not_absent", "unobserved",
+            "wrong_result", "missing_control", "setup_failure")
+# Outcomes in which the observation contradicts its own declaration. They stop a candidate whatever the request says.
+CONTRADICTED = ("not_kept", "not_absent")
+# What the operator is told to correct, by the kind of problem an outcome shows.
+CORRECTIONS = {
+    "skipped": "Run the check where its UI driver is available, or check it in Preview.",
+    "fixture": "Feed both versions the same fixture: keep the project's fixture file as it is, or add a new one "
+               "with this candidate.",
+    "observation": "Make the test report what the page displayed (one ROCKFLOW_UI_OBSERVATION line) on both versions.",
+    "wrong_result": "The candidate does not display the declared result. Correct the candidate, or the declared "
+                    "expectation if that is what is wrong.",
+    "control": "The control was not found. Check the control the test operates; if it is new with this change, "
+               'declare "original": "absent" for it.',
+    "setup": "Make the test import and set up on the original too: it must not need code only the candidate has.",
+    "no_change": "The original already displayed this result. Declare \"original\": \"same\" if this behavior is meant to "
+                 "stay, and observe what the change alters in another check.",
+    "nothing_changed": "Add a check that observes what this change alters on the page.",
+    "changed_kept": "This patch changes a behavior declared to stay the same. Restore it, or declare its new result "
+                    'without "original": "same" so the change is compared.',
+    "not_new": "The control already exists on the original, so it is not new. Declare its result before and after "
+               'the change instead of "original": "absent".',
+    "not_a_fix": "A fix needs the original to display the wrong result. A control the original does not have cannot "
+                 "show that.",
+}
 MAX_OBSERVATIONS = 12
 # A fixture is one data file. Nothing that Python could import or run is ever fed to the original as a fixture.
 FIXTURE_SUFFIXES = (".json", ".csv", ".tsv", ".txt", ".yaml", ".yml", ".xml", ".html", ".toml", ".ini")
@@ -102,7 +139,8 @@ def _declared(path, source):
         rows = ast.literal_eval(nodes[0])
         usable = isinstance(rows, dict) and 0 < len(rows) <= MAX_OBSERVATIONS
         for name, row in rows.items() if usable else ():
-            if not (_text(name, 200) and isinstance(row, dict) and set(row) == set(FIELDS)
+            if not (_text(name, 200) and isinstance(row, dict) and set(FIELDS) <= set(row) <= set(FIELDS) | {"original"}
+                    and row.get("original", "same") in ORIGINAL
                     and all(_text(row[field], 300) and row[field].strip() and "\n" not in row[field]
                             for field in ("control", "action"))
                     and _fixture_path(row["fixture"]) and _plain(row["expected"])
@@ -110,7 +148,7 @@ def _declared(path, source):
                 raise Stop(f"{path}: the UI observation for {ascii(name)[:120]} needs exactly {', '.join(FIELDS)}: the "
                            "path of one fixture data file inside the project ("
                            + ", ".join(FIXTURE_SUFFIXES) + "), the control, the action, and the expected displayed "
-                           "result as plain data.", category="verification")
+                           'result as plain data; and optionally "original": "same" or "absent".', category="verification")
     except (SyntaxError, ValueError, TypeError, RecursionError, UnicodeError, MemoryError) as exc:
         raise Stop(f"{path}: {DECLARATION} cannot be read as a literal ({ascii(str(exc))[:200]}).",
                    category="verification") from exc
@@ -252,9 +290,15 @@ def _side(status, record):
     return side
 
 
+def _role(row):
+    """The declared "original" field, kept on an assessed row only when it was declared."""
+    return {"original": row["original"]} if row.get("original") in ORIGINAL else {}
+
+
 def _outcome(row, credited):
     """(outcome, reason) for one declared observation from both sides of its paired run."""
     name, expected = f"{row['control']} ({row['action']})", json.dumps(row["expected"], ensure_ascii=False)
+    role = row.get("original")
     sides = (("original", row["baseline"]), ("candidate", row["candidate"]))
     if row["fixture"]["origin"] in ("missing", "changed"):
         return "unobserved", (f"The fixture {row['fixture']['path']} is "
@@ -269,6 +313,17 @@ def _outcome(row, credited):
         if side["status"] in ("ERROR", "not_reported"):
             return "setup_failure", (f"The UI check for {name} could not be set up on the {label}: it stopped with an "
                                      "import or setup error before any displayed result was compared.")
+    before, after = row["baseline"], row["candidate"]
+    if role == "absent" and before["reported"] == "missing_control" and after["reported"] == "displayed":
+        # The expected absence: the original's test ran and looked for the control. Skips and errors were told apart above.
+        shown = json.dumps(after["displayed"], ensure_ascii=False)
+        if after["status"] != "ok" or after["displayed"] != row["expected"]:
+            return "wrong_result", f"After {name} the candidate displayed {shown[:600]}, not the expected {expected[:600]}."
+        return "introduced", (f"The original has no {row['control']} control: its check ran with {row['fixture']['path']} "
+                              f"and reported it missing. After {name} the candidate displays the expected {expected[:600]}.")
+    if role == "absent" and before["reported"] == "displayed":
+        return "not_absent", (f"{row['control']} was declared new with this change, but the original already has it: after "
+                              f"{name} it displayed {json.dumps(before['displayed'], ensure_ascii=False)[:600]}.")
     for label, side in sides:
         if side["reported"] == "missing_control":
             return "missing_control", f"The control {row['control']} was not found on the {label}, so {row['action']} could not be done."
@@ -281,10 +336,17 @@ def _outcome(row, credited):
     for label, side in sides:
         if side["reported"] != "displayed":
             return "unobserved", f"The test for {name} ran on the {label} without reporting what the UI displayed."
-    before, after = row["baseline"], row["candidate"]
     shown = json.dumps(after["displayed"], ensure_ascii=False)
     if after["status"] != "ok" or after["displayed"] != row["expected"]:
         return "wrong_result", f"After {name} the candidate displayed {shown[:600]}, not the expected {expected[:600]}."
+    if role == "same":
+        if before["displayed"] == row["expected"] and before["status"] == "ok":
+            return "kept", f"After {name} both versions display the expected {expected[:600]}: this behavior is unchanged."
+        if before["displayed"] == row["expected"]:
+            return "unobserved", f"After {name} the original displayed the expected result but its test failed for another reason."
+        return "not_kept", (f"{name} was declared to stay the same, but after it the original displayed "
+                            f"{json.dumps(before['displayed'], ensure_ascii=False)[:600]} and the candidate displays "
+                            f"{expected[:600]}: this patch changes that behavior.")
     if before["displayed"] == row["expected"]:
         if before["status"] == "ok":
             return "unchanged", f"After {name} the original already displayed the expected result, so this check shows no change."
@@ -294,6 +356,17 @@ def _outcome(row, credited):
     return "demonstrated", (f"After {name} with {row['fixture']['path']}, the original displayed "
                             f"{json.dumps(before['displayed'], ensure_ascii=False)[:600]} and the candidate displays "
                             f"the expected {expected[:600]}.")
+
+
+def issue(row, *, fix=False):
+    """The kind of problem an assessed row shows, which says what to correct, or None when it shows none."""
+    outcome = row["outcome"]
+    if outcome == "unobserved":
+        return "fixture" if row["fixture"]["origin"] in ("missing", "changed") else "observation"
+    if outcome == "introduced":
+        return "not_a_fix" if fix else None
+    return {"skipped": "skipped", "wrong_result": "wrong_result", "missing_control": "control", "setup_failure": "setup",
+            "unchanged": "no_change", "not_kept": "changed_kept", "not_absent": "not_new"}.get(outcome)
 
 
 def assess(repo, base, tree, declared, report):
@@ -308,20 +381,22 @@ def assess(repo, base, tree, declared, report):
             if not row or label in rows:
                 continue
             found = dict(test=row["test"], module=row["module"], check=comparison["check"], control=row["control"],
-                         action=row["action"], expected=row["expected"],
+                         action=row["action"], expected=row["expected"], **_role(row),
                          fixture=fixture(repo, base, tree, row["fixture"]),
                          baseline=_side(case["baseline"], seen[0].get(row["test"])),
                          candidate=_side(case["candidate"], seen[1].get(row["test"])))
             found["outcome"], found["reason"] = _outcome(found, label in report.get("fail_to_pass", ()))
+            found["issue"] = issue(found)
             rows[label] = found
     for label, row in declared.items():
         if label not in rows:
             found = dict(test=row["test"], module=row["module"], check="", control=row["control"], action=row["action"],
-                         expected=row["expected"], fixture=fixture(repo, base, tree, row["fixture"]),
+                         expected=row["expected"], **_role(row), fixture=fixture(repo, base, tree, row["fixture"]),
                          baseline=_side("not_reported", None), candidate=_side("not_reported", None), outcome="unobserved")
             # A fixture that is not one file on both versions is the reason no pair was run, so it is the reason shown.
             found["reason"] = (_outcome(found, False)[1] if found["fixture"]["origin"] in ("missing", "changed") else
                                f"No selected check ran the UI check for {row['control']} ({row['action']}) on both versions.")
+            found["issue"] = issue(found)
             rows[label] = found
     return rows
 
@@ -389,13 +464,15 @@ def pending_items(state):
         paired = (binding_matches(state, proof) and row.get("check") and fixture.get("blob")
                   and fixture.get("origin") in ("approved", "project")
                   and label == row["module"] + "::" + row["test"]
-                  and all("displayed" in row[side] and row[side].get("reported") == "displayed"
-                          for side in ("baseline", "candidate")))
+                  and "displayed" in row["candidate"] and row["candidate"].get("reported") == "displayed"
+                  and ("displayed" in row["baseline"] and row["baseline"].get("reported") == "displayed"
+                       # A control declared new: the original's check ran and reported it missing.
+                       or row.get("original") == "absent" and row["baseline"].get("reported") == "missing_control"))
         # Both sides may already show the right result. This satisfies the observation only,
         # and never supplies a failing original for a fix.
         if paired and label not in skipped:
             result, _ = _outcome(row, label in proof.get("fail_to_pass", ()))
-            if result in ("demonstrated", "unchanged"):
+            if result in ("demonstrated", "unchanged", "kept", "introduced"):
                 continue
         items[label] = dict(test=label, steps=_steps(row))
 
@@ -420,7 +497,7 @@ def pending_items(state):
     return list(items.values())
 
 
-def apply(proof, rows, binding=None, *, decides=True, preserving=False):
+def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=False):
     """Record the declared observations in the proof and let them decide it. Without any, the proof is left as it was.
 
     binding: the base and candidate tree the observations were made for, checked again before acceptance.
@@ -429,28 +506,44 @@ def apply(proof, rows, binding=None, *, decides=True, preserving=False):
     it never replaces that evidence's own status.
     preserving: the request asked for unchanged behavior. A page that displays the same on both versions is then
     what was asked for, and one that changed stays the warning the paired runs already gave: neither is renamed.
+    fix: the request reports a defect. A control the original does not have cannot show that it was fixed.
+    A kept observation ("original": "same") confirms what stays the same and never shows a change by itself.
     """
     if not rows:
         return
-    fine = ("demonstrated", "skipped") + (("unchanged",) if preserving else ())
-    worst = max((row["outcome"] for row in rows.values()), key=SEVERITY.index)
+    fine = {"kept", "demonstrated", "skipped"} | ({"unchanged"} if preserving else set()) | (set() if fix else {"introduced"})
+    outcomes = {row["outcome"] for row in rows.values()}
+    failing = outcomes - fine
+    worst = max(failing or outcomes, key=SEVERITY.index)
+    for row in rows.values():
+        row["issue"] = issue(row, fix=fix)
     decisive = [row["reason"] for row in rows.values() if row["outcome"] == worst]
+    kept = [row["reason"] for row in rows.values() if row["outcome"] == "kept"]
     proof["ui_behavior"] = dict(version=1, observations=rows, binding=binding)
     skipped = [dict(test=label, steps=_steps(row)) for label, row in rows.items() if row["outcome"] == "skipped"]
     if skipped:
         # Listed whatever else was observed: a request that its proof does not hold back can still finish, and the
         # operator was told before approving that a check that cannot run here is listed.
         proof["ui_behavior"]["manual_preview"] = dict(status="needed", checklist=checklist(rows), items=skipped)
-    if worst not in fine:
-        proof.update(status="not_demonstrated", reason_code="ui_" + worst, request_coverage="unverified",
-                     reason=" ".join(decisive)[:1500])
+    if failing:
+        kind = next(row["issue"] for row in rows.values() if row["outcome"] == worst)
+        proof["ui_behavior"]["blocker"] = dict(issue=kind, correct=CORRECTIONS.get(kind, ""))
+        code = "ui_introduced" if worst == "introduced" else "ui_" + worst
+        proof.update(status="not_demonstrated", reason_code=code, request_coverage="unverified",
+                     reason=(" ".join(decisive)[:1300] + (" To correct: " + CORRECTIONS[kind] if kind in CORRECTIONS else ""))[:1500])
     elif not decides or preserving or (worst == "skipped" and proof.get("incomplete")):
         # The other evidence, or the unusable paired runs it reported, stays what the proof says.
         return
-    elif worst == "demonstrated":
-        proof.update(status=DEMONSTRATED, reason_code="ui_displayed_result_changed",
-                     request_coverage="declared_ui_observations", reason=" ".join(decisive)[:1500]
-                     + " The same check ran on both, with the same fixture.")
+    elif worst in ("demonstrated", "introduced"):
+        shown = " ".join(decisive)[:1100] + (" " + " ".join(kept)[:300] if kept else "")
+        proof.update(status=DEMONSTRATED, request_coverage="declared_ui_observations",
+                     reason_code="ui_displayed_result_changed" if worst == "demonstrated" else "ui_control_introduced",
+                     reason=shown + " The same check ran on both, with the same fixture.")
+    elif worst == "kept":
+        proof["ui_behavior"]["blocker"] = dict(issue="nothing_changed", correct=CORRECTIONS["nothing_changed"])
+        proof.update(status="not_demonstrated", reason_code="ui_nothing_changed", request_coverage="unverified",
+                     reason=("Every declared UI check displayed the same result on both versions, so none shows what "
+                             "this change alters. To correct: " + CORRECTIONS["nothing_changed"]))
     else:
         proof.update(status=MANUAL, reason_code="ui_check_not_automated", request_coverage="unverified",
                      reason=" ".join(decisive)[:1500] + " A manual Preview check is listed instead. It is not automated proof.")

@@ -296,7 +296,7 @@ def task_status(view, *, live=False, eligibility=None):
         hint = smaller_step(state)
         # Missing evidence setup stops the same way every time: Continue would spend model calls to arrive here again.
         missing = state.get("verification") == "unverified_fix" and (state.get("evidence_blocker") or {}).get(
-            "code") not in (None, "not_supplied")
+            "code") not in (None, "not_supplied", "observing_test_not_supplied")
         return result("stopped", (detail or state.get("error") or "The task stopped") + (" " + hint if hint else ""),
                       continuable=not missing, evidence_missing=bool(missing))
     if status in ("interrupted", "running"):

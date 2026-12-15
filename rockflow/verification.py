@@ -388,6 +388,35 @@ def change_intent(request, *, repair=False):
     return None
 
 
+def rewritten_source(repo, base, tree, paths):
+    """Existing program source files whose existing lines the candidate removes or rewrites, not only adds to.
+
+    Read from the diff itself, with a fixed format: a request's wording ("layout", "add") cannot make a rewrite of
+    existing code additive.
+    """
+    existing = set(repo.entries(base))
+    sources = [p for p in paths if p in existing and p.endswith(".py") and not test_module(p)
+               and "tests" not in PurePosixPath(p).parts[:-1]]
+    if not sources:
+        return []
+    raw = repo.git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--unified=0",
+                   "--src-prefix=a/", "--dst-prefix=b/", base, tree, "--", *sources).decode("utf-8", "replace")
+    found, path = [], None
+    for line in raw.splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("--- "):
+            path = line[6:] if line.startswith("--- a/") else None
+        elif line.startswith("-") and not line.startswith("--- ") and path and path not in found:
+            found.append(path)
+    return found
+
+
+def presentation_wording(request):
+    """True when the request is a feature only because it speaks of layout or appearance, not of adding anything."""
+    return change_intent(request) == "feature" and not _FEATURE.search(request)
+
+
 def presentation_only(paths):
     """True when every changed non-test file is markup or style."""
     changed = [path for path in paths if not test_module(path) and "tests" not in PurePosixPath(path).parts[:-1]]
