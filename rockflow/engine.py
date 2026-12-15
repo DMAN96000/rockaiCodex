@@ -26,7 +26,7 @@ from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
-                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes)
+                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -2312,14 +2312,24 @@ class Engine:
                 # The entire request specifies existing calls. Words inside quoted data cannot turn it into a feature.
                 needs_comparison = True
                 intent = "fix"
+            wording = request if intent == change_intent(request) else recommendation
+            # A request worded as an addition whose patch replaces existing program code, rather than only inserting
+            # next to it, changes existing behavior: the wording does not decide, the diff does. It needs evidence
+            # observed on both versions. A genuinely new control or operation can still be shown with evidence from
+            # the candidate, but not as the only evidence for the code it replaced.
+            changes_existing = False
             if (intent == "feature" and existing_source and not needs_comparison and not presentation_only(paths)
-                    and presentation_wording(request if intent == change_intent(request) else recommendation)
                     and any(measures_inventory(c) for c in selected)
                     and rewritten_source(repo, state["base"], tree, paths)):
-                # Layout or appearance wording does not waive the comparison that a rewrite of existing program code
-                # needs: only a markup or style change is a presentation change. A control new with this change can
-                # still be shown as new.
-                needs_comparison = True
+                if presentation_wording(wording):
+                    # Layout or appearance wording does not waive the comparison that a rewrite of existing program
+                    # code needs: only a markup or style change is a presentation change. A control new with this
+                    # change can still be shown as new.
+                    needs_comparison = True
+                else:
+                    changes_existing = True
+            # The request says something stays as it is: a declared UI check must then show it kept.
+            keep = keeps_behavior(wording)
             if state.get("approved_test_tree") == tree and (state.get("evidence_plan") or {}).get("required"):
                 # The comparison requirement presented for approval dominates later category inference.
                 needs_comparison = True
@@ -2436,7 +2446,8 @@ class Engine:
                     needs_approval = True  # An approval of another candidate, base, project or check set covers nothing here.
             if ((examples and observation_gap) or (wants_case and not has_evidence_plan)) and (needs_approval or not selected):
                 can_request = not examples or observation_gap == requested_checks.DIRECT_TESTS_NEEDED
-                if can_request and self._request_case(record, plan, selected, base_files, optional=not needs_comparison,
+                if can_request and self._request_case(record, plan, selected, base_files,
+                                                      optional=not (needs_comparison or changes_existing),
                                                       direct_examples=examples):
                     if attempt["edited"]:
                         state.setdefault("staged_summaries", []).append(reply["summary"])
@@ -2449,6 +2460,12 @@ class Engine:
                     raise Stop("No eligible before-and-after regression case for this candidate, so RockFlow stopped "
                                "before asking for any approval. What is missing: " + blocker["missing"]
                                + ". Candidate checks have not run.", category="verification")
+                if changes_existing:
+                    blocker = self._evidence_blocker(state, setup)
+                    state.update(verification="unverified_fix", evidence_blocker=blocker)
+                    raise Stop(self._replaced_code(repo, state["base"], tree, paths) + " No check in this candidate "
+                               "compares the two versions, so RockFlow stopped before asking for any approval. What is "
+                               "missing: " + blocker["missing"] + ". Candidate checks have not run.", category="verification")
             if needs_approval:
                 if diff != repo.diff(state["base"], tree, complete=True):
                     raise Stop("The displayed diff differs from the candidate. Review this change manually.")
@@ -2586,7 +2603,7 @@ class Engine:
                 # take the proof away and a skipped one still leaves its checklist, but it never replaces theirs.
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
-                                      preserving=proof.get("category") == "refactor", fix=intent == "fix")
+                                      preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep)
             if expectation:
                 protected_expectations.attach(proof, decision, self._original_suite(repo, record, selected, baseline),
                                               expectation["check"], expectation["identity"])
@@ -2602,6 +2619,15 @@ class Engine:
             contradicted = any(row["outcome"] in ui_observations.CONTRADICTED
                                for row in ((proof.get("ui_behavior") or {}).get("observations") or {}).values())
             unverified_fix = unverified_fix or contradicted
+            # A declared UI check that could not observe both versions already holds the candidate: it is listed
+            # for a manual Preview check and Accept refuses it (see ui_observations.pending_items).
+            held = any(row["outcome"] in ("skipped", "unobserved")
+                       for row in ((proof.get("ui_behavior") or {}).get("observations") or {}).values())
+            if changes_existing and not manual and not held and not unverified_fix and not self._compared(proof):
+                proof.update(status="not_demonstrated", reason_code="existing_behavior_unproven",
+                             request_coverage="unverified", reason=self._replaced_code(repo, state["base"], tree, paths)
+                             + " No check shows a result on both versions: " + proof["reason"])
+                unverified_fix = True
             if unverified_fix and demonstrated and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
                              reason="Required comparisons are incomplete: " + "; ".join(proof["incomplete"][:3]))
@@ -2658,7 +2684,7 @@ class Engine:
                 continue
             if unverified_fix:
                 if not bindings:
-                    if not examples and not proof["fail_to_pass"] and not proof.get("incomplete"):
+                    if not examples and not proof["fail_to_pass"] and not proof.get("incomplete") and not changes_existing:
                         proof["reason"] += " " + SETUP_ACTION
                     state["evidence_blocker"] = {"code": "independent_observation_missing", "missing": proof["reason"]}
                 state.update(proof_of_fix=proof_summary(proof), verification="unverified_fix")
@@ -2871,6 +2897,27 @@ class Engine:
         if attempt.get("review", {}).get("verdict") == "block":
             return "the independent review asked for a correction: " + attempt["review"]["summary"][:300].rstrip(".")
         return "it was corrected"
+
+    @staticmethod
+    def _replaced_code(repo, base, tree, paths):
+        """The sentence that says why an addition is held to evidence from both versions."""
+        return ("This request is worded as an addition, but the candidate replaces existing code in "
+                + ", ".join(rewritten_source(repo, base, tree, paths)[:6]) + " instead of only adding to it, so it "
+                "changes existing behavior and needs a check that shows the result on both versions: a test that fails "
+                "on the original and passes on the candidate, or a declared UI check run on both.")
+
+    @staticmethod
+    def _compared(proof):
+        """Evidence observed on both versions: a demonstrated comparison, a test that failed before and passes after,
+        or a declared UI check that displayed an existing control on both. A control new with this change alone
+        does not cover code it replaced."""
+        if proof["status"] == ui_observations.DEMONSTRATED:
+            return any(row["outcome"] in ("demonstrated", "kept")
+                       for row in proof["ui_behavior"]["observations"].values())
+        if proof.get("incomplete"):
+            return False
+        return proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated",
+                                   "requested_examples_demonstrated", "observed_pair")
 
     @staticmethod
     def _evidence_blocker(state, setup):

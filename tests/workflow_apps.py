@@ -120,6 +120,10 @@ class StatusViewTest(unittest.TestCase):
     request="The At risk status view is empty although two initiatives are at risk. Fix it.",
     unclear="Tidy how the status view treats labels.",
     feature_on_existing="Add support for the At risk label in the status view.",
+    # Only added next to the existing code, which stays whole: a genuinely new operation.
+    feature_additive="Add a status_count() helper that counts the initiatives in one status.",
+    additive='\n\n\ndef status_count(initiatives, status):\n    """How many initiatives are in one status."""\n'
+             "    return len(status_view(initiatives, status))",
     old="    return [item.title for item in initiatives if item.status == status]",
     new='    wanted = status.strip().lower().replace(" ", "_")\n'
         "    return [item.title for item in initiatives if item.status == wanted]",
@@ -278,6 +282,10 @@ class AppModel:
             return {"inspect": {"reads": [{"path": p} for p in plan["paths"]]}}
         texts = {item["path"]: item.get("text") or "" for page in ctx["observations"] for item in page["reads"]}
         source = texts.get(app["source"], "")
+        if ctx["request"] == app.get("feature_additive"):
+            edits = [] if "def status_count" in source else [
+                dict(path=app["source"], old=app["old"], new=app["old"] + app["additive"])]
+            return dict(summary="Add status_count()", edits=edits)
         if feedback.get("regression_evidence") and self.example is None:
             return dict(summary=app["summary"], edits=[])  # Nothing the registered harness could exercise.
         if feedback.get("regression_evidence") and app["cases"] not in plan["paths"]:

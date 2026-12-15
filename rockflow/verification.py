@@ -389,10 +389,14 @@ def change_intent(request, *, repair=False):
 
 
 def rewritten_source(repo, base, tree, paths):
-    """Existing program source files whose existing lines the candidate removes or rewrites, not only adds to.
+    """Existing program source files where the candidate does not keep existing code whole: it removes, reorders or
+    replaces some of it rather than only inserting next to it.
 
-    Read from the diff itself, with a fixed format: a request's wording ("layout", "add") cannot make a rewrite of
-    existing code additive.
+    Read from the diff itself, with a fixed format, one hunk at a time: a request's wording ("layout", "add") cannot
+    make a rewrite of existing code additive. A hunk is additive when its new text is its old text with one span
+    inserted (whitespace and line breaks aside), as when a line gains another term or a call another argument. Blank
+    and comment-only lines are not code. One substitution is also additive: a literal replaced by a new parameter
+    that defaults to that same literal, which existing calls cannot tell apart.
     """
     existing = set(repo.entries(base))
     sources = [p for p in paths if p in existing and p.endswith(".py") and not test_module(p)
@@ -401,15 +405,65 @@ def rewritten_source(repo, base, tree, paths):
         return []
     raw = repo.git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--unified=0",
                    "--src-prefix=a/", "--dst-prefix=b/", base, tree, "--", *sources).decode("utf-8", "replace")
-    found, path = [], None
+    hunks, path = [], None
     for line in raw.splitlines():
         if line.startswith("diff --git "):
             path = None
         elif line.startswith("--- "):
             path = line[6:] if line.startswith("--- a/") else None
-        elif line.startswith("-") and not line.startswith("--- ") and path and path not in found:
-            found.append(path)
+        elif line.startswith("+++ "):
+            continue
+        elif line.startswith("@@"):
+            if path:
+                hunks.append((path, [], []))
+        elif line[:1] in "-+" and hunks and hunks[-1][0] == path:
+            hunks[-1][1 if line[0] == "-" else 2].append(line[1:])
+    defaults = {}
+    for name, _, added in hunks:
+        for parameter, literal in _DEFAULT.findall(_code(added)):
+            defaults.setdefault(name, {})[parameter] = literal
+    found = []
+    for name, removed, added in hunks:
+        if name not in found and not _kept_whole(removed, added, defaults.get(name, {})):
+            found.append(name)
     return found
+
+
+# A parameter or keyword with a literal default, read from code with its whitespace removed.
+_DEFAULT = re.compile(r"[(,](\w+)=(\"[^\"]*\"|'[^']*'|-?\d+(?:\.\d+)?|None|True|False)(?=[,)])")
+
+
+def _code(lines):
+    return re.sub(r"\s+", "", "".join(line for line in lines if line.strip() and not line.strip().startswith("#")))
+
+
+def _kept_whole(removed, added, defaults=None):
+    """True when the added lines keep the removed code whole, with at most one span inserted into it."""
+    old, new = _code(removed), _code(added)
+    for parameter, literal in (defaults or {}).items():
+        new = re.sub(r"\b" + re.escape(parameter) + r"\b(?!=)", lambda _: literal, new)
+    if not old:
+        return True
+    prefix = 0
+    while prefix < min(len(old), len(new)) and old[prefix] == new[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < min(len(old), len(new)) - prefix and old[-1 - suffix] == new[-1 - suffix]:
+        suffix += 1
+    return prefix + suffix >= len(old)
+
+
+# Words that say existing behavior must stay as it is: a requirement added by the request, never a waiver.
+_KEEP = re.compile(
+    r"\b(?:keep(?:s|ing)?|retain\w*|preserv\w*|unchanged|without chang\w*|no (?:functional|behaviou?r(?:al)?) changes?)\b"
+    r"|\bwhat it (?:does|did) (?:now|today|before)\b|\b(?:works?|behaves?|acts?) as (?:it does )?(?:now|today|before)\b"
+    r"|\bthe same (?:as (?:now|before|today)|action|result|behaviou?r|output)\b"
+    r"|\bstill (?:does|do|works?|produces?|reports?|shows?|displays?|returns?)\b", re.I)
+
+
+def keeps_behavior(request):
+    """True when the request says some existing behavior must stay the same."""
+    return bool(_KEEP.search(request or ""))
 
 
 def presentation_wording(request):

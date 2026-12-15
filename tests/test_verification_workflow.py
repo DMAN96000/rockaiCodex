@@ -138,9 +138,27 @@ class EvidenceBeforeApprovalTests(unittest.TestCase):
         self.assertEqual((status["key"], status["continuable"], status["evidence_missing"]), ("stopped", False, True))
         self.assertEqual(project.repo.head("main"), project.base)
 
-    def test_a_feature_request_without_setup_says_so_before_approval(self):
+    # The request is worded as an addition ("Add support for the At risk label"), but the patch rewrites how the
+    # existing status filter compares its input, so what an existing entry point returns changes. That is held to
+    # evidence observed on both versions whatever the wording, as a fix is, before anything is approved.
+    def test_an_addition_that_rewrites_existing_code_without_setup_stops_before_approval(self):
         project = Project(self, INITIATIVES, AppModel(), harness=False)
-        pending = project.send(INITIATIVES["feature_on_existing"])
+        run = project.send(INITIATIVES["feature_on_existing"])
+        self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
+        self.assertEqual(run["evidence_blocker"]["code"], "no_example_file")
+        self.assertIn("worded as an addition, but the candidate replaces existing code in initiatives/status.py",
+                      run["error"])
+        self.assertIn("stopped before asking for any approval. What is missing: the project has no registered "
+                      "example file", run["error"])
+        self.assertNotIn("test_review_tree", run)
+        self.assertEqual(project.trees_checked(), {run["base"]})
+        status = project.status()
+        self.assertEqual((status["key"], status["continuable"], status["evidence_missing"]), ("stopped", False, True))
+        self.assertEqual(project.repo.head("main"), project.base)
+
+    def test_a_genuinely_new_operation_without_setup_goes_on_and_says_so_before_approval(self):
+        project = Project(self, INITIATIVES, AppModel(), harness=False)
+        pending = project.send(INITIATIVES["feature_additive"])
         self.assertEqual(pending["status"], "needs_input", pending.get("error"))
         plan = pending["evidence_plan"]
         self.assertEqual((plan["status"], plan["required"], plan["setup"]["code"]), ("none", False, "no_example_file"))
@@ -148,30 +166,28 @@ class EvidenceBeforeApprovalTests(unittest.TestCase):
         self.assertIn("No before-and-after case covers this change", before_button)
         self.assertIn("What is missing: the project has no registered example file", before_button)
         self.assertEqual(project.trees_checked(), {pending["base"]})
-        ready = project.send(approval(pending))
-        # Its own evidence rule is unchanged: it is not called a demonstrated fix.
-        self.assertEqual((ready["status"], ready["proof_of_fix"]["status"]), ("ready", "not_demonstrated"))
 
-    def test_a_feature_request_on_existing_source_gets_an_example_when_setup_exists(self):
+    def test_an_addition_that_rewrites_existing_code_gets_a_required_example_when_setup_exists(self):
         project = Project(self, INITIATIVES, AppModel())
         pending = project.send(INITIATIVES["feature_on_existing"])
         self.assertEqual(pending["status"], "needs_input", pending.get("error"))
-        self.assertEqual((pending["evidence_plan"]["status"], pending["evidence_plan"]["required"]), ("assembled", False))
+        self.assertEqual(pending["evidence_plan"]["status"], "assembled")
         asked = next(f["regression_evidence"] for _, f in project.model.seen if f and "regression_evidence" in f)
-        self.assertIn("return the summary with no edits", asked)  # The request is optional for a feature.
+        self.assertIn("Add an applicable before-and-after case in status_view_examples.json", asked)
+        self.assertNotIn("return the summary with no edits", asked)  # Not optional: the patch changes existing code.
         ready = project.send(approval(pending))
         self.assert_fail_before_pass_after(project, pending, ready, INITIATIVES["example"])
         self.assertEqual(ready["proof_of_fix"]["category"], "new_feature")
 
-    def test_a_feature_request_goes_on_without_an_example_the_model_declines_and_says_so(self):
+    def test_an_addition_that_rewrites_existing_code_stops_when_the_model_supplies_no_example(self):
         project = Project(self, INITIATIVES, AppModel(example=None))
-        pending = project.send(INITIATIVES["feature_on_existing"])
-        self.assertEqual(pending["status"], "needs_input", pending.get("error"))
-        plan = pending["evidence_plan"]
-        self.assertEqual((plan["status"], plan["setup"]["ready"], plan["setup"]["asked"]), ("none", True, True))
-        self.assertIn("RockFlow asked the model for an example in status_view_examples.json and none was supplied",
-                      pending["question"])
+        run = project.send(INITIATIVES["feature_on_existing"])
+        self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
+        self.assertEqual(run["evidence_blocker"]["code"], "not_supplied")
+        self.assertIn("RockFlow asked the model for one, but the candidate still records none", run["error"])
         self.assertEqual(sum(1 for _, f in project.model.seen if f and "regression_evidence" in f), 1)  # Asked once.
+        self.assertNotIn("test_review_tree", run)
+        self.assertTrue(project.status()["continuable"])  # A model can answer differently, so a retry is offered.
 
     def test_a_fix_whose_model_supplies_no_example_is_blocked_with_that_reason(self):
         project = Project(self, METRICS, AppModel(example=None))
@@ -480,9 +496,11 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), self.base)
 
     def test_missing_evidence_is_stated_above_the_approve_button(self):
+        # A genuinely new operation, added next to the existing code: it may go on without an example, and says so.
+        # (An addition that rewrites existing code stops before approval instead; see the tests above.)
         self.start(AppModel(), harness=False)
         self.open(INITIATIVES)
-        self.say(INITIATIVES["feature_on_existing"])
+        self.say(INITIATIVES["feature_additive"])
         warning, = [text for kind, text in self.page() if kind == "warning"]
         self.assertIn("No before-and-after case covers this change", warning)
         self.assertIn("What is missing: the project has no registered example file", warning)

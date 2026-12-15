@@ -77,6 +77,11 @@ CORRECTIONS = {
                'the change instead of "original": "absent".',
     "not_a_fix": "A fix needs the original to display the wrong result. A control the original does not have cannot "
                  "show that.",
+    "keep_unproven": "The request says existing behavior stays the same. Add a check that operates the control on both "
+                     'versions with the same fixture and declares "original": "same" for its result.',
+    "keep_same_control": "The request says a control this change moves keeps what it does. Add a check that operates "
+                         'that same control on both versions with the same fixture and declares "original": "same" for '
+                         "its result.",
 }
 MAX_OBSERVATIONS = 12
 # A fixture is one data file. Nothing that Python could import or run is ever fed to the original as a fixture.
@@ -497,7 +502,7 @@ def pending_items(state):
     return list(items.values())
 
 
-def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=False):
+def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=False, keep=False):
     """Record the declared observations in the proof and let them decide it. Without any, the proof is left as it was.
 
     binding: the base and candidate tree the observations were made for, checked again before acceptance.
@@ -508,6 +513,11 @@ def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=Fals
     what was asked for, and one that changed stays the warning the paired runs already gave: neither is renamed.
     fix: the request reports a defect. A control the original does not have cannot show that it was fixed.
     A kept observation ("original": "same") confirms what stays the same and never shows a change by itself.
+    keep: the request (other than a behavior-preserving refactor) says existing behavior stays the same. A check
+    that shows only what changed is then not enough: some declared check must show a result kept on both versions,
+    and every existing control whose display changed (such as a moved button) needs one of its own, so the same
+    control is shown both to move and to work as before. A check of it that cannot run here is listed for a manual
+    Preview check, as any skipped check is.
     """
     if not rows:
         return
@@ -525,6 +535,20 @@ def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=Fals
         # Listed whatever else was observed: a request that its proof does not hold back can still finish, and the
         # operator was told before approving that a check that cannot run here is listed.
         proof["ui_behavior"]["manual_preview"] = dict(status="needed", checklist=checklist(rows), items=skipped)
+    if keep and not preserving and not failing:
+        kept_controls = {row["control"].casefold() for row in rows.values()
+                         if row["outcome"] in ("kept", "skipped") and row.get("original") == "same"}
+        moved = sorted({row["control"] for row in rows.values() if row["outcome"] == "demonstrated"})
+        unkept = [control for control in moved if control.casefold() not in kept_controls]
+        if not kept_controls or unkept:
+            kind = "keep_unproven" if not kept_controls else "keep_same_control"
+            proof["ui_behavior"]["blocker"] = dict(issue=kind, correct=CORRECTIONS[kind])
+            said = ("No declared check shows a result that stays the same on both versions." if not kept_controls else
+                    "No declared check shows that " + ", ".join(unkept) + " still does what it did: its display changed, "
+                    "and no check of that same control declares \"original\": \"same\".")
+            proof.update(status="not_demonstrated", reason_code="ui_" + kind, request_coverage="unverified",
+                         reason=(said + " To correct: " + CORRECTIONS[kind])[:1500])
+            return
     if failing:
         kind = next(row["issue"] for row in rows.values() if row["outcome"] == worst)
         proof["ui_behavior"]["blocker"] = dict(issue=kind, correct=CORRECTIONS.get(kind, ""))

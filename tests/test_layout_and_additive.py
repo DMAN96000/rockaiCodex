@@ -7,7 +7,10 @@ same fixture on the original and on the candidate:
 
 - moving the button: where it sits changes, and what pressing it does is declared "original": "same";
 - a new button: declared "original": "absent", so the original's check must run and report it missing;
-- relabeling: wording such as "layout only" or "add" never weakens what a patch that changes behavior must show.
+- relabeling: wording such as "layout only" or "add" never weakens what a patch that changes behavior must show:
+  a patch that replaces existing code, rather than only adding to it, needs a result observed on both versions;
+- keeping: when the request says a moved control keeps what it does, a check of where it sits is not enough. A
+  check of that same control must show its result kept on both versions.
 
 Model replies are scripted. Git, the unittest runs, approvals and acceptance are real and stay in a temporary folder.
 """
@@ -139,10 +142,21 @@ ACTION = '''    def test_pressing_export_reports_the_tasks(self):
 ''' % PRESS
 ABOVE = {"order": ["button:export", "table"]}
 EXPORTED = {"status": "Exported 3 tasks"}
+# Another control, the task table, whose result both versions display the same.
+SHOWN = "Export.test_the_table_lists_the_tasks"
+TABLE = '''    def test_the_table_lists_the_tasks(self):
+        page = page_driver.Browser(board.page, TASKS)
+        displayed = {"table": "shown" if "table" in page.page.order else "missing"}
+        page_driver.report(self, displayed=displayed)
+        self.assertEqual(displayed, ROCKFLOW_UI_OBSERVATIONS["%s"]["expected"])
+''' % SHOWN
+# A new test that passes on both versions and says nothing about the Export button.
+UNRELATED = ("import unittest\n\nimport board\n\n\nclass Title(unittest.TestCase):\n"
+             "    def test_title_is_still_shown(self):\n        self.assertIn('<h1>Tasks</h1>', board.page([]))\n")
 
 
-def declared(name, expected, action, original=None):
-    row = dict(fixture=FIXTURE, control="Export", action=action, expected=expected)
+def declared(name, expected, action, original=None, control="Export"):
+    row = dict(fixture=FIXTURE, control=control, action=action, expected=expected)
     return {name: dict(row, original=original) if original else row}
 
 
@@ -319,6 +333,22 @@ class MovedButton(Board):
         self.assertTrue(run["error"].startswith("Fix unverified. "))
 
 
+    def test_where_it_sits_alone_does_not_show_that_it_still_works(self):
+        """Astra's case: the request says the button keeps its action, and only its placement was checked."""
+        placement = ui_test(declared(WHERE, ABOVE, "read where it sits"), [PLACEMENT])
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED), added(placement)])
+        self.assert_blocked(run, "ui_keep_unproven", "keep_unproven", "No declared check shows a result that stays")
+        self.assertEqual(self.rows(run)[WHERE]["outcome"], "demonstrated")  # The move itself was shown.
+
+    def test_a_kept_result_of_another_control_does_not_show_that_the_moved_one_still_works(self):
+        other = ui_test(dict(declared(WHERE, ABOVE, "read where it sits"),
+                             **declared(SHOWN, {"table": "shown"}, "read the table", "same", control="Task table")),
+                        [PLACEMENT, TABLE])
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED), added(other)])
+        self.assert_blocked(run, "ui_keep_same_control", "keep_same_control", "Export still does what it did")
+        self.assertEqual((self.rows(run)[WHERE]["outcome"], self.rows(run)[SHOWN]["outcome"]), ("demonstrated", "kept"))
+
+
 class Relabeled(Board):
     """The same patch, worded three ways. It moves the button and changes what pressing it reports."""
     WORDINGS = ("Move the Export button above the task table. Pressing it should do exactly what it does now.",
@@ -342,14 +372,56 @@ class Relabeled(Board):
                 self.assert_blocked(run, "ui_not_absent", "not_new", "the original already has it")
 
     def test_layout_wording_does_not_waive_the_comparison_a_rewrite_of_code_needs(self):
-        """No check at all: worded plainly or as layout, the rewrite of existing code must show what it changes."""
-        for request in self.WORDINGS[:2]:
+        """No check at all: worded plainly, as layout or as an addition, the rewrite of existing code must show
+        what it changes."""
+        for request in self.WORDINGS:
             with self.subTest(request=request):
                 run = self.run_request(request, [edit(APP, MOVED_AND_CHANGED)], [])
                 self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
                 self.assertEqual(run["evidence_blocker"]["code"], "observing_test_not_supplied")
                 self.assertNotIn("test_review_tree", run)
                 self.assertEqual(self.model.reviewed, [])
+
+
+class AddedInPlace(Board):
+    """Astra's case: an "Export shortcut" added in place of the existing button, and pressing it now reports
+    something else. The request says "add"; the patch replaces the existing button's code."""
+    REQUEST = Relabeled.WORDINGS[2]
+
+    def assert_held(self, run):
+        self.assertEqual((run["status"], run["failure_category"], run["verification"]),
+                         ("blocked", "verification", "unverified_fix"), run.get("error"))
+        self.assertIn("worded as an addition, but the candidate replaces existing code in board.py", run["error"])
+        self.assertNotIn("commit", run)
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_without_any_check_it_stays_blocked(self):
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED)], [])
+        self.assert_held(run)
+        self.assertEqual(run["evidence_blocker"]["code"], "observing_test_not_supplied")
+        self.assertEqual(self.model.implement_calls, 2)  # Asked once for a check that observes the change.
+        self.assertNotIn("test_review_tree", run)
+        self.assertEqual(self.model.reviewed, [])
+
+    def test_a_new_unrelated_passing_test_is_not_evidence_for_it(self):
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED), added(UNRELATED)])
+        self.assert_held(run)
+        self.assertTrue(run["error"].startswith("Change unverified. "), run["error"])
+        self.assertEqual(run["proof_of_fix"]["reason_code"], "existing_behavior_unproven")
+        self.assertEqual(run["attempts"][-1]["checks"][0]["code"], 0)  # The checks ran and passed: still not proof.
+        self.assertEqual(len(self.model.reviewed), 1)
+
+    def test_a_check_that_shows_the_changed_result_on_both_versions_lets_it_through(self):
+        """The same wording and patch, with evidence observed on both versions: what pressing it reports changed."""
+        changed = {"status": "3 tasks exported"}
+        both = ui_test(dict(declared(WHERE, ABOVE, "read where it sits"), **declared(PRESS, changed, "press Export")),
+                       [PLACEMENT, ACTION])
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED), added(both)])
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(self.rows(run)[PRESS]["outcome"], "demonstrated")
+        self.assertEqual(self.rows(run)[PRESS]["baseline"]["displayed"], EXPORTED)
+        self.assert_accepted(run, MOVED_AND_CHANGED)
 
 
 class NewButton(Board):
@@ -440,6 +512,27 @@ class Corrections(unittest.TestCase):
         self.assertEqual(proof("kept"), ("not_demonstrated", "ui_nothing_changed"))
         self.assertEqual(proof("kept", preserving=True), ("demonstrated", None))  # A refactor keeps its own proof.
 
+    def test_a_request_to_keep_behavior_needs_a_kept_result_of_each_moved_control(self):
+        def proof(*rows, keep=True, preserving=False):
+            report = {"status": "demonstrated", "fail_to_pass": []}
+            ui_observations.apply(report, {str(n): dict(self.row(outcome), control=control, **(
+                {"original": "same"} if outcome in ("kept", "skipped") else {})) for n, (outcome, control) in enumerate(rows)},
+                keep=keep, preserving=preserving)
+            return report["status"], report.get("reason_code")
+
+        moved, kept = ("demonstrated", "Export"), ("kept", "Export")
+        self.assertEqual(proof(moved, kept), ("ui_behavior_demonstrated", "ui_displayed_result_changed"))
+        self.assertEqual(proof(moved), ("not_demonstrated", "ui_keep_unproven"))
+        self.assertEqual(proof(moved, ("kept", "Task table")), ("not_demonstrated", "ui_keep_same_control"))
+        self.assertEqual(proof(("introduced", "Shortcut")), ("not_demonstrated", "ui_keep_unproven"))
+        self.assertEqual(proof(("introduced", "Shortcut"), ("kept", "Export")),
+                         ("ui_behavior_demonstrated", "ui_control_introduced"))
+        # A kept check that cannot run here is listed for Preview, as any skipped check is.
+        self.assertEqual(proof(moved, ("skipped", "Export")), ("manual_preview", "ui_check_not_automated"))
+        # Without such wording, or for a behavior-preserving refactor, nothing more is asked.
+        self.assertEqual(proof(moved, keep=False), ("ui_behavior_demonstrated", "ui_displayed_result_changed"))
+        self.assertEqual(proof(moved, preserving=True), ("demonstrated", None))
+
     def test_the_declared_original_is_validated(self):
         def source(original):
             return ("ROCKFLOW_UI_OBSERVATIONS = " + repr({PRESS: dict(
@@ -450,6 +543,29 @@ class Corrections(unittest.TestCase):
         for value in ("changed", "", None, True):
             with self.assertRaisesRegex(Stop, 'optionally "original": "same" or "absent"'):
                 ui_observations._declared("t.py", source(value))
+
+
+class ReplacedOrAdded(unittest.TestCase):
+    """Whether a patch replaces existing code or only adds to it, read from the diff alone."""
+
+    def test_only_an_inserted_span_or_a_defaulted_parameter_keeps_existing_code_whole(self):
+        from rockflow.verification import _kept_whole, keeps_behavior
+        # Kept whole: a line gains a term, a tag gains a span, a signature gains a parameter.
+        self.assertTrue(_kept_whole(['    return "<h1>Tasks</h1>" + table'], ['    return "<h1>Tasks</h1>" + table + button']))
+        self.assertTrue(_kept_whole(["    parts.append(f'<h3>{escape(kind)}</h3>')"],
+                                    ["    parts.append(f'<h3>{escape(kind)}'", "                 f'<span>{why}</span></h3>')"]))
+        self.assertTrue(_kept_whole(["def slugify(title):"], ['def slugify(title, separator="-"):']))
+        self.assertTrue(_kept_whole(['    return title.replace(" ", "-")'], ['    return title.replace(" ", separator)'],
+                                    {"separator": '"-"'}))
+        self.assertTrue(_kept_whole(["# An old comment"], ["# A new comment"]))
+        # Replaced: reordered, a changed literal or comparison, a wrapped expression, a removed line.
+        self.assertFalse(_kept_whole(['    return title + button + table'], ['    return title + table + button']))
+        self.assertFalse(_kept_whole(["    return value < 1"], ["    return value < 0"]))
+        self.assertFalse(_kept_whole(["    return sum(rows)"], ["    return max(0, sum(rows))"]))
+        self.assertFalse(_kept_whole(['    return title.replace(" ", "-")'], ['    return title.replace(" ", separator)']))
+        self.assertFalse(_kept_whole(["    total = 0"], []))
+        self.assertTrue(keeps_behavior(MovedButton.REQUEST))
+        self.assertFalse(any(keeps_behavior(request) for request in Relabeled.WORDINGS[1:] + (NewButton.REQUEST,)))
 
 
 if __name__ == "__main__":
