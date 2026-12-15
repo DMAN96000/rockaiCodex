@@ -28,6 +28,7 @@ from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, Workspace
 
+from exact_patch import applied_tree
 import screenshot_project
 from synthetic_png import png
 
@@ -994,17 +995,22 @@ class DashboardAppTests(unittest.TestCase):
         self.assertFalse(self.at.get("download_button"))
         self.assertEqual((path.read_bytes(), cache.read_bytes(), repo.output("show-ref")), before)
 
-        # A nonempty checkpoint with no cached diff still shows and exports the exact Git diff.
+        # A nonempty checkpoint with no cached diff still shows and exports the exact Git diff, in a fixed format
+        # that the repository's own diff settings cannot change.
         cache.unlink()
         record.update(checkpoint=run["candidate_tree"])
         save(path, record)
+        repo.git("config", "diff.noprefix", "true")
+        repo.git("config", "diff.context", "0")
         self.restart()
         page, codes, offered = self.open_changes()
         self.assertIn(f"checkpoint {run['candidate_tree'][:12]}", page)
         self.assertNotIn("No changes", page)
         self.assertIn("scale_recipe", "\n".join(codes))
-        self.assertEqual(offered, [(f"{run['id']}-{run['base'][:12]}-{run['candidate_tree'][:12]}.patch",
-                                    exact.encode("utf-8"))])
+        (name, data), = offered
+        self.assertEqual(name, f"{run['id']}-{run['base'][:12]}-{run['candidate_tree'][:12]}.patch")
+        self.assertEqual(data, exact.encode("utf-8"))
+        self.assertEqual(applied_tree(repo, run["base"], data), run["candidate_tree"])
         self.assertFalse(cache.exists())  # Nothing repaired on read.
 
         # A recorded tree Git cannot find is unavailable: no preview and no export.

@@ -43,6 +43,8 @@ HOME_VARIABLE = "ROCKFLOW_DASHBOARD_HOME"
 NEW_TITLE = "New conversation"
 PREVIEW_LIMIT = 300000
 PATCH_LIMIT = 1000000  # Characters of an exact patch shown and offered for download.
+# The exported patch's format, fixed against diff.noprefix, diff.mnemonicPrefix and diff.context settings.
+PATCH_FORMAT = ("--src-prefix=a/", "--dst-prefix=b/", "--unified=3")
 _RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{10}")
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _PROJECT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
@@ -739,23 +741,31 @@ class Workspace:
     def candidate_patch(self, project_id, run_key):
         """The exact current candidate patch for Changes and its download, read from Git. Read-only.
 
-        Compares the run's recorded base commit with its recorded candidate tree: the reviewed tree once the run is
-        ready, otherwise the latest checkpoint. Never the branch tip, never the cached candidate.diff (which approval
-        keeps as its own evidence), and nothing is repaired or written. Returns None when the run records no
-        candidate, else {"state": "changes" | "none" | "unavailable", "diff", "base", "tree", "source", "label",
-        "reason"}. "unavailable" carries no diff: a partial or approximate patch is never offered as the exact one.
+        Compares the run's recorded base commit with its recorded candidate tree: for a ready run, the reviewed tree,
+        which must be the tree of the recorded commit; otherwise the latest checkpoint. Never the branch tip, never the
+        cached candidate.diff (which approval keeps as its own evidence), and nothing is repaired or written. A ready
+        record whose commit and tree cannot be verified to agree is unavailable; it never falls back to a checkpoint.
+        The patch format is fixed (a/ and b/ prefixes, three context lines), so repository or user diff settings such
+        as diff.noprefix or diff.context cannot change what applies. Returns None when the run records no candidate,
+        else {"state": "changes" | "none" | "unavailable", "diff", "base", "tree", "source", "label", "reason"}.
+        "unavailable" carries no diff: a partial or approximate patch is never offered as the exact one.
         """
         entry = self.project(project_id)
         run = self.read_run(self._storage(entry), run_key)
         if not run:
             return None
         base = run.get("base") or ""
-        if run.get("status") == "ready" and run.get("candidate_tree"):
-            tree, source = run["candidate_tree"], "reviewed tree"
+        ready = run.get("status") == "ready"
+        if ready:
+            tree, source, commit = run.get("candidate_tree") or "", "reviewed tree", run.get("commit") or ""
         else:
-            tree, source = run.get("checkpoint") or "", "checkpoint"
+            tree, source, commit = run.get("checkpoint") or "", "checkpoint", ""
         patch = {"state": "unavailable", "diff": "", "base": base, "tree": tree, "source": source, "reason": "",
-                 "label": f"Base {base[:12] or 'unrecorded'} → {source} {tree[:12] or 'unrecorded'}"}
+                 "label": f"Base {base[:12] or 'unrecorded'} → {source} {tree[:12] or 'unrecorded'}"
+                          + (f" (commit {commit[:12]})" if commit else "")}
+        if ready and not (_OBJECT_ID.fullmatch(commit) and _OBJECT_ID.fullmatch(tree)):
+            patch["reason"] = "This ready run does not record an exact reviewed commit and tree."
+            return patch
         if not tree:
             cached = Path(self._storage(entry)) / "runs" / run_key / "candidate.diff"
             if not cached.is_file():
@@ -767,11 +777,19 @@ class Workspace:
             return patch
         try:
             repo = GitRepo(entry["repo"])
+
+            def verify(rev):
+                return repo.output("rev-parse", "--verify", "-q", "--end-of-options", rev, ok=(0, 1))
+
             for name, rev in (("base commit", base + "^{commit}"), (source, tree + "^{tree}")):
-                if not repo.output("rev-parse", "--verify", "-q", "--end-of-options", rev, ok=(0, 1)):
+                if not verify(rev):
                     patch["reason"] = f"The recorded {name} is no longer in the repository."
                     return patch
-            diff = repo.diff(base, tree, complete=True, limit=PATCH_LIMIT)
+            if ready and verify(commit + "^{tree}") != tree:
+                patch["reason"] = ("The ready run's recorded commit and reviewed tree do not agree, or the commit is "
+                                   "no longer in the repository.")
+                return patch
+            diff = repo.diff(*PATCH_FORMAT, base, tree, complete=True, limit=PATCH_LIMIT)
         except Stop as exc:
             reason = str(exc)
             if getattr(exc, "category", "") == "diff_size":

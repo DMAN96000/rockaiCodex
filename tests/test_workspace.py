@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 
+from exact_patch import applied_tree
 from fixture_review import approve_scripted_candidates
 from unittest.mock import patch
 
@@ -116,7 +117,8 @@ class WorkspaceTests(unittest.TestCase):
         ready = self.ws.candidate_patch("pantry-planner", run["id"])
         self.assertEqual((ready["state"], ready["source"], ready["base"], ready["tree"], ready["diff"]),
                          ("changes", "reviewed tree", run["base"], run["candidate_tree"], exact))
-        self.assertEqual(ready["label"], f"Base {run['base'][:12]} → reviewed tree {run['candidate_tree'][:12]}")
+        self.assertEqual(ready["label"], f"Base {run['base'][:12]} → reviewed tree {run['candidate_tree'][:12]} "
+                                         f"(commit {run['commit'][:12]})")
         stale = cache.read_text(encoding="utf-8")
         self.assertTrue(stale)
 
@@ -160,6 +162,56 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual((untracked["state"], untracked["diff"]), ("unavailable", ""))
         cache.unlink()
         self.assertIsNone(restarted())  # No candidate at all: no Changes, as before.
+
+    def test_exported_patch_rebuilds_the_recorded_tree_whatever_the_diff_settings(self):
+        conversation = self.new()
+        self.ws.send(conversation, scripted.ASK)
+        self.ws.send(conversation, "Implement recommendation 2")
+        turn = self.latest(conversation)
+        run, path = turn["run"], Path(turn["run_directory"]) / "run.json"
+        self.assertEqual(run["status"], "ready")
+        repo = GitRepo(self.root / "demo" / "pantry-planner")
+        added = repo.names("diff", "--name-only", "--diff-filter=A", "-z", run["base"], run["candidate_tree"])
+        self.assertIn("pantry/scaling.py", added)  # A new file below the repository root.
+        # A checkpoint that also adds a file three directories deep.
+        with tempfile.TemporaryDirectory() as temp:
+            env = {"GIT_INDEX_FILE": str(Path(temp) / "index")}
+            repo.git("read-tree", run["candidate_tree"], env=env)
+            blob = repo.output("hash-object", "-w", "--stdin", data=b"autumn: squash, apples\n")
+            repo.git("update-index", "--add", "--cacheinfo", f"100644,{blob},pantry/data/seasonal/autumn.txt", env=env)
+            # And edits one line in the middle of an existing file, which a zero-context hunk cannot place.
+            source = repo.git("cat-file", "blob", run["candidate_tree"] + ":pantry/recipes.py")
+            middle = source.replace(b"self.servings = servings", b"self.servings = int(servings)")
+            self.assertNotEqual(middle, source)
+            blob = repo.output("hash-object", "-w", "--stdin", data=middle)
+            repo.git("update-index", "--cacheinfo", f"100644,{blob},pantry/recipes.py", env=env)
+            deeper = repo.output("write-tree", env=env)
+        record = load(path)
+        settings = ({"diff.noprefix": "true"}, {"diff.context": "0"}, {"diff.mnemonicPrefix": "true"},
+                    {"diff.noprefix": "true", "diff.context": "0", "diff.interHunkContext": "9"})
+        for status, tree in (("ready", run["candidate_tree"]), ("stopped", deeper)):
+            save(path, dict(record, status=status, checkpoint=tree))
+            for config in settings:
+                with self.subTest(status=status, config=config):
+                    for key, value in config.items():
+                        repo.git("config", key, value)
+                    try:
+                        patch = Workspace(self.home).candidate_patch("pantry-planner", run["id"])
+                    finally:
+                        for key in config:
+                            repo.git("config", "--unset", key)
+                    self.assertEqual((patch["state"], patch["tree"]), ("changes", tree))
+                    self.assertEqual(applied_tree(repo, run["base"], patch["diff"].encode("utf-8")), tree)
+                    self.assertTrue(patch["diff"].startswith("diff --git a/"))
+
+        # A ready record is exact only when its commit is the reviewed tree. It never falls back to a checkpoint.
+        for broken in ({"candidate_tree": deeper}, {"commit": "0" * 40}, {"commit": ""}, {"candidate_tree": ""}):
+            with self.subTest(broken=broken):
+                save(path, dict(record, status="ready", checkpoint=run["candidate_tree"], **broken))
+                patch = Workspace(self.home).candidate_patch("pantry-planner", run["id"])
+                self.assertEqual((patch["state"], patch["diff"]), ("unavailable", ""))
+                self.assertEqual(patch["source"], "reviewed tree")
+        save(path, record)
 
     def test_answers_and_review_recovery_keep_the_chosen_model(self):
         conversation = self.new()
