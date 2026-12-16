@@ -209,6 +209,8 @@ def evidence_statement(plan):
                      f"({row['action']}) is run the same way on the original and on the candidate, and what each "
                      "displays is compared." + role + " If it cannot run here it is listed for a manual Preview check, "
                      "never counted as proof.")
+    if plan.get("ui_request"):
+        lines.append(plan["ui_request"])
     if plan.get("moves") and plan.get("ui_observations") and not any(
             row.get("original") == "moved" for row in plan["ui_observations"]):
         # Said before approval: the run can still finish, but this is what Accept will wait for.
@@ -219,6 +221,10 @@ def evidence_statement(plan):
     if failing or plan.get("retained_failure"):
         lines.append("The original project already fails " + (", ".join(failing[:8]) if failing else "a recorded example")
                      + ", which the candidate is expected to pass.")
+    if plan.get("ui_probe_compares"):
+        lines.append("With approval, RockFlow runs the project's UI probe on the original and on this exact candidate, "
+                     "and the configured checks on this candidate.")
+        return lines
     if plan.get("status") == "assembled":
         lines.append("With approval, RockFlow runs the configured checks on the original with this evidence and on "
                      "this exact candidate, and reports whether the same case failed before and passes after.")

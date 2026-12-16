@@ -183,6 +183,7 @@ class Check:
     regression_cases: str = ""
     case_test_class: str = ""
     literal_choices: tuple = ()
+    ui_probe: bool = False
 
     def contract(self, forced=()):
         visibility = self.visibility or ("visible" if self.protected_paths else "contract-only")
@@ -199,6 +200,8 @@ class Check:
             contract["literal_choices"] = dict(self.literal_choices)
         if visibility == "visible":
             contract["argv"] = list(self.argv)
+        if self.ui_probe:
+            contract["ui_probe"] = True
         return contract
 
     @classmethod
@@ -206,7 +209,7 @@ class Check:
         object_keys(
             raw, ("name", "argv", "kind"),
             ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths",
-             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class", "literal_choices"),
+             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class", "literal_choices", "ui_probe"),
         )
         name = text(raw["name"], "Check name", 80)
         raw_argv = raw["argv"]
@@ -245,6 +248,11 @@ class Check:
                     or not 1 <= len(options) <= 32 or not all(isinstance(v, str)
                     and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", v) for v in options)):
                 raise Stop("Each literal choice must name a separate JSON file and a bounded list of setting names.")
+        probe = raw.get("ui_probe", False)
+        if type(probe) is not bool or (probe and (kind != "behavioral" or not raw.get("baseline") or cases
+                                                  or not raw.get("protected_paths"))):
+            raise Stop(f"{name}: a ui_probe check must be a behavioral baseline check that protects its own files "
+                       "(protected_paths), and not a regression case harness.")
         if always and "exclusive_group" in raw:
             raise Stop("Exclusive groups apply only to optional acceptance checks")
         if paths or line:
@@ -260,6 +268,7 @@ class Check:
             raw.get("baseline", False),
             text(raw["failure_report"], "Failure reporting", 1000) if "failure_report" in raw else "",
             raw.get("protect_baseline_tests", False), cases, case_class, tuple((p, tuple(v)) for p, v in sorted(choices.items())),
+            probe,
         )
 
 
@@ -315,6 +324,8 @@ class Settings:
         checks = tuple(Check.parse(check) for check in raw["checks"])
         if len(set(check.name for check in checks)) != len(checks):
             raise Stop("Check names must be unique")
+        if sum(check.ui_probe for check in checks) > 1:
+            raise Stop("Configure at most one ui_probe check")
         read = strings(raw.get("read", ["*"]), "read patterns")
         write = strings(raw["write"], "write patterns")
         if not read or not write:

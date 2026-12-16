@@ -1,0 +1,601 @@
+"""What a request asks of a page's controls, resolved against the original app and checked on the candidate.
+
+A request such as "Move Export above the task table", "Put Export above the task table instead of below it" or "Add an
+Export shortcut in place of the one below it" names a control, a place and, by saying nothing else, an action that
+keeps its result. What counts as proof is decided by that control and that action, resolved here from the request's
+words and from the original page, before the candidate exists. A check the candidate declares cannot substitute
+another control, another place or another result: whatever it observes, the requested control is observed
+independently, by the same project-owned probe on both versions.
+
+The probe is a check the project registers with "ui_probe": true. It is the project's, not the candidate's: its files
+are protected paths, so no plan may touch them, and it runs one fixture of its own. Each run prints one line:
+
+    ROCKFLOW_UI_PROBE {"fixture": "tests/fixtures/board_tasks.json",
+                       "elements": [{"id": "tasks", "role": "table", "label": "Tasks", "region": "main"},
+                                    {"id": "export", "role": "button", "label": "Export", "region": "main"}],
+                       "actions": {"export": {"before": {"status": ""}, "after": {"status": "Exported 3 tasks"}}}}
+
+elements lists what the page shows, in reading order (top to bottom), each with a stable identity (id) unique on the
+page, its role, its visible label and the region that contains it. actions holds, for each control the probe operated,
+what the page displayed just before and just after, as plain data.
+
+How a request is read. The kind is not taken from a verb: it is resolved against the original page.
+- A control the original has, given a place it is not in on the original, moves. A stated earlier place ("instead of
+  below it") must be where the original shows it. Whatever the verb (move, put, place, show, ...).
+- A control said to go "in place of" or "instead of" another control, or to "replace" it, replaces that control.
+- A control the original does not have, given a place, is added, unless the request reports a defect or keeps
+  behavior: then the place only says which thing is meant.
+- A place the original control already occupies only says which control is meant: nothing moves.
+Labels can collide: a request is resolved to one stable id, by the request's words, its stated earlier place, the
+containing region or an answer. When it cannot be, one focused question is asked before any model call.
+
+What a moved or replaced control must show, from the same fixture on both versions: it was where the request says on
+the original, it is where the request puts it on the candidate, and operating it displays the same result on both
+(different from what each displayed just before), unless the request says to change that result. A changed result is
+verified only against text the request quotes; otherwise it is left unverified. A control that stayed where it was, a
+result that changed, or a replacement that is not there stops the candidate. A missing probe, an unreadable report, a
+control that changed identity or an action the probe did not operate leaves the candidate and its exact patch in place,
+with Accept held back and the unverified control, place or action named.
+
+Nothing here runs or imports project code. The probe runs as a configured check, through the configured runner.
+"""
+import json
+import re
+
+from .ui_observations import _fixture_path, _plain, _text
+from .verification import change_intent, keeps_behavior, moves_control
+
+MARKER = "ROCKFLOW_UI_PROBE"
+MAX_ELEMENTS = 200
+MAX_LINE = 150000
+VERIFIED, CONTRADICTED, UNVERIFIED = "verified", "contradicted", "unverified"
+# Spatial relations in reading order, longest phrase first, and the side of its anchor each one puts a control on.
+# Bare "before" and "after" are left out: in a request they are mostly about time.
+_RELATIONS = (("on top of", "above"), ("to the left of", "before"), ("to the right of", "after"),
+              ("left of", "before"), ("right of", "after"), ("next to", "next to"), ("underneath", "below"),
+              ("beneath", "below"), ("beside", "next to"), ("above", "above"), ("below", "below"), ("under", "below"),
+              ("over", "above"))
+_SIDE = {"above": -1, "before": -1, "below": 1, "after": 1, "next to": 0}
+_RELATION = re.compile(r"\b(" + "|".join(re.escape(words) for words, _ in _RELATIONS) + r")\b", re.I)
+_INSTEAD = re.compile(r"[,;]?\s*\b(?:in place of|instead of)\s+", re.I)
+_REPLACE_WITH = re.compile(r"^\s*replac(?:e|ing)\s+(.+?)\s+with\s+(.+)$", re.I)
+# Where a noun phrase ends: a relative clause, a coordinated clause or punctuation.
+_PHRASE_END = re.compile(r"\s*(?:[,;:]|\b(?:that|which|so|and|where|while|but|when|then|to be)\b).*$", re.I | re.S)
+_SUBJECT_END = re.compile(r"\s+\b(?:should|must|needs? to|has to|is|are|will|so|to|into|onto|from)\b.*$", re.I | re.S)
+_COURTESY = re.compile(r"^\s*(?:please|kindly|can you|could you|would you)\s+", re.I)
+_ARTICLES = {"the", "a", "an", "this", "that", "its", "our", "my", "your", "their"}
+_STOP = _ARTICLES | {"one", "ones", "these", "those", "existing", "current", "same", "it", "of"}
+# A result the request explicitly changes, and the displayed text it quotes for it.
+_CHANGED_RESULT = re.compile(
+    r"\b(?:that|which)\s+(?:now\s+|also\s+|instead\s+)?(?!is\b|was\b|sits\b|stays\b|remains\b|has\b|does\b|its\b)[a-z]+s\b"
+    r"|\bso (?:that )?(?:it|pressing it|clicking it)\s+(?:now\s+)?(?!stays\b|still\b|keeps\b|remains\b)[a-z]+s\b"
+    r"|\b(?:pressing|clicking|tapping|selecting) it\s+(?:should|must|will)\s+(?:now\s+)?"
+    r"(?!do (?:exactly )?what|still\b|keep|stay|remain)[a-z]+"
+    r"|\bchange what (?:it|pressing it|clicking it) does\b", re.I)
+_QUOTED = re.compile(r"[\"“]([^\"“”]{1,200})[\"”]")
+CORRECT = {
+    "probe": 'Register a project UI probe (a check with "ui_probe": true) that lists the page\'s controls in reading '
+             "order with stable ids and regions and reports what operating each displays, then start a new request.",
+    "report": "Make the project's UI probe print one ROCKFLOW_UI_PROBE line on both versions, from the same fixture, "
+              "that lists this control and reports what operating it displays just before and just after.",
+    "not_met": "Change the candidate so that the requested control is where the request puts it and operating it "
+               "displays what it did on the original, unless the request says to change that.",
+}
+
+
+def _words(text):
+    return [word for word in re.findall(r"[a-z0-9]+", text.casefold())]
+
+
+def _stem(word):
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+def _tokens(text):
+    return {_stem(word) for word in _words(text) if word not in _STOP}
+
+
+def _matches(phrase, element, roles, exact=False):
+    """Whether a noun phrase can name this element: all of the element's own words appear in the phrase, and a role
+    word in the phrase (button, table, ...) is the element's role. exact: the phrase has no other words either, as
+    for the anchor of a place ("the task table"), so that "the export finishes" does not name the Export button."""
+    words = _tokens(phrase)
+    named = {_stem(role) for role in roles} & words
+    if named and _stem(element["role"].casefold()) not in named:
+        return False
+    if not words - named:
+        return bool(named)  # Only a role, such as "the table": every element with that role.
+    own = _tokens(element["label"]) - {_stem(element["role"].casefold())}
+    ident = _tokens(element["id"].replace("_", " ").replace("-", " "))
+    if exact:
+        return words - named <= own | ident and bool(own or ident)
+    return bool(own and own <= words) or bool(ident and ident <= words)
+
+
+def _named(element):
+    label = element["label"] or element["id"]
+    where = f" in {element['region']}" if element.get("region") else ""
+    return f"{label} ({element['role']} {json.dumps(element['id'])}{where})"
+
+
+def _brief(element):
+    return {key: element[key] for key in ("id", "role", "label", "region")}
+
+
+def read(output):
+    """The probe's one report, validated: {"fixture", "elements", "actions"}, or {"error": why} when it is missing,
+    repeated or malformed."""
+    lines = [line for line in output.splitlines() if line.startswith(MARKER + " ")]
+    if not lines:
+        return {"error": "it printed no " + MARKER + " line"}
+    if len(lines) > 1:
+        return {"error": f"it printed {len(lines)} {MARKER} lines, not one"}
+    if len(lines[0]) > MAX_LINE:
+        return {"error": f"its report is longer than {MAX_LINE} characters"}
+    try:
+        report = json.loads(lines[0][len(MARKER) + 1:])
+    except (ValueError, RecursionError):
+        return {"error": "its report is not JSON"}
+    if not isinstance(report, dict) or set(report) != {"fixture", "elements", "actions"}:
+        return {"error": "its report needs exactly fixture, elements and actions"}
+    elements, actions = report["elements"], report["actions"]
+    if not _fixture_path(report["fixture"]):
+        return {"error": "its fixture is not one data file inside the project"}
+    if not isinstance(elements, list) or not 1 <= len(elements) <= MAX_ELEMENTS or not all(
+            isinstance(row, dict) and set(row) == {"id", "role", "label", "region"}
+            and all(_text(row[key], 200) and "\n" not in row[key] for key in row) and row["id"].strip()
+            and row["role"].strip() for row in elements):
+        return {"error": f"its elements must be 1 to {MAX_ELEMENTS} objects with a nonempty id and role, a label and a region"}
+    if len({row["id"] for row in elements}) != len(elements):
+        return {"error": "two of its elements have the same id"}
+    if not isinstance(actions, dict) or not all(
+            name in {row["id"] for row in elements} and isinstance(seen, dict) and set(seen) == {"before", "after"}
+            and _plain(seen["before"]) and _plain(seen["after"]) for name, seen in actions.items()):
+        return {"error": "its actions must map element ids to what was displayed before and after as plain data"}
+    if len(json.dumps(actions)) > MAX_LINE:
+        return {"error": "its actions are too large to record"}
+    return dict(fixture=report["fixture"], elements=elements, actions=actions)
+
+
+def _sentences(text):
+    return [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
+
+
+def _subject(text):
+    """The noun phrase a clause places: the imperative verb and any courtesy words dropped."""
+    text = _COURTESY.sub("", text.rpartition(":")[2] if ":" in text else text).strip(" ,;")
+    text = _SUBJECT_END.sub("", text).strip(" ,;")
+    words = text.split()
+    if len(words) > 1 and words[0].casefold() not in _ARTICLES:
+        text = " ".join(words[1:])
+    return text.strip(" ,;.")
+
+
+def _place(relation, anchor):
+    side = dict(_RELATIONS)[relation.casefold()]
+    anchor = _PHRASE_END.sub("", anchor).strip(" ,;.!?")
+    return dict(relation=side, said=relation.casefold(), words=f"{relation.casefold()} {anchor}", anchor=anchor) if anchor else None
+
+
+def _plain_subject(subject):
+    words = subject.split()
+    return " ".join(words[1:]) if len(words) > 1 and words[0].casefold() in _ARTICLES else subject
+
+
+def parse(text):
+    """What the request says about a page's controls, before anything is resolved: the placed phrase, its place,
+    a stated earlier place, a replaced phrase, and whether it changes what operating the control displays. None when
+    it says nothing of the kind."""
+    found = None
+    for sentence in _sentences(text):
+        replaced, head, earlier = None, sentence, None
+        swap = _REPLACE_WITH.match(_COURTESY.sub("", sentence.rpartition(":")[2] if ":" in sentence else sentence))
+        if swap:
+            replaced, head = swap.group(1), "put " + swap.group(2)
+        else:
+            parts = _INSTEAD.split(sentence, maxsplit=1)
+            if len(parts) == 2:
+                head, tail = parts
+                relation = _RELATION.match(tail.strip())
+                if relation:
+                    earlier = _place(relation.group(1), tail.strip()[relation.end():])
+                else:
+                    replaced = tail
+        relation = _RELATION.search(head)
+        place = _place(relation.group(1), head[relation.end():]) if relation else None
+        subject = _subject(head[:relation.start()] if relation else head)
+        if replaced is not None:
+            inner = _RELATION.search(replaced)
+            replaced = dict(phrase=_PHRASE_END.sub("", replaced[:inner.start()] if inner else replaced).strip(" ,;.") or "it",
+                            place=_place(inner.group(1), replaced[inner.end():]) if inner else None)
+        if place or earlier or replaced:
+            found = dict(subject=_plain_subject(subject), place=place, earlier=earlier, replaced=replaced,
+                         sentence=sentence)
+            break
+        if found is None and moves_control(sentence) and subject:
+            found = dict(subject=_plain_subject(subject), place=None, earlier=None, replaced=None, sentence=sentence)
+    if not found or not found["subject"]:
+        return None
+    changed = not keeps_behavior(text) and bool(_CHANGED_RESULT.search(text))
+    quoted = _QUOTED.findall(text) if changed else []
+    found.update(moves=moves_control(text), result="changed" if changed else "same", quoted=quoted[:3],
+                 intent=change_intent(text))
+    return found
+
+
+def _resolve_phrase(phrase, elements, roles, pronoun=None, exact=False):
+    if phrase.strip().casefold() in ("it", "them", "this", "that") and pronoun is not None:
+        return [pronoun]
+    return [row for row in elements if _matches(phrase, row, roles, exact)]
+
+
+def _side(elements, target, anchor):
+    ids = [row["id"] for row in elements]
+    if target not in ids or anchor not in ids:
+        return None
+    i, j = ids.index(target), ids.index(anchor)
+    return dict(before=i < j, after=i > j, adjacent=abs(i - j) == 1)
+
+
+def holds(elements, target, place):
+    side = _side(elements, target, place["anchor"]["id"])
+    if side is None:
+        return None
+    return {-1: side["before"], 1: side["after"], 0: side["adjacent"]}[_SIDE[place["relation"]]]
+
+
+def _neighbours(elements, target):
+    ids = [row["id"] for row in elements]
+    at = ids.index(target)
+    return [ids[at - 1] if at else None, ids[at + 1] if at + 1 < len(ids) else None]
+
+
+def _between(elements, target, around):
+    """Whether target sits where a control between these two neighbours sat: after the one, before the other."""
+    ids = [row["id"] for row in elements]
+    if target not in ids:
+        return False
+    at = ids.index(target)
+    before, after = around
+    return ((before is None or before not in ids or ids.index(before) < at)
+            and (after is None or after not in ids or at < ids.index(after)))
+
+
+def _choose(found, phrase, answers, elements, place=None):
+    """One element from several that a phrase could name: by a region the phrase or an answer names, by a stated place
+    or by an id an answer names. Only the phrase itself counts, so a region that shares a word with another part of
+    the request (an anchor, say) does not pick a control."""
+    if len(found) <= 1:
+        return found
+    words = _tokens(" ".join([phrase] + list(answers)))
+    for narrowed in ([row for row in found if row["region"] and _tokens(row["region"]) <= words],
+                     [row for row in found if place and holds(elements, row["id"], place)],
+                     [row for row in found if _tokens(row["id"].replace("_", " ").replace("-", " ")) <= words
+                      and any(_tokens(row["id"].replace("_", " ").replace("-", " ")) <= _tokens(answer)
+                              for answer in answers)]):
+        if len(narrowed) == 1:
+            return narrowed
+    return found
+
+
+def _which(phrase, found):
+    return (f"Which {phrase} does this request mean? The original page has {len(found)}: "
+            + "; ".join(_named(row) for row in found[:6]) + ". Reply with its id or its region.")
+
+
+def resolve(parsed, report, answers=()):
+    """The requirement, from the request and the original page: a dict, {"question": ...} when the request does not
+    single out one control or place, or None when it places nothing on this page."""
+    elements = report["elements"]
+    roles = {row["role"].casefold() for row in elements}
+
+    def anchored(place, pronoun=None):
+        if place is None:
+            return None, None
+        found = _resolve_phrase(place["anchor"], elements, roles, pronoun and pronoun["anchor"], exact=True)
+        found = _choose(found, place["anchor"], answers, elements)
+        if len(found) != 1:
+            return None, (_which(json.dumps(place["anchor"]), found) if found else None)
+        if pronoun and found == [pronoun["anchor"]] and place["anchor"].casefold() in ("it", "them", "this", "that"):
+            place = dict(place, anchor=pronoun["phrase"], words=place["said"] + " " + pronoun["phrase"])
+        return dict(place, phrase=place["anchor"], anchor=_brief(found[0])), None
+
+    place, asked = anchored(parsed["place"])
+    if asked:
+        return {"question": asked}
+    pronoun = place
+    earlier, asked = anchored(parsed["earlier"], pronoun)
+    if asked:
+        return {"question": asked}
+    subject = parsed["subject"]
+    found = _resolve_phrase(subject, elements, roles)
+    if parsed["replaced"]:
+        old = parsed["replaced"]
+        old_place, asked = anchored(old["place"], pronoun)
+        if asked and len(found) != 1:
+            return {"question": asked}
+        named = _tokens(old["phrase"])
+        replaced = found if not named else _resolve_phrase(old["phrase"], elements, roles)
+        if not replaced and not found:
+            return None  # Neither names anything on this page, as in "use json instead of pickle".
+        replaced = [row for row in replaced if not old_place or holds(elements, row["id"], old_place)] or replaced
+        replaced = _choose(replaced, old["phrase"] + " " + subject, answers, elements, old_place)
+        if len(replaced) != 1:
+            return {"question": _which(json.dumps(old["phrase"] if named else subject), replaced) if replaced else
+                    f"Which control should {json.dumps(subject)} replace? No control on the original page matches "
+                    f"{json.dumps(old['phrase'])}: " + "; ".join(_named(row) for row in elements[:8]) + "."}
+        if parsed["place"] and place is None:
+            return {"question": f"Where should {json.dumps(subject)} go? {json.dumps(parsed['place']['anchor'])} "
+                                "does not match a control on the original page."}
+        target = replaced[0]
+        return dict(kind="replace", subject=subject, replaced=_brief(target), place=place,
+                    around=_neighbours(elements, target["id"]), result=parsed["result"], quoted=parsed["quoted"],
+                    words=parsed["sentence"])
+    if parsed["place"] and place is None:
+        if found and (parsed["moves"] or parsed["earlier"]):
+            return {"question": f"Where should {json.dumps(subject)} go? {json.dumps(parsed['place']['anchor'])} does "
+                                "not match a control on the original page."}
+        return None
+    found = _choose(found, subject, answers, elements, earlier)
+    if len(found) > 1:
+        return {"question": _which(json.dumps(subject), found)}
+    if not found:
+        if place and not (parsed["moves"] or parsed["earlier"]) and parsed["intent"] not in ("fix", "refactor"):
+            return dict(kind="add", subject=subject, place=place, result="new", quoted=[], words=parsed["sentence"])
+        if place and (parsed["moves"] or parsed["earlier"]):
+            return {"question": f"Which control should go {place['words']}? {json.dumps(subject)} does not match a "
+                                "control on the original page: " + "; ".join(_named(row) for row in elements[:8]) + "."}
+        return None
+    target = found[0]
+    if place is None:
+        if parsed["moves"]:
+            return {"question": f"Where should {_named(target)} go? Name the control it should sit above or below."}
+        return None
+    if place["anchor"]["id"] == target["id"]:
+        return {"question": f"Where should {_named(target)} go? The request places it relative to itself."}
+    if earlier and not holds(elements, target["id"], earlier):
+        return {"question": f"On the original page {_named(target)} is not {earlier['words']}. Where is the one this "
+                            "request means, and where should it go?"}
+    if holds(elements, target["id"], place):
+        if parsed["moves"] or earlier:
+            return {"question": f"{_named(target)} is already {place['words']} on the original page. Where should it go?"}
+        return None  # The place only says which control is meant.
+    return dict(kind="move", subject=subject, control=_brief(target), place=place, earlier=earlier,
+                result=parsed["result"], quoted=parsed["quoted"], words=parsed["sentence"])
+
+
+def unresolved(parsed):
+    """A requirement no probe resolved: what the request's words alone say about it. None for a fix or refactor whose
+    place only says which control is meant."""
+    kind = "replace" if parsed["replaced"] else "move" if parsed["moves"] or parsed["earlier"] else "place"
+    if kind == "place" and parsed["intent"] in ("fix", "refactor"):
+        return None
+    return dict(kind=kind, subject=parsed["subject"], place=parsed["place"], earlier=parsed["earlier"],
+                result=parsed["result"], quoted=parsed["quoted"], words=parsed["sentence"], probe=None)
+
+
+def _shown(value):
+    return json.dumps(value, ensure_ascii=False)[:300]
+
+
+def _outcome(req, name, start, finish, original, candidate):
+    """(status, reason) for what operating the control displays: original's control on the original, candidate's on
+    the candidate."""
+    first, second = original["actions"].get(start), candidate["actions"].get(finish)
+    action = f"operating {name}"
+    for label, seen in (("original", first), ("candidate", second)):
+        if seen is None:
+            return UNVERIFIED, f"the probe did not report {action} on the {label}, so its result is unverified."
+        if seen["before"] == seen["after"]:
+            return UNVERIFIED, (f"on the {label} the page displayed {_shown(seen['after'])} both before and after "
+                                f"{action}, so the probe does not show what operating it does.")
+    if req["result"] == "changed":
+        flat = json.dumps(second["after"], ensure_ascii=False)
+        if not req["quoted"]:
+            return UNVERIFIED, (f"the request changes what {action} displays without quoting the new result, so the new "
+                                f"result ({_shown(second['after'])}) is not verified automatically.")
+        missing = [text for text in req["quoted"] if text not in flat]
+        if missing:
+            return CONTRADICTED, (f"the request asks {action} to display {json.dumps(missing[0])}, but on the candidate "
+                                  f"it displays {_shown(second['after'])}.")
+        return VERIFIED, (f"{action} displays the requested {', '.join(map(json.dumps, req['quoted']))} on the candidate "
+                          f"(on the original it displayed {_shown(first['after'])}).")
+    if first["after"] != second["after"]:
+        return CONTRADICTED, (f"{action} displayed {_shown(first['after'])} on the original and displays "
+                              f"{_shown(second['after'])} on the candidate, and the request does not change what it does.")
+    return VERIFIED, f"{action} displays the same {_shown(second['after'])} on both, which differs from what each displayed just before."
+
+
+def _where(elements, target, place):
+    """Where target sits relative to place's anchor, in the words of the relation the request used."""
+    side = _side(elements, target, place["anchor"]["id"])
+    if side is None:
+        return "elsewhere"
+    pair = ("above", "below") if place["said"] in ("above", "below", "over", "under", "underneath", "beneath",
+                                                    "on top of") else ("before", "after")
+    return f"{pair[0] if side['before'] else pair[1]} {place['phrase']}"
+
+
+def verify(req, original, candidate, same_fixture):
+    """(status, reasons, unverified) for the requirement, from the probe's report on each version."""
+    if req.get("probe") is None:
+        what = f"{json.dumps(req['subject'])}" + (f" {req['place']['words']}" if req.get("place") else "")
+        return UNVERIFIED, [f"No project UI probe observed the original page, so which control {what} names, where it "
+                            "was, and what operating it displays are unverified. Checks written with this candidate "
+                            "cannot stand in for that."], ["control", "location", "action"], "probe"
+    for label, seen in (("original", original), ("candidate", candidate)):
+        if not isinstance(seen, dict) or "error" in seen:
+            why = (seen or {}).get("error", "it did not run") if isinstance(seen, dict) else "it did not run"
+            return UNVERIFIED, [f"The project's UI probe did not report the {label} page: {why}."], ["control", "location", "action"], "report"
+    if not same_fixture:
+        return UNVERIFIED, ["The project's UI probe did not use one and the same fixture file on both versions."], \
+            ["control", "location", "action"], "report"
+    after = candidate["elements"]
+    ids = {row["id"]: row for row in after}
+    place = req.get("place")
+    if place and place["anchor"]["id"] not in ids:
+        return UNVERIFIED, [f"{_named(place['anchor'])} is not on the candidate page under the same id, so whether the "
+                            f"control is {place['words']} is unverified."], ["location"], "report"
+    if req["kind"] == "add":
+        made = [row for row in after if row["id"] not in {e["id"] for e in original["elements"]}
+                and _matches(req["subject"], row, {e["role"].casefold() for e in after})]
+        there = [row for row in made if holds(after, row["id"], place)]
+        if not made:
+            return UNVERIFIED, [f"The project's UI probe lists no new control matching {json.dumps(req['subject'])} on "
+                                f"the candidate page, so whether it is {place['words']} is unverified."], ["location"], "report"
+        if not there:
+            return CONTRADICTED, [f"The new {', '.join(map(_named, made[:3]))} is not {place['words']} on the "
+                                  "candidate page."], [], "not_met"
+        if len(there) > 1:
+            return UNVERIFIED, [f"Several new controls match {json.dumps(req['subject'])} {place['words']}: "
+                                + "; ".join(map(_named, there[:4])) + "."], ["control"], "report"
+        return VERIFIED, [f"{_named(there[0])} is new: the original page has no control matching "
+                          f"{json.dumps(req['subject'])}, and the candidate shows it {place['words']}."], [], ""
+    if req["kind"] == "move":
+        control = req["control"]
+        name = _named(control)
+        if control["id"] not in ids:
+            return UNVERIFIED, [f"{name} is not on the candidate page under the same id, so the control "
+                                f"{place['words']} there is not shown to be the one that moved."], ["control"], "report"
+        reasons, status = [], VERIFIED
+        if not holds(after, control["id"], place):
+            stayed = holds(after, control["id"], req["earlier"]) if req.get("earlier") else (
+                _side(after, control["id"], place["anchor"]["id"]) == _side(original["elements"], control["id"],
+                                                                                place["anchor"]["id"]))
+            status = CONTRADICTED
+            reasons.append(f"{name} is not {place['words']} on the candidate page" + (
+                ": it stayed where it was on the original." if stayed else "."))
+        result, said = _outcome(req, control["label"] or control["id"], control["id"], control["id"], original, candidate)
+        if status == VERIFIED and result == VERIFIED:
+            was = req["earlier"]["words"] if req.get("earlier") else _where(original["elements"], control["id"], place)
+            return VERIFIED, [f"{name} was {was} on the original page and is {place['words']} on the candidate, and "
+                              + said], [], ""
+        # Only a verified place and a verified result verify a move: anything else contradicts it or leaves it open.
+        status = CONTRADICTED if CONTRADICTED in (status, result) else UNVERIFIED
+        reasons.append(said[0].upper() + said[1:])
+        missing = [] if status == CONTRADICTED else ["action"]
+        return status, reasons, missing, "not_met" if status == CONTRADICTED else "report"
+    replaced = req["replaced"]
+    roles = {row["role"].casefold() for row in after}
+    matching = [row for row in after if _matches(req["subject"], row, roles)]
+    where = place["words"] if place else f"where {_named(replaced)} was"
+    there = [row for row in matching if (holds(after, row["id"], place) if place else _between(after, row["id"], req["around"]))]
+    still = replaced["id"] in ids and _between(after, replaced["id"], req["around"]) and all(
+        ids[replaced["id"]][key] == replaced[key] for key in ("role", "label"))
+    if still and (not there or there == [ids[replaced["id"]]]):
+        return CONTRADICTED, [f"{_named(replaced)} is unchanged where it was on the candidate page: nothing replaced it"
+                              + (f", and nothing matching {json.dumps(req['subject'])} is {place['words']}." if place else ".")], [], "not_met"
+    if not there:
+        return CONTRADICTED, [f"No control matching {json.dumps(req['subject'])} is {where} on the candidate page."], [], "not_met"
+    if len(there) > 1:
+        return UNVERIFIED, [f"Several controls match {json.dumps(req['subject'])} {where}: "
+                            + "; ".join(map(_named, there[:4])) + "."], ["control"], "report"
+    if still:
+        return CONTRADICTED, [f"{_named(replaced)} is still where it was on the candidate page, so it was not replaced."], [], "not_met"
+    new = there[0]
+    result, said = _outcome(req, _named(new), replaced["id"], new["id"], original, candidate)
+    if result == VERIFIED:
+        return VERIFIED, [f"{_named(new)} takes the place of {_named(replaced)}: it is {where} on the candidate page, "
+                          f"and the original control is no longer there. Operating {replaced['label'] or replaced['id']} "
+                          f"on the original and {new['label'] or new['id']} on the candidate: " + said], [], ""
+    return result, [said[0].upper() + said[1:]], [] if result == CONTRADICTED else ["action"], \
+        "not_met" if result == CONTRADICTED else "report"
+
+
+def describe(req):
+    """One sentence for the operator: what this request was resolved to, before anything runs."""
+    if req.get("probe") is None:
+        verb = {"move": "moves", "replace": "replaces"}.get(req["kind"], "places")
+        held = ("a declared check cannot verify that, so this candidate is kept with its patch but cannot be accepted"
+                if req["kind"] in ("move", "replace") else
+                "this candidate can be accepted only when a declared check reports that control missing on the original "
+                "and shows it on the candidate; otherwise it is kept with its patch but cannot be accepted")
+        return (f"This request {verb} {json.dumps(req['subject'])} on the page, and no project UI probe is registered "
+                f"to observe the original: {held}.")
+    if req["kind"] == "add":
+        return (f"RockFlow resolved this request against the original page: {json.dumps(req['subject'])} is new and "
+                f"goes {req['place']['words']}. The project's UI probe checks that the candidate shows it there.")
+    result = ("what operating it displays changes as the request says" if req["result"] == "changed"
+              else "operating it must display the same result as before")
+    if req["kind"] == "move":
+        return (f"RockFlow resolved this request against the original page: {_named(req['control'])} moves "
+                f"{req['place']['words']}, and {result}. The project's UI probe checks both on the original and on "
+                "this candidate with the same fixture; the candidate's own tests cannot stand in for it.")
+    return (f"RockFlow resolved this request against the original page: {json.dumps(req['subject'])} replaces "
+            f"{_named(req['replaced'])}" + (f" and goes {req['place']['words']}" if req.get("place") else " in its place")
+            + f", and {result}. The project's UI probe checks both on the original and on this candidate with the "
+            "same fixture; the candidate's own tests cannot stand in for it.")
+
+
+def _steps(req, reasons):
+    subject = _named(req["control"]) if req.get("control") else _named(req["replaced"]) if req.get("replaced") else \
+        json.dumps(req["subject"])
+    where = req["place"]["words"] if req.get("place") else "in the place of the control it replaces"
+    steps = [" ".join(reasons)[:600],
+             f"Open the original and this candidate in Preview with the same data. Confirm {subject} is {where} on the "
+             "candidate" + (" and was elsewhere on the original." if req["kind"] != "add" else ".")]
+    if req["kind"] != "add":
+        steps.append(f"Operate it on both and confirm what each displays "
+                     + ("changes as the request says." if req["result"] == "changed" else "is the same."))
+    return steps
+
+
+def apply(proof, req, verdict, binding, *, decides=True):
+    """Record the requirement's verdict in the proof. It decides what the request's control and action show: a
+    declared check cannot stand in for it, and its contradiction stops the candidate whatever the checks showed."""
+    status, reasons, missing, correct = verdict
+    seen = proof.setdefault("ui_behavior", dict(version=1, observations={}, binding=binding))
+    seen["binding"] = binding
+    record = dict(kind=req["kind"], subject=req["subject"], status=status, reason=" ".join(reasons)[:1500],
+                  unverified=missing, words=req.get("words", ""), probe=req.get("probe"))
+    for key in ("control", "replaced", "place", "earlier", "result", "quoted"):
+        if req.get(key) is not None:
+            record[key] = req[key]
+    if correct:
+        record["correct"] = CORRECT[correct]
+    seen["request"] = record
+    said = " ".join(reasons)
+    if status == CONTRADICTED:
+        if (proof.get("status") == "not_demonstrated" and seen.get("blocker")
+                and seen["blocker"].get("issue") != "nothing_changed"):
+            # A declared check already stopped it: both are said, the declared check's code is kept.
+            proof["reason"] = (proof["reason"] + " The request itself is not met either: " + said)[:2000]
+            return
+        seen["blocker"] = dict(issue="request_not_met", correct=CORRECT["not_met"])
+        proof.update(status="not_demonstrated", reason_code="ui_request_not_met", request_coverage="unverified",
+                     reason=(said + " To correct: " + CORRECT["not_met"])[:2000])
+        return
+    if proof.get("status") == "not_demonstrated" and seen.get("blocker") and seen["blocker"].get("issue") != "nothing_changed":
+        return  # A declared check that contradicts or cannot be read stops the candidate on its own.
+    if status == UNVERIFIED:
+        record["items"] = [dict(test="request::" + (req.get("control") or req.get("replaced") or {}).get("id", req["subject"]),
+                                steps=_steps(req, reasons))]
+        held = (said + " The candidate and its exact patch are kept, but Accept is held back until this is shown. "
+                "To correct: " + CORRECT[correct])[:2000]
+        if decides and not proof.get("incomplete"):
+            seen.pop("blocker", None)
+            proof.update(status="manual_preview", reason_code="ui_request_unverified", request_coverage="unverified",
+                         reason=held)
+        else:
+            proof.setdefault("warnings", []).append(held)
+        return
+    if req["kind"] in ("add", "place") or not decides:
+        return  # A new control's result is the declared checks' to show; other evidence keeps its own status.
+    if proof.get("status") == "manual_preview":
+        return  # A declared check that could not run here stays listed.
+    seen.pop("blocker", None)
+    proof.update(status="ui_behavior_demonstrated", reason_code="ui_request_verified", request_coverage="ui_request",
+                 reason=(said + " The project's UI probe observed both versions with the same fixture.")[:2000])
+
+
+def shown_new(req, rows):
+    """Without a probe, a request that places a control is shown to add it only by a declared check that ran on the
+    original and reported that same control missing, with nothing an existing control showed beside it. A move or a
+    replacement needs the original page observed and is never shown this way."""
+    if req["kind"] != "place":
+        return False
+    outcomes = [row["outcome"] for row in rows.values()]
+    words = _tokens(req["subject"])
+    return (any(row["outcome"] == "introduced" and _tokens(row["control"]) and _tokens(row["control"]) <= words
+                for row in rows.values())
+            and not any(outcome in ("demonstrated", "kept", "moved", "unchanged") for outcome in outcomes))

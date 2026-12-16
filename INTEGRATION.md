@@ -800,7 +800,10 @@ the original run as well), both sides' status and displayed value, and an
 | `not_demonstrated` | `ui_not_kept` | A result declared to stay the same, or a moved control's result, differs on the original. |
 | `not_demonstrated` | `ui_not_moved` | A control declared moved is already where the candidate shows it on the original. |
 | `manual_preview` | `ui_check_not_automated` | The declared check was skipped here. |
-| `manual_preview` | `ui_move_unproven` | A move that no declared check showed still works. The candidate and its patch are kept; Accept is refused. |
+| `manual_preview` | `ui_move_unproven` | A declared moved check could not establish what operating its control does. The candidate and its patch are kept; Accept is refused. |
+| `ui_behavior_demonstrated` | `ui_request_verified` | The project's UI probe showed the requested control where the request puts it, doing what it did (see below). |
+| `not_demonstrated` | `ui_request_not_met` | The requested control stayed where it was, its result changed, or the requested replacement is not there. |
+| `manual_preview` | `ui_request_unverified` | No probe, an unreadable probe report, a control that changed id, or an action the probe did not operate. The candidate and its patch are kept; Accept is refused. |
 
 A declaration may add `"original"`: `"same"` for a result this change keeps
 (both versions must display it), `"absent"` for a control new with this change
@@ -812,13 +815,59 @@ just after, as `{"location": ..., "before_action": ..., "result": ...}`. Its
 expected value is `{"location": ..., "result": ...}`. The candidate must show
 it at the expected location and the original elsewhere, operating it must
 change what is displayed on both versions, and the result must be the same on
-both. When the request asks to move something (other than a
-behavior-preserving refactor), each existing control whose display changed
-needs such a check of its own. A check of where it sits, a separate check that
-operates a control with the same label, or a check that reads a table or
-caption that operating it does not change does not count: the candidate is
-kept with its exact patch, Accept is refused with the `manual_preview`
-blocker, and the proof says what is missing (`ui_move_unproven`).
+both. A declared moved check is evidence about the control it operates; it never
+decides a request by itself (see the next section).
+
+### Requested controls and the project's UI probe
+
+A request that moves, places or replaces a control decides what counts as
+proof: the requested control, its place and its click result. RockFlow resolves
+them from the request and the original page before any model call
+(`rockflow/ui_requests.py`), and the candidate's own tests cannot substitute
+another control, place or result. The original page is observed by a check the
+project registers with `"ui_probe": true`: a behavioral baseline check whose
+files are protected paths (no plan may touch them). Each run prints one line:
+
+```
+ROCKFLOW_UI_PROBE {"fixture": "tests/fixtures/board_tasks.json",
+                   "elements": [{"id": "tasks", "role": "table", "label": "Tasks", "region": "main"},
+                                {"id": "export", "role": "button", "label": "Export", "region": "main"}],
+                   "actions": {"export": {"before": {"status": ""}, "after": {"status": "Exported 3 tasks"}}}}
+```
+
+`elements` lists the page in reading order with a stable `id`, `role`, visible
+`label` and containing `region`; `actions` holds what the page displayed just
+before and after the probe operated each control. At most one probe per project.
+It runs on the original when a request places something on the page, and on the
+candidate after approval.
+
+The kind is resolved from the original page, not from a verb. A control the
+original has, given a place it is not in, moves ("Put Export above the task
+table instead of below it" is a move; a stated earlier place must be true on the
+original). "In place of", "instead of" a control, or "replace X with Y" replaces
+it. A control the original lacks, given a place, is added (unless the request
+reports a defect or keeps behavior). A place the control already has only says
+which control is meant. When labels collide, the request's region, a stated
+earlier place or one answer picks one id; otherwise one focused question is
+asked before planning, and an answer that still does not single one out stops.
+Bare "before" and "after" are not read as places.
+
+A move or replacement is verified only when, with one fixture on both versions,
+the same control (by id; for a replacement, the control now in the old one's
+place) was where the request says on the original, is where it puts it on the
+candidate, and operating it displays the same result on both, different from
+what each displayed just before. A result the request changes is verified only
+against text the request quotes; otherwise it stays unverified. A control that
+stayed put, a changed result or a missing replacement stops the candidate
+(`ui_request_not_met`); a declared check that already stopped it keeps its own
+code and the request's finding is added to the reason. Missing or inconclusive
+evidence keeps the candidate and its exact patch, refuses Accept with the
+`manual_preview` blocker and names the unverified control, location or action
+(`ui_request_unverified`). Without a probe, the requirement applies when the
+candidate declares UI checks (a code request, such as moving a helper function,
+declares none, and the usual evidence rules decide it): a moved or replaced
+control is then never verified, and a new control can still be shown by a
+declared `"absent"` check of it.
 
 A request worded as an addition whose patch changes existing program code
 needs a result observed on both versions (a test that fails on the original

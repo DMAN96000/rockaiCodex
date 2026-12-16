@@ -5,11 +5,14 @@ exported. The project owns a small stand-in browser (tests/page_driver.py) and o
 board_tasks.json), and registers no example file. Each case is compared by running the same declared UI check with the
 same fixture on the original and on the candidate:
 
-- moving the button: one check declared "original": "moved" finds the button on both versions, reports where it
-  sits, presses it and reports what was displayed just before and just after. It shows that the same button moved and
-  that pressing it still gives the same result. Where it sits, a separate check with the same label, or a check that
-  reads something pressing it does not change does not show that: the candidate and its patch are kept, Accept is held
-  back, and what is missing is said;
+- moving or replacing a control: the request decides what counts as proof. RockFlow resolves the requested control
+  (by its stable id, and its region where labels collide), its place and its click result from the request and the
+  original page, through the project's own UI probe (tests/ui_probe.py, protected, run on both versions with one
+  fixture). A check the candidate declares can add evidence but never stands in for another control, place or result.
+  The kind is resolved from the original page, not from a verb: "Put Export above the table instead of below it" moves
+  it, "in place of" replaces. A move whose button stayed put or whose click result changed, or a replacement that is not
+  there, stops; one the probe cannot establish is kept with its exact patch, never acceptable, and what is unverified is
+  named. Without a probe, a moved or replaced control is never verified;
 - a new button: declared "original": "absent", so the original's check must run and report it missing;
 - relabeling: wording such as "layout only" or "add" never weakens what a patch that changes behavior must show:
   a patch that changes existing code, rather than only adding new code next to it, needs a result observed on both
@@ -25,7 +28,7 @@ import unittest
 from unittest.mock import patch
 
 from example.dashboard.fixture import MODELS
-from rockflow import ui_observations
+from rockflow import ui_observations, ui_requests
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.onboarding import regression_check
@@ -122,6 +125,66 @@ def _write():
         sys.__stdout__.write("ROCKFLOW_UI_OBSERVATION " + json.dumps(row) + "\\n")
     sys.__stdout__.flush()
 '''
+# The project's own probe of the page. It is protected, so no candidate can change it, and it reads one fixture of
+# its own: every element in reading order with a stable id, its role, label and region, and what pressing each
+# button displays just before and just after.
+PROBE = "tests/ui_probe.py"
+PROBE_TEXT = '''"""The board page as the project observes it: its elements in reading order and what each button does."""
+from html.parser import HTMLParser
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import board  # noqa: E402
+
+FIXTURE = "tests/fixtures/board_tasks.json"
+
+
+class _Page(HTMLParser):
+    def __init__(self, text):
+        super().__init__()
+        self.elements, self.status, self._text, self._regions, self._in_status = [], "", None, ["main"], False
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "section":
+            self._regions.append(attrs.get("id", "section"))
+        elif tag in ("h1", "button", "table"):
+            ident = attrs.get("name") or attrs.get("id") or tag
+            role = {"h1": "heading", "button": "button", "table": "table"}[tag]
+            self.elements.append(dict(id=ident, role=role, label="", region=self._regions[-1]))
+            self._text = None if tag == "table" else self.elements[-1]
+        elif tag == "caption" and self.elements and self.elements[-1]["role"] == "table":
+            self._text = self.elements[-1]
+        elif tag == "p" and attrs.get("id") == "status":
+            self._in_status = True
+
+    def handle_endtag(self, tag):
+        if tag == "section":
+            self._regions.pop()
+        elif tag in ("h1", "button", "caption"):
+            self._text = None
+        elif tag == "p":
+            self._in_status = False
+
+    def handle_data(self, data):
+        if self._text is not None:
+            self._text["label"] += data
+        if self._in_status:
+            self.status += data
+
+
+tasks = json.loads((Path(__file__).resolve().parent.parent / FIXTURE).read_text())
+page = _Page(board.page(tasks))
+actions = {}
+for element in page.elements:
+    if element["role"] == "button":
+        actions[element["id"]] = {"before": {"status": page.status},
+                                  "after": {"status": _Page(board.page(tasks, {element["id"]: "1"})).status}}
+print("ROCKFLOW_UI_PROBE " + json.dumps({"fixture": FIXTURE, "elements": page.elements, "actions": actions}))
+'''
 EXISTING_TEST = ("import unittest\n\nimport board\n\n\nclass Board(unittest.TestCase):\n"
                  "    def test_title(self):\n        self.assertIn('<h1>Tasks</h1>', board.page([]))\n")
 WHERE = "Export.test_export_sits_above_the_table"
@@ -175,6 +238,68 @@ TABLE = '''    def test_the_table_lists_the_tasks(self):
 UNRELATED = ("import unittest\n\nimport board\n\n\nclass Title(unittest.TestCase):\n"
              "    def test_title_is_still_shown(self):\n        self.assertIn('<h1>Tasks</h1>', board.page([]))\n")
 
+# A board with two buttons under a captioned task table: the requests Astra reproduced.
+TWO = '''"""The task board of a fictional orchard, with two buttons under its table."""
+import html
+
+
+def page(tasks, query=None):
+    """The board for one request. query holds a pressed button, such as {"export": "1"}."""
+    query = query or {}
+    rows = "".join('<tr class="task"><td>%s</td></tr>' % html.escape(task["title"]) for task in tasks)
+    status = ""
+    if query.get("export"):
+        status = '<p id="status">Exported %d tasks</p>' % len(tasks)
+    if query.get("print"):
+        status = '<p id="status">Sent %d tasks to the printer</p>' % len(tasks)
+    table = '<table id="tasks"><caption>Tasks</caption>' + rows + "</table>"
+    buttons = '<button name="export">Export</button><button name="print">Print</button>'
+    return "<h1>Tasks</h1>" + table + buttons + status
+'''
+_BELOW = '''    buttons = '<button name="export">Export</button><button name="print">Print</button>'
+    return "<h1>Tasks</h1>" + table + buttons + status'''
+EXPORT_UP = TWO.replace(_BELOW, '''    return ("<h1>Tasks</h1>" + '<button name="export">Export</button>' + table
+            + '<button name="print">Print</button>' + status)''')
+PRINT_UP = TWO.replace(_BELOW, '''    return ("<h1>Tasks</h1>" + '<button name="print">Print</button>' + table
+            + '<button name="export">Export</button>' + status)''')
+EXPORT_UP_CHANGED = EXPORT_UP.replace("Exported %d tasks", "%d tasks exported")
+CAPTIONED = TWO.replace("<caption>Tasks</caption>", "<caption>All tasks</caption>")
+# Export above the table under another id: nothing shows it is the same control.
+RENAMED_UP = EXPORT_UP.replace('query.get("export")', 'query.get("export_now")').replace('name="export"', 'name="export_now"')
+# Export replaced, where it was, by an Export shortcut that does what it did, or that reports something else.
+SHORTCUT = TWO.replace('query.get("export")', 'query.get("export_shortcut")').replace(
+    '<button name="export">Export</button>', '<button name="export_shortcut">Export shortcut</button>')
+SHORTCUT_CHANGED = SHORTCUT.replace("Exported %d tasks", "%d tasks exported")
+SHORT_REPLACE = "Add an Export shortcut in place of the one below it."
+LONG_REPLACE = "Add an Export shortcut above the task table, in place of the one below it."
+# Two buttons labeled Export: one in a toolbar above the heading, one in the footer under the table.
+COLLIDING = TWO.replace('query.get("export")', 'query.get("export") or query.get("export_top")').replace(_BELOW, '''    toolbar = '<section id="toolbar"><button name="export_top">Export</button></section>'
+    footer = '<section id="footer"><button name="export">Export</button><button name="print">Print</button></section>'
+    return toolbar + "<h1>Tasks</h1>" + table + footer + status''')
+COLLIDING_MOVED = COLLIDING.replace('''    footer = '<section id="footer"><button name="export">Export</button><button name="print">Print</button></section>'
+    return toolbar + "<h1>Tasks</h1>" + table + footer + status''', '''    footer = '<section id="footer"><button name="print">Print</button></section>'
+    return toolbar + "<h1>Tasks</h1>" + '<button name="export">Export</button>' + table + footer + status''')
+CAPTION = "Export.test_the_table_caption"
+PRINT_FIRST_TEST = '''import json
+import unittest
+from pathlib import Path
+
+import board
+
+
+class PrintFirst(unittest.TestCase):
+    def test_print_sits_above_the_table(self):
+        page = board.page(json.loads(Path("tests/fixtures/board_tasks.json").read_text()))
+        self.assertLess(page.index('name="print"'), page.index("<table"))
+'''
+CAPTION_CHECK = '''    def test_the_table_caption(self):
+        displayed = {"caption": re.search("<caption>(.*?)</caption>", board.page(TASKS)).group(1)}
+        page_driver.report(self, displayed=displayed)
+        self.assertEqual(displayed, ROCKFLOW_UI_OBSERVATIONS["%s"]["expected"])
+''' % CAPTION
+EXPORTED_3 = {"status": "Exported 3 tasks"}
+CHANGED_RESULT = 'displayed {"status": "Exported 3 tasks"} on the original and displays {"status": "3 tasks exported"} on the candidate'
+
 
 def declared(name, expected, action, original=None, control="Export"):
     row = dict(fixture=FIXTURE, control=control, action=action, expected=expected)
@@ -199,6 +324,15 @@ def move_test(action_original="same", action_expected=EXPORTED):
                         **declared(PRESS, action_expected, "press Export", action_original)), [PLACEMENT, ACTION])
 
 
+def moved_check(button, label, location, result):
+    """A declared moved check of the named button, as the candidate wrote it."""
+    name = "Export.test_%s_moves" % button
+    method = MOVE_CHECK.replace("test_export_moves_and_still_exports", "test_%s_moves" % button).replace(
+        'page.press("export")', 'page.press("%s")' % button).replace(MOVE, name)
+    return ui_test(declared(name, {"location": location, "result": result}, "press " + label, "moved", control=label),
+                   [method])
+
+
 def edit(old, new, path=SOURCE):
     return dict(path=path, old=old, new=new)
 
@@ -212,12 +346,13 @@ class Model:
     label = "scripted board change"
 
     def __init__(self, rounds):
-        self.rounds, self.implement_calls, self.reviewed, self.feedback = rounds, 0, [], []
+        self.rounds, self.implement_calls, self.reviewed, self.feedback, self.roles = rounds, 0, [], [], []
 
     def for_model(self, entry):
         return self
 
     def complete(self, role, system, ctx):
+        self.roles.append(role)
         if role == "intake":
             return {"action": "change", "target": "board"}
         if role in ("plan", "implement") and not ctx["observations"]:
@@ -238,6 +373,8 @@ class Model:
 
 class Board(unittest.TestCase):
     app = APP
+    probe = True  # The project registers its UI probe. Without it, a moved or replaced control is never verified.
+    regression_protects_probe = True  # The generated regression check protects every file under tests/, the probe too.
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -245,7 +382,7 @@ class Board(unittest.TestCase):
         root = Path(tmp.name)
         project = root / "board"
         files = {SOURCE: self.app, DRIVER: DRIVER_TEXT, FIXTURE: json.dumps(TASKS, indent=1) + "\n",
-                 EXISTING: EXISTING_TEST}
+                 EXISTING: EXISTING_TEST, **({PROBE: PROBE_TEXT} if self.probe else {})}
         for name, content in files.items():
             (project / name).parent.mkdir(parents=True, exist_ok=True)
             (project / name).write_text(content)
@@ -256,11 +393,19 @@ class Board(unittest.TestCase):
         self.repo.git("add", ".")
         self.repo.git("commit", "-m", "A fictional task board")
         self.base = self.repo.head("main")
-        check = regression_check(sys.executable, "unittest", sorted(files), [EXISTING])
+        listed = sorted(files) if self.regression_protects_probe else sorted(set(files) - {PROBE})
+        checks = [regression_check(sys.executable, "unittest", listed, [EXISTING])]
+        if not self.regression_protects_probe:
+            checks[0]["protect_baseline_tests"] = False
+        if self.probe:
+            checks.append(dict(name="ui-probe", argv=[sys.executable, PROBE], kind="behavioral", always=False,
+                               baseline=True, visibility="visible", ui_probe=True, protected_paths=[PROBE],
+                               purpose="List the board's controls in reading order and what pressing each displays.",
+                               applies_when="A request places, moves or replaces a control on the page."))
         config = root / "board.json"
         save(config, {"repo": "board", "storage": "runs", "base": "main", "read": ["*"],
                       "write": [SOURCE, "tests/*.py", "tests/fixtures/*.json"], "adapter": "workflow_apps:AppModel",
-                      "checks": [check]})
+                      "checks": checks})
         self.ws = Workspace(root / "home")
         save(self.ws.home / "projects.json", {"projects": [dict(id="board", name="board", config=str(config))]})
         save(self.ws.home / "models.json", MODELS)
@@ -325,114 +470,145 @@ class Board(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), run["commit"])
         self.assertEqual((self.repo.root / SOURCE).read_text(), source)
 
+    def request(self, run):
+        return run["proof_of_fix"]["ui_behavior"]["request"]
 
-class MovedButton(Board):
-    REQUEST = "Move the Export button above the task table. Pressing it should do exactly what it does now."
-
-    def test_a_move_reaches_the_checks_and_review_without_a_made_up_call_example(self):
-        """The move stopped before any check for want of a registered example. RockFlow asks once for a check that
-        observes it, and one declared check shows the same button moved and still does what it did."""
-        run = self.run_request(self.REQUEST, [edit(APP, MOVED)], [added(moved_test())])
-        self.assertEqual(self.model.implement_calls, 2)
-        asked = self.model.feedback[1]["regression_evidence"]
-        self.assertIn("No test in this candidate observes the change", asked)
-        self.assertIn('"original": "moved"', asked)
-        self.assertNotIn("before-and-after case in", asked)  # No literal direct-call example is asked for.
-        # Before approval the operator is told what the check compares.
-        self.assertIn("declared as a control this change moves", self.pending["question"])
-        self.assertNotIn("cannot be accepted", self.pending["question"])
-        self.assertNotIn("requested_calls", self.pending["evidence_plan"])
+    def assert_verified(self, run, source=None, kind="move"):
+        """The project's probe showed the requested control where the request puts it, doing what was asked."""
         self.assertEqual(run["status"], "ready", run.get("error"))
         proof = run["proof_of_fix"]
-        self.assertEqual((proof["status"], proof["reason_code"]), ("ui_behavior_demonstrated", "ui_control_moved"))
-        row = self.rows(run)[MOVE]
-        self.assertEqual((row["outcome"], row["original"]), ("moved", "moved"))
-        self.assertEqual(row["baseline"]["displayed"], {"location": ["table", "button:export"],
-                                                        "before_action": {"status": ""}, "result": EXPORTED})
-        self.assertEqual(row["candidate"]["displayed"], dict(MOVED_TO, before_action={"status": ""}))
-        self.assertIn("both then display the same", proof["reason"])
-        self.assertEqual(proof["ui_behavior"]["move"], {"status": "verified", "controls": ["export"]})
-        # One fixture, the project's own, the same file on both versions.
-        blob = self.repo.output("rev-parse", self.base + ":" + FIXTURE)
-        self.assertEqual((row["fixture"]["blob"], row["fixture"]["origin"]), (blob, "project"))
-        self.assertEqual(run["attempts"][-1]["checks"][0]["code"], 0)
-        self.assertEqual(len(self.model.reviewed), 1)
-        self.assertEqual(self.model.reviewed[0]["proof_of_fix"]["status"], "ui_behavior_demonstrated")
+        self.assertEqual((proof["status"], proof["reason_code"]), ("ui_behavior_demonstrated", "ui_request_verified"))
+        self.assertEqual((self.request(run)["kind"], self.request(run)["status"]), (kind, "verified"))
+        self.assertIn("The project's UI probe observed both versions with the same fixture.", proof["reason"])
+        if source is None:
+            self.assertTrue(self.ws.acceptance("board", run["id"])["eligible"])
+        else:
+            self.assert_accepted(run, source)
+        return proof
+
+    def assert_not_met(self, run, *shown, code="ui_request_not_met"):
+        """Stopped: the requested control, place or result is contradicted on the candidate."""
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
+        proof = run["proof_of_fix"]
+        self.assertEqual((proof["status"], proof["reason_code"]), ("not_demonstrated", code))
+        self.assertEqual(self.request(run)["status"], "contradicted")
+        if code == "ui_request_not_met":
+            self.assertIn("To correct: " + ui_requests.CORRECT["not_met"], run["error"])
+        else:
+            self.assertIn("The request itself is not met either", run["error"])
+        for text in shown:
+            self.assertIn(text, run["error"])
+        self.assertNotIn("commit", run)
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+        return proof
+
+    def assert_unverified(self, run, *shown):
+        """Kept with its exact patch, never acceptable, and the unverified control, place or action is named."""
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        proof = run["proof_of_fix"]
+        self.assertEqual((proof["status"], proof["reason_code"]), ("manual_preview", "ui_request_unverified"))
+        self.assertEqual(self.request(run)["status"], "unverified")
+        for text in shown + ("Accept is held back",):
+            self.assertIn(text, proof["reason"])
+        patch = self.ws.candidate_patch("board", run["id"])
+        self.assertEqual((patch["state"], patch["tree"]), ("changes", run["candidate_tree"]))
+        self.assertEqual(patch["diff"], self.repo.diff("--src-prefix=a/", "--dst-prefix=b/", "--unified=3",
+                                                       self.base, run["candidate_tree"], complete=True))
+        preview = self.ws.acceptance("board", run["id"], include_diff=True)
+        self.assertFalse(preview["eligible"])
+        self.assertIn("manual_preview", [blocker["code"] for blocker in preview["blockers"]])
+        self.assertIn(self.request(run)["reason"][:200], " ".join(preview["manual_preview"]["checklist"]))
+        with self.assertRaises(Stop):
+            self.ws.accept("board", run["id"], run["commit"])
+        self.assertEqual(self.repo.head("main"), self.base)
+        return proof
+
+
+class MovedButton(Board):
+    """A request that moves the Export button. The project's probe resolves the button on the original page and checks
+    that same button, by its id, on both versions: where it was, where it is, and what pressing it displays."""
+    REQUEST = "Move the Export button above the task table. Pressing it should do exactly what it does now."
+
+    def test_the_probe_verifies_the_move_without_a_test_of_the_candidate(self):
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED)])
+        self.assertEqual(self.model.implement_calls, 1)  # Nothing more is asked: the project's probe observes it.
+        self.assertIn('Export (button "export" in main) moves above the task table, and operating it must display the '
+                      "same result as before", self.pending["question"])
+        self.assertIn("the candidate's own tests cannot stand in for it", self.pending["question"])
+        self.assertIn("runs the project's UI probe on the original and on this exact candidate", self.pending["question"])
+        request = self.request(run)
+        self.assertEqual(request["control"], {"id": "export", "role": "button", "label": "Export", "region": "main"})
+        self.assertEqual((request["place"]["anchor"]["id"], request["place"]["relation"], request["result"]),
+                         ("tasks", "above", "same"))
+        proof = self.assert_verified(run)
+        self.assertIn('Export (button "export" in main) was below the task table on the original page and is above the '
+                      "task table on the candidate", proof["reason"])
+        self.assertIn('operating Export displays the same {"status": "Exported 3 tasks"} on both', proof["reason"])
+        self.assertEqual([(check["name"], check["code"]) for check in run["attempts"][-1]["checks"]],
+                         [("regression", 0), ("ui-probe", 0)])
+        self.assertEqual(self.model.reviewed[0]["proof_of_fix"]["reason_code"], "ui_request_verified")
         self.assert_accepted(run, MOVED)
 
-    def test_a_move_without_any_check_stops_and_says_what_to_add(self):
-        run = self.run_request(self.REQUEST, [edit(APP, MOVED)], [])
-        self.assertEqual(self.model.implement_calls, 2)  # Asked once, not again.
-        self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
-        self.assertEqual(run["evidence_blocker"]["code"], "observing_test_not_supplied")
-        self.assertIn("no test in the candidate observes this change", run["error"])
-        self.assertIn('"original": "moved" for a control that moves', run["error"])
-        self.assertEqual(self.model.reviewed, [])
-        status = task_status(self.ws.view(self.chat)["turns"][-1])
-        self.assertEqual((status["key"], status["continuable"]), ("stopped", True))  # A model can answer differently.
-        self.assertEqual(self.repo.head("main"), self.base)
+    def test_a_declared_check_of_the_same_button_adds_to_the_probe(self):
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED), added(moved_test())])
+        self.assertIn("declared as a control this change moves", self.pending["question"])
+        self.assertEqual(self.rows(run)[MOVE]["outcome"], "moved")
+        self.assert_verified(run, MOVED)
 
-    def test_a_check_that_only_shows_what_stayed_the_same_shows_no_change(self):
-        same = ui_test(declared(PRESS, EXPORTED, "press Export", "same"), [ACTION])
-        run = self.run_request(self.REQUEST, [edit(APP, MOVED), added(same)])
-        self.assert_blocked(run, "ui_nothing_changed", "nothing_changed", "none shows what this change alters")
-        self.assertEqual(self.rows(run)[PRESS]["outcome"], "kept")
-        self.assertTrue(run["error"].startswith("Fix unverified. "))
-
-    def test_where_it_sits_alone_does_not_show_that_it_still_works(self):
-        """Astra's case: only the button's placement was checked. Kept with its patch; Accept held back."""
-        placement = ui_test(declared(WHERE, ABOVE, "read where it sits"), [PLACEMENT])
-        for request in (self.REQUEST, Relabeled.WORDINGS[1]):  # With or without words about keeping its action.
-            with self.subTest(request=request):
-                run = self.run_request(request, [edit(APP, MOVED), added(placement)])
-                self.assert_held(run, "no declared check shows that the control that moved still does what it did")
-                self.assertEqual(self.rows(run)[WHERE]["outcome"], "demonstrated")  # The move itself was shown.
-                self.assertEqual(run["proof_of_fix"]["ui_behavior"]["move"]["controls"], ["Export"])
-
-    def test_a_matching_label_or_an_unrelated_table_does_not_show_that_it_still_works(self):
-        """Separate checks prove nothing about the button that moved, even when one presses a button labeled
-        Export or reads the task table under the label Export, and whatever their results."""
+    def test_checks_of_where_it_sits_a_matching_label_or_the_table_neither_decide_nor_stand_in(self):
+        """Astra's earlier cases. Whatever such a check shows, what decides is the probe's view of the button itself:
+        here it moved and still does what it did."""
         cases = {
+            "where it sits": ui_test(declared(WHERE, ABOVE, "read where it sits"), [PLACEMENT]),
             "a separate check of a button with the same label": move_test(),
             "the task table, declared under the button's label": ui_test(dict(
                 declared(WHERE, ABOVE, "read where it sits"),
                 **declared(SHOWN, {"table": "shown"}, "read the table", "same", control="Export")), [PLACEMENT, TABLE]),
-            "the task table, under its own label": ui_test(dict(
-                declared(WHERE, ABOVE, "read where it sits"),
-                **declared(SHOWN, {"table": "shown"}, "read the table", "same", control="Task table")), [PLACEMENT, TABLE]),
+            "only a result that stays the same": ui_test(declared(PRESS, EXPORTED, "press Export", "same"), [ACTION]),
         }
         for case, test in cases.items():
             with self.subTest(case=case):
                 run = self.run_request(self.REQUEST, [edit(APP, MOVED), added(test)])
-                self.assert_held(run, "a result read by another check with the same label does not show it")
-                self.assertIn("kept", {row["outcome"] for row in self.rows(run).values()})
+                self.assert_verified(run)
+                self.assertIn("was below the task table on the original page", run["proof_of_fix"]["reason"])
 
-    def test_a_moved_check_that_reads_what_pressing_does_not_change_does_not_establish_the_result(self):
-        """The one check finds and presses the button, but what it reports is the task table, which reads the
-        same before and after the press: it does not show what pressing the button does."""
+    def test_a_move_whose_result_changed_or_that_did_not_happen_stops_without_any_test(self):
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED)])
+        self.assert_not_met(run, CHANGED_RESULT, "the request does not change what it does")
+        self.assertEqual(len(self.model.reviewed), 1)  # Reviewed, and still not a candidate.
+        still = APP.replace("The board for one request.", "The board for one request, as before.")
+        run = self.run_request(self.REQUEST, [edit(APP, still)])
+        self.assert_not_met(run, 'Export (button "export" in main) is not above the task table on the candidate page: '
+                                 "it stayed where it was on the original.")
+
+    def test_a_moved_check_that_reads_what_pressing_does_not_change_still_holds_the_candidate(self):
+        """The candidate's own check finds and presses the button but reports the task table, which reads the same
+        before and after: a declared check that cannot establish what it declares is listed, even beside a probe
+        that verified the move."""
         run = self.run_request(self.REQUEST, [edit(APP, MOVED),
                                               added(moved_test(dict(MOVED_TO, result={"table": "shown"}), READS_TABLE))])
         self.assert_held(run, "both before and after Export (press Export)", "does not show what operating Export does")
-        row = self.rows(run)[MOVE]
-        self.assertEqual(row["outcome"], "click_unproven")
-        self.assertEqual(row["candidate"]["displayed"]["before_action"], row["candidate"]["displayed"]["result"])
+        self.assertEqual(self.rows(run)[MOVE]["outcome"], "click_unproven")
+        self.assertEqual(self.request(run)["status"], "verified")
 
-    def test_a_moved_check_shows_a_changed_action_and_a_move_that_did_not_happen(self):
-        """Contradictions stop the candidate: pressing it now reports something else, or it never moved."""
+    def test_a_declared_check_that_contradicts_itself_stops_and_the_request_is_said_too(self):
         changed = dict(MOVED_TO, result={"status": "3 tasks exported"})
         run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED), added(moved_test(changed))])
         self.assert_blocked(run, "ui_not_kept", "changed_kept", "this patch changes what operating it does")
+        self.assert_not_met(run, CHANGED_RESULT, code="ui_not_kept")
         stayed = dict(MOVED_TO, location=["table", "button:export"])
         still = APP.replace("The board for one request.", "The board for one request, as before.")
         run = self.run_request(self.REQUEST, [edit(APP, still), added(moved_test(stayed))])
         self.assert_blocked(run, "ui_not_moved", "not_moved", "this check shows no move")
+        self.assert_not_met(run, "it stayed where it was on the original", code="ui_not_moved")
 
 
 class Relabeled(Board):
     """The same patch, worded three ways. It moves the button and changes what pressing it reports."""
     WORDINGS = ("Move the Export button above the task table. Pressing it should do exactly what it does now.",
                 "Layout only: move the Export button above the task table.",
-                "Add an Export shortcut above the task table, in place of the one below it.")
+                LONG_REPLACE)
 
     def test_a_declared_unchanged_action_that_changed_stops_whatever_the_wording(self):
         changed = {"status": "3 tasks exported"}
@@ -457,57 +633,221 @@ class Relabeled(Board):
                 run = self.run_request(request, [edit(APP, MOVED_AND_CHANGED), added(move_test("absent", changed))])
                 self.assert_blocked(run, "ui_not_absent", "not_new", "the original already has it")
 
-    def test_layout_wording_does_not_waive_the_comparison_a_rewrite_of_code_needs(self):
-        """No check at all: worded plainly, as layout or as an addition, the rewrite of existing code must show
-        what it changes."""
-        for request in self.WORDINGS:
+    def test_without_any_check_the_probe_stops_the_changed_result_whatever_the_wording(self):
+        """Worded as a move, as layout or as an addition in place of the button: each is resolved from the original
+        page (two moves and a replacement), and pressing it now reports something else."""
+        for request, kind in zip(self.WORDINGS, ("move", "move", "replace")):
             with self.subTest(request=request):
-                run = self.run_request(request, [edit(APP, MOVED_AND_CHANGED)], [])
-                self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
-                self.assertEqual(run["evidence_blocker"]["code"], "observing_test_not_supplied")
-                self.assertNotIn("test_review_tree", run)
-                self.assertEqual(self.model.reviewed, [])
+                run = self.run_request(request, [edit(APP, MOVED_AND_CHANGED)])
+                self.assert_not_met(run, CHANGED_RESULT)
+                self.assertEqual(self.request(run)["kind"], kind)
 
 
 class AddedInPlace(Board):
-    """Astra's case: an "Export shortcut" added in place of the existing button, and pressing it now reports
-    something else. The request says "add"; the patch replaces the existing button's code."""
-    REQUEST = Relabeled.WORDINGS[2]
+    """Astra's case: an "Export shortcut" added in place of the existing button. The request says "add"; it replaces
+    that button, and nothing in it changes what pressing it does."""
+    REQUEST = LONG_REPLACE
 
-    def assert_held(self, run):
-        self.assertEqual((run["status"], run["failure_category"], run["verification"]),
-                         ("blocked", "verification", "unverified_fix"), run.get("error"))
-        self.assertIn("worded as an addition, but the candidate changes existing code in board.py", run["error"])
+    def test_a_changed_result_stops_with_or_without_a_test(self):
+        changed = {"status": "3 tasks exported"}
+        both = ui_test(dict(declared(WHERE, ABOVE, "read where it sits"), **declared(PRESS, changed, "press Export")),
+                       [PLACEMENT, ACTION])
+        for case, tests in (("no test", []), ("an unrelated passing test", [added(UNRELATED)]),
+                            ("a check that shows the changed result on both versions", [added(both)])):
+            with self.subTest(case=case):
+                run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED)] + tests)
+                self.assert_not_met(run, CHANGED_RESULT)
+                self.assertEqual((self.request(run)["kind"], self.request(run)["replaced"]["id"]), ("replace", "export"))
+                self.assertTrue(run["error"].startswith("Change unverified. "), run["error"])
+
+    def test_the_replacement_itself_is_verified(self):
+        run = self.run_request(self.REQUEST, [edit(APP, MOVED)])
+        proof = self.assert_verified(run, kind="replace")
+        self.assertIn('takes the place of Export (button "export" in main): it is above the task table', proof["reason"])
+        self.assert_accepted(run, MOVED)
+
+
+class TwoButtons(Board):
+    """Astra's three false accepts, on a board with Export and Print under a captioned task table."""
+    app = TWO
+    PRINT_FIRST = ["button:print", "table", "button:export"]
+    EXPORT_FIRST = ["button:export", "table", "button:print"]
+
+    def test_a_real_move_of_print_does_not_count_for_a_move_of_export(self):
+        request = "Move Export above the task table."
+        printed = {"status": "Sent 3 tasks to the printer"}
+        run = self.run_request(request, [edit(TWO, PRINT_UP), added(moved_check("print", "Print", self.PRINT_FIRST, printed))])
+        self.assertEqual(self.rows(run)["Export.test_print_moves"]["outcome"], "moved")  # Print did move.
+        self.assert_not_met(run, 'Export (button "export" in main) is not above the task table on the candidate page: '
+                                 "it stayed where it was on the original.")
+        self.assertEqual(self.request(run)["control"]["id"], "export")
+        run = self.run_request(request, [edit(TWO, EXPORT_UP_CHANGED)])  # Export moved, and pressing it changed.
+        self.assert_not_met(run, CHANGED_RESULT)
+        run = self.run_request(request, [edit(TWO, EXPORT_UP)])  # The move itself, with its click result unchanged.
+        self.assert_verified(run, EXPORT_UP)
+
+    def test_an_ordinary_test_of_print_that_fails_before_and_passes_after_does_not_count_for_export(self):
+        run = self.run_request("Move Export above the task table.", [edit(TWO, PRINT_UP), added(PRINT_FIRST_TEST)])
+        self.assertIn("PrintFirst.test_print_sits_above_the_table", self.pending["question"])
+        self.assert_not_met(run, 'Export (button "export" in main) is not above the task table on the candidate page')
+
+    def test_put_above_instead_of_below_is_a_move_and_placement_does_not_decide(self):
+        request = "Put Export above the task table instead of below it."
+        placement = ui_test(declared(WHERE, {"order": self.EXPORT_FIRST}, "read where it sits"), [PLACEMENT])
+        run = self.run_request(request, [edit(TWO, EXPORT_UP_CHANGED), added(placement)])
+        self.assertEqual(self.rows(run)[WHERE]["outcome"], "demonstrated")  # Where it sits changed: not enough.
+        self.assert_not_met(run, CHANGED_RESULT)
+        request_record = self.request(run)
+        self.assertEqual((request_record["kind"], request_record["earlier"]["words"]), ("move", "below the task table"))
+        run = self.run_request(request, [edit(TWO, EXPORT_UP), added(placement)])
+        proof = self.assert_verified(run)
+        self.assertIn('Export (button "export" in main) was below the task table on the original page and is above the '
+                      "task table on the candidate", proof["reason"])
+        self.assert_accepted(run, EXPORT_UP)
+
+    def test_an_unrelated_caption_change_is_not_the_requested_replacement(self):
+        caption = ui_test(declared(CAPTION, {"caption": "All tasks"}, "read the caption", control="Task table"),
+                          [CAPTION_CHECK], header="import re\n")
+        for request in (SHORT_REPLACE, LONG_REPLACE):
+            with self.subTest(request=request):
+                run = self.run_request(request, [edit(TWO, CAPTIONED), added(caption)])
+                self.assertEqual(self.rows(run)[CAPTION]["outcome"], "demonstrated")  # The caption did change.
+                self.assert_not_met(run, 'Export (button "export" in main) is unchanged where it was on the candidate '
+                                         "page: nothing replaced it")
+                self.assertEqual((self.request(run)["kind"], self.request(run)["replaced"]["id"]), ("replace", "export"))
+
+    def test_a_replacement_keeps_the_original_result_unless_the_request_changes_it(self):
+        run = self.run_request(SHORT_REPLACE, [edit(TWO, SHORTCUT_CHANGED)])
+        self.assert_not_met(run, CHANGED_RESULT, "the request does not change what it does")
+        quoted = 'Add an Export shortcut in place of the one below it that shows "3 tasks exported".'
+        run = self.run_request(quoted, [edit(TWO, SHORTCUT)])
+        self.assert_not_met(run, 'to display "3 tasks exported", but on the candidate it displays {"status": "Exported 3 tasks"}')
+        unquoted = "Add an Export shortcut in place of the one below it that shows a shorter message."
+        run = self.run_request(unquoted, [edit(TWO, SHORTCUT_CHANGED)])
+        self.assert_unverified(run, "without quoting the new result")
+        self.assertEqual(self.request(run)["unverified"], ["action"])
+        run = self.run_request(quoted, [edit(TWO, SHORTCUT_CHANGED)])
+        proof = self.assert_verified(run, kind="replace")
+        self.assertIn('displays the requested "3 tasks exported" on the candidate', proof["reason"])
+        self.assert_accepted(run, SHORTCUT_CHANGED)
+
+    def test_a_replacement_that_does_what_the_old_control_did_is_verified(self):
+        run = self.run_request(SHORT_REPLACE, [edit(TWO, SHORTCUT)])
+        proof = self.assert_verified(run, kind="replace")
+        self.assertIn('Export shortcut (button "export_shortcut" in main) takes the place of Export (button "export" in '
+                      "main)", proof["reason"])
+        self.assertIn('displays the same {"status": "Exported 3 tasks"} on both', proof["reason"])
+        self.assert_accepted(run, SHORTCUT)
+
+    def test_a_control_whose_identity_changed_is_kept_but_not_verified(self):
+        run = self.run_request("Move Export above the task table.", [edit(TWO, RENAMED_UP)])
+        self.assert_unverified(run, 'Export (button "export" in main) is not on the candidate page under the same id')
+        self.assertEqual(self.request(run)["unverified"], ["control"])
+
+
+class OrdinaryTestWithoutAProbe(Board):
+    """No probe and no declared UI check: the request's requirement does not apply, and the existing evidence rules
+    still refuse a passing test of a different control."""
+    app = TWO
+    probe = False
+
+    def test_an_ordinary_test_of_print_is_not_accepted_for_a_move_of_export(self):
+        run = self.run_request("Move Export above the task table.", [edit(TWO, PRINT_UP), added(PRINT_FIRST_TEST)])
+        self.assertEqual(run["status"], "blocked", run.get("error"))
         self.assertNotIn("commit", run)
         self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
         self.assertEqual(self.repo.head("main"), self.base)
 
-    def test_without_any_check_it_stays_blocked(self):
-        run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED)], [])
-        self.assert_held(run)
-        self.assertEqual(run["evidence_blocker"]["code"], "observing_test_not_supplied")
-        self.assertEqual(self.model.implement_calls, 2)  # Asked once for a check that observes the change.
-        self.assertNotIn("test_review_tree", run)
-        self.assertEqual(self.model.reviewed, [])
 
-    def test_a_new_unrelated_passing_test_is_not_evidence_for_it(self):
-        run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED), added(UNRELATED)])
-        self.assert_held(run)
-        self.assertTrue(run["error"].startswith("Change unverified. "), run["error"])
-        self.assertEqual(run["proof_of_fix"]["reason_code"], "existing_behavior_unproven")
-        self.assertEqual(run["attempts"][-1]["checks"][0]["code"], 0)  # The checks ran and passed: still not proof.
-        self.assertEqual(len(self.model.reviewed), 1)
+class ProbeProtectsItself(Board):
+    """The probe judges the candidate, so no plan may change it, even where no other check protects its file."""
+    app = TWO
+    regression_protects_probe = False
 
-    def test_a_check_that_shows_the_changed_result_on_both_versions_lets_it_through(self):
-        """The same wording and patch, with evidence observed on both versions: what pressing it reports changed."""
-        changed = {"status": "3 tasks exported"}
-        both = ui_test(dict(declared(WHERE, ABOVE, "read where it sits"), **declared(PRESS, changed, "press Export")),
-                       [PLACEMENT, ACTION])
-        run = self.run_request(self.REQUEST, [edit(APP, MOVED_AND_CHANGED), added(both)])
-        self.assertEqual(run["status"], "ready", run.get("error"))
-        self.assertEqual(self.rows(run)[PRESS]["outcome"], "demonstrated")
-        self.assertEqual(self.rows(run)[PRESS]["baseline"]["displayed"], EXPORTED)
-        self.assert_accepted(run, MOVED_AND_CHANGED)
+    def test_a_plan_that_rewrites_the_probe_stops_before_any_implementation(self):
+        faked = 'page = _Page(board.page(tasks))\npage.elements.sort(key=lambda element: element["id"] != "export")\n'
+        run = self.run_request("Move Export above the task table.",
+                               [edit(TWO, PRINT_UP), edit("page = _Page(board.page(tasks))\n", faked, path=PROBE)])
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "policy"), run.get("error"))
+        self.assertIn("The plan touches files protected by check ui-probe", run["error"])
+        self.assertEqual(self.model.implement_calls, 0)
+        self.assertEqual(self.repo.head("main"), self.base)
+
+
+class TwoExports(Board):
+    """Two buttons labeled Export: the request is resolved to one stable id before any model call, by its region."""
+    app = COLLIDING
+    QUESTION = ('Which "Export" does this request mean? The original page has 2: Export (button "export_top" in '
+                'toolbar); Export (button "export" in footer). Reply with its id or its region.')
+
+    def test_colliding_labels_are_asked_about_once_and_the_answer_resolves_them(self):
+        self.model = Model([[edit(COLLIDING, COLLIDING_MOVED)]])
+        self.chat = self.ws.create_conversation("board")["id"]
+        with patch("rockflow.conversation.load_model", return_value=self.model):
+            asked = self.ws.send(self.chat, "Move Export above the task table.")
+            self.assertEqual(asked["status"], "needs_input", asked.get("error"))
+            self.assertEqual(asked["question"], self.QUESTION)
+            self.assertNotIn("plan", self.model.roles)  # Asked before any plan or implementation call.
+            self.pending = self.ws.send(self.chat, "The one in the footer.")
+            self.assertTrue(self.pending.get("test_review_tree"), self.pending.get("question"))
+            run = self.ws.send(self.chat, approval(self.pending))
+        self.assertEqual(self.request(run)["control"], {"id": "export", "role": "button", "label": "Export",
+                                                        "region": "footer"})
+        self.assert_verified(run, COLLIDING_MOVED)
+
+    def test_an_answer_that_still_does_not_single_one_out_stops(self):
+        self.model = Model([[edit(COLLIDING, COLLIDING_MOVED)]])
+        self.chat = self.ws.create_conversation("board")["id"]
+        with patch("rockflow.conversation.load_model", return_value=self.model):
+            asked = self.ws.send(self.chat, "Move Export above the task table.")
+            self.assertEqual(asked["question"], self.QUESTION)
+            run = self.ws.send(self.chat, "Either one.")
+        self.assertEqual(run["status"], "blocked", run)
+        self.assertIn("The answer did not single out one control or place.", run["error"])
+        self.assertNotIn("plan", self.model.roles)
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_a_stated_earlier_place_or_region_singles_one_out_without_a_question(self):
+        for request in ("Put Export above the task table instead of below it.",
+                        "Move the footer Export above the task table."):
+            with self.subTest(request=request):
+                run = self.run_request(request, [edit(COLLIDING, COLLIDING_MOVED)])
+                self.assertEqual(self.request(run)["control"]["id"], "export")
+                self.assert_verified(run)
+
+
+class WithoutAProbe(Board):
+    """A project that registers no UI probe. Nothing observes the original page independently of the candidate, so a
+    moved or replaced control is never verified: the candidate is kept with its exact patch, Accept is held back and
+    what is unverified is named. With no UI check at all, the rule for rewritten code still applies."""
+    probe = False
+
+    def test_a_move_with_a_declared_check_of_it_is_kept_but_not_acceptable(self):
+        run = self.run_request(MovedButton.REQUEST, [edit(APP, MOVED), added(moved_test())])
+        self.assertIn('This request moves "Export button" on the page, and no project UI probe is registered to observe '
+                      "the original: a declared check cannot verify that, so this candidate is kept with its patch but "
+                      "cannot be accepted.", self.pending["question"])
+        self.assertEqual(self.rows(run)[MOVE]["outcome"], "moved")
+        proof = self.assert_unverified(run, 'No project UI probe observed the original page, so which control "Export '
+                                            'button" above the task table names', ui_requests.CORRECT["probe"])
+        self.assertEqual(proof["ui_behavior"]["request"]["unverified"], ["control", "location", "action"])
+
+    def test_placement_alone_is_kept_but_not_acceptable(self):
+        placement = ui_test(declared(WHERE, ABOVE, "read where it sits"), [PLACEMENT])
+        run = self.run_request("Put Export above the task table instead of below it.", [edit(APP, MOVED), added(placement)])
+        self.assert_unverified(run, 'which control "Export" above the task table names')
+        self.assertEqual(self.request(run)["kind"], "move")
+
+    def test_without_any_check_a_rewrite_still_needs_a_comparison(self):
+        for request in (MovedButton.REQUEST, LONG_REPLACE):
+            with self.subTest(request=request):
+                run = self.run_request(request, [edit(APP, MOVED)], [])
+                self.assertEqual(self.model.implement_calls, 2)  # Asked once, not again.
+                self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
+                self.assertEqual(run["evidence_blocker"]["code"], "observing_test_not_supplied")
+                self.assertIn('verified only by a registered UI probe (a check with "ui_probe": true)', run["error"])
+                self.assertEqual(self.model.reviewed, [])
+                self.assertEqual(self.repo.head("main"), self.base)
 
 
 class InsertedIntoExisting(Board):
@@ -585,6 +925,8 @@ class NewButton(Board):
                          ("introduced", {"status": "FAIL", "reported": "missing_control"}, EXPORTED))
         self.assertIn("reported it missing", proof["reason"])
         self.assertEqual(len(self.model.reviewed), 1)
+        request = self.request(run)
+        self.assertEqual((request["kind"], request["status"]), ("add", "verified") if self.probe else ("place", "verified"))
         self.assert_accepted(run, APP)
 
     def test_an_absence_is_told_apart_from_a_skipped_broken_or_unobserved_check(self):
@@ -616,6 +958,11 @@ class NewButton(Board):
         run = self.new_button(ui_test(declared(PRESS, EXPORTED, "press Export", "absent"), [ACTION]),
                               request="The Export button is broken: pressing it does nothing. Fix it.")
         self.assert_blocked(run, "ui_introduced", "not_a_fix", "reported it missing")
+
+
+class NewButtonWithoutAProbe(NewButton):
+    """A genuinely new control keeps the lighter path without a probe: the original's own run reports it missing."""
+    probe = False
 
 
 class Corrections(unittest.TestCase):
@@ -676,42 +1023,6 @@ class Corrections(unittest.TestCase):
         self.assertEqual(proof(moved, keep=False), ("ui_behavior_demonstrated", "ui_displayed_result_changed"))
         self.assertEqual(proof(moved, preserving=True), ("demonstrated", None))
 
-    def test_a_request_to_move_needs_a_verified_check_of_each_control_whose_display_changed(self):
-        def proof(*rows, moves=True, preserving=False, decides=True):
-            report = {"status": "demonstrated", "fail_to_pass": []}
-            ui_observations.apply(report, {str(n): dict(self.row(outcome), control=control, **(
-                {"original": "moved"} if outcome in ("moved", "click_unproven") else
-                {"original": "same"} if outcome == "kept" else {})) for n, (outcome, control) in enumerate(rows)},
-                moves=moves, preserving=preserving, decides=decides)
-            return report
-
-        def decided(*rows, **options):
-            report = proof(*rows, **options)
-            return report["status"], report.get("reason_code")
-
-        moved, placed = ("moved", "Export"), ("demonstrated", "Export")
-        self.assertEqual(decided(moved), ("ui_behavior_demonstrated", "ui_control_moved"))
-        self.assertEqual(decided(placed, moved), ("ui_behavior_demonstrated", "ui_displayed_result_changed"))
-        held = ("manual_preview", "ui_move_unproven")
-        self.assertEqual(decided(placed), held)  # Where it sits.
-        self.assertEqual(decided(placed, ("kept", "Export")), held)  # A kept result under the same label.
-        self.assertEqual(decided(placed, moved, ("demonstrated", "Print")), held)  # Print changed, unshown.
-        self.assertIn("No declared check of Print", proof(placed, moved, ("demonstrated", "Print"))["reason"])
-        self.assertEqual(decided(("click_unproven", "Export")), held)
-        self.assertEqual(decided(placed, ("click_unproven", "Export")), held)
-        self.assertEqual(decided(("introduced", "Print")), held)  # Nothing that moved was shown.
-        # Every check showing the same result on both versions still stops: none shows what changed.
-        self.assertEqual(decided(("kept", "Export")), ("not_demonstrated", "ui_nothing_changed"))
-        # Where other evidence decided, it keeps its status, and Accept still waits for the move.
-        report = proof(placed, decides=False)
-        self.assertEqual((report["status"], report["ui_behavior"]["move"]["status"]), ("demonstrated", "unproven"))
-        self.assertIn("Accept is held back", report["warnings"][0])
-        state = dict(proof_of_fix=report, candidate_tree="t", base="b", attempts=[])
-        self.assertIn("move::Export", [item["test"] for item in ui_observations.pending_items(state)])
-        # Without move wording, or for a behavior-preserving refactor, nothing more is asked.
-        self.assertEqual(decided(placed, moves=False), ("ui_behavior_demonstrated", "ui_displayed_result_changed"))
-        self.assertEqual(decided(placed, preserving=True), ("demonstrated", None))
-
     def test_a_moved_control_is_one_check_of_one_control_operated_on_both_versions(self):
         def outcome(before, after, *, original_status="FAIL", credited=True, candidate_status="ok"):
             row = dict(control="Export", action="press Export", expected=MOVED_TO, original="moved",
@@ -753,6 +1064,137 @@ class Corrections(unittest.TestCase):
         for expected in (dict(MOVED_TO, before_action={}), {"location": ["table"]}, [MOVED_TO]):
             with self.assertRaisesRegex(Stop, r'The expected result of a moved control is \{"location"'):
                 ui_observations._declared("t.py", moved.replace(repr(MOVED_TO).encode(), repr(expected).encode()))
+
+
+class RequestReading(unittest.TestCase):
+    """How a request is resolved against the original page: by what the page has, never by a verb alone."""
+    PAGE = {"fixture": FIXTURE, "actions": {}, "elements": [
+        dict(id="heading", role="heading", label="Tasks", region="main"),
+        dict(id="tasks", role="table", label="Tasks", region="main"),
+        dict(id="export", role="button", label="Export", region="main"),
+        dict(id="print", role="button", label="Print", region="main")]}
+    TWO_EXPORTS = {"fixture": FIXTURE, "actions": {}, "elements": [
+        dict(id="export_top", role="button", label="Export", region="toolbar"),
+        dict(id="heading", role="heading", label="Tasks", region="main"),
+        dict(id="tasks", role="table", label="Tasks", region="main"),
+        dict(id="export", role="button", label="Export", region="footer")]}
+
+    def resolved(self, request, page=None, answers=()):
+        parsed = ui_requests.parse(request)
+        return parsed and ui_requests.resolve(parsed, page or self.PAGE, answers)
+
+    def test_the_kind_comes_from_the_original_page(self):
+        for request in ("Move Export above the task table.", "Put Export above the task table instead of below it.",
+                        "Place the Export button over the table.", "Have the Export button sit above the tasks table.",
+                        "Layout only: move the Export button above the task table.",
+                        "Please put Export on top of the tasks table."):
+            with self.subTest(request=request):
+                found = self.resolved(request)
+                self.assertEqual((found["kind"], found["control"]["id"], found["place"]["anchor"]["id"]),
+                                 ("move", "export", "tasks"))
+        for request in (SHORT_REPLACE, LONG_REPLACE, "Replace the Export button with an Export link.",
+                        "Show an Export link instead of the Export button."):
+            with self.subTest(request=request):
+                found = self.resolved(request)
+                self.assertEqual((found["kind"], found["replaced"]["id"]), ("replace", "export"))
+        found = self.resolved("Put a Share button under the task table.")
+        self.assertEqual((found["kind"], found["subject"], found["place"]["anchor"]["id"]), ("add", "Share button", "tasks"))
+        # A place the control already has only says which control is meant; other wording places nothing.
+        for request in ("Fix the Export button below the task table so it counts every task.",
+                        "Add header-row handling to the Export status.", "Move the helper into utils.py.",
+                        "Use json instead of pickle.", "Show the count after the export finishes.",
+                        "Replace the loop with a comprehension.",
+                        "The Print button is broken: pressing it does nothing. Fix it."):
+            with self.subTest(request=request):
+                self.assertIsNone(self.resolved(request))
+
+    def test_one_focused_question_where_the_request_does_not_single_out_a_control_or_place(self):
+        self.assertIn("is already below the task table on the original page",
+                      self.resolved("Move Export below the task table.")["question"])
+        self.assertIn("Where should Export", self.resolved("Move Export.")["question"])
+        self.assertIn("does not match a control on the original page",
+                      self.resolved("Move Export above the sidebar.")["question"])
+        self.assertIn("is not above the task table. Where is the one",
+                      self.resolved("Put Export below the task table instead of above it.")["question"])
+
+    def test_colliding_labels_are_resolved_by_a_stated_place_region_or_answer(self):
+        self.assertEqual(self.resolved("Move Export above the task table.", self.TWO_EXPORTS)["question"],
+                         TwoExports.QUESTION)
+        # A region that shares a word with the anchor ("tasks") is not named by the request: it still asks.
+        regions = dict(self.TWO_EXPORTS, elements=[dict(row, region="tasks") if row["id"] == "export_top" else row
+                                                   for row in self.TWO_EXPORTS["elements"]])
+        self.assertIn("Reply with its id or its region.", self.resolved("Move Export above the task table.", regions)["question"])
+        for request, answers in (("Move Export above the task table.", ["The one in the footer."]),
+                                 ("Move Export above the task table.", ["export"]),
+                                 ("Move the footer Export above the task table.", []),
+                                 ("Put Export above the task table instead of below it.", [])):
+            with self.subTest(request=request, answers=answers):
+                found = self.resolved(request, self.TWO_EXPORTS, answers)
+                self.assertEqual((found["kind"], found["control"]["id"]), ("move", "export"))
+
+    def test_without_a_probe_only_the_words_say_what_is_placed(self):
+        kinds = {request: (ui_requests.unresolved(ui_requests.parse(request)) or {}).get("kind")
+                 for request in ("Move Export above the task table.", "Put Export above the task table instead of below it.",
+                                 SHORT_REPLACE, "Put Export above the task table.",
+                                 "Fix the total below the task table so it counts every task.")}
+        self.assertEqual(list(kinds.values()), ["move", "move", "replace", "place", None])
+
+    def test_what_the_request_says_about_the_result(self):
+        for request in ("Move Export above the task table.", MovedButton.REQUEST, SHORT_REPLACE):
+            self.assertEqual(ui_requests.parse(request)["result"], "same")
+        quoted = ui_requests.parse('Replace the Export button with an Export link that shows "3 tasks exported".')
+        self.assertEqual((quoted["result"], quoted["quoted"]), ("changed", ["3 tasks exported"]))
+
+    def probe(self, elements, actions):
+        return {"fixture": FIXTURE, "elements": [dict(id=i, role=r, label=l, region="main") for i, r, l in elements],
+                "actions": {name: {"before": {"status": ""}, "after": {"status": text}} for name, text in actions.items()}}
+
+    def test_a_move_is_verified_only_for_the_same_control_its_place_and_its_result(self):
+        below = [("tasks", "table", "Tasks"), ("export", "button", "Export"), ("print", "button", "Print")]
+        above = [("export", "button", "Export"), ("tasks", "table", "Tasks"), ("print", "button", "Print")]
+        exported, printed = {"export": "Exported 3 tasks", "print": "Printed"}, {"export": "Exported 3 tasks"}
+        req = dict(ui_requests.resolve(ui_requests.parse("Move Export above the task table."), self.probe(below, exported)),
+                   probe="ui-probe")
+
+        def verdict(after, actions=exported, original=below, same=True):
+            return ui_requests.verify(req, self.probe(original, exported), self.probe(after, actions), same)[0]
+
+        self.assertEqual(verdict(above), "verified")
+        self.assertEqual(verdict(below), "contradicted")  # Stayed put.
+        self.assertEqual(verdict(above, {"export": "3 tasks exported"}), "contradicted")  # Its result changed.
+        self.assertEqual(verdict(above, {"print": "Printed"}), "unverified")  # Not operated on the candidate.
+        self.assertEqual(verdict(above, {"export": ""}), "unverified")  # Operating it changed nothing observed.
+        self.assertEqual(verdict([("export_now", "button", "Export")] + above[1:]), "unverified")  # Another id.
+        self.assertEqual(verdict([row for row in above if row[0] != "tasks"]), "unverified")  # The anchor is gone.
+        self.assertEqual(verdict(above, same=False), "unverified")  # Not one fixture on both versions.
+        self.assertEqual(ui_requests.verify(req, {"error": "it did not run"}, self.probe(above, printed), True)[0],
+                         "unverified")
+        self.assertEqual(ui_requests.verify(dict(req, probe=None), None, None, False)[0], "unverified")
+
+    def test_the_probe_report_is_validated(self):
+        good = self.probe([("export", "button", "Export")], {"export": "Exported"})
+        self.assertEqual(ui_requests.read("x\nROCKFLOW_UI_PROBE " + json.dumps(good) + "\n"), good)
+        line = "ROCKFLOW_UI_PROBE " + json.dumps(good)
+        for output, why in (("", "printed no"), (line + "\n" + line, "not one"), ("ROCKFLOW_UI_PROBE {", "not JSON"),
+                            ("ROCKFLOW_UI_PROBE " + json.dumps(dict(good, extra=1)), "exactly fixture"),
+                            ("ROCKFLOW_UI_PROBE " + json.dumps(dict(good, fixture="../x.json")), "one data file"),
+                            ("ROCKFLOW_UI_PROBE " + json.dumps(dict(good, elements=good["elements"] * 2)), "same id"),
+                            ("ROCKFLOW_UI_PROBE " + json.dumps(dict(good, actions={"print": {"before": 1, "after": 2}})),
+                             "element ids")):
+            with self.subTest(why=why):
+                self.assertIn(why, ui_requests.read(output)["error"])
+
+    def test_a_probe_must_be_a_behavioral_baseline_check_that_protects_its_files(self):
+        from rockflow.core import Check
+        probe = dict(name="ui-probe", argv=["python", PROBE], kind="behavioral", baseline=True, ui_probe=True,
+                     protected_paths=[PROBE])
+        self.assertTrue(Check.parse(probe).ui_probe)
+        self.assertTrue(Check.parse(probe).contract()["ui_probe"])
+        self.assertNotIn("ui_probe", Check.parse(dict(probe, ui_probe=False)).contract())
+        for broken in (dict(probe, baseline=False), dict(probe, protected_paths=[]), dict(probe, kind="static"),
+                       dict(probe, ui_probe="yes")):
+            with self.assertRaisesRegex(Stop, "ui_probe"):
+                Check.parse(broken)
 
 
 class ChangedOrAdded(unittest.TestCase):

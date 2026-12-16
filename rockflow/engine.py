@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import actions, continuity, protected_expectations, requested_checks, reviews, ui_observations
+from . import actions, continuity, protected_expectations, requested_checks, reviews, ui_observations, ui_requests
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -26,7 +26,7 @@ from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
-                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, moves_control, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes)
+                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -37,10 +37,9 @@ OBSERVING_TEST = (
     "unittest that runs on both the original and the candidate and observes what this change alters. For what a "
     "page displays, declare it in ROCKFLOW_UI_OBSERVATIONS with one fixture data file used on both versions; add "
     '"original": "same" to a check of behavior this change keeps and "original": "absent" to a check of a control '
-    'that is new with this change. For a control this change moves, declare one check with "original": "moved": with '
-    "the same fixture on both versions it finds that control, reports where it is, operates it and reports what the "
-    'page displayed just before and just after ({"location": ..., "before_action": ..., "result": ...}); its expected '
-    'value is {"location": ..., "result": ...}. Request a replan if the test file is outside the plan. Do not invent a '
+    'that is new with this change. A control the request moves or replaces is checked by the project\'s UI probe on '
+    "both versions, not by a test of this candidate: a declared check of it can only add evidence, never stand in for "
+    "the requested control, place or result. Request a replan if the test file is outside the plan. Do not invent a "
     "direct-call example the request did not state.")
 # The settings a run or conversation turn was recorded under, by group, with the words used to explain a
 # change. Records keep one digest per group (no values), so a change can be named without storing options.
@@ -85,7 +84,8 @@ class Engine:
         for check in policy["checks"]:
             for field, default in (("purpose", ""), ("applies_when", ""), ("visibility", ""),
                                    ("regression_cases", ""), ("case_test_class", ""), ("literal_choices", ()), ("exclusive_group", ""),
-                                   ("baseline", False), ("failure_report", ""), ("protect_baseline_tests", False)):
+                                   ("baseline", False), ("failure_report", ""), ("protect_baseline_tests", False),
+                                   ("ui_probe", False)):
                 if check[field] == default:
                     del check[field]
         # The built-in runner's api_types only declares which API types its runner accepts for a named model
@@ -725,6 +725,9 @@ class Engine:
             # What the declared UI checks reported, read from the complete output: the part kept above for display
             # can have lost a report line, or cut one short.
             outcome["ui_reports"] = ui_observations.reported(result.output, set(ui_tests))
+        if check.ui_probe:
+            # The project's own probe of the page, read from the complete output.
+            outcome["ui_probe"] = ui_requests.read(result.output)
         if evidence["verification_evidence"] == "unittest":
             outcome["unittest_outcomes"] = outcomes
             outcome["errors_attributed"] = errors_attributed(result.output, outcomes)
@@ -2150,6 +2153,12 @@ class Engine:
         # A model sees the check catalog and work policy, never arbitrary shell execution.
         check_catalog = [check.contract(state["forced_checks"]) for check in self.checks.values()]
         shared.update(target_base=state["base"], target_project=str(self.cfg.repo))
+        # What the request asks of a page's controls, resolved against the original page before any model call, so a
+        # request that does not single out one control is asked about first.
+        requirement = self._ui_requirement(record, repo, state, trigger)
+        if requirement and "question" in requirement:
+            return self._question(record, requirement["question"])
+        probe_name = (requirement or {}).get("probe")
         if state.get("clarified_plan"):
             _, staged = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
             revised = self._revise_plan(repo, checkout, staged, record, shared, check_catalog,
@@ -2186,7 +2195,7 @@ class Engine:
         while (self._may_correct(state) or state.get("verify_checkpoint")
                or state.get("clarified_correction")):
             selected = [c for c in self.checks.values()
-                        if c.always or c.name in plan["checks"] or c.name in state["forced_checks"]]
+                        if c.always or c.name in plan["checks"] or c.name in state["forced_checks"] or c.name == probe_name]
             state["selected_checks"] = [c.contract(state["forced_checks"]) for c in selected]
             state["requested_check_ids"] = {
                 "plan": [self.check_ids[name] for name in dict.fromkeys(plan["checks"])],
@@ -2331,9 +2340,10 @@ class Engine:
                     needs_comparison = True
                 else:
                     changes_existing = True
-            # The request says something stays as it is, or moves something: a declared UI check must then show it
-            # kept, or show the control that moved still doing what it did.
-            keep, moves = keeps_behavior(wording), moves_control(wording)
+            # The request says something stays as it is: a declared UI check must then show it kept. A control the
+            # request moves or replaces is shown by the project's UI probe instead (see ui_requests).
+            probed = bool(probe_name) and requirement["kind"] in ("move", "replace")
+            keep = keeps_behavior(wording) and not probed
             if state.get("approved_test_tree") == tree and (state.get("evidence_plan") or {}).get("required"):
                 # The comparison requirement presented for approval dominates later category inference.
                 needs_comparison = True
@@ -2371,6 +2381,11 @@ class Engine:
                     if assets:
                         raise Stop("Existing verification assets need project-owner reconciliation before this "
                                    "candidate can be checked: " + ", ".join(assets[:12]), category="verification")
+                if check.ui_probe and any(matches(path, check.protected_paths) for path in paths):
+                    raise Stop("Existing verification assets need project-owner reconciliation before this candidate "
+                               "can be checked: the UI probe's files " + ", ".join(
+                                   path for path in paths if matches(path, check.protected_paths))[:600],
+                               category="verification")
 
             uncollected = sorted(label for label, (path, _, _) in cases.items() if not comparable_module(path, selected))
             if uncollected and any(measures_inventory(c) for c in selected):
@@ -2382,7 +2397,7 @@ class Engine:
                                    baseline[c.name].get("literal_outcomes", {}).values() for c in selected)
             eligible_examples = any(additions.get(c.regression_cases) and measures_inventory(c) for c in selected)
             has_evidence_plan = eligible_examples or retained_failure or any(prior_assertions.values()) or any(
-                comparable_module(path, selected) for path, _, _ in cases.values())
+                comparable_module(path, selected) for path, _, _ in cases.values()) or probed
             needs_approval = selected and not all(self._check_permitted(repo, record, tree, c) for c in selected)
             # A request worded as a feature that changes existing source is asked once for an example too. It keeps
             # its own evidence rule: without one it goes on, and says so before anything is approved.
@@ -2486,8 +2501,11 @@ class Engine:
                                                   call_observation=grant)
                 if bindings:
                     state["evidence_plan"]["assertion_scopes"] = bindings
-                if ui_declared and moves and intent != "refactor":
-                    state["evidence_plan"]["moves"] = True
+                if requirement and (probe_name or ui_declared):  # As in ui_requests.apply below.
+                    state["evidence_plan"]["ui_request"] = ui_requests.describe(requirement)
+                    if probed and state["evidence_plan"]["status"] == "none":
+                        state["evidence_plan"].update(status="assembled", ui_probe_compares=True)
+                        state["evidence_plan"].pop("setup", None)
                 if ui_declared:
                     state["evidence_plan"]["ui_observations"] = [
                         {field: row[field] for field in ("module", "test", "control", "action", "fixture", "original")
@@ -2609,8 +2627,12 @@ class Engine:
                 # take the proof away and a skipped one still leaves its checklist, but it never replaces theirs.
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
-                                      preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep,
-                                      moves=moves)
+                                      preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep)
+            if requirement and (probe_name or ui_declared):
+                # The requested control, place and action decide, observed by the project's probe on both versions.
+                ui_requests.apply(proof, requirement, self._request_verdict(repo, state, tree, requirement, selected,
+                                                                            results, baseline, proof),
+                                  dict(base=state["base"], tree=tree), decides=not (bindings or examples))
             if expectation:
                 protected_expectations.attach(proof, decision, self._original_suite(repo, record, selected, baseline),
                                               expectation["check"], expectation["identity"])
@@ -2624,7 +2646,8 @@ class Engine:
             # A declared UI check that contradicts its own declaration (a behavior declared to stay the same that
             # changed, a control declared new that the original has) stops the candidate whatever the request says.
             contradicted = any(row["outcome"] in ui_observations.CONTRADICTED
-                               for row in ((proof.get("ui_behavior") or {}).get("observations") or {}).values())
+                               for row in ((proof.get("ui_behavior") or {}).get("observations") or {}).values()) or (
+                ((proof.get("ui_behavior") or {}).get("request") or {}).get("status") == ui_requests.CONTRADICTED)
             unverified_fix = unverified_fix or contradicted
             # A declared UI check that could not observe both versions already holds the candidate: it is listed
             # for a manual Preview check and Accept refuses it (see ui_observations.pending_items).
@@ -2919,6 +2942,9 @@ class Engine:
         or a declared UI check that displayed an existing control on both. A control new with this change alone
         does not cover code it changed."""
         if proof["status"] == ui_observations.DEMONSTRATED:
+            request = proof["ui_behavior"].get("request") or {}
+            if request.get("status") == ui_requests.VERIFIED and request.get("kind") in ("move", "replace"):
+                return True  # The project's probe observed the requested control on both versions.
             return any(row["outcome"] in ("demonstrated", "kept", "moved")
                        for row in proof["ui_behavior"]["observations"].values())
         if proof.get("incomplete"):
@@ -2933,8 +2959,9 @@ class Engine:
             return dict(code="observing_test_not_supplied", files=setup["files"], missing=(
                 "no test in the candidate observes this change on both versions. RockFlow asked the model once for one "
                 "and it supplied none. Ask again and name what the test should observe: for a page, a declared UI "
-                "check with one fixture, \"original\": \"same\" for what stays the same, \"original\": \"absent\" for a "
-                "control that is new and \"original\": \"moved\" for a control that moves"))
+                "check with one fixture, \"original\": \"same\" for what stays the same and \"original\": \"absent\" "
+                "for a control that is new. A control the request moves or replaces is verified only by a registered "
+                "UI probe (a check with \"ui_probe\": true)"))
         if not setup["ready"]:
             return dict(code=setup["code"], missing=setup["missing"], files=setup["registered"])
         files = ", ".join(setup["files"])
@@ -2943,6 +2970,58 @@ class Engine:
             "still records none that applies" if state.get("requested_regression_evidence")
             else f"the project is set up for examples in {files}, but this run had no correction or plan revision "
             "left to ask the model for one"))
+
+    def _ui_requirement(self, record, repo, state, trigger):
+        """The requirement a request places on a page's controls (see ui_requests), resolved once per run against the
+        project's UI probe of the original page. {"question": ...} when one focused question is needed first."""
+        if "ui_requirement" in state:
+            return state["ui_requirement"]
+        request = state["request"]
+        recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
+        intent = change_intent(request, repair=bool(state["forced_checks"]))
+        if recommendation and intent != "fix":
+            intent = change_intent(recommendation)
+        parsed = None if state["forced_checks"] else ui_requests.parse(
+            request if intent == change_intent(request) else recommendation)
+        probe = next((check for check in self.checks.values() if check.ui_probe), None)
+        requirement = None
+        if parsed and probe is None:
+            requirement = ui_requests.unresolved(parsed)
+        elif parsed:
+            baseline = state.setdefault("baseline_checks", {})
+            if baseline.get(probe.name, {}).get("tree") != state["base"]:
+                baseline[probe.name] = self._run_check(repo, record, state["base"], probe)
+            original = baseline[probe.name]
+            report = original.get("ui_probe") or {"error": "it did not run"}
+            if original["code"] != 0 or original["error"] or "error" in report:
+                # Nothing about the original page is known: the candidate can be made, but not accepted.
+                unknown = ui_requests.unresolved(parsed)
+                requirement = dict(unknown, probe=probe.name) if unknown else None
+            else:
+                requirement = ui_requests.resolve(parsed, report, [str(a.get("answer", "")) for a in state["answers"]])
+                if requirement and "question" in requirement:
+                    if any(answer.get("question") == requirement["question"] for answer in state["answers"]):
+                        raise Stop("The answer did not single out one control or place. " + requirement["question"]
+                                   + " Start a new request that names it by its id or region.", category="verification")
+                    return requirement
+                if requirement:
+                    requirement["probe"] = probe.name
+        state["ui_requirement"] = requirement
+        if requirement:
+            record.note("ui_requirement", requirement=requirement)
+        return requirement
+
+    def _request_verdict(self, repo, state, tree, requirement, selected, results, baseline, proof):
+        """What the project's probe showed of the requested control on both versions, or why it showed nothing."""
+        rows = ((proof.get("ui_behavior") or {}).get("observations") or {})
+        if requirement.get("probe") is None and ui_requests.shown_new(requirement, rows):
+            return ui_requests.VERIFIED, ["A declared check ran on the original and reported the control missing."], [], ""
+        original = (baseline.get(requirement.get("probe") or "") or {}).get("ui_probe")
+        candidate = next((result.get("ui_probe") for check, result in zip(selected, results) if check.ui_probe), None)
+        same = (isinstance(original, dict) and isinstance(candidate, dict) and "error" not in original
+                and "error" not in candidate and original["fixture"] == candidate["fixture"]
+                and ui_observations.fixture(repo, state["base"], tree, original["fixture"])["origin"] == "project")
+        return ui_requests.verify(requirement, original, candidate, same)
 
     @staticmethod
     def _evidence_plan(state, additions, cases, selected, prior_assertions, retained_failure, required, intent, setup):

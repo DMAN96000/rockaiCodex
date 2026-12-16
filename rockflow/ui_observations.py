@@ -34,7 +34,9 @@ compared as such and not as a fix:
                            must change what is displayed on both versions, and the result must be the same on both.
                            So the control that moved is the one that was operated, by the same test with the same
                            fixture, and its result is the result of operating it, not a table or caption that reads
-                           the same either way.
+                           the same either way. It is evidence about the control it operates and never decides a
+                           request by itself: a control the request moves or replaces is resolved from the request
+                           and the original page and checked by the project's probe (see ui_requests).
 
 Without it, the original must display something other than the expected result and fail. What each declaration says
 is checked by running it on both versions; the words of the request decide nothing here. The engine runs the same
@@ -562,7 +564,13 @@ def pending_items(state):
             if result in ("demonstrated", "unchanged", "kept", "introduced", "moved"):
                 continue
         items[label] = dict(test=label, steps=_steps(row))
-    # A move no declared check showed: the observations themselves may all be satisfied.
+    # What the request asked of a control, unless the project's probe verified it for exactly this candidate.
+    request = (proof.get("ui_behavior") or {}).get("request")
+    if request and (request.get("status") != "verified" or not binding_matches(state, proof)):
+        for item in request.get("items") or [dict(test="request::" + str(request.get("subject", "control")),
+                                                  steps=[request.get("reason") or "Check the requested control in Preview."])]:
+            items.setdefault(item["test"], item)
+    # A move no declared check showed, in a record written before requests were resolved against the original page.
     move = (proof.get("ui_behavior") or {}).get("move") or {}
     if move.get("status") != "verified" and (move or proof.get("reason_code") == "ui_move_unproven"):
         for control in move.get("controls") or ["The moved control"]:
@@ -589,7 +597,7 @@ def pending_items(state):
     return list(items.values())
 
 
-def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=False, keep=False, moves=False):
+def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=False, keep=False):
     """Record the declared observations in the proof and let them decide it. Without any, the proof is left as it was.
 
     binding: the base and candidate tree the observations were made for, checked again before acceptance.
@@ -600,12 +608,10 @@ def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=Fals
     what was asked for, and one that changed stays the warning the paired runs already gave: neither is renamed.
     fix: the request reports a defect. A control the original does not have cannot show that it was fixed.
     A kept observation ("original": "same") confirms what stays the same and never shows a change by itself.
-    moves: the request (other than a behavior-preserving refactor) moves something. Every existing control whose
-    display changed then needs a check of its own declared "original": "moved", which shows on both versions that
-    this same control moved and that operating it gives the same result. Where it sits, a check of another control,
-    or a result that a check with the same label reads elsewhere does not show it. Without one, the candidate is kept
-    with its patch, but Accept is held back and what is missing is said.
-    keep: the request (other than a behavior-preserving refactor or a move) says existing behavior stays the same. A
+    A control the request moves or replaces is not decided here: what was declared cannot stand in for the requested
+    control, its place or its result. ui_requests resolves them from the request and the original page and checks them
+    with the project's own probe (see ui_requests.apply, which runs after this).
+    keep: the request (other than a behavior-preserving refactor) says existing behavior stays the same. A
     check that shows only what changed is then not enough: some declared check must show a result kept on both
     versions, and every existing control whose display changed needs one of its own. A check of it that cannot run
     here is listed for a manual Preview check, as any skipped check is.
@@ -634,36 +640,7 @@ def apply(proof, rows, binding=None, *, decides=True, preserving=False, fix=Fals
         proof.update(status="not_demonstrated", reason_code=code, request_coverage="unverified",
                      reason=(" ".join(decisive)[:1300] + (" To correct: " + CORRECTIONS[kind] if kind in CORRECTIONS else ""))[:1500])
         return
-    if moves and not preserving and not (worst == "kept" and decides):
-        # (Checks that all show the same result on both versions stop below: none shows what this change alters.)
-        verified = {row["control"].casefold() for row in rows.values() if row["outcome"] == "moved"}
-        waiting = {row["control"].casefold() for row in rows.values()
-                   if row["outcome"] in HELD and row.get("original") == "moved"}
-        changed = sorted({row["control"] for row in rows.values() if row["outcome"] == "demonstrated"}, key=str.casefold)
-        unproven = [control for control in changed if control.casefold() not in verified | waiting]
-        if unproven or not (verified or waiting):
-            said = ("This request moves a control, and no declared check shows that the control that moved still does "
-                    "what it did: where it sits, a check of another control, or a result read by another check with the "
-                    "same label does not show it." if not (verified or waiting) else
-                    "No declared check of " + ", ".join(unproven) + " with \"original\": \"moved\" shows that it still "
-                    "does what it did: its display changed, and where it sits does not show what operating it does.")
-            controls = unproven or changed or ["The moved control"]
-            proof["ui_behavior"]["move"] = dict(status="unproven", controls=controls, correct=CORRECTIONS["move_unproven"])
-            items = listed + [dict(test="move::" + control, steps=_move_steps(control)) for control in controls]
-            proof["ui_behavior"]["manual_preview"] = dict(
-                status="needed", items=items, checklist=[step for item in items for step in item["steps"]])
-            said += (" The candidate and its patch are kept, but Accept is held back until a check shows it. To correct: "
-                     + CORRECTIONS["move_unproven"])
-            if decides and not proof.get("incomplete"):
-                proof.update(status=MANUAL, reason_code="ui_move_unproven", request_coverage="unverified",
-                             reason=said[:1500])
-            else:
-                # The other evidence keeps its own status. Accept still refuses the move nothing showed.
-                proof.setdefault("warnings", []).append(said[:1500])
-            return
-        if not waiting:
-            proof["ui_behavior"]["move"] = dict(status="verified", controls=sorted(verified))
-    elif keep and not preserving:
+    if keep and not preserving:
         kept_controls = {row["control"].casefold() for row in rows.values()
                          if row["outcome"] in ("kept", "moved", "skipped", "click_unproven")
                          and row.get("original") in ("same", "moved")}
