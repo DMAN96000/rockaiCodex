@@ -870,23 +870,30 @@ stayed put, a changed result or a missing replacement stops the candidate
 code and the request's finding is added to the reason. Missing or inconclusive
 evidence keeps the candidate and its exact patch, refuses Accept with the
 `manual_preview` blocker and names the unverified control, location or action
-(`ui_request_unverified`). Without a probe, the requirement applies to every
-request read as moving or replacing a control, however the original's source
-writes its label (`st.button("Export")`, `st.button(label="Export")` or
-markup), and whatever else the candidate's tests show. An ordinary test that
-fails before and passes after does not say which control it observed, so it
-cannot unlock Accept: the candidate is kept with its exact patch, Accept is
-withheld, and the reason says which control, location and action are
-unverified. A stop names the UI check to register, never unittest examples or
-regression setup, and is not offered Continue: no test the model adds can
-show the control. Where the original's source shows the label (markup text,
-label attributes, `label=`/`text=` arguments) is added to the reason; it
-decides nothing. Without a page to resolve it against, a code request worded
-as a replacement ("use JSON instead of pickle") is held the same way;
-registering the probe lets RockFlow tell it from a control. A request worded
-as placing a control is decided by the probe, or by a declared check of it
-(a new control is shown by a declared `"absent"` check), and otherwise by the
-usual evidence rules.
+(`ui_request_unverified`). Without a probe, what the request names is
+resolved against the original's parsed program instead of a page. A request
+that names code as code is written (`open_count`, `` `Board` ``, `page()`,
+`board.py`: a backtick, underscore, inner capital, dot, path or call
+parentheses, never a plain word), where the original defines that code and
+none of it contains text the request also names, changes that code. It needs
+no UI probe: the usual evidence rules decide, and a test that fails before
+and passes after counts only if it calls that code (otherwise
+`unverified_request_scope`, with the exact patch kept). Every other
+placement, move or replacement is decided by the control it names, however
+the original's source writes its label (`st.button("Export")`,
+`st.button(label="Export")` or markup), and whatever else the candidate's
+tests show. That includes a request naming code that contains text it names
+(a page function that shows "Export"). An ordinary test that fails before and
+passes after does not say which control it observed, so it cannot unlock
+Accept: the candidate is kept with its exact patch, Accept is withheld, and
+the reason says which control, location and action are unverified, and how
+to name code if the request changes only code. A new control can be shown by
+a declared `"absent"` check of it. A stop names the UI check to register,
+never unittest examples or regression setup, and is not offered Continue: no
+test the model adds can show the control. Where the original's source shows
+the label (markup text, label attributes, `label=`/`text=` arguments) is
+added to the reason; it decides nothing. With a probe, the page decides: a
+request that names nothing on it is left to the usual evidence rules.
 
 A request worded as an addition whose patch changes existing program code
 needs a result observed on both versions (a test that fails on the original

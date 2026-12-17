@@ -26,7 +26,7 @@ from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
-                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes)
+                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -2317,12 +2317,15 @@ class Engine:
             cases = changed_cases(repo, state["base"], tree, paths, selected)
             # Changed tests their module declares as observations of displayed UI behavior. Read as a literal.
             ui_declared = ui_observations.declarations(repo, tree, cases, state["base"])
-            # A request that moves or replaces a control is decided by that control, its place and its click result,
-            # however the original's source writes it and whatever else the candidate's tests show: an ordinary test
-            # never says which control it observed. Only the project's UI probe can show them; without it the candidate
-            # is kept with its exact patch and Accept is withheld. A placed control is decided this way when the probe
-            # or a declared check of it can show it.
-            ui_required = bool(requirement) and bool(probe_name or ui_declared or requirement["kind"] in ("move", "replace"))
+            # A request that places, moves or replaces a control is decided by that control, its place and its click
+            # result, however the original's source writes it and whatever else the candidate's tests show: an ordinary
+            # test never says which control it observed. Only the project's UI probe, or for a new control a declared
+            # check of it, can show them; without them the candidate is kept with its exact patch and Accept is
+            # withheld. Without a probe, a request that names code the original defines, containing no text the request
+            # names, changes that code instead (see ui_requests.code_only): the usual evidence rules decide, with a test
+            # that calls that code.
+            ui_required = bool(requirement) and bool(probe_name or ui_declared or not requirement.get("code"))
+            code_named = requirement["code"] if requirement and not ui_required else None
             # What such a request still needs when nothing resolved it, said instead of advice to set up unittest
             # examples, which cannot show a control.
             ui_missing = ui_requests.missing(requirement) if ui_required else None
@@ -2647,11 +2650,20 @@ class Engine:
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
                                       preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep)
+            untied = False
             if ui_required:
                 # The requested control, place and action decide, observed by the project's probe on both versions.
                 ui_requests.apply(proof, requirement, self._request_verdict(repo, state, tree, requirement, selected,
                                                                             results, baseline, proof),
                                   dict(base=state["base"], tree=tree), decides=not (bindings or examples))
+            elif (code_named and not (bindings or examples) and proof["fail_to_pass"]
+                  and proof["status"] != "not_demonstrated"
+                  and not self._tied(repo, tree, proof["fail_to_pass"], code_named)):
+                # The code the request names decides, and a test that fails before and passes after shows a change to
+                # it only when it calls it: one about something else does not count.
+                proof.update(status="not_demonstrated", reason_code="unverified_request_scope",
+                             request_coverage="unverified", reason=ui_requests.untied(requirement, proof["fail_to_pass"]))
+                untied = True
             if expectation:
                 protected_expectations.attach(proof, decision, self._original_suite(repo, record, selected, baseline),
                                               expectation["check"], expectation["identity"])
@@ -2667,7 +2679,7 @@ class Engine:
             contradicted = any(row["outcome"] in ui_observations.CONTRADICTED
                                for row in ((proof.get("ui_behavior") or {}).get("observations") or {}).values()) or (
                 ((proof.get("ui_behavior") or {}).get("request") or {}).get("status") == ui_requests.CONTRADICTED)
-            unverified_fix = unverified_fix or contradicted
+            unverified_fix = unverified_fix or contradicted or untied
             # A declared UI check that could not observe both versions already holds the candidate: it is listed
             # for a manual Preview check and Accept refuses it (see ui_observations.pending_items).
             held = any(row["outcome"] in ui_observations.HELD + ("unobserved",)
@@ -3007,7 +3019,11 @@ class Engine:
         requirement = None
         if parsed and probe is None:
             requirement = ui_requests.unresolved(parsed)
-            if requirement and requirement["kind"] in ("move", "replace"):
+            named = ui_requests.code_named(parsed) if requirement else []
+            if named:
+                # Nothing observes the page, so what the request names is resolved against the original's program.
+                requirement.update(ui_requests.code_only(parsed, self._named_code(repo, state["base"], named)) or {})
+            if requirement and requirement["kind"] in ("move", "replace") and not requirement.get("code"):
                 # Nothing observes the original page, so the requested control is never verified (see ui_required
                 # below). Where the original's own source shows its label is added to the reason; it decides nothing.
                 shown = ui_requests.on_page(parsed, self._page_text(repo, state["base"]))
@@ -3040,6 +3056,46 @@ class Engine:
         if requirement:
             record.note("ui_requirement", requirement=requirement)
         return requirement
+
+    @staticmethod
+    def _named_code(repo, base, names):
+        """The original's definitions of code a request names (ui_requests.code_named), each with the text it contains:
+        read from the parsed program of the original commit, never run. A name the original does not define, or a
+        file that cannot be read or parsed, resolves to nothing."""
+        files = set(repo.entries(base))
+        own = [path for path in files if path.endswith(".py") and not test_module(path)
+               and "tests" not in Path(path).parts[:-1]]
+        found = []
+        for name in names:
+            if ui_requests.is_path(name):
+                paths, wanted = [path for path in own if path == name or path.endswith("/" + name)][:3], None
+            else:
+                wanted = ui_requests.leaf(name)
+                raw = repo.git("grep", "-I", "-l", "-z", "-w", "-F", "-e", wanted, base, ok=(0, 1),
+                               max_stdout=PAGE_TEXT_BYTES).decode("utf-8", "replace")
+                listed = {path[len(base) + 1:] if path.startswith(base + ":") else path for path in raw.split("\0") if path}
+                paths = sorted(listed.intersection(own))[:20]
+            for path in paths:
+                try:
+                    module = _program(repo, base, path)
+                except (Stop, SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+                    continue
+                for text in ([ui_requests.texts(module)] if wanted is None else ui_requests.definitions(module, wanted)):
+                    found.append(dict(name=name, path=path, texts=text))
+        return found
+
+    @staticmethod
+    def _tied(repo, tree, tests, code):
+        """Whether a test that failed on the original and passes on the candidate calls code the request names."""
+        names = {ui_requests.leaf(row["name"]) for row in code}
+        for label in tests:
+            try:
+                module = _program(repo, tree, label.split("::", 1)[0])
+            except (Stop, SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+                continue
+            if ui_requests.calls(module, label, names):
+                return True
+        return False
 
     @staticmethod
     def _page_text(repo, base):

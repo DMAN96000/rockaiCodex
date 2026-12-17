@@ -23,14 +23,18 @@ A probe that exits nonzero or prints no usable report on the original resolves n
 unresolved, which is missing evidence. The candidate and its exact patch are kept, Accept is held back, and the reason
 says which control, place and action stay unverified and what the probe did instead.
 
-Without a registered probe nothing observes the original page, so a moved or replaced control is never verified. Every
-request read as a move or a replacement is then held, however the original's source writes the control's label
+Without a registered probe nothing observes the original page, so a placed, moved or replaced control is never verified
+by it. What the request names is then resolved against the original's program instead (code_named, definitions,
+code_only). A request that names code the original defines, written as code is written (open_count, `Board`,
+board.py), and none of that code contains text the request also names, changes that code: the usual evidence rules
+decide, and the test that fails before and passes after must call that code (calls, untied), so an unrelated test does
+not count. Any other placement, move or replacement is held, however the original's source writes the control's label
 (st.button("Export"), st.button(label="Export"), markup) and whatever else the candidate's tests show: an ordinary test
-that fails before and passes after does not say which control it observed (ORDINARY). Its stops name the UI check, never
-unittest examples (missing). What the original's source shows (page_text) only adds where the label appears to the
-reason; it decides nothing. Without a page to resolve it against, a code request worded as a replacement ("use JSON
-instead of pickle") is held the same way. A request worded as placing a control is decided by the probe, or by a
-declared check of it, when there is one, and otherwise by the usual evidence rules.
+that fails before and passes after does not say which control it observed (ORDINARY). That includes a request that
+names code containing text it names (the page function that shows "Export"), and one that names nothing RockFlow can
+resolve, whose correction says how to name code. A placed control the original does not have can still be shown by a
+declared check that reports it missing on the original (shown_new). Stops name the UI check, never unittest examples
+(missing). What the original's source shows (page_text) only adds where the label appears to the reason.
 
 How a request is read. The kind is not taken from a verb: it is resolved against the original page.
 - A control the original has, given a place it is not in on the original, moves. A stated earlier place ("instead of
@@ -55,6 +59,7 @@ a click does with the project's UI check or a running disposable copy of the app
 
 Nothing here runs or imports project code. The probe runs as a configured check, through the configured runner.
 """
+import ast
 import json
 import re
 
@@ -92,11 +97,14 @@ _CHANGED_RESULT = re.compile(
 _QUOTED = re.compile(r"[\"“]([^\"“”]{1,200})[\"”]")
 CORRECT = {
     "probe": 'Register a project UI probe (a check with "ui_probe": true) that lists the page\'s controls in reading '
-             "order with stable ids and regions and reports what operating each displays, then start a new request.",
+             "order with stable ids and regions and reports what operating each displays, then start a new request. "
+             "If the request changes only code, not what the page shows, start a new request that names that code as "
+             "the original writes it, such as a function name.",
     "report": "Make the project's UI probe print one ROCKFLOW_UI_PROBE line on both versions, from the same fixture, "
               "that lists this control and reports what operating it displays just before and just after.",
     "not_met": "Change the candidate so that the requested control is where the request puts it and operating it "
                "displays what it did on the original, unless the request says to change that.",
+    "code": "Add a test that calls the code the request names, fails on the original and passes on the candidate.",
 }
 # Why an ordinary test never decides a requested control: it does not say which control it observed.
 ORDINARY = ("A test that fails on the original and passes on the candidate does not show this control, where it is, or "
@@ -252,18 +260,24 @@ def parse(text):
             inner = _RELATION.search(replaced)
             replaced = dict(phrase=_PHRASE_END.sub("", replaced[:inner.start()] if inner else replaced).strip(" ,;.") or "it",
                             place=_place(inner.group(1), replaced[inner.end():]) if inner else None)
+        # The parts of the sentence that say what is placed, moved or replaced and where: its other clauses ("and keep
+        # open_count as it is") name nothing this request changes.
+        parts = [_PHRASE_END.sub("", head[:relation.start()] if relation else head)] + [
+            row["anchor"] for row in (place, earlier, (replaced or {}).get("place")) if row] + (
+            [replaced["phrase"]] if replaced else [])
         if place or earlier or replaced:
             found = dict(subject=_plain_subject(subject), place=place, earlier=earlier, replaced=replaced,
-                         sentence=sentence)
+                         sentence=sentence, named=" | ".join(parts))
             break
         if found is None and moves_control(sentence) and subject:
-            found = dict(subject=_plain_subject(subject), place=None, earlier=None, replaced=None, sentence=sentence)
+            found = dict(subject=_plain_subject(subject), place=None, earlier=None, replaced=None, sentence=sentence,
+                         named=parts[0])
     if not found or not found["subject"]:
         return None
     changed = not keeps_behavior(text) and bool(_CHANGED_RESULT.search(text))
     quoted = _QUOTED.findall(text) if changed else []
     found.update(moves=moves_control(text), result="changed" if changed else "same", quoted=quoted[:3],
-                 intent=change_intent(text))
+                 intent=change_intent(text), text=text)
     return found
 
 
@@ -489,6 +503,117 @@ def on_page(parsed, page):
     return shown[:3]
 
 
+# Code as it is written, not prose: anything in backticks, or a name with an underscore, an inner capital, a dot between
+# parts or a path separator, or followed by "()". A plain word is never read as code: "page", "table" or "Export" can
+# name what a page shows as well as a function.
+_BACKTICKED = re.compile(r"`([^`\n]{1,120})`")
+_CODE_WORD = re.compile(r"(?<![\w./-])([A-Za-z_][\w./-]*\w)(\(\))?")
+
+
+def _code_word(word, called):
+    return (called or "_" in word or "/" in word or bool(re.search(r"[a-z0-9][A-Z]", word))
+            or bool(re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", word) and len(word) > 3))
+
+
+def code_named(parsed):
+    """The code a request names, as written, in what it places, moves or replaces and where: function, class, module
+    or file names. Resolved against the original's program by the caller (definitions); nothing here decides that they
+    exist."""
+    text = parsed.get("named") or parsed["sentence"]
+    names = [name.strip().rstrip("()") for name in _BACKTICKED.findall(text)]
+    names += [word for word, called in _CODE_WORD.findall(_BACKTICKED.sub(" ", text)) if _code_word(word, called)]
+    unique = []
+    for name in names:
+        if name and name not in unique and re.fullmatch(r"[\w./-]{1,120}", name):
+            unique.append(name)
+    return unique[:8]
+
+
+def is_path(name):
+    return "/" in name or name.endswith(".py")
+
+
+def leaf(name):
+    """The name a definition of this code has: a module's file stem, or the last part of a dotted name."""
+    if is_path(name):
+        return name.rsplit("/", 1)[-1][:-3] if name.endswith(".py") else name.rsplit("/", 1)[-1]
+    return name.rsplit(".", 1)[-1]
+
+
+def texts(node):
+    """The text a piece of parsed code contains: its string constants and the literal parts of its f-strings,
+    docstrings excepted."""
+    docs = {id(item.body[0].value) for item in ast.walk(node)
+            if isinstance(item, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and item.body
+            and isinstance(item.body[0], ast.Expr) and isinstance(item.body[0].value, ast.Constant)}
+    return [item.value for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str)
+            and id(item) not in docs and item.value.strip()][:500]
+
+
+def definitions(module, name):
+    """The text of each definition of name in a parsed module: a function, class or method of that name, or a name the
+    module assigns at its top level. Each also carries the text the module assigns at its top level, which a definition
+    can show by name (LABEL = "Export")."""
+    shared = [stmt.value.value for stmt in module.body if isinstance(stmt, (ast.Assign, ast.AnnAssign))
+              and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)]
+    found = [node for node in ast.walk(module)
+             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name]
+    for stmt in module.body:
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(stmt, ast.AnnAssign) else []
+        if any(isinstance(target, ast.Name) and target.id == name for target in targets):
+            found.append(stmt)
+    return [texts(node) + shared for node in found]
+
+
+def code_only(parsed, found):
+    """Whether the request changes code rather than what a page shows, from found: [{"name", "path", "texts"}], the
+    original's definitions of the code it names. {"code": [...]} when it names code the original defines and none of
+    that code contains text the request also names. {"shows": {...}} when some does: that code can show the text on a
+    page, so the request may change a control. None when it names no code the original defines."""
+    if not found:
+        return None
+    words = _tokens(parsed.get("text") or parsed["sentence"])
+    leaves = {leaf(row["name"]) for row in found}
+    for row in found:
+        for text in row["texts"]:
+            own = _tokens(text)
+            if own and own <= words and text.strip() not in leaves:
+                return {"shows": dict(name=row["name"], path=row["path"], text=" ".join(text.split())[:80])}
+    code = []
+    for row in found:
+        if dict(name=row["name"], path=row["path"]) not in code:
+            code.append(dict(name=row["name"], path=row["path"]))
+    return {"code": code[:6]}
+
+
+def calls(module, label, names):
+    """Whether the test label names (path::Class.method or path::function) in a parsed test module refers to any of
+    names, as a name or an attribute: whether it calls the code a request names."""
+    scope = module
+    for part in label.split("::", 1)[-1].split("."):
+        scope = next((node for node in getattr(scope, "body", [])
+                      if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == part),
+                     None)
+        if scope is None:
+            return False
+    return any((isinstance(node, ast.Name) and node.id in names) or (isinstance(node, ast.Attribute) and node.attr in names)
+               for node in ast.walk(scope))
+
+
+def _code(req):
+    return ", ".join(f"{row['name']} ({row['path']})" for row in req["code"][:3])
+
+
+def untied(req, tests):
+    """Why tests that failed on the original and pass on the candidate do not show a change to the code the request
+    names: none of them calls it."""
+    listed = ", ".join(tests[:3]) + (f" and {len(tests) - 3} more" if len(tests) > 3 else "")
+    return (f"This request names {_code(req)}, code the original defines, but no test that fails on the original and "
+            f"passes on the candidate calls it: {listed} {'does' if len(tests) == 1 else 'do'} not. So what the request "
+            "changes is unverified: the exact patch stays downloadable, but Accept is withheld. To correct: "
+            + CORRECT["code"])
+
+
 def _shown(value):
     return json.dumps(value, ensure_ascii=False)[:300]
 
@@ -537,10 +662,15 @@ def verify(req, original, candidate, same_fixture):
     if req.get("probe") is None:
         shown = "".join(f" The original's source shows {json.dumps(row['label'])} in {row['path']}."
                         for row in (req.get("shown") or [])[:1])
-        return UNVERIFIED, [f"No project UI probe observed the original page, so which control {what} names, if it "
-                            "names one, where it was, and what operating it displays are unverified." + shown + " "
-                            + ORDINARY], \
-            ["control", "location", "action"], "probe"
+        if req["kind"] == "place":
+            said = (f"No project UI probe observed the original page, so whether {what} names a control the original "
+                    "already has, where it is, and what operating it displays are unverified. A declared UI check that "
+                    "reports that control missing on the original and shows it on the candidate would show a control new "
+                    "with this change.")
+        else:
+            said = (f"No project UI probe observed the original page, so which control {what} names, if it names one, "
+                    "where it was, and what operating it displays are unverified.")
+        return UNVERIFIED, [said + _shows_text(req) + shown + " " + ORDINARY], ["control", "location", "action"], "probe"
     if not resolved(req):
         return UNVERIFIED, [f"The project's UI probe ({req['probe']}) did not report the original page: "
                             f"{req.get('unresolved') or 'it resolved no control there'}. So which control {what} names, "
@@ -625,11 +755,19 @@ def verify(req, original, candidate, same_fixture):
         "not_met" if result == CONTRADICTED else "report"
 
 
+def _shows_text(req):
+    """Why code the request names did not establish that it changes only code."""
+    row = req.get("shows")
+    return (f" It names {row['name']} ({row['path']}), code the original defines, but that code contains the text "
+            f"{json.dumps(row['text'])}, which the request names too, so the request may change what a page shows."
+            if row else "")
+
+
 def missing(req):
-    """What a move or replacement nothing resolved still needs, and how to provide it: said wherever RockFlow would
-    otherwise ask for unittest examples, which cannot show a control. None once the project's probe resolved the
-    request on the original, or for a placed control, which a declared check of it can show."""
-    if req["kind"] not in ("move", "replace") or resolved(req):
+    """What a placement, move or replacement nothing resolved still needs, and how to provide it: said wherever
+    RockFlow would otherwise ask for unittest examples, which cannot show a control. None once the project's probe
+    resolved the request on the original, or for code the request names (code_only), which the usual rules decide."""
+    if req["kind"] not in ("move", "replace", "place") or resolved(req) or req.get("code"):
         return None
     _, reasons, _, correct = verify(req, None, None, False)
     return " ".join(reasons) + " To correct: " + CORRECT[correct]
@@ -643,11 +781,12 @@ def describe(req):
                 "displays, so this candidate is kept with its patch but cannot be accepted. " + ORDINARY[:-1]
                 if req["kind"] in ("move", "replace") else
                 "this candidate can be accepted only when a declared check reports that control missing on the original "
-                "and shows it on the candidate; otherwise it is kept with its patch but cannot be accepted")
+                "and shows it on the candidate; otherwise it is kept with its patch but cannot be accepted. "
+                + ORDINARY[:-1])
         shown = "".join(f" (the original's source shows {json.dumps(row['label'])} in {row['path']})"
                         for row in (req.get("shown") or [])[:1])
         return (f"This request {verb} {json.dumps(req['subject'])} on the page{shown}, and no project UI probe is "
-                f"registered to observe the original: {held}.")
+                f"registered to observe the original: {held}.{_shows_text(req)}")
     if not resolved(req):
         return (f"This request {verb} {json.dumps(req['subject'])} on the page, but the project's UI probe "
                 f"({req['probe']}) did not report the original page: {req.get('unresolved') or 'it resolved no control'}. "
@@ -674,11 +813,16 @@ def _steps(req, reasons):
     where = req["place"]["words"] if req.get("place") else "in the place of the control it replaces"
     steps = [" ".join(reasons)[:600],
              f"Inspect the original and this candidate in HTML Preview with the same data and confirm {subject} is "
-             f"{where} on the candidate" + (" and was elsewhere on the original. " if req["kind"] != "add" else ". ")
+             f"{where} on the candidate" + (" and was elsewhere on the original. " if req["kind"] in ("move", "replace")
+                                            else ", and whether the original already had it. " if req["kind"] == "place"
+                                            else ". ")
              + LAYOUT_ONLY]
-    if req["kind"] != "add":
+    if req["kind"] in ("move", "replace"):
         steps.append(f"Verify the click with {CLICK_CHECK}, on both versions with the same data: confirm what operating "
                      "it displays " + ("changes as the request says." if req["result"] == "changed" else "is the same."))
+    elif req["kind"] == "place":
+        steps.append(f"Verify the click with {CLICK_CHECK}, on both versions with the same data: if the original "
+                     "already had this control, confirm what operating it displays is the same.")
     return steps
 
 
@@ -690,7 +834,7 @@ def apply(proof, req, verdict, binding, *, decides=True):
     seen["binding"] = binding
     record = dict(kind=req["kind"], subject=req["subject"], status=status, reason=" ".join(reasons)[:1500],
                   unverified=missing, words=req.get("words", ""), probe=req.get("probe"))
-    for key in ("control", "replaced", "place", "earlier", "result", "quoted", "unresolved", "shown"):
+    for key in ("control", "replaced", "place", "earlier", "result", "quoted", "unresolved", "shown", "shows"):
         if req.get(key) is not None:
             record[key] = req[key]
     if correct:
