@@ -1,152 +1,114 @@
-# Review note: evidence that depends on the named code or the requested control
+# Review note: existing verification assets
 
 For the reviewer of branch `review/rockflow-exact-candidate-diff`.
 
-- Parent: `008e74cd8163e2c90e2d2be4f4511bc8c8589504`.
-- Fix: `da075c4337b438b49a3df66660de12fa5568cba3`, pushed and confirmed with `git ls-remote`.
+- Parent: `f616a23b6859baf322b465e8ba1d278fb19ccfb9`.
+- Fix: `25a3f4fe70ac4dfbbec8190eb95583b0b3ffcfd2`, pushed and confirmed with `git ls-remote`.
 - This note is the commit after the fix and changes nothing else.
-- I couldn't open Codex's review page from this environment: the proxy refuses `chatgpt.com`, and the page needs a
-  login. The three findings below are as stated in the handoff.
+- The fix was written in this round. The investigation before it was read-only.
 
-## Findings and results
+## Problem
 
-All three are on a project with no UI probe, where only an unrelated test (the caption) fails before and passes after.
+A candidate stopped with "Existing verification assets need project-owner reconciliation before this candidate can
+be checked: tests/test_board.py", and nothing the owner could do resolved it.
 
-| Finding | Before (`008e74c`) | After (`da075c4`) |
-| --- | --- | --- |
-| A. The request names a page function whose labels come from another module (`st.button(labels.EXPORT)`, `from labels import EXPORT`). | Read as a code change. Placement: Accept eligible. Move: blocked by the generic gate, with regression-setup advice and no control record. | Decided by the control and never acceptable, with the exact patch kept. The placement is held (`ui_request_unverified`); the move stops in verification. The reason names the unverified control, location and action, and where the text came from: `…reads the text "Tasks" from labels.py…`. |
-| B. The failing test only refers to the helper (`callable(board.open_count)`, `count = board.open_count`). | Accept eligible | Blocked: `unverified_request_scope`, exact patch kept |
-| C. The failing test calls `board.open_count(tasks)` and ignores the result. | Accept eligible | Blocked: `unverified_request_scope`, exact patch kept |
+- **The refusal came only after staging.** `verification.changed_baseline_assets` covers any changed existing file
+  in discovery scope or under a `tests/` directory. The check that applies it (`Engine._advance`) runs on the staged
+  candidate. Planning protects test files only when the check sets `protect_baseline_tests` or lists them in
+  `protected_paths`. These checks do neither:
+  - checks written by hand;
+  - checks reused with `--checks-from` or "Reuse checks";
+  - checks registered before `c3b74d9`, for test files added since.
 
-## What changed
+  So the implementer could edit `tests/test_board.py`.
+- **The stop was a dead end.**
+  - It recorded no `blocker`, so Continue was offered. Continue repeated the same stop on the same staged tree,
+    without a model call.
+  - The implementer was never told.
+  - The message named no owner action.
+  - Reviews are read-only presets and can't change a test or the config.
 
-**1. What named code can show (`ui_requests.reach`, used by `Engine._named_code`).**
+## What changed (`rockflow/engine.py`)
 
-RockFlow follows names from the code, through the original's parsed files, without running anything. It reads text
-from:
+1. **The asset list.** `Engine._advance` computes, from the base, the existing verification assets of each unittest
+   discovery check. It uses the same predicate the late check uses.
+2. **The edit-time refusal.** `Engine._refuse_asset_edits` runs before `git.edit` writes anything. An edit to one of
+   those files is refused as a rejected edit, and the implementer is told, through `edit_error`, to do one of:
+   - put new assertions in a new test module, requesting a replan if needed;
+   - return a question that names an existing test asserting the behavior being changed.
 
-- the code's own constants and its module's;
-- what it reads from modules of the project, through either import style, re-exports or a table of labels;
-- the class of a method;
-- what the project's own callers pass it, including local variables in the caller;
-- data files it names (for example `words.json`).
+   A plan may still name such a file. My first version refused the plan instead. The full suite caught that it broke
+   revisions (`test_options_journey`): a revision builds on its own candidate, and option 2's targets include a test
+   module the first layer created.
+3. **The late stop's blocker.** `Engine._assets_changed` makes the staged-candidate stop, kept for candidates staged
+   before this change, record a blocker:
+   - `verification_assets_changed`, with `continuable: False`, the assets and the owner's action;
+   - `task_status` no longer offers Continue;
+   - the dashboard already shows the reason, "What you can do" and "Abandon this candidate".
 
-If the text the code can show can't all be read, the request is not treated as a code change. That covers a name bound
-nowhere, a module that doesn't parse, and more code than RockFlow follows.
+   The UI probe's files branch uses the same blocker.
 
-**2. What counts as proof for a code change (`ui_requests.tied`, used by `Engine._tied`).**
+**Unchanged:**
+- Generated checks keep their plan-time refusal and wording.
+- The pinned-expectation route.
+- Probe protection.
+- The staged-candidate check itself.
 
-The assertion that failed on the original must depend on what the named code returns or changes. RockFlow locates it
-from the recorded traceback frame; without one, it uses any assertion in the test. These count:
+Nothing is edited, deleted or skipped, and a fixture is never evidence. Studio and Preview are not touched.
 
-- the code's result, or a value derived from it;
-- an argument the code changes: one it assigns through, calls a method on for its effect, or opens with `with`;
-- the error it raises (`assertRaises`);
-- the output of project code that runs it, such as `streamlit.run(board.page, …)`.
+## Tests (`tests/test_verification_assets.py`, 11 tests)
 
-These don't count:
+Uses the board and Streamlit stand-in of `test_layout_and_additive`, with a hand-written discovery check unless noted.
 
-- a reference to the code;
-- a call to it whose result is ignored;
-- a function of the same name in another module (`json.load` is not `board.load`).
+| Case | Test | On `f616a23` | On the fix |
+| --- | --- | --- | --- |
+| No tests, no checks | A new test module is written; nothing refused; not evidence, Accept withheld | pass | pass |
+| Existing unit tests | An edit to `tests/test_board.py` is refused before it is written | **fail** (late stop after 1 call) | pass |
+| | The implementer is told, adds a new module instead; existing test unchanged and run on both; accepted | **fail** (blocked) | pass |
+| | Generated check keeps its plan refusal and wording | pass | pass |
+| Probe with fixtures | An edit to `tests/fixtures/board_tasks.json` is refused before it is written | **fail** | pass |
+| | A plan that edits the probe keeps the probe check's refusal | pass | pass |
+| | A source-only move is verified by the probe, accepted; the fixture is never evidence | pass | pass |
+| Incompatible test | An edit that skips the test pinning Export below the table is refused | **fail** | pass |
+| | A move that breaks that test is never acceptable; the test is not in the patch | pass | pass |
+| Incomplete setup | A probe without `ui_probe` never runs for the request or counts | pass | pass |
+| Staged before this change | Blocked with `verification_assets_changed`, not continuable; a typed continue makes no model call; abandon works | **error** (`KeyError: 'blocker'`) | pass |
 
-**3. Messages.** `untied` and `CORRECT["code"]` now ask for an assertion on the code's result, on an argument it
-changes, or on the error it raises. `_shows_text` gives the module the text came from, or what couldn't be read.
-
-**Unchanged:** probe-verified moves, declared checks, independent review and the separate final Accept. Studio and
-Preview are not touched.
-
-## Tests (`tests/test_layout_and_additive.py`)
-
-**Regressions for the findings**
-
-- A: `StreamlitLabelsWithoutAProbe` and `StreamlitLabelsImportedWithoutAProbe`, each with a move and a placement.
-- B and C: in `StreamlitCodeWithoutAProbe`.
-
-**Guards: cases that must keep working**
-
-- `open_count` accepted when its result is asserted.
-- `finish` accepted when the test asserts on the task it changed (`StreamlitEffectWithoutAProbe`).
-- A helper beside the labeled page that reads no label is still a code change, and is accepted.
-- The existing probe-verified Export move, placement as a move, and the new Import control.
-
-**Unit tests**
-
-- `ShownText`: each source of text listed under item 1.
-- `AssertionTie`: each case that counts and each that doesn't, and the failing-line selection.
-
-## Fail before, pass after
-
-I copied the final test file onto a `git archive` of `008e74c` and ran the same 36 tests there.
-
-- **On the parent:** 5 failures and 17 errors.
-  - Failures:
-    - B and C are Accept eligible (`True is not false`).
-    - A's placement is Accept eligible, with both import styles.
-    - The old untied message.
-  - Errors:
-    - 15 are unit tests of functions the parent lacks (`AttributeError`, plus one tuple unpack).
-    - 2 are A's move, which has no requested-control record on the parent (`KeyError: 'ui_behavior'`).
-- **On the fix:** all 36 pass.
+I copied the final test file onto a `git archive` of `f616a23`: 4 failures and 1 error there, all 11 pass on the fix.
 
 ## Checks run
 
-Each file ran with an isolated `HOME`. This is not the full suite.
+| Run | Result |
+| --- | --- |
+| Full suite, Python 3.13.18 + Git 2.43.0 | 1167 OK, 158 skipped (no Streamlit in this interpreter) |
+| Full suite, Python 3.9.25 + Streamlit 1.50.0 + Git 2.25.1, isolated `HOME` | 1167 OK, 2 skipped (no `wheel`) |
+| `tests/test_verification_assets.py` on a `git archive` of `f616a23` | 4 failures, 1 error (expected) |
 
-| File | Python 3.13.18 + Git 2.43.0 | Python 3.9.25 + Streamlit 1.50.0 + Git 2.43.0 |
-| --- | --- | --- |
-| `test_layout_and_additive` | 115 OK | 115 OK |
-| `test_proof_of_fix` | 14 OK | 14 OK |
-| `test_ui_observations` | 48 OK, 3 skipped (need Streamlit) | 48 OK |
-| `test_early_stops` | 11 OK | 11 OK |
-| `test_acceptance` | 22 OK | 22 OK |
-| `test_options_journey` | 15 OK | 15 OK |
-| **Total** | **225 OK, 3 skipped** | **225 OK, 0 skipped** |
-
+Git 2.25.1 is Ubuntu 20.04's `git_2.25.1-1ubuntu3` package, unpacked outside the repository and put first on `PATH`.
 Every run exited 0.
 
 **Demos.** `python -m rockflow demo`, `--weekly` and `python -m example.conversations.demo` each exit 2 on both the
-parent and the fix, as before. Once run IDs and paths are normalized:
+parent and the fix, as before. Once run IDs, paths and hashes are normalized, all three are identical.
 
-- the standard demo and the conversation replay are identical;
-- the weekly demo differs only in its random weekly ID.
+**Not run:** live TST, the Studio integration and a real browser probe.
 
-## Trade-offs and limits
+## Limits
 
-**More holds and blocks, in the safe direction**
-
-- More text is attributed to named code, such as a method's whole class or a whole module that is imported and used
-  bare. Some requests on projects without a probe are held that weren't before.
-- Some legitimate tests are now blocked, each with the message. These are tests that see the code's effect only through:
-  - a file the code opens through another object, such as `Path(path).write_text(...)` or `json.dump(data, f)`;
-  - module globals;
-  - patches.
-
-**Not covered**
-
-- **Text from outside the project's files** (an installed package, the environment, a database) is not read. A page
-  function whose label comes only from there, and which contains no text the request names, is still treated as code.
-  A test that runs it through project code and asserts on its output can then count. That output can be unrelated to
-  the request, such as the caption.
-- **Arguments from code outside the project**, such as a framework callback, are not read.
-- **Methods are matched by name**, not by type. A call to any object's method with that name counts as the named
-  method.
-
-## Not verified
-
-- **Git 2.25.1:** not available here. No new Git flags were added: `cat-file blob` and the existing `grep -I -l -z -w -F`.
-- **Full suite:** not run.
-- **Live TST:** not run.
-- **Studio:** untouched.
+- **The planner isn't told up front.** A plan naming an asset is accepted, and the refusal comes at the first edit
+  to it. If the implementer repeats that edit, the run stops as `unchanged_failure`, with nothing written to the
+  asset. That stop's Continue asks the implementer again.
+- **A revision can't edit a test module that an earlier unaccepted layer of the same candidate created.** This was
+  already true: the late check stopped it. It is now refused at the edit, with feedback.
+- **An existing test that asserts what the request changes** still ends in a blocked run that can't be accepted. The
+  owner reconciles that test in their own workflow. The stop doesn't yet name it as the reason.
 
 ## Live validation still needed
 
-On a project without a probe:
-
-1. A page function whose labels live in `labels.py`.
-   - "Move the Export button above the task table in `render_board`." with only a caption test: Accept is withheld,
-     the reason names `labels.py`, and the downloaded patch matches Git.
-2. "Add a done check instead of counting every task in open_count."
-   - With a test asserting on `open_count`'s result: it reaches Accept.
-   - With a test that only calls it: blocked, with the correction.
-3. With the project's probe registered, a valid Export move still reaches Accept.
+1. **Project 1 (hand-written discovery check), unchanged:** "Move Export above the task table in render_board."
+   - The implementer is refused if it edits `tests/test_board.py`, and adds a new test module instead.
+   - If `tests/test_board.py` asserts the old order, the run is blocked, can't be accepted, and the test file is
+     unchanged.
+2. **A candidate staged before this change and stopped with the old message:**
+   - Details shows "What you can do" and "Abandon this candidate";
+   - there is no Continue button.
+3. **Project 2 (registered Playwright probe):** a source-only move is still verified and reaches Accept.
