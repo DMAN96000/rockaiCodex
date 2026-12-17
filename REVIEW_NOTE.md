@@ -2,12 +2,78 @@
 
 For the reviewer of branch `review/rockflow-exact-candidate-diff`.
 
-- Parent: `f616a23b6859baf322b465e8ba1d278fb19ccfb9`.
-- Fix: `25a3f4fe70ac4dfbbec8190eb95583b0b3ffcfd2`, pushed and confirmed with `git ls-remote`.
-- This note is the commit after the fix and changes nothing else.
-- The fix was written in this round. The investigation before it was read-only.
+- Parent: `fa7864a1ce12c1857a3474ec0ef6e6e8a0d0a16c`.
+- Latest fix: `00c5dde3edbcb28425b92c171b5065aeb17dda8e`, for Codex's remaining finding on `fa7864a`. Pushed and
+  confirmed with `git ls-remote`.
+- Earlier fix: `25a3f4fe70ac4dfbbec8190eb95583b0b3ffcfd2`, described from "Earlier fix" below.
+- This note is the commit after the latest fix and changes nothing else.
 
-## Problem
+## Codex's finding on `fa7864a`: a run blocked on an older build
+
+**Problem.** `f616a23` stopped such a candidate with the message alone and recorded no `blocker`. Reopened on
+`fa7864a`, `task_status` took its generic blocked branch, so:
+- it offered Continue;
+- it showed only the old one-line message.
+
+The guidance appeared only after Continue had re-derived the stop.
+
+**What changed.**
+- `verification.assets_blocker` builds the blocker. The engine's stop and the reader below now share it.
+- `verification.recorded_assets_blocker` recognizes the stop an earlier build recorded. It needs all of:
+  - status `blocked`;
+  - category `verification`;
+  - that stop's exact message;
+  - every file the message names among the last attempt's staged `paths`.
+
+  It returns the same blocker. It reads the record and never rewrites it.
+- `workspace.task_status` shows such a run exactly as a newly blocked one: the same detail and blocker, with
+  `continuable: False`, so the dashboard hides Continue. The dashboard already shows the reason, "What you can do"
+  and "Abandon this candidate".
+
+**Unchanged:**
+- The stored record and candidate.
+- The exact patch, which can still be downloaded.
+- Accept, which stays unavailable.
+- Verification.
+
+Opening the run makes no model call.
+
+**Test.** `BlockedOnAnOlderBuild` in `tests/test_verification_assets.py`.
+- It blocks a candidate with `f616a23`'s stop restored verbatim, then checks the record has that build's shape: the
+  message alone, no `blocker`, and the staged checkpoint and paths.
+- On reopening, it checks:
+  - Continue is not offered and the blocker is `verification_assets_changed`;
+  - the exact patch matches Git and includes `tests/test_board.py`;
+  - Accept is unavailable and `accept` raises;
+  - `run.json` is byte-identical and no model call was made.
+- It then blocks a second candidate on the current build and checks both read the same: detail, blocker and Continue.
+
+The test restores the old stop in-process, so it also runs from a clean export with no Git history. Separately, I
+produced a blocked run with the real `f616a23` code from a `git archive` and opened it with this fix. It read the
+same way: Continue hidden, the same blocker and detail, patch tree `f724aa6…` unchanged, Accept unavailable and
+`run.json` byte-identical.
+
+**Fail before, pass after.** On a `git archive` of `fa7864a`, the new test fails with
+`('stopped', True) != ('stopped', False)`: Continue was offered. The other 11 tests in the file pass there. All 12 pass
+on the fix.
+
+**Checks run.**
+
+| Run | Result |
+| --- | --- |
+| Full suite, Python 3.13.18 + Git 2.43.0 | 1168 OK, 158 skipped (no Streamlit in this interpreter) |
+| Full suite, Python 3.9.25 + Streamlit 1.50.0 + Git 2.25.1, isolated `HOME` | 1168 OK, 2 skipped (no `wheel`) |
+| `tests/test_verification_assets.py` on a `git archive` of `fa7864a` | 1 failure (the new test), 11 OK |
+
+Every run exited 0. The demos (`rockflow demo`, `--weekly`, the conversation replay) exit 2 on `fa7864a` and on the
+fix, and their output is identical once run IDs, paths and hashes are normalized.
+
+**Limit.** A typed `continue` on such a run behaves as on `fa7864a`. It re-derives the same stop on the same tree and
+records the blocker, with no model call.
+
+## Earlier fix (`25a3f4f`)
+
+### Problem
 
 A candidate stopped with "Existing verification assets need project-owner reconciliation before this candidate can
 be checked: tests/test_board.py", and nothing the owner could do resolved it.
@@ -28,7 +94,7 @@ be checked: tests/test_board.py", and nothing the owner could do resolved it.
   - The message named no owner action.
   - Reviews are read-only presets and can't change a test or the config.
 
-## What changed (`rockflow/engine.py`)
+### What changed (`rockflow/engine.py`)
 
 1. **The asset list.** `Engine._advance` computes, from the base, the existing verification assets of each unittest
    discovery check. It uses the same predicate the late check uses.
@@ -56,7 +122,7 @@ be checked: tests/test_board.py", and nothing the owner could do resolved it.
 
 Nothing is edited, deleted or skipped, and a fixture is never evidence. Studio and Preview are not touched.
 
-## Tests (`tests/test_verification_assets.py`, 11 tests)
+### Tests (`tests/test_verification_assets.py`, 11 tests)
 
 Uses the board and Streamlit stand-in of `test_layout_and_additive`, with a hand-written discovery check unless noted.
 
@@ -76,7 +142,7 @@ Uses the board and Streamlit stand-in of `test_layout_and_additive`, with a hand
 
 I copied the final test file onto a `git archive` of `f616a23`: 4 failures and 1 error there, all 11 pass on the fix.
 
-## Checks run
+### Checks run
 
 | Run | Result |
 | --- | --- |
@@ -92,7 +158,7 @@ parent and the fix, as before. Once run IDs, paths and hashes are normalized, al
 
 **Not run:** live TST, the Studio integration and a real browser probe.
 
-## Limits
+### Limits
 
 - **The planner isn't told up front.** A plan naming an asset is accepted, and the refusal comes at the first edit
   to it. If the implementer repeats that edit, the run stops as `unchanged_failure`, with nothing written to the
@@ -102,7 +168,7 @@ parent and the fix, as before. Once run IDs, paths and hashes are normalized, al
 - **An existing test that asserts what the request changes** still ends in a blocked run that can't be accepted. The
   owner reconciles that test in their own workflow. The stop doesn't yet name it as the reason.
 
-## Live validation still needed
+### Live validation still needed
 
 1. **Project 1 (hand-written discovery check), unchanged:** "Move Export above the task table in render_board."
    - The implementer is refused if it edits `tests/test_board.py`, and adds a new test module instead.
