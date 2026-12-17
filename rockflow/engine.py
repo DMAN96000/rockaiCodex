@@ -69,6 +69,7 @@ class Engine:
         self.repository = repository
         self.decisions = []
         self.baseline_tests = set()
+        self.verification_assets = set()  # Existing files unittest discovery depends on, per run advanced.
         self.tests_only = False
         self.expectation_paths = set()  # Protected tests whose one pinned expectation a request contradicts, per run advanced.
         self.selected_targets = None  # The targets of the item a candidate implements, set for each run advanced.
@@ -560,6 +561,33 @@ class Engine:
         for check in self.checks.values():
             if any(matches(path, check.protected_paths) for path in guarded):
                 raise Stop(f"The plan touches files protected by check {check.name}", category="policy")
+
+    def _planned_assets(self, paths):
+        return sorted(self.verification_assets.intersection(set(paths) - self.expectation_paths))
+
+    def _refuse_asset_edits(self, edits):
+        """Refuse, before anything is written, an edit the staged candidate's check would refuse once it is staged. A
+        plan may name such a file (a target it reads, or one an earlier layer of this candidate created); only an edit
+        to it is refused, whatever the check's own protection settings, and the implementer can still correct course."""
+        assets = self._planned_assets({e["path"] for e in edits if isinstance(e, dict) and isinstance(e.get("path"), str)})
+        if assets:
+            raise Stop("Existing verification assets stay as they are: " + ", ".join(assets[:12]) + ". They are tests, "
+                       "fixtures or helpers the configured unittest discovery depends on, and a candidate that changes "
+                       "them cannot be checked. Put new assertions in a new test module that discovery collects; request "
+                       "a replan if it is outside the plan. If an existing test asserts the behavior this request "
+                       "changes, return a question that names it, so its owner can reconcile it first", category="policy")
+
+    @staticmethod
+    def _assets_changed(state, assets, listed):
+        """Edits to existing verification assets are part of the staged candidate, so no Continue can remove them."""
+        reason = "Existing verification assets need project-owner reconciliation before this candidate can be checked: " + listed
+        action = ("Continue cannot change this: the candidate keeps those edits. Abandon this candidate. If an existing "
+                  "test asserts the behavior this request changes, update it in the project's own review workflow, then "
+                  "send the request again from that revision. Otherwise send the request again: an edit to these files "
+                  "is now refused before it is written, and new tests go in a new test module.")
+        state["blocker"] = dict(kind="verification", code="verification_assets_changed", reason=reason, action=action,
+                                continuable=False, assets=list(assets))
+        return Stop(reason + ". " + action, category="verification")
 
     @staticmethod
     def _implementation(value, *, allow_replan=False):
@@ -2114,9 +2142,13 @@ class Engine:
         request = state["request"]
         self.tests_only = bool(re.search(r"\b(?:tests?[ -]only|only (?:add|write|modify) tests|do not (?:edit|modify|change) (?:application )?source)\b",
                                          request, re.I))
-        self.baseline_tests = set()
-        if any(c.protect_baseline_tests for c in self.checks.values()):
-            self.baseline_tests = {p for p in repo.entries(state["base"]) if test_module(p) or p.startswith("tests/")}
+        self.baseline_tests, self.verification_assets = set(), set()
+        measuring = [c for c in self.checks.values() if measures_inventory(c)]
+        if measuring or any(c.protect_baseline_tests for c in self.checks.values()):
+            entries = repo.entries(state["base"])
+            if any(c.protect_baseline_tests for c in self.checks.values()):
+                self.baseline_tests = {p for p in entries if test_module(p) or p.startswith("tests/")}
+            self.verification_assets = {p for c in measuring for p in changed_baseline_assets(c, entries, entries)}
         trigger = state.get("trigger") or {}
         # The item a candidate implements is the copy it saved, checked again on every resume and retry: never the
         # latest answer. Its targets bound every plan and replan.
@@ -2246,6 +2278,7 @@ class Engine:
             state["attempts"].append(attempt)
             record.note("edit_start", attempt=attempt["number"], summary=reply["summary"])
             try:
+                self._refuse_asset_edits(reply["edits"])
                 attempt["edited"] = edit(repo, checkout, reply["edits"], plan["paths"], self.cfg.write)
                 state.pop("mid_write", None)
             except (Stop, OSError) as exc:
@@ -2396,13 +2429,10 @@ class Engine:
                     assets = [path for path in changed_baseline_assets(check, base_files, paths)
                               if not (expectation and path == expectation["path"])]
                     if assets:
-                        raise Stop("Existing verification assets need project-owner reconciliation before this "
-                                   "candidate can be checked: " + ", ".join(assets[:12]), category="verification")
+                        raise self._assets_changed(state, assets, ", ".join(assets[:12]))
                 if check.ui_probe and any(matches(path, check.protected_paths) for path in paths):
-                    raise Stop("Existing verification assets need project-owner reconciliation before this candidate "
-                               "can be checked: the UI probe's files " + ", ".join(
-                                   path for path in paths if matches(path, check.protected_paths))[:600],
-                               category="verification")
+                    probed = [path for path in paths if matches(path, check.protected_paths)]
+                    raise self._assets_changed(state, probed, "the UI probe's files " + ", ".join(probed)[:600])
 
             uncollected = sorted(label for label, (path, _, _) in cases.items() if not comparable_module(path, selected))
             if uncollected and any(measures_inventory(c) for c in selected):
