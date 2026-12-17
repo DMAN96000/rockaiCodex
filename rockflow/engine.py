@@ -2658,9 +2658,10 @@ class Engine:
                                   dict(base=state["base"], tree=tree), decides=not (bindings or examples))
             elif (code_named and not (bindings or examples) and proof["fail_to_pass"]
                   and proof["status"] != "not_demonstrated"
-                  and not self._tied(repo, tree, proof["fail_to_pass"], code_named)):
+                  and not self._tied(repo, tree, proof["fail_to_pass"], code_named, proof)):
                 # The code the request names decides, and a test that fails before and passes after shows a change to
-                # it only when it calls it: one about something else does not count.
+                # it only when its failing assertion depends on what that code returns or changes: one about something
+                # else, one that only refers to it, or one that calls it and ignores the result does not count.
                 proof.update(status="not_demonstrated", reason_code="unverified_request_scope",
                              request_coverage="unverified", reason=ui_requests.untied(requirement, proof["fail_to_pass"]))
                 untied = True
@@ -3058,42 +3059,88 @@ class Engine:
         return requirement
 
     @staticmethod
+    def _reader(repo, tree):
+        """The parsed modules and the text files of one tree, read from Git and never run: load(path) is a module or
+        None, read(path) a file's text or None. Each is read once, so parsed nodes keep their identity."""
+        modules = {}
+
+        def load(path):
+            if path not in modules:
+                try:
+                    modules[path] = _program(repo, tree, path)
+                except (Stop, SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+                    modules[path] = None
+            return modules[path]
+
+        def read(path):
+            try:
+                raw = repo.git("cat-file", "blob", tree + ":" + path, max_stdout=PAGE_TEXT_BYTES)
+            except Stop:
+                return None
+            return raw.decode("utf-8", "replace")
+
+        return load, read
+
+    @staticmethod
     def _named_code(repo, base, names):
-        """The original's definitions of code a request names (ui_requests.code_named), each with the text it contains:
-        read from the parsed program of the original commit, never run. A name the original does not define, or a
-        file that cannot be read or parsed, resolves to nothing."""
+        """The original's definitions of code a request names (ui_requests.code_named), each with the text it can show
+        (ui_requests.reach): read from the parsed program of the original commit, never run. A name the original does
+        not define, or a file that cannot be read or parsed, resolves to nothing."""
         files = set(repo.entries(base))
-        own = [path for path in files if path.endswith(".py") and not test_module(path)
-               and "tests" not in Path(path).parts[:-1]]
+        own = sorted(path for path in files if not test_module(path) and "tests" not in Path(path).parts[:-1])
+        own_code = [path for path in own if path.endswith(".py")]
+        load, read = Engine._reader(repo, base)
         found = []
         for name in names:
             if ui_requests.is_path(name):
-                paths, wanted = [path for path in own if path == name or path.endswith("/" + name)][:3], None
+                wanted, listed = None, []
+                paths = [path for path in own_code if path == name or path.endswith("/" + name)][:3]
             else:
                 wanted = ui_requests.leaf(name)
                 raw = repo.git("grep", "-I", "-l", "-z", "-w", "-F", "-e", wanted, base, ok=(0, 1),
                                max_stdout=PAGE_TEXT_BYTES).decode("utf-8", "replace")
-                listed = {path[len(base) + 1:] if path.startswith(base + ":") else path for path in raw.split("\0") if path}
-                paths = sorted(listed.intersection(own))[:20]
+                listed = sorted({path[len(base) + 1:] if path.startswith(base + ":") else path
+                                 for path in raw.split("\0") if path}.intersection(own_code))[:20]
+                paths = listed
             for path in paths:
-                try:
-                    module = _program(repo, base, path)
-                except (Stop, SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+                module = load(path)
+                if module is None:
                     continue
-                for text in ([ui_requests.texts(module)] if wanted is None else ui_requests.definitions(module, wanted)):
-                    found.append(dict(name=name, path=path, texts=text))
+                for node in ([module] if wanted is None else ui_requests.defined(module, wanted)):
+                    # What the original's own callers pass it is text it can show too.
+                    callers = [(caller, call) for caller in listed if load(caller) is not None
+                               for call in ui_requests.calls_to(load(caller), wanted)][:50]
+                    texts, unread = ui_requests.reach(load, own, read, path, node, callers)
+                    found.append(dict(name=name, path=path, texts=texts, unread=unread))
         return found
 
     @staticmethod
-    def _tied(repo, tree, tests, code):
-        """Whether a test that failed on the original and passes on the candidate calls code the request names."""
-        names = {ui_requests.leaf(row["name"]) for row in code}
+    def _tied(repo, tree, tests, code, proof):
+        """Whether a test that failed on the original and passes on the candidate asserts on what code the request
+        names returns or changes (ui_requests.tied), read from the candidate's parsed program. The assertion that
+        failed on the original is located by its recorded traceback frame where the runner supplied one."""
+        files = [path for path in repo.entries(tree) if path.endswith(".py")]
+        load, _ = Engine._reader(repo, tree)
+        named = []
+        for row in code:
+            leaf = ui_requests.leaf(row["name"])
+            module = load(row["path"])
+            definitions = ui_requests.defined(module, leaf) if module is not None else []
+            top = bool(definitions) and all(ui_requests.top_level(module, node) for node in definitions)
+            named.append(dict(leaf=leaf, path=row["path"], module=ui_requests.is_path(row["name"]), top=top,
+                              definitions=definitions))
+        sites = {}
+        for pair in proof.get("comparisons") or []:
+            for identity, frames in ((pair.get("baseline_with_tests") or {}).get("assertion_sites") or {}).items():
+                sites.setdefault(identity, []).extend(frames)
         for label in tests:
-            try:
-                module = _program(repo, tree, label.split("::", 1)[0])
-            except (Stop, SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+            path, _, case = label.partition("::")
+            module = load(path)
+            if module is None:
                 continue
-            if ui_requests.calls(module, label, names):
+            lines = [line for identity, frames in sites.items() if identity == case or identity.endswith("." + case)
+                     for where, line, method in frames if where == path and method == case.rsplit(".", 1)[-1]]
+            if ui_requests.tied(module, label, named, lines, load, files):
                 return True
         return False
 

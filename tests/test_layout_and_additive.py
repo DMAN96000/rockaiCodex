@@ -23,6 +23,7 @@ Model replies are scripted. Git, the unittest runs, approvals and acceptance are
 import ast
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -1072,6 +1073,82 @@ ST_COUNTED = ST_COUNTING.replace('''    total = 0
     for task in tasks:
         total += 1
     return total''', '''    return sum(1 for task in tasks if not task.get("done"))''')
+# Finding B of Codex's review: the caption test also refers to open_count, without depending on what it returns.
+ST_REFERS_TEST = ST_CAPTION_TEST.replace('        self.assertIn("All tasks"', '''        self.assertTrue(callable(board.open_count))
+        count = board.open_count
+        self.assertIsNotNone(count)
+        self.assertIn("All tasks"''')
+# Finding C: the caption test calls open_count on the fixture and ignores the result. open_count changes nothing it is
+# given, so the page the test then runs on the same tasks is no effect of it.
+ST_IGNORES_TEST = '''import json
+import unittest
+from pathlib import Path
+
+import board
+import streamlit
+
+
+class Caption(unittest.TestCase):
+    def test_the_caption_reads_all_tasks(self):
+        tasks = json.loads(Path("tests/fixtures/board_tasks.json").read_text())
+        board.open_count(tasks)
+        shown = streamlit.run(board.page, tasks)
+        self.assertIn("All tasks", [element["label"] for element in shown if element["role"] == "caption"])
+'''
+# An observable effect: finish changes the task it is given, and the test asserts on that task afterwards.
+ST_FINISHING = ST_COUNTING + '''
+
+def finish(task):
+    """Mark a task finished."""
+    task["status"] = "closed"
+'''
+ST_FINISHED = ST_FINISHING.replace('task["status"] = "closed"', 'task["done"] = True')
+ST_FINISH_TEST = '''import unittest
+
+import board
+
+
+class Finish(unittest.TestCase):
+    def test_a_finished_task_is_done(self):
+        task = {"title": "Mend the gate"}
+        board.finish(task)
+        self.assertIs(task.get("done"), True)
+'''
+# Finding A: the same page with its labels kept in a module of their own. The page function contains none of the text
+# the request names, and still shows the Export button.
+ST_LABELS = '''"""What the board shows, kept apart from the page that shows it."""
+TITLE = "Tasks"
+EXPORT = "Export"
+EXPORTED = "Exported %d tasks"
+'''
+ST_LABELED = '''"""The task board of a fictional orchard, as a Streamlit page. Its words come from a module of their own."""
+import streamlit as st
+
+import labels
+
+
+def render_board(tasks):
+    st.title(labels.TITLE)
+    st.caption(labels.TITLE)
+    st.table(tasks)
+    if st.button(labels.EXPORT):
+        st.success(labels.EXPORTED % len(tasks))
+
+
+def open_count(tasks):
+    """How many tasks are not marked done."""
+    total = 0
+    for task in tasks:
+        total += 1
+    return total
+'''
+ST_LABELED_FROM = ST_LABELED.replace("import labels\n", "from labels import EXPORT, EXPORTED, TITLE\n").replace(
+    "labels.", "")
+
+
+def st_recaptioned(app):
+    """Only the caption changes, in a page whose words come from labels.py."""
+    return re.sub(r"st\.caption\([^)]*\)", 'st.caption("All tasks")', app)
 
 
 class StreamlitWithoutAProbe(Board):
@@ -1246,19 +1323,36 @@ class StreamlitCodeWithoutAProbe(Board):
         self.assert_accepted(run, ST_COUNTED)
 
     def test_an_unrelated_passing_test_does_not_verify_a_change_to_the_code_it_names(self):
-        run = self.run_request(self.REQUEST, [edit(self.app, st_captioned(self.app)), added(ST_CAPTION_TEST)])
+        self.assert_untied(self.run_request(self.REQUEST, [edit(self.app, st_captioned(self.app)),
+                                                           added(ST_CAPTION_TEST)]))
+
+    def test_a_test_that_only_refers_to_the_code_does_not_verify_it(self):
+        """Finding B. The failing test names open_count, checks that it is callable and keeps a reference to it, but
+        what failed on the original and passes on the candidate is the caption. open_count is unchanged."""
+        self.assert_untied(self.run_request(self.REQUEST, [edit(self.app, st_captioned(self.app)),
+                                                           added(ST_REFERS_TEST)]))
+
+    def test_a_test_that_calls_the_code_and_ignores_its_result_does_not_verify_it(self):
+        """Finding C. The failing test calls open_count and throws the result away. open_count changes nothing it is
+        given, so the caption the test asserts on is no effect of it. open_count is unchanged."""
+        self.assert_untied(self.run_request(self.REQUEST, [edit(self.app, st_captioned(self.app)),
+                                                           added(ST_IGNORES_TEST)]))
+
+    def assert_untied(self, run):
+        """Blocked before Accept, the exact patch kept, and what evidence is missing said: no UI probe asked for."""
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
         self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
         proof = run["proof_of_fix"]
         self.assertEqual((proof["status"], proof["reason_code"]), ("not_demonstrated", "unverified_request_scope"))
         self.assertEqual(proof["fail_to_pass"], [ADDED + "::Caption.test_the_caption_reads_all_tasks"])
         self.assertNotIn("ui_behavior", proof)
         self.assertIn("This request names open_count (board.py), code the original defines, but no test that fails on "
-                      "the original and passes on the candidate calls it: " + ADDED + "::Caption."
-                      "test_the_caption_reads_all_tasks does not. So what the request changes is unverified: the exact "
-                      "patch stays downloadable, but Accept is withheld. To correct: " + ui_requests.CORRECT["code"],
-                      run["error"])
+                      "the original and passes on the candidate asserts on what that code returns or changes: " + ADDED
+                      + "::Caption.test_the_caption_reads_all_tasks does not. A test that only refers to the code, or "
+                      "calls it and ignores what it returns, does not show the change. So what the request changes is "
+                      "unverified: the exact patch stays downloadable, but Accept is withheld. To correct: "
+                      + ui_requests.CORRECT["code"], run["error"])
         self.assertNotIn("UI probe", run["error"])
-        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
         self.assert_exact_patch(run)
         self.assertEqual(self.repo.head("main"), self.base)
 
@@ -1275,11 +1369,65 @@ class StreamlitCodeWithoutAProbe(Board):
         self.assert_exact_patch(run)
         self.assertEqual(self.repo.head("main"), self.base)
 
-    def assert_code_change(self, run):
+    def assert_code_change(self, run, test=ADDED + "::OpenCount.test_done_tasks_are_not_counted"):
         self.assertEqual(run["status"], "ready", run.get("error"))
         self.assertNotIn("ui_behavior", run["proof_of_fix"])
-        self.assertEqual(run["proof_of_fix"]["fail_to_pass"], [ADDED + "::OpenCount.test_done_tasks_are_not_counted"])
+        self.assertEqual(run["proof_of_fix"]["fail_to_pass"], [test])
         self.assertNotIn("UI probe", self.pending["question"])
+
+
+class StreamlitEffectWithoutAProbe(Board):
+    """A change to code that returns nothing: what it does is seen in the argument it changes. The test asserts on that
+    argument after the call, an observable effect of the code the request names, so the usual rules decide."""
+    app = ST_FINISHING
+    probe = False
+    files = ST_FILES
+
+    def test_an_assertion_on_an_argument_the_code_changes_verifies_it(self):
+        run = self.run_request("Add a done flag in `finish` instead of the current marker.",
+                               [edit(self.app, ST_FINISHED), added(ST_FINISH_TEST)])
+        StreamlitCodeWithoutAProbe.assert_code_change(self, run, ADDED + "::Finish.test_a_finished_task_is_done")
+        self.assert_accepted(run, ST_FINISHED)
+
+
+class StreamlitLabelsWithoutAProbe(Board):
+    """Finding A of Codex's review. The page function reads its words from labels.py, so its own text and its module's
+    contain none of what the request names. It still shows the Export button: a request to move or place that button
+    in render_board is decided by the control, and a test that runs the page and passes for its caption shows nothing
+    of it. A helper in the same module that reads no label is still only code."""
+    app = ST_LABELED
+    probe = False
+    files = dict(ST_FILES, **{"labels.py": ST_LABELS, EXISTING: ST_EXISTING.replace("board.page", "board.render_board")})
+    assert_held = StreamlitWithoutAProbe.assert_held
+    assert_exact_patch = StreamlitWithoutAProbe.assert_exact_patch
+    CAPTION_TEST = ST_CAPTION_TEST.replace("board.page", "board.render_board")
+
+    def test_a_label_from_another_module_is_still_the_requested_control(self):
+        for request in ("Move the Export button above the task table in `render_board`.",
+                        "Add the Export button above the task table in render_board()."):
+            with self.subTest(request=request):
+                run = self.run_request(request, [edit(self.app, st_recaptioned(self.app)), added(self.CAPTION_TEST)])
+                self.assert_held(run, kind="move" if request.startswith("Move") else "place")
+                said = run.get("error") or run["proof_of_fix"]["reason"]
+                self.assertRegex(said, r'It names render_board \(board\.py\), code the original defines, but that code '
+                                       r'reads the text "(Tasks|Export|Exported %d tasks)" from labels\.py, which the '
+                                       r'request names too, so the request may change what a page shows\.')
+                self.assertIn("To correct: " + ui_requests.CORRECT["probe"], said)
+
+    def test_a_helper_beside_it_that_reads_no_label_is_still_code(self):
+        counted = self.app.replace('''    total = 0
+    for task in tasks:
+        total += 1
+    return total''', '''    return sum(1 for task in tasks if not task.get("done"))''')
+        run = self.run_request("Add a done check instead of counting every task in open_count.",
+                               [edit(self.app, counted), added(ST_HELPER_TEST)])
+        StreamlitCodeWithoutAProbe.assert_code_change(self, run)
+        self.assert_accepted(run, counted)
+
+
+class StreamlitLabelsImportedWithoutAProbe(StreamlitLabelsWithoutAProbe):
+    """The same, with the labels imported by name: from labels import EXPORT, EXPORTED, TITLE."""
+    app = ST_LABELED_FROM
 
 
 class StreamlitWithAProbe(Board):
@@ -1646,25 +1794,132 @@ class CodeNamed(unittest.TestCase):
         self.assertEqual(self.named("Move the Export button above the task table, and keep open_count as it is."), [])
         self.assertEqual(self.named("Add a done check to open_count instead of counting every task."), ["open_count"])
 
-    def test_named_code_is_a_code_change_only_when_it_contains_no_text_the_request_names(self):
+    def test_named_code_is_a_code_change_only_when_it_can_show_no_text_the_request_names(self):
         parsed = ui_requests.parse("Move the Export button above the task table in page().")
-        page = dict(name="page", path="board.py", texts=["Export", "Exported %d tasks"])
+        page = dict(name="page", path="board.py", texts=[("Export", "board.py"), ("Exported %d tasks", "board.py")],
+                    unread=[])
         self.assertEqual(ui_requests.code_only(parsed, [page]),
                          {"shows": dict(name="page", path="board.py", text="Export")})
+        self.assertEqual(ui_requests.code_only(parsed, [dict(page, texts=[("Export", "labels.py")])]),
+                         {"shows": {"name": "page", "path": "board.py", "text": "Export", "from": "labels.py"}})
         parsed = ui_requests.parse("Add a done check instead of counting every task in open_count.")
-        count = dict(name="open_count", path="board.py", texts=[])
+        count = dict(name="open_count", path="board.py", texts=[], unread=[])
         self.assertEqual(ui_requests.code_only(parsed, [count]), {"code": [dict(name="open_count", path="board.py")]})
+        self.assertEqual(ui_requests.code_only(parsed, [dict(count, unread=["LABEL is bound nowhere"])]),
+                         {"unread": dict(name="open_count", path="board.py", what="LABEL is bound nowhere")})
         self.assertIsNone(ui_requests.code_only(parsed, []))
 
-    def test_definitions_and_calls_are_read_from_the_parsed_program(self):
-        module = ast.parse(ST_COUNTING + 'LABEL = "Export"\n')
-        self.assertEqual(ui_requests.definitions(module, "open_count"), [["Export"]])  # Docstring excepted.
-        self.assertEqual(ui_requests.definitions(module, "page"), [["Tasks", "Tasks", "Export", "Exported %d tasks", "Export"]])
-        test = ast.parse(ST_HELPER_TEST)
-        self.assertTrue(ui_requests.calls(test, "tests/test_export.py::OpenCount.test_done_tasks_are_not_counted",
-                                          {"open_count"}))
-        self.assertFalse(ui_requests.calls(ast.parse(ST_CAPTION_TEST),
-                                           "tests/test_export.py::Caption.test_the_caption_reads_all_tasks", {"open_count"}))
+
+class ShownText(unittest.TestCase):
+    """What named code can show is read from the original's own files by name, wherever its text is kept."""
+
+    def shown(self, sources, path, name):
+        modules = {where: ast.parse(text) for where, text in sources.items() if where.endswith(".py")}
+        files = sorted(sources)
+        node = ui_requests.defined(modules[path], name)[0]
+        callers = [(where, call) for where in files if where in modules
+                   for call in ui_requests.calls_to(modules[where], name)]
+        texts, unread = ui_requests.reach(modules.get, files, sources.get, path, node, callers)
+        return sorted({text for text, _ in texts}), unread
+
+    def test_labels_from_another_module_are_read_whichever_way_they_are_imported(self):
+        for app in (ST_LABELED, ST_LABELED_FROM):
+            with self.subTest(app=app.splitlines()[3]):
+                sources = {"board.py": app, "labels.py": ST_LABELS}
+                self.assertEqual(self.shown(sources, "board.py", "render_board"),
+                                 (["Export", "Exported %d tasks", "Tasks"], []))
+                self.assertEqual(self.shown(sources, "board.py", "open_count"), ([], []))  # It reads no label.
+
+    def test_a_table_of_labels_a_package_and_a_re_export(self):
+        page = 'from ui import LABELS\nimport streamlit as st\n\n\ndef page():\n    st.button(LABELS["b1"])\n'
+        sources = {"app/board.py": page, "ui/__init__.py": "from .words import LABELS\n",
+                   "ui/words.py": 'LABELS = {"b1": "Export", "b2": "Import"}\n'}
+        self.assertEqual(self.shown(sources, "app/board.py", "page"), (["Export", "Import", "b1", "b2"], []))
+
+    def test_what_the_own_callers_pass_is_read(self):
+        page = "import streamlit as st\n\n\ndef page(tasks, label):\n    st.button(label)\n"
+        caller = "import board\nimport labels\n\n\ndef main():\n    label = labels.EXPORT\n    board.page([], label)\n"
+        sources = {"board.py": page, "main.py": caller, "labels.py": ST_LABELS}
+        self.assertEqual(self.shown(sources, "board.py", "page"), (["Export"], []))
+
+    def test_a_method_shows_what_its_class_sets(self):
+        page = ('import streamlit as st\n\n\nclass Board:\n    def __init__(self):\n        self.label = "Export"\n\n'
+                "    def render(self):\n        st.button(self.label)\n")
+        self.assertEqual(self.shown({"board.py": page}, "board.py", "render"), (["Export"], []))
+
+    def test_a_data_file_the_code_names_is_read(self):
+        page = ('import json\nfrom pathlib import Path\nimport streamlit as st\n\n'
+                'WORDS = json.loads(Path(__file__).with_name("words.json").read_text())\n\n\n'
+                'def page():\n    st.button(WORDS["b1"])\n')
+        sources = {"board.py": page, "words.json": '{"b1": "Export"}'}
+        self.assertEqual(self.shown(sources, "board.py", "page"), (["Export", "b1", "words.json"], []))
+
+    def test_what_cannot_be_read_is_said_and_never_assumed_absent(self):
+        page = "import streamlit as st\nimport labels\n\n\ndef page():\n    st.button(LABEL)\n    st.title(labels.TITLE)\n"
+        modules = {"board.py": ast.parse(page)}
+        texts, unread = ui_requests.reach(modules.get, ["board.py", "labels.py"], {}.get, "board.py",
+                                          ui_requests.defined(modules["board.py"], "page")[0])
+        self.assertEqual(texts, [])
+        self.assertEqual(sorted(unread), ["LABEL is bound nowhere in the original's source",
+                                          "labels.py could not be read"])
+
+
+class AssertionTie(unittest.TestCase):
+    """A test shows a change to the code a request names only when its failing assertion depends on what that code
+    returns or changes: referring to it, or calling it and ignoring what it returns, is not enough."""
+
+    def tied(self, test, case, name="open_count", app=ST_COUNTING, lines=()):
+        sources = {"board.py": ast.parse(app), "tests/streamlit.py": ast.parse(ST_STUB), ADDED: ast.parse(test)}
+        code = [dict(leaf=name, path="board.py", module=False, top=True,
+                     definitions=ui_requests.defined(sources["board.py"], name))]
+        return ui_requests.tied(sources[ADDED], ADDED + "::" + case, code, lines, sources.get, sorted(sources))
+
+    def test_codex_findings_b_and_c_and_the_caption_test(self):
+        for test in (ST_REFERS_TEST, ST_IGNORES_TEST, ST_CAPTION_TEST):
+            with self.subTest(test=test):
+                self.assertFalse(self.tied(test, "Caption.test_the_caption_reads_all_tasks"))
+
+    def test_an_assertion_on_what_the_code_returns(self):
+        self.assertTrue(self.tied(ST_HELPER_TEST, "OpenCount.test_done_tasks_are_not_counted"))
+        head = "import unittest\n\nimport board\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+        for body in ("        count = board.open_count([])\n        self.assertEqual(count, 0)\n",
+                     "        helper = board.open_count\n        self.assertEqual(helper([]), 0)\n",
+                     "        rows = []\n        rows.append(board.open_count([]))\n        self.assertEqual(rows, [0])\n",
+                     "        self.result = board.open_count([])\n        self.assertEqual(self.result, 0)\n",
+                     "        assert board.open_count([]) == 0\n",
+                     "        with self.assertRaises(TypeError):\n            board.open_count(None)\n",
+                     "        self.assertRaises(TypeError, board.open_count, None)\n",
+                     "        from board import open_count as count\n        self.assertEqual(count([]), 0)\n"):
+            with self.subTest(body=body):
+                self.assertTrue(self.tied(head + body, "T.test_it"))
+        for body in ("        helper = board.open_count\n        self.assertIsNotNone(helper)\n",
+                     "        board.open_count([])\n        self.assertEqual(len([]), 0)\n",
+                     '        self.assertTrue(hasattr(board, "open_count"))\n',
+                     # The same name in another module is not the code the request names.
+                     "        tally = Counter()\n        self.assertEqual(tally.open_count([]), 0)\n"):
+            with self.subTest(body=body):
+                self.assertFalse(self.tied(head + body, "T.test_it"))
+
+    def test_an_assertion_on_an_argument_the_code_changes(self):
+        self.assertTrue(self.tied(ST_FINISH_TEST, "Finish.test_a_finished_task_is_done", "finish", ST_FINISHED))
+        printing = ST_FINISHED.replace('task["done"] = True', "print(task)")
+        self.assertFalse(self.tied(ST_FINISH_TEST, "Finish.test_a_finished_task_is_done", "finish", printing))
+
+    def test_running_it_through_the_projects_own_code_that_calls_it(self):
+        self.assertTrue(self.tied(ST_CAPTION_TEST, "Caption.test_the_caption_reads_all_tasks", "page"))
+        self.assertFalse(self.tied(ST_CAPTION_TEST.replace("streamlit.run(board.page, ", "(callable(board.page), "),
+                                   "Caption.test_the_caption_reads_all_tasks", "page"))
+
+    def test_the_assertion_that_failed_on_the_original_decides(self):
+        test = ST_CAPTION_TEST.replace('        self.assertIn("All tasks"',
+                                       '        self.assertEqual(board.open_count([]), 0)\n        self.assertIn("All tasks"')
+        lines = test.splitlines()
+        caption = next(number for number, line in enumerate(lines, 1) if '"All tasks"' in line)
+        count = next(number for number, line in enumerate(lines, 1) if "open_count([])" in line)
+        case = "Caption.test_the_caption_reads_all_tasks"
+        self.assertFalse(self.tied(test, case, lines=[caption]))
+        self.assertTrue(self.tied(test, case, lines=[count]))
+        self.assertTrue(self.tied(test, case))  # Without a recorded frame, any assertion in the test.
 
 
 class RequestReading(unittest.TestCase):

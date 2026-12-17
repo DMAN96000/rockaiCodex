@@ -875,15 +875,26 @@ resolved against the original's parsed program instead of a page. A request
 that names code as code is written (`open_count`, `` `Board` ``, `page()`,
 `board.py`: a backtick, underscore, inner capital, dot, path or call
 parentheses, never a plain word), where the original defines that code and
-none of it contains text the request also names, changes that code. It needs
-no UI probe: the usual evidence rules decide, and a test that fails before
-and passes after counts only if it calls that code (otherwise
+none of the text it can show is text the request also names, changes that
+code. The text code can show is read by name from the original's own files,
+wherever it is kept: its own constants and its module's, a module it imports
+them from (`labels.EXPORT`, `from labels import EXPORT`, a table of labels),
+the class of a method, what the original's own callers pass it, and data
+files it names. Code whose text could not all be read (a name bound nowhere,
+a module that does not parse) is not established as code. Such a request
+needs no UI probe: the usual evidence rules decide, and a test that fails
+before and passes after counts only if its failing assertion (located by
+the recorded traceback, otherwise any assertion in the test) depends on what
+that code returns or changes: its result, an argument it changes, the error
+it raises, or what the project's own code that runs it displays. Referring to
+the code, or calling it and ignoring the result, does not count (otherwise
 `unverified_request_scope`, with the exact patch kept). Every other
 placement, move or replacement is decided by the control it names, however
 the original's source writes its label (`st.button("Export")`,
-`st.button(label="Export")` or markup), and whatever else the candidate's
-tests show. That includes a request naming code that contains text it names
-(a page function that shows "Export"). An ordinary test that fails before and
+`st.button(label="Export")`, `st.button(labels.EXPORT)` or markup), and
+whatever else the candidate's tests show. That includes a request naming
+code that can show text it names (a page function that shows "Export", read
+from another module or not). An ordinary test that fails before and
 passes after does not say which control it observed, so it cannot unlock
 Accept: the candidate is kept with its exact patch, Accept is withheld, and
 the reason says which control, location and action are unverified, and how

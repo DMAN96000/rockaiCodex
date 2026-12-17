@@ -24,17 +24,21 @@ unresolved, which is missing evidence. The candidate and its exact patch are kep
 says which control, place and action stay unverified and what the probe did instead.
 
 Without a registered probe nothing observes the original page, so a placed, moved or replaced control is never verified
-by it. What the request names is then resolved against the original's program instead (code_named, definitions,
+by it. What the request names is then resolved against the original's program instead (code_named, defined, reach,
 code_only). A request that names code the original defines, written as code is written (open_count, `Board`,
-board.py), and none of that code contains text the request also names, changes that code: the usual evidence rules
-decide, and the test that fails before and passes after must call that code (calls, untied), so an unrelated test does
-not count. Any other placement, move or replacement is held, however the original's source writes the control's label
-(st.button("Export"), st.button(label="Export"), markup) and whatever else the candidate's tests show: an ordinary test
-that fails before and passes after does not say which control it observed (ORDINARY). That includes a request that
-names code containing text it names (the page function that shows "Export"), and one that names nothing RockFlow can
-resolve, whose correction says how to name code. A placed control the original does not have can still be shown by a
-declared check that reports it missing on the original (shown_new). Stops name the UI check, never unittest examples
-(missing). What the original's source shows (page_text) only adds where the label appears to the reason.
+board.py), and none of the text that code can show is text the request also names, changes that code. The text code
+can show is read from the original's own files by name, wherever it comes from: its own constants, its module's, a
+module it imports them from (labels.EXPORT), what its own callers pass it, and data files it names. Then the usual
+evidence rules decide, and the assertion that failed before and passes after must depend on what that code returns or
+changes (tied, untied): referring to it, or calling it and ignoring the result, does not count. Any other placement,
+move or replacement is held, however the original's source writes the control's label (st.button("Export"),
+st.button(label="Export"), st.button(labels.EXPORT), markup) and whatever else the candidate's tests show: an ordinary
+test that fails before and passes after does not say which control it observed (ORDINARY). That includes a request that
+names code that can show text it names (the page function that shows "Export"), code whose text could not all be read,
+and a request that names nothing RockFlow can resolve, whose correction says how to name code. A placed control the
+original does not have can still be shown by a declared check that reports it missing on the original (shown_new).
+Stops name the UI check, never unittest examples (missing). What the original's source shows (page_text) only adds
+where the label appears to the reason.
 
 How a request is read. The kind is not taken from a verb: it is resolved against the original page.
 - A control the original has, given a place it is not in on the original, moves. A stated earlier place ("instead of
@@ -60,6 +64,7 @@ a click does with the project's UI check or a running disposable copy of the app
 Nothing here runs or imports project code. The probe runs as a configured check, through the configured runner.
 """
 import ast
+import builtins
 import json
 import re
 
@@ -104,7 +109,8 @@ CORRECT = {
               "that lists this control and reports what operating it displays just before and just after.",
     "not_met": "Change the candidate so that the requested control is where the request puts it and operating it "
                "displays what it did on the original, unless the request says to change that.",
-    "code": "Add a test that calls the code the request names, fails on the original and passes on the candidate.",
+    "code": "Add a test that fails on the original and passes on the candidate because of what the code the request "
+            "names returns or changes: assert on its result, on an argument it changes, or on the error it raises.",
 }
 # Why an ordinary test never decides a requested control: it does not say which control it observed.
 ORDINARY = ("A test that fails on the original and passes on the candidate does not show this control, where it is, or "
@@ -550,35 +556,303 @@ def texts(node):
             and id(item) not in docs and item.value.strip()][:500]
 
 
-def definitions(module, name):
-    """The text of each definition of name in a parsed module: a function, class or method of that name, or a name the
-    module assigns at its top level. Each also carries the text the module assigns at its top level, which a definition
-    can show by name (LABEL = "Export")."""
-    shared = [stmt.value.value for stmt in module.body if isinstance(stmt, (ast.Assign, ast.AnnAssign))
-              and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)]
+def defined(module, name):
+    """Each definition of name in a parsed module: a function, class or method of that name, or a statement that assigns
+    the name at the module's top level."""
     found = [node for node in ast.walk(module)
              if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == name]
-    for stmt in module.body:
-        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target] if isinstance(stmt, ast.AnnAssign) else []
-        if any(isinstance(target, ast.Name) and target.id == name for target in targets):
-            found.append(stmt)
-    return [texts(node) + shared for node in found]
+    return found + [stmt for stmt in _bindings(module).get(name, []) if not isinstance(stmt, (tuple, ast.FunctionDef,
+                                                                                             ast.AsyncFunctionDef,
+                                                                                             ast.ClassDef))]
+
+
+def top_level(module, node):
+    """Whether a module defines node at its top level, rather than inside a class or a function."""
+    return any(node is bound for bound in _bindings(module).get(getattr(node, "name", None), []))
+
+
+def _shared(module):
+    """The text a module assigns at its top level, which code can also reach by a name RockFlow does not follow
+    (globals(), getattr)."""
+    return [stmt.value.value for stmt in module.body if isinstance(stmt, (ast.Assign, ast.AnnAssign))
+            and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)]
+
+
+def _parents(node):
+    return {id(child): item for item in ast.walk(node) for child in ast.iter_child_nodes(item)}
+
+
+def _stored(target):
+    """The names an assignment target binds."""
+    return [item.id for item in ast.walk(target) if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Store)]
+
+
+def _binds(stmt):
+    """The names a statement binds where it stands, for an assignment, loop or with statement."""
+    if isinstance(stmt, ast.Assign):
+        return [name for target in stmt.targets for name in _stored(target)]
+    if isinstance(stmt, (ast.AnnAssign, ast.AugAssign, ast.For, ast.AsyncFor, ast.NamedExpr)):
+        return _stored(stmt.target)
+    if isinstance(stmt, (ast.With, ast.AsyncWith)):
+        return [name for item in stmt.items if item.optional_vars is not None for name in _stored(item.optional_vars)]
+    return []
+
+
+def _bindings(module):
+    """What a module binds at its top level, by name, read through the if, try, for and with blocks at that level: a
+    def or class, an assigning statement, or (import statement, alias)."""
+    found = {}
+
+    def visit(body):
+        for stmt in body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                found.setdefault(stmt.name, []).append(stmt)
+                continue
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for alias in stmt.names:
+                    found.setdefault((alias.asname or alias.name).split(".")[0], []).append((stmt, alias))
+            for name in _binds(stmt):
+                found.setdefault(name, []).append(stmt)
+            for block in ("body", "orelse", "finalbody"):
+                if isinstance(stmt, (ast.If, ast.Try, ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)):
+                    visit(getattr(stmt, block, []))
+            for handler in getattr(stmt, "handlers", []):
+                visit(handler.body)
+
+    visit(module.body)
+    return found
+
+
+def _module_path(dotted, level, importer, files):
+    """The original's own Python file an import names, or None for code from outside it (an installed package)."""
+    parts = [part for part in (dotted or "").split(".") if part]
+    folder = importer.split("/")[:-1]
+    if level:
+        if level - 1 > len(folder):
+            return None
+        roots = ["/".join(folder[:len(folder) - (level - 1)] + parts)]
+    else:
+        roots = ["/".join(parts)] + (["/".join(folder + parts)] if folder else [])
+    for root in roots:
+        for candidate in (root + ".py", root + "/__init__.py"):
+            if candidate.strip("/") in files:
+                return candidate.strip("/")
+    if not level and parts:
+        # A package below the repository root (src/pkg/labels.py for pkg.labels): one own file, on a path boundary.
+        ends = ("/" + "/".join(parts) + ".py", "/" + "/".join(parts) + "/__init__.py")
+        below = [path for path in files if path.endswith(ends)]
+        return below[0] if len(below) == 1 else None
+    return None
+
+
+def _free(node):
+    """The names code reads from outside itself, each with the attribute it reads first (labels.EXPORT -> ("labels",
+    "EXPORT")) or None for a bare use. Names it binds itself are not free: its parameters, assignment targets, loop and
+    comprehension variables, imports, and the functions and classes it defines."""
+    bound = set()
+    for item in ast.walk(node):
+        if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
+            bound.add(item.id)
+        elif isinstance(item, ast.arg):
+            bound.add(item.arg)
+        elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and item is not node:
+            bound.add(item.name)
+        elif isinstance(item, ast.alias):
+            bound.add((item.asname or item.name).split(".")[0])
+        elif isinstance(item, ast.ExceptHandler) and item.name:
+            bound.add(item.name)
+    parents = _parents(node)
+    used = []
+    for item in ast.walk(node):
+        if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id not in bound:
+            parent = parents.get(id(item))
+            attr = parent.attr if isinstance(parent, ast.Attribute) and parent.value is item else None
+            if (item.id, attr) not in used:
+                used.append((item.id, attr))
+    return used
+
+
+_BUILTINS = frozenset(dir(builtins))
+# How much of the original's program one request's named code may lead RockFlow through, and how much of a file it
+# names is read. Past either, what the code may show is unread, never assumed absent.
+_REACH_NODES, _REACH_MODULES, _REACH_FILE = 400, 40, 65536
+
+
+def reach(load, files, read, path, node, callers=()):
+    """The text code can show, read from the parsed program of the original, never run: its own string constants and
+    those of what it reaches by name. That is what an enclosing function assigns to a name it reads, what its module
+    defines, assigns or imports from the original's own modules (labels.EXPORT, from labels import EXPORT,
+    LABELS["export"]), the class of a method, what the original's own callers pass it (callers: [(path, call)]), and the
+    files of the original it names by path (labels.json). load(path) is the original's parsed module or None; files are
+    the original's own paths, tests excepted; read(path) is a file's text or None. -> ([(text, path)], unread): unread
+    says what could not be followed there, a name bound nowhere, a module that cannot be parsed, or more code than
+    RockFlow follows. Text from outside the original's own files (an installed package, the environment, a database) is
+    not read."""
+    modules, found, unread, queue, seen = {}, [], [], [], set()
+
+    def module(where):
+        if where not in modules:
+            modules[where] = load(where) if len(modules) < _REACH_MODULES else None
+            if modules[where] is None:
+                unread.append(f"{where} could not be read")
+            else:
+                modules[where] = (modules[where], _parents(modules[where]), _bindings(modules[where]))
+        return modules[where]
+
+    def add(where, item):
+        if id(item) not in seen:
+            seen.add(id(item))
+            queue.append((where, item))
+
+    def follow(where, item, name, attr, chain=()):
+        """Queue what name, read by item in the module at where, is bound to; False where it is bound nowhere."""
+        if (where, name, attr) in chain:
+            return True
+        chain += ((where, name, attr),)
+        _, parents, bindings = module(where)
+        scope = parents.get(id(item))
+        while scope is not None:  # Enclosing functions first: a parameter is data, an assignment is followed.
+            if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                if name in {arg.arg for arg in ast.walk(scope.args) if isinstance(arg, ast.arg)}:
+                    return True
+                local = [stmt for stmt in ast.walk(scope) if name in _binds(stmt)] + [
+                    stmt for stmt in ast.walk(scope)
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and stmt.name == name
+                    and stmt is not scope]
+                if local:
+                    for stmt in local:
+                        add(where, stmt)
+                    return True
+            scope = parents.get(id(scope))
+        if name in bindings:
+            for bound in bindings[name]:
+                if not isinstance(bound, tuple):
+                    add(where, bound)
+                    continue
+                stmt, alias = bound
+                if isinstance(stmt, ast.Import):
+                    dotted = alias.name if alias.asname else alias.name.split(".")[0]
+                    imported(_module_path(dotted, 0, where, files), dotted, 0, where, attr, chain)
+                    continue
+                origin = _module_path(stmt.module, stmt.level, where, files)
+                if origin is not None and module(origin) and alias.name in module(origin)[2]:
+                    follow(origin, module(origin)[0], alias.name, attr, chain)  # Followed through re-exports.
+                    continue
+                dotted = ".".join(filter(None, [stmt.module, alias.name]))
+                imported(_module_path(dotted, stmt.level, where, files), dotted, stmt.level, where, attr, chain)
+            return True
+        for stmt, _ in [bound for bound in bindings.get("*", []) if isinstance(bound, tuple)]:
+            origin = _module_path(stmt.module, stmt.level, where, files)
+            if origin is not None and module(origin) and name in module(origin)[2]:
+                return follow(origin, module(origin)[0], name, attr, chain)
+        return bool(bindings.get("*")) or name in _BUILTINS or (name.startswith("__") and name.endswith("__"))
+
+    def imported(target, dotted, level, importer, attr, chain):
+        """Queue what an imported own module shows where it is read: the attribute read, a submodule of that name, or
+        the whole module. Code from outside the original's own files is not read."""
+        if target is None or not module(target):
+            return
+        tree, _, inner = module(target)
+        submodule = _module_path(dotted + "." + attr, level, importer, files) if attr and attr not in inner else None
+        if attr and attr in inner:
+            follow(target, tree, attr, None, chain)
+        elif submodule is not None and module(submodule):
+            add(submodule, module(submodule)[0])
+        else:
+            add(target, tree)
+
+    add(path, node)
+    if module(path):
+        found += [(text, path) for text in _shared(module(path)[0])]
+        parent = module(path)[1].get(id(node))
+        if isinstance(parent, ast.ClassDef) and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            add(path, parent)  # A method shows what its class sets: class attributes, and what __init__ assigns.
+    for where, call in callers:
+        if module(where):
+            for argument in list(call.args) + [keyword.value for keyword in call.keywords]:
+                add(where, argument)
+    done = 0
+    while queue:
+        where, item = queue.pop(0)
+        if not module(where):
+            continue
+        done += 1
+        if done > _REACH_NODES:
+            unread.append("more code than RockFlow follows")
+            break
+        own = texts(item)
+        found += [(text, where) for text in own]
+        for text in own:
+            for named in _named_files(text, files)[:3]:
+                body = read(named)
+                if body is None:
+                    unread.append(f"{named} could not be read")
+                else:
+                    found += [(line, named) for line in _file_texts(named, body)]
+        for name, attr in _free(item):
+            if not follow(where, item, name, attr):
+                unread.append(f"{name} is bound nowhere in the original's source")
+    return found, unread[:5]
+
+
+def _named_files(text, files):
+    """The original's own files a string names by path or file name (labels.json, config/labels.yaml)."""
+    name = text.strip().replace("\\", "/").lstrip("./")
+    if not re.fullmatch(r"[\w./-]{1,160}\.[A-Za-z0-9]{1,8}", name) or name.endswith(".py"):
+        return []
+    return sorted(path for path in files if path == name or path.endswith("/" + name))
+
+
+def _file_texts(path, body):
+    """The text a data file holds: a JSON file's strings, or any other file's lines."""
+    if len(body) > _REACH_FILE:
+        return [body[:_REACH_FILE]]
+    if path.endswith(".json"):
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if data is not None:
+            values, stack = [], [data]
+            while stack and len(values) < 500:
+                value = stack.pop()
+                if isinstance(value, str) and value.strip():
+                    values.append(value)
+                elif isinstance(value, dict):
+                    stack += list(value.keys()) + list(value.values())
+                elif isinstance(value, list):
+                    stack += value
+            return values
+    return [line.strip() for line in body.splitlines() if line.strip()][:500]
+
+
+def calls_to(module, name):
+    """The calls in a parsed module to code of this name: name(...) or anything.name(...)."""
+    return [node for node in ast.walk(module) if isinstance(node, ast.Call)
+            and ((isinstance(node.func, ast.Name) and node.func.id == name)
+                 or (isinstance(node.func, ast.Attribute) and node.func.attr == name))]
 
 
 def code_only(parsed, found):
-    """Whether the request changes code rather than what a page shows, from found: [{"name", "path", "texts"}], the
-    original's definitions of the code it names. {"code": [...]} when it names code the original defines and none of
-    that code contains text the request also names. {"shows": {...}} when some does: that code can show the text on a
-    page, so the request may change a control. None when it names no code the original defines."""
+    """Whether the request changes code rather than what a page shows, from found: [{"name", "path", "texts",
+    "unread"}], the original's definitions of the code it names with the text each can show ([(text, path)], see reach)
+    and what could not be read. {"code": [...]} when it names code the original defines, none of that code can show text
+    the request also names, and all of it could be read. {"shows": {...}} when some can show such text: that code can
+    show it on a page, so the request may change a control. {"unread": {...}} when what some can show could not be
+    read. None when it names no code the original defines."""
     if not found:
         return None
     words = _tokens(parsed.get("text") or parsed["sentence"])
     leaves = {leaf(row["name"]) for row in found}
     for row in found:
-        for text in row["texts"]:
+        for text, origin in row["texts"]:
             own = _tokens(text)
             if own and own <= words and text.strip() not in leaves:
-                return {"shows": dict(name=row["name"], path=row["path"], text=" ".join(text.split())[:80])}
+                return {"shows": dict(name=row["name"], path=row["path"], text=" ".join(text.split())[:80],
+                                      **({"from": origin} if origin != row["path"] else {}))}
+    for row in found:
+        if row.get("unread"):
+            return {"unread": dict(name=row["name"], path=row["path"], what=row["unread"][0])}
     code = []
     for row in found:
         if dict(name=row["name"], path=row["path"]) not in code:
@@ -586,18 +860,230 @@ def code_only(parsed, found):
     return {"code": code[:6]}
 
 
-def calls(module, label, names):
-    """Whether the test label names (path::Class.method or path::function) in a parsed test module refers to any of
-    names, as a name or an attribute: whether it calls the code a request names."""
+# Assertions that call what they are given and pass only when it raises or warns: assertRaises(Error, f, x).
+_RAISES = frozenset(("assertRaises", "assertRaisesRegex", "assertWarns", "assertWarnsRegex", "raises", "warns"))
+
+
+def _callee(func):
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _dotted(node):
+    """self.result for an attribute chain on a name, the name for a name; None for anything else."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id] + parts[::-1]) if isinstance(node, ast.Name) else None
+
+
+def _root(node):
+    """The name or attribute chain an expression reads into: tasks for tasks[0]["done"], self.board for
+    self.board.rows."""
+    while isinstance(node, (ast.Subscript, ast.Starred)):
+        node = node.value
+    return _dotted(node)
+
+
+def _test_scope(module, label):
     scope = module
     for part in label.split("::", 1)[-1].split("."):
         scope = next((node for node in getattr(scope, "body", [])
                       if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == part),
                      None)
         if scope is None:
+            return None
+    return scope
+
+
+def changes(definition):
+    """The parameters a definition changes: ones it assigns or deletes through (task["done"] = True), calls a method on
+    for its effect alone (tasks.sort(), path.write_text(...)), or opens in a with statement. What it only reads, or
+    hands to other code (print(tasks)), is not changed. -> (parameters, changed)"""
+    params = [arg.arg for arg in definition.args.posonlyargs + definition.args.args + definition.args.kwonlyargs]
+    changed = set()
+    for stmt in ast.walk(definition):
+        targets = (stmt.targets if isinstance(stmt, (ast.Assign, ast.Delete)) else
+                   [stmt.target] if isinstance(stmt, (ast.AugAssign, ast.AnnAssign)) else [])
+        roots = [_root(target.value) for target in targets if isinstance(target, (ast.Attribute, ast.Subscript))]
+        call = stmt.value if isinstance(stmt, ast.Expr) else None
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+            roots.append(_root(call.func.value))
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            roots += [item.id for entry in stmt.items for item in ast.walk(entry.context_expr)
+                      if isinstance(item, ast.Name)]
+        changed.update(root.split(".")[0] for root in roots if root and root.split(".")[0] in params)
+    return params, changed
+
+
+def tied(module, label, code, lines=(), load=None, files=()):
+    """Whether the test label names (path::Class.method or path::function) in a parsed test module asserts on what the
+    code a request names returns or does. The assertion that failed on the original (lines, from its traceback), or,
+    without one, any assertion in the test, must depend on: a value a call of that code returns, or one derived from it;
+    an argument the code changes (see changes), read after the call; the error or warning it raises (assertRaises); or
+    the result of running it through the project's own code that calls what it is given (run(board.page, tasks)).
+    Referring to the code, or calling it and ignoring what it returns, is not enough. code: [{"leaf", "path", "module",
+    "top", "definitions"}]: module is true for a named module, top for a function its module defines at the top level
+    (reached only through that module, so json.load is not board.load), definitions are the candidate's."""
+    scope = _test_scope(module, label)
+    if scope is None:
+        return False
+    test_path = label.split("::", 1)[0]
+    bindings = _bindings(module)
+    imports = [item for items in bindings.values() for item in items if isinstance(item, tuple)] + [
+        (stmt, alias) for stmt in ast.walk(scope) if isinstance(stmt, (ast.Import, ast.ImportFrom))
+        for alias in stmt.names]
+
+    def imported_as(path):
+        """How the test reaches the module at path: the names it binds to that module, and those it binds to what it
+        imports from it by name."""
+        modules, members = set(), {}
+        for stmt, alias in imports:
+            if isinstance(stmt, ast.Import):
+                if _module_path(alias.name, 0, test_path, files) == path:
+                    modules.add(alias.asname or alias.name)
+            elif _module_path(stmt.module, stmt.level, test_path, files) == path:
+                members[alias.asname or alias.name] = alias.name
+            elif _module_path(".".join(filter(None, [stmt.module, alias.name])), stmt.level, test_path, files) == path:
+                modules.add(alias.asname or alias.name)
+        return modules, members
+
+    names, receivers, whole, effects = set(), {}, set(), {}
+    for row in code:
+        modules, members = imported_as(row["path"]) if row.get("path") else (set(), {})
+        if row.get("module"):
+            whole |= modules  # Any call into a named module: board.anything(...).
+            continue
+        names.add(row["leaf"])
+        names.update(name for name, member in members.items() if member == row["leaf"])
+        # A module's own function is reached through that module; a method, through any object.
+        receivers[row["leaf"]] = modules if row.get("top") else None
+        for definition in row.get("definitions", []):
+            if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                effects.setdefault(row["leaf"], []).append(changes(definition))
+
+    def reference(node):
+        if isinstance(node, ast.Name):
+            return node.id in names
+        if not isinstance(node, ast.Attribute):
             return False
-    return any((isinstance(node, ast.Name) and node.id in names) or (isinstance(node, ast.Attribute) and node.attr in names)
-               for node in ast.walk(scope))
+        if _dotted(node.value) in whole:
+            return True
+        if node.attr not in receivers:
+            return False
+        return receivers[node.attr] is None or _dotted(node.value) in receivers[node.attr]
+
+    def named_call(call):
+        return isinstance(call, ast.Call) and reference(call.func)
+
+    def runs(call):
+        """Whether call hands named code to the project's own code that calls it."""
+        handed = [(index, None) for index, arg in enumerate(call.args) if reference(arg)] + [
+            (None, keyword.arg) for keyword in call.keywords if keyword.arg and reference(keyword.value)]
+        if not handed or load is None:
+            return False
+        definition = _own_function(call.func, bindings, test_path, load, files)
+        if definition is None:
+            return False
+        params = [arg.arg for arg in definition.args.posonlyargs + definition.args.args]
+        wanted = {params[index] if index is not None and index < len(params) else keyword for index, keyword in handed}
+        return any(isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in wanted
+                   for item in ast.walk(definition))
+
+    while True:  # Aliases of the named code: helper = board.open_count.
+        aliases = {name for stmt in ast.walk(scope) if isinstance(stmt, ast.Assign) and reference(stmt.value)
+                   for target in stmt.targets for name in _stored(target)} - names
+        if not aliases:
+            break
+        names |= aliases
+    tainted = set()
+
+    def depends(expr):
+        for item in ast.walk(expr):
+            if isinstance(item, ast.Call) and (named_call(item) or runs(item)):
+                return True
+            if isinstance(item, (ast.Name, ast.Attribute)) and _dotted(item) in tainted:
+                return True
+        return False
+
+    for call in [item for item in ast.walk(scope) if named_call(item)]:
+        # What the code changes of what it is given is an effect a later assertion can read.
+        for params, changed in effects.get(_callee(call.func), []):
+            offset = 1 if params[:1] in (["self"], ["cls"]) and isinstance(call.func, ast.Attribute) else 0
+            if offset and params[0] in changed and _root(call.func.value):
+                tainted.add(_root(call.func.value))
+            for index, arg in enumerate(call.args):
+                if index + offset < len(params) and params[index + offset] in changed and _root(arg):
+                    tainted.add(_root(arg))
+            for keyword in call.keywords:
+                if keyword.arg in changed and _root(keyword.value):
+                    tainted.add(_root(keyword.value))
+    while True:  # What is assigned from such a value depends on it too.
+        before = len(tainted)
+        for stmt in ast.walk(scope):
+            source = (stmt.value if isinstance(stmt, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) else
+                      stmt.iter if isinstance(stmt, (ast.For, ast.AsyncFor)) else None)
+            if source is not None and depends(source):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                tainted.update(root for root in map(_root, targets) if root)
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for entry in stmt.items:
+                    if entry.optional_vars is not None and depends(entry.context_expr) and _root(entry.optional_vars):
+                        tainted.add(_root(entry.optional_vars))
+            if (isinstance(stmt, ast.Call) and isinstance(stmt.func, ast.Attribute) and _root(stmt.func.value)
+                    and not (_callee(stmt.func) or "").startswith("assert")
+                    and any(depends(arg) for arg in list(stmt.args) + [k.value for k in stmt.keywords])):
+                tainted.add(_root(stmt.func.value))  # rows.append(board.open_count(tasks))
+        if len(tainted) == before:
+            break
+
+    assertions = []
+    for item in ast.walk(scope):
+        if isinstance(item, ast.Assert):
+            assertions.append((item, depends(item.test)))
+        elif isinstance(item, ast.Call) and (_callee(item.func) or "").startswith("assert"):
+            if _callee(item.func) in _RAISES:
+                assertions.append((item, any(reference(arg) or depends(arg) for arg in item.args[1:])))
+            else:
+                receiver = item.func.value if isinstance(item.func, ast.Attribute) else None
+                assertions.append((item, any(depends(arg) for arg in list(item.args) + [k.value for k in item.keywords])
+                                   or (receiver is not None and _dotted(receiver) != "self" and depends(receiver))))
+        elif isinstance(item, (ast.With, ast.AsyncWith)) and any(
+                isinstance(entry.context_expr, ast.Call) and _callee(entry.context_expr.func) in _RAISES
+                for entry in item.items):
+            assertions.append((item, any(isinstance(inner, ast.Call) and (named_call(inner) or runs(inner))
+                                         for stmt in item.body for inner in ast.walk(stmt))))
+    failed = [(node, holds) for node, holds in assertions
+              if any(node.lineno <= line <= (node.end_lineno or node.lineno) for line in lines)]
+    return any(holds for _, holds in (failed or assertions))
+
+
+def _own_function(func, bindings, importer, load, files):
+    """The project's own function a call in a test calls: one the test module defines, or one it imports from a module
+    of the project (streamlit.run, from helpers import run). None for anything else."""
+    if isinstance(func, ast.Name):
+        bound, attr = bindings.get(func.id, []), None
+    elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        bound, attr = bindings.get(func.value.id, []), func.attr
+    else:
+        return None
+    for item in bound:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and attr is None:
+            return item
+        if not isinstance(item, tuple):
+            continue
+        stmt, alias = item
+        if isinstance(stmt, ast.Import) and attr:
+            where, name = _module_path(alias.name, 0, importer, files), attr
+        elif isinstance(stmt, ast.ImportFrom) and attr is None:
+            where, name = _module_path(stmt.module, stmt.level, importer, files), alias.name
+        else:
+            continue
+        tree = load(where) if where else None
+        if tree is not None:
+            return next((node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                         and node.name == name), None)
+    return None
 
 
 def _code(req):
@@ -606,12 +1092,13 @@ def _code(req):
 
 def untied(req, tests):
     """Why tests that failed on the original and pass on the candidate do not show a change to the code the request
-    names: none of them calls it."""
+    names: none asserts on what it returns or changes (see tied)."""
     listed = ", ".join(tests[:3]) + (f" and {len(tests) - 3} more" if len(tests) > 3 else "")
     return (f"This request names {_code(req)}, code the original defines, but no test that fails on the original and "
-            f"passes on the candidate calls it: {listed} {'does' if len(tests) == 1 else 'do'} not. So what the request "
-            "changes is unverified: the exact patch stays downloadable, but Accept is withheld. To correct: "
-            + CORRECT["code"])
+            f"passes on the candidate asserts on what that code returns or changes: {listed} "
+            f"{'does' if len(tests) == 1 else 'do'} not. A test that only refers to the code, or calls it and ignores "
+            "what it returns, does not show the change. So what the request changes is unverified: the exact patch "
+            "stays downloadable, but Accept is withheld. To correct: " + CORRECT["code"])
 
 
 def _shown(value):
@@ -757,10 +1244,17 @@ def verify(req, original, candidate, same_fixture):
 
 def _shows_text(req):
     """Why code the request names did not establish that it changes only code."""
-    row = req.get("shows")
-    return (f" It names {row['name']} ({row['path']}), code the original defines, but that code contains the text "
-            f"{json.dumps(row['text'])}, which the request names too, so the request may change what a page shows."
-            if row else "")
+    row, unread = req.get("shows"), req.get("unread")
+    if row:
+        found = (f"reads the text {json.dumps(row['text'])} from {row['from']}" if row.get("from") else
+                 f"contains the text {json.dumps(row['text'])}")
+        return (f" It names {row['name']} ({row['path']}), code the original defines, but that code {found}, which the "
+                "request names too, so the request may change what a page shows.")
+    if unread:
+        return (f" It names {unread['name']} ({unread['path']}), code the original defines, but not all the text that "
+                f"code can show could be read from the original's source ({unread['what']}), so the request may change "
+                "what a page shows.")
+    return ""
 
 
 def missing(req):
@@ -834,7 +1328,8 @@ def apply(proof, req, verdict, binding, *, decides=True):
     seen["binding"] = binding
     record = dict(kind=req["kind"], subject=req["subject"], status=status, reason=" ".join(reasons)[:1500],
                   unverified=missing, words=req.get("words", ""), probe=req.get("probe"))
-    for key in ("control", "replaced", "place", "earlier", "result", "quoted", "unresolved", "shown", "shows"):
+    for key in ("control", "replaced", "place", "earlier", "result", "quoted", "unresolved", "shown", "shows",
+                "unread"):
         if req.get(key) is not None:
             record[key] = req[key]
     if correct:
