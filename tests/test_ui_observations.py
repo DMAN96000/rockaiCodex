@@ -724,7 +724,8 @@ class ManualPreview(OrchardProject):
         self.assertNotIn("displayed", seen["candidate"])
         checklist = ready["manual_preview"]["checklist"]
         self.assertEqual(checklist, [
-            "Open the app in Preview with the fixture " + FIXTURE + " (the project's own).",
+            "With the fixture " + FIXTURE + " (the project's own), use the project's UI check or a running disposable "
+            "copy of the app. HTML Preview runs no scripts, so use it only to inspect layout.",
             "In Team: select Garden.",
             "Confirm it shows " + json.dumps(EXPECTED) + "."])
         self.assertEqual((ready["manual_preview"]["status"], ready["manual_preview"]["tree"]),
@@ -903,7 +904,8 @@ class Dashboard(OrchardProject):
                 text = shown()
                 # Its own heading and steps, and the proof line never says demonstrated or observed.
                 self.assertIn(":orange[●] **Manual Preview check needed · not automated proof**", text)
-                steps, = [t for t in text if t.startswith("1. Open the app in Preview with the fixture " + FIXTURE)]
+                steps, = [t for t in text if t.startswith("1. With the fixture " + FIXTURE)]
+                self.assertIn("HTML Preview runs no scripts", steps.splitlines()[0])
                 self.assertEqual(steps.splitlines()[1:], ["2. In Team: select Garden.",
                                                           "3. Confirm it shows " + json.dumps(EXPECTED) + "."])
                 if prefix == "tab-proof":
@@ -992,7 +994,8 @@ class BesideRequestedExamples(unittest.TestCase):
         self.assertEqual(proof["ui_behavior"]["observations"][label]["outcome"], "skipped")
         self.assertEqual(proof["ui_behavior"]["binding"], {"base": self.base, "tree": run["candidate_tree"]})
         self.assertEqual(run["manual_preview"]["checklist"], [
-            "Open the app in Preview with the fixture tests/names.json (the project's own).",
+            "With the fixture tests/names.json (the project's own), use the project's UI check or a running disposable "
+            "copy of the app. HTML Preview runs no scripts, so use it only to inspect layout.",
             "In Name: type Lime.", 'Confirm it shows {"shown": "lime"}.'])
         status = task_status(self.ws.view(self.chat)["turns"][-1])
         self.assertEqual((status["key"], status["manual_preview"]), ("ready", True))

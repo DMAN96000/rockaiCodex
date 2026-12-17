@@ -31,6 +31,8 @@ from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REV
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
+# At most this much of the original's markup is read to see what its page shows when no UI probe is registered.
+PAGE_TEXT_BYTES = 1000000
 # Asked once when a change to existing code has no example file to record a case in. No literal call is required.
 OBSERVING_TEST = (
     "No test in this candidate observes the change, and no registered example file applies. Add or change a project "
@@ -2159,6 +2161,9 @@ class Engine:
         if requirement and "question" in requirement:
             return self._question(record, requirement["question"])
         probe_name = (requirement or {}).get("probe")
+        # The probe runs on the candidate only when it resolved the request on the original. One that failed there
+        # cannot verify anything on the candidate, and its failure there is not the candidate's to correct.
+        compared_by = probe_name if requirement and ui_requests.resolved(requirement) else None
         if state.get("clarified_plan"):
             _, staged = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
             revised = self._revise_plan(repo, checkout, staged, record, shared, check_catalog,
@@ -2195,7 +2200,7 @@ class Engine:
         while (self._may_correct(state) or state.get("verify_checkpoint")
                or state.get("clarified_correction")):
             selected = [c for c in self.checks.values()
-                        if c.always or c.name in plan["checks"] or c.name in state["forced_checks"] or c.name == probe_name]
+                        if c.always or c.name in plan["checks"] or c.name in state["forced_checks"] or c.name == compared_by]
             state["selected_checks"] = [c.contract(state["forced_checks"]) for c in selected]
             state["requested_check_ids"] = {
                 "plan": [self.check_ids[name] for name in dict.fromkeys(plan["checks"])],
@@ -2501,9 +2506,9 @@ class Engine:
                                                   call_observation=grant)
                 if bindings:
                     state["evidence_plan"]["assertion_scopes"] = bindings
-                if requirement and (probe_name or ui_declared):  # As in ui_requests.apply below.
+                if requirement and (probe_name or ui_declared or requirement.get("shown")):  # As in ui_requests.apply.
                     state["evidence_plan"]["ui_request"] = ui_requests.describe(requirement)
-                    if probed and state["evidence_plan"]["status"] == "none":
+                    if probed and ui_requests.resolved(requirement) and state["evidence_plan"]["status"] == "none":
                         state["evidence_plan"].update(status="assembled", ui_probe_compares=True)
                         state["evidence_plan"].pop("setup", None)
                 if ui_declared:
@@ -2628,7 +2633,7 @@ class Engine:
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
                                       preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep)
-            if requirement and (probe_name or ui_declared):
+            if requirement and (probe_name or ui_declared or requirement.get("shown")):
                 # The requested control, place and action decide, observed by the project's probe on both versions.
                 ui_requests.apply(proof, requirement, self._request_verdict(repo, state, tree, requirement, selected,
                                                                             results, baseline, proof),
@@ -2987,6 +2992,13 @@ class Engine:
         requirement = None
         if parsed and probe is None:
             requirement = ui_requests.unresolved(parsed)
+            if requirement and requirement["kind"] in ("move", "replace"):
+                # Nothing observes the original page. What its own source shows decides whether this request moves or
+                # replaces a control the original has: then it needs evidence about that control, which only a probe
+                # can give, whatever else the candidate's tests show.
+                shown = ui_requests.on_page(parsed, self._page_text(repo, state["base"]))
+                if shown:
+                    requirement["shown"] = shown
         elif parsed:
             baseline = state.setdefault("baseline_checks", {})
             if baseline.get(probe.name, {}).get("tree") != state["base"]:
@@ -2994,9 +3006,13 @@ class Engine:
             original = baseline[probe.name]
             report = original.get("ui_probe") or {"error": "it did not run"}
             if original["code"] != 0 or original["error"] or "error" in report:
-                # Nothing about the original page is known: the candidate can be made, but not accepted.
-                unknown = ui_requests.unresolved(parsed)
-                requirement = dict(unknown, probe=probe.name) if unknown else None
+                # Nothing about the original page is known, so the request's control is unresolved: missing evidence.
+                # The candidate can be made and its exact patch kept, but it cannot be accepted.
+                failed = ([f"it exited {original['code']}" if original["code"] is not None else "it did not finish"]
+                          if original["code"] != 0 else [])
+                failed += [" ".join(str(original["error"]).split())[:300]] if original["error"] else []
+                failed += [report["error"]] if "error" in report else []
+                requirement = ui_requests.unresolved(parsed, probe.name, "; ".join(failed))
             else:
                 requirement = ui_requests.resolve(parsed, report, [str(a.get("answer", "")) for a in state["answers"]])
                 if requirement and "question" in requirement:
@@ -3010,6 +3026,15 @@ class Engine:
         if requirement:
             record.note("ui_requirement", requirement=requirement)
         return requirement
+
+    @staticmethod
+    def _page_text(repo, base):
+        """What the original's own source shows on a page (ui_requests.page_text), read with one bounded git grep of
+        the original commit: lines with markup, or a label or text argument."""
+        raw = repo.git("grep", "-I", "-n", "-z", "--no-color", "-E", "-e", "<[A-Za-z]",
+                       "-e", "(label|text)[[:space:]]*=", base, "--", ok=(0, 1), max_stdout=PAGE_TEXT_BYTES)
+        return ui_requests.page_text(raw[:PAGE_TEXT_BYTES].decode("utf-8", "replace"), base,
+                                     lambda path: test_module(path) or "tests" in Path(path).parts[:-1])
 
     def _request_verdict(self, repo, state, tree, requirement, selected, results, baseline, proof):
         """What the project's probe showed of the requested control on both versions, or why it showed nothing."""

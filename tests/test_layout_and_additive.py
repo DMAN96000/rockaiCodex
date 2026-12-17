@@ -185,6 +185,13 @@ for element in page.elements:
                                   "after": {"status": _Page(board.page(tasks, {element["id"]: "1"})).status}}
 print("ROCKFLOW_UI_PROBE " + json.dumps({"fixture": FIXTURE, "elements": page.elements, "actions": actions}))
 '''
+# The project's probe, broken three ways: it prints no usable report; it exits nonzero on the original page only (it
+# fails on any page without the shortcut); it exits nonzero on every page.
+UNREPORTED_PROBE = PROBE_TEXT.replace('print("ROCKFLOW_UI_PROBE "', 'print("board page read: "')
+PROBE_FAILS_ON_ORIGINAL = PROBE_TEXT.replace("page = _Page(board.page(tasks))\n", (
+    "page = _Page(board.page(tasks))\nif not any(element['id'] == 'export_shortcut' for element in page.elements):\n"
+    "    sys.exit(3)\n"))
+FAILING_PROBE = PROBE_TEXT + "sys.exit(3)\n"
 EXISTING_TEST = ("import unittest\n\nimport board\n\n\nclass Board(unittest.TestCase):\n"
                  "    def test_title(self):\n        self.assertIn('<h1>Tasks</h1>', board.page([]))\n")
 WHERE = "Export.test_export_sits_above_the_table"
@@ -292,6 +299,31 @@ class PrintFirst(unittest.TestCase):
         page = board.page(json.loads(Path("tests/fixtures/board_tasks.json").read_text()))
         self.assertLess(page.index('name="print"'), page.index("<table"))
 '''
+# An ordinary test of the table caption, unrelated to Export: it fails on the original and passes on CAPTIONED.
+CAPTION_TEST = '''import json
+import unittest
+from pathlib import Path
+
+import board
+
+
+class Caption(unittest.TestCase):
+    def test_the_table_caption_reads_all_tasks(self):
+        page = board.page(json.loads(Path("tests/fixtures/board_tasks.json").read_text()))
+        self.assertIn("<caption>All tasks</caption>", page)
+'''
+SHORTCUT_TEST = '''import json
+import unittest
+from pathlib import Path
+
+import board
+
+
+class Shortcut(unittest.TestCase):
+    def test_the_shortcut_is_on_the_page(self):
+        page = board.page(json.loads(Path("tests/fixtures/board_tasks.json").read_text()))
+        self.assertIn('name="export_shortcut"', page)
+'''
 CAPTION_CHECK = '''    def test_the_table_caption(self):
         displayed = {"caption": re.search("<caption>(.*?)</caption>", board.page(TASKS)).group(1)}
         page_driver.report(self, displayed=displayed)
@@ -375,6 +407,7 @@ class Board(unittest.TestCase):
     app = APP
     probe = True  # The project registers its UI probe. Without it, a moved or replaced control is never verified.
     regression_protects_probe = True  # The generated regression check protects every file under tests/, the probe too.
+    probe_text = PROBE_TEXT
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -382,7 +415,7 @@ class Board(unittest.TestCase):
         root = Path(tmp.name)
         project = root / "board"
         files = {SOURCE: self.app, DRIVER: DRIVER_TEXT, FIXTURE: json.dumps(TASKS, indent=1) + "\n",
-                 EXISTING: EXISTING_TEST, **({PROBE: PROBE_TEXT} if self.probe else {})}
+                 EXISTING: EXISTING_TEST, **({PROBE: self.probe_text} if self.probe else {})}
         for name, content in files.items():
             (project / name).parent.mkdir(parents=True, exist_ok=True)
             (project / name).write_text(content)
@@ -759,6 +792,43 @@ class OrdinaryTestWithoutAProbe(Board):
         self.assertEqual(self.repo.head("main"), self.base)
 
 
+class UnchangedExportWithoutAProbe(Board):
+    """Astra's case: no registered probe and no declared UI check. The candidate changes only the table caption, with
+    an ordinary test of it that fails on the original and passes on the candidate, and Export is left as it was. The
+    original's own source shows Export, so a request that moves or replaces it needs evidence about Export itself, which
+    nothing here can give: the candidate keeps its exact patch and Accept stays unavailable."""
+    app = TWO
+    probe = False
+
+    def test_an_unrelated_ordinary_test_never_unlocks_a_move_or_replacement_of_an_existing_control(self):
+        for request in (SHORT_REPLACE, LONG_REPLACE, "Move Export above the task table.",
+                        "Put Export above the task table instead of below it.",
+                        "Replace the Export button with an Export shortcut.",
+                        "Add an Export shortcut instead of the Export button."):
+            with self.subTest(request=request):
+                run = self.run_request(request, [edit(TWO, CAPTIONED), added(CAPTION_TEST)])
+                self.assertIn("(the original's source shows \"Export\" in board.py), and no project UI probe is "
+                              "registered to observe the original", self.pending["question"])
+                self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+                self.assertEqual(self.repo.head("main"), self.base)
+                request_record = self.request(run)
+                self.assertEqual((request_record["status"], request_record["shown"]),
+                                 ("unverified", [{"label": "Export", "path": "board.py"}]))
+                said = "The original's source shows \"Export\" in board.py."
+                if run["status"] == "ready":
+                    self.assert_unverified(run, said)
+                else:  # Already stopped by another rule: it stays stopped, and the request is said too.
+                    self.assertIn("The requested control is unverified as well", run["error"])
+                    self.assertIn(said, run["error"])
+
+    def test_ordinary_changes_keep_their_path(self):
+        run = self.run_request("Rename the table caption to All tasks.", [edit(TWO, CAPTIONED), added(CAPTION_TEST)])
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertNotIn("ui_behavior", run["proof_of_fix"])
+        self.assertNotIn("no project UI probe", self.pending["question"])
+        self.assert_accepted(run, CAPTIONED)
+
+
 class ProbeProtectsItself(Board):
     """The probe judges the candidate, so no plan may change it, even where no other check protects its file."""
     app = TWO
@@ -772,6 +842,56 @@ class ProbeProtectsItself(Board):
         self.assertIn("The plan touches files protected by check ui-probe", run["error"])
         self.assertEqual(self.model.implement_calls, 0)
         self.assertEqual(self.repo.head("main"), self.base)
+
+
+class UnresolvedControl(Board):
+    """The project's probe printed no usable report on the original page, so the request's control is unresolved.
+    That is missing evidence, never an error: the candidate and its exact patch are kept, Accept stays unavailable and
+    the reason says what the probe did and which control, place and action are unverified."""
+    app = TWO
+    probe_text = UNREPORTED_PROBE
+    WHY = "it printed no ROCKFLOW_UI_PROBE line"
+
+    def test_the_candidate_is_held_with_its_exact_patch_and_a_readable_reason(self):
+        run = self.run_request(SHORT_REPLACE, [edit(TWO, SHORTCUT), added(SHORTCUT_TEST)])
+        said = "The project's UI probe (ui-probe) did not report the original page: " + self.WHY
+        self.assertIn('This request replaces "Export shortcut" on the page, but the ' + said[4:] + ". Which control it "
+                      "names is unresolved, so this candidate is kept with its patch but cannot be accepted.",
+                      self.pending["question"])
+        self.assertNotIn("runs the project's UI probe on the original and on this exact candidate", self.pending["question"])
+        self.assert_unverified(run, said, 'So which control "Export shortcut" names, where it was, and what operating it '
+                                          "displays are unverified.", ui_requests.CORRECT["report"])
+        request = self.request(run)
+        self.assertEqual((request["kind"], request["probe"], request["unresolved"], request["unverified"]),
+                         ("replace", "ui-probe", self.WHY, ["control", "location", "action"]))
+        self.assertNotIn("replaced", request)
+        # It cannot verify anything on the candidate, so it is not run there and its failure asks for no correction.
+        self.assertEqual([check["name"] for check in run["attempts"][-1]["checks"]], ["regression"])
+        self.assertEqual(self.model.implement_calls, 1)
+
+    def test_without_a_test_it_stops_and_still_names_the_unresolved_control(self):
+        run = self.run_request("Move Export above the task table.", [edit(TWO, EXPORT_UP)])
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
+        self.assertIn('The requested control is unverified as well: The project\'s UI probe (ui-probe) did not report the '
+                      "original page: " + self.WHY + '. So which control "Export" above the task table names', run["error"])
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        patch = self.ws.candidate_patch("board", run["id"])
+        self.assertEqual((patch["state"], patch["tree"]), ("changes", run["checkpoint"]))
+        self.assertEqual(patch["diff"], self.repo.diff("--src-prefix=a/", "--dst-prefix=b/", "--unified=3",
+                                                       self.base, run["checkpoint"], complete=True))
+        self.assertEqual(self.repo.head("main"), self.base)
+
+
+class ProbeFailsOnTheOriginal(UnresolvedControl):
+    """The probe exits nonzero on the original page and works on the candidate: nothing about the original is known."""
+    probe_text = PROBE_FAILS_ON_ORIGINAL
+    WHY = "it exited 3; it printed no ROCKFLOW_UI_PROBE line"
+
+
+class ProbeFailsEverywhere(UnresolvedControl):
+    """The probe exits nonzero on every page, after printing its report: an exit code that fails is not a report."""
+    probe_text = FAILING_PROBE
+    WHY = "it exited 3"
 
 
 class TwoExports(Board):
@@ -824,8 +944,8 @@ class WithoutAProbe(Board):
 
     def test_a_move_with_a_declared_check_of_it_is_kept_but_not_acceptable(self):
         run = self.run_request(MovedButton.REQUEST, [edit(APP, MOVED), added(moved_test())])
-        self.assertIn('This request moves "Export button" on the page, and no project UI probe is registered to observe '
-                      "the original: a declared check cannot verify that, so this candidate is kept with its patch but "
+        self.assertIn('This request moves "Export button" on the page (the original\'s source shows "Export" in '
+                      "board.py), and no project UI probe is registered to observe the original: a declared check cannot verify that, so this candidate is kept with its patch but "
                       "cannot be accepted.", self.pending["question"])
         self.assertEqual(self.rows(run)[MOVE]["outcome"], "moved")
         proof = self.assert_unverified(run, 'No project UI probe observed the original page, so which control "Export '
@@ -1083,6 +1203,102 @@ class RequestReading(unittest.TestCase):
         parsed = ui_requests.parse(request)
         return parsed and ui_requests.resolve(parsed, page or self.PAGE, answers)
 
+    def test_a_named_probe_that_resolved_nothing_is_never_read_as_a_resolved_control(self):
+        """A probe that failed on the original, and a record written before failures were marked, describe, verify and
+        apply as missing evidence; none of them is read as naming a control, place or anchor."""
+        records = [ui_requests.unresolved(ui_requests.parse(text), "ui-probe", "it exited 3")
+                   for text in ("Move Export above the task table.", SHORT_REPLACE, "Put an Archive button under the task table.")]
+        records += [dict(ui_requests.unresolved(ui_requests.parse(text)), probe="ui-probe")
+                    for text in ("Move Export above the task table.", SHORT_REPLACE, "Put an Archive button under the task table.")]
+        self.assertEqual([record["kind"] for record in records], ["move", "replace", "place"] * 2)
+        for record in records:
+            with self.subTest(record=record):
+                self.assertFalse(ui_requests.resolved(record))
+                described = ui_requests.describe(record)
+                self.assertIn("but the project's UI probe (ui-probe) did not report the original page", described)
+                self.assertIn("Which control it names is unresolved, so this candidate is kept with its patch but cannot "
+                              "be accepted.", described)
+                verdict = ui_requests.verify(record, self.PAGE, self.PAGE, True)
+                self.assertEqual(verdict[0], ui_requests.UNVERIFIED)
+                self.assertEqual(verdict[2:], (["control", "location", "action"], "report"))
+                proof = dict(status="observed_pair", reason="A named test failed before and passed after.")
+                ui_requests.apply(proof, record, verdict, {})
+                self.assertEqual((proof["status"], proof["reason_code"]), ("manual_preview", "ui_request_unverified"))
+                item, = proof["ui_behavior"]["request"]["items"]
+                self.assertEqual(item["test"], "request::" + record["subject"])
+        self.assertTrue(ui_requests.resolved(self.resolved("Move Export above the task table.") | {"probe": "ui-probe"}))
+
+    def test_without_a_probe_the_original_source_says_whether_a_control_exists(self):
+        def line(path, number, text):
+            return f"base:{path}\0{number}\0{text}\n"
+        raw = (line("board.py", 9, "    table = '<table><caption>Tasks</caption>' + rows + '</table>'")
+               + line("board.py", 10, "    buttons = '<button name=\"export\">Export</button><button name=\"print\">Print</button>'")
+               + line("board.py", 11, "    title = '<h1>Tasks</h1>' + '<td>%s</td>'")
+               + line("tests/test_board.py", 3, "    <button>Archive</button>")
+               + line("README.md", 1, "<button>Archive</button>"))
+        page = ui_requests.page_text(raw, "base", lambda path: path.startswith("tests/"))
+        self.assertEqual([(row["label"], row["path"], row["roles"]) for row in page["labels"]],
+                         [("Tasks", "board.py", ["caption", "table"]), ("Export", "board.py", ["button"]),
+                          ("Print", "board.py", ["button"]), ("Tasks", "board.py", ["h1", "heading"])])
+        self.assertEqual(page["roles"], ["button", "caption", "h1", "heading", "table"])
+
+        def shown(text):
+            return [row["label"] for row in ui_requests.on_page(ui_requests.parse(text), page)]
+        for text in ("Move Export above the task table.", "Move Export above the table.",
+                     "Put Export above the task table instead of below it.", SHORT_REPLACE, LONG_REPLACE,
+                     "Replace the Export button with an Export shortcut.", "Add an Export shortcut instead of the Export button."):
+            with self.subTest(text=text):
+                self.assertEqual(shown(text), ["Export"])
+        cut = raw + "base:board.py\0" + "12\0" + "    more = '<button>Arch"  # The size bound cut this record off.
+        self.assertEqual(ui_requests.page_text(cut, "base", lambda path: path.startswith("tests/")), page)
+        for text in ("Move the parse helper above the main function.", "Move export_rows above main().",
+                     "Use JSON instead of pickle for the cache.", "Replace the tasks cache with a dict.",
+                     "Replace print calls with logging.", "Put the retry loop inside the client instead of the caller.",
+                     "Move the Archive button above the task table.", "Rename the table caption to All tasks."):
+            with self.subTest(text=text):
+                self.assertEqual(shown(text) if ui_requests.parse(text) else [], [])
+
+    def test_the_original_source_is_read_from_the_original_commit_by_one_bounded_git_grep(self):
+        from rockflow import engine
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = Path(tmp.name) / "board"
+        files = {"board.py": "page = '<caption>Tasks</caption>'\nbuttons = '<button name=\"export\">Export</button>'\n",
+                 "ui pages/view.py": "link = '<a title=\"Settings\" href=\"#\">'\nrefresh = button(label=\"Refresh\")\n",
+                 "tests/test_board.py": "EXPECTED = '<button>Archive</button>'\n", "README.md": "<button>Archive</button>\n",
+                 "notes.txt": "<button>Archive</button>\n", "plain.py": "x = 1\n"}
+        for name, content in files.items():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
+            (project / name).write_text(content)
+        (project / "logo.bin").write_bytes(b"\0\1<button>Archive</button>\n")  # Binary: never read.
+        repo = GitRepo(project)
+        repo.init("main")
+        repo.git("config", "user.name", "Fictional board author")
+        repo.git("config", "user.email", "board@example.invalid")
+        repo.git("add", ".")
+        repo.git("commit", "-m", "A fictional task board")
+        base = repo.head("main")
+        (project / "board.py").write_text("buttons = '<button>Archive</button>'\n")  # Uncommitted: never read.
+        page = engine.Engine._page_text(repo, base)
+        self.assertEqual([(row["label"], row["path"]) for row in page["labels"]],
+                         [("Tasks", "board.py"), ("Export", "board.py"), ("Settings", "ui pages/view.py"),
+                          ("Refresh", "ui pages/view.py")])
+        self.assertEqual(page["roles"], ["a", "button", "caption", "link", "table"])
+        first = len(f"{base}:README.md\0" "1\0" "<button>Archive</button>\n"  # Git lists README.md first.
+                    f"{base}:board.py\0" "1\0" "page = '<caption>Tasks</caption>'\n")
+        with patch.object(engine, "PAGE_TEXT_BYTES", first + 20):  # A bounded read keeps whole records only.
+            self.assertEqual([row["label"] for row in engine.Engine._page_text(repo, base)["labels"]], ["Tasks"])
+        empty = Path(tmp.name) / "empty"
+        (empty / "app.py").parent.mkdir()
+        (empty / "app.py").write_text("x = 1\n")
+        other = GitRepo(empty)
+        other.init("main")
+        other.git("config", "user.name", "Fictional board author")
+        other.git("config", "user.email", "board@example.invalid")
+        other.git("add", ".")
+        other.git("commit", "-m", "No markup")
+        self.assertEqual(engine.Engine._page_text(other, other.head("main")), dict(labels=[], roles=[]))
+
     def test_the_kind_comes_from_the_original_page(self):
         for request in ("Move Export above the task table.", "Put Export above the task table instead of below it.",
                         "Place the Export button over the table.", "Have the Export button sit above the tasks table.",
@@ -1195,6 +1411,33 @@ class RequestReading(unittest.TestCase):
                        dict(probe, ui_probe="yes")):
             with self.assertRaisesRegex(Stop, "ui_probe"):
                 Check.parse(broken)
+
+
+class ChecklistWording(unittest.TestCase):
+    """HTML Preview runs no scripts: a checklist uses it to inspect layout only, and verifies a click with the
+    project's UI check or a running disposable copy of the app. Nothing asks for scripts to be enabled in Preview."""
+
+    def test_preview_is_for_layout_and_clicks_are_verified_elsewhere(self):
+        move = ui_requests.resolve(ui_requests.parse("Move Export above the task table."), RequestReading.PAGE)
+        replace = ui_requests.resolve(ui_requests.parse(SHORT_REPLACE), RequestReading.PAGE)
+        row = dict(fixture={"path": FIXTURE, "origin": "project"}, control="Export", action="press Export",
+                   expected={"status": "Exported 3 tasks"})
+        moved = dict(row, original="moved", expected={"location": "above the table", "result": "Exported 3 tasks"})
+        steps = (ui_requests._steps(move, ["Unverified."]) + ui_requests._steps(replace, ["Unverified."])
+                 + ui_observations._steps(row) + ui_observations._steps(moved)
+                 + ui_observations._steps(dict(row, fixture={"path": FIXTURE, "origin": "changed"}))
+                 + ui_observations._move_steps("Export") + [ui_observations.CORRECTIONS["skipped"]]
+                 + [step for item in ui_observations.pending_items(dict(proof_of_fix=dict(status="manual_preview", ui_behavior=dict(
+                     observations={}, binding={}, request=dict(status="unverified", subject="Export")))))
+                    for step in item["steps"]])
+        for step in steps:
+            with self.subTest(step=step):
+                self.assertNotRegex(step, r"(?i)\b(?:operate|press|click|select)\w*\b[^.]*\bin (?:HTML )?Preview\b")
+                self.assertNotRegex(step, r"(?i)\benabl\w*\b[^.]*\bscripts?\b")
+                if "Preview" in step:
+                    self.assertRegex(step, r"HTML Preview (?:runs no scripts|can show this layout)|place in HTML Preview")
+        clicks = [step for step in steps if "the project's UI check or a running disposable copy of the app" in step]
+        self.assertGreaterEqual(len(clicks), 8)
 
 
 class ChangedOrAdded(unittest.TestCase):

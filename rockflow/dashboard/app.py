@@ -1007,8 +1007,9 @@ def main():
         if listed:
             st.markdown(f":orange[●] **{md(listed[0])}**")
             st.markdown("\n".join(f"{n}. {md(step)}" for n, step in enumerate(listed[1], 1)))
-            st.caption("Use this checklist to inspect the behavior in Preview. RockFlow cannot record a manual "
-                       "check as proof or enable Accept from it.")
+            st.caption("HTML Preview runs no scripts: use it to inspect layout only. Verify clicks with the project's "
+                       "UI check or in a running disposable copy of the app. RockFlow cannot record a manual check as "
+                       "proof or enable Accept from it.")
 
     def expectation_evidence(proof):
         record = proof.get("protected_expectation")

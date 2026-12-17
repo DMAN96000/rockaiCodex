@@ -803,7 +803,7 @@ the original run as well), both sides' status and displayed value, and an
 | `manual_preview` | `ui_move_unproven` | A declared moved check could not establish what operating its control does. The candidate and its patch are kept; Accept is refused. |
 | `ui_behavior_demonstrated` | `ui_request_verified` | The project's UI probe showed the requested control where the request puts it, doing what it did (see below). |
 | `not_demonstrated` | `ui_request_not_met` | The requested control stayed where it was, its result changed, or the requested replacement is not there. |
-| `manual_preview` | `ui_request_unverified` | No probe, an unreadable probe report, a control that changed id, or an action the probe did not operate. The candidate and its patch are kept; Accept is refused. |
+| `manual_preview` | `ui_request_unverified` | No probe, a probe that failed or reported nothing on the original (the control is unresolved), an unreadable probe report, a control that changed id, or an action the probe did not operate. The candidate and its patch are kept; Accept is refused. |
 
 A declaration may add `"original"`: `"same"` for a result this change keeps
 (both versions must display it), `"absent"` for a control new with this change
@@ -839,7 +839,14 @@ ROCKFLOW_UI_PROBE {"fixture": "tests/fixtures/board_tasks.json",
 `label` and containing `region`; `actions` holds what the page displayed just
 before and after the probe operated each control. At most one probe per project.
 It runs on the original when a request places something on the page, and on the
-candidate after approval.
+candidate after approval. A probe that exits nonzero or prints no usable report
+on the original leaves the requested control unresolved. That is missing
+evidence, not a finding: no control, place or result is assumed from the probe's
+name, the reason says what the probe did (its exit code, its error output, or
+why its report could not be read), the candidate is kept with its exact patch,
+Accept is refused, and the probe is not run as the candidate's comparison. If
+the candidate was already stopped for a reason of its own, it stays stopped and
+the unresolved control is named as well.
 
 The kind is resolved from the original page, not from a verb. A control the
 original has, given a place it is not in, moves ("Put Export above the task
@@ -864,10 +871,15 @@ code and the request's finding is added to the reason. Missing or inconclusive
 evidence keeps the candidate and its exact patch, refuses Accept with the
 `manual_preview` blocker and names the unverified control, location or action
 (`ui_request_unverified`). Without a probe, the requirement applies when the
-candidate declares UI checks (a code request, such as moving a helper function,
-declares none, and the usual evidence rules decide it): a moved or replaced
-control is then never verified, and a new control can still be shown by a
-declared `"absent"` check of it.
+candidate declares UI checks, or when the request moves or replaces a control
+whose visible label the original's own source shows (markup text, a `title`,
+`aria-label`, `placeholder`, `alt` or `value` attribute, or a `label=` or
+`text=` argument, outside tests and documentation; the reason names the file).
+A moved or replaced control is then never verified, so an unrelated test that
+fails before and passes after cannot unlock Accept. A new control can still be
+shown by a declared `"absent"` check of it. A code request, such as moving a
+helper function, names no visible control, and the usual evidence rules decide
+it.
 
 A request worded as an addition whose patch changes existing program code
 needs a result observed on both versions (a test that fails on the original
@@ -890,6 +902,10 @@ A skipped check remains outstanding even when a missing or changed fixture
 or an unavailable paired run gives it the outcome `unobserved`.
 
 The dashboard shows the `manual_preview` checklist under Proof and Decision.
+HTML Preview renders a candidate's HTML with scripts disabled, so the checklist
+uses it only to inspect layout; it asks for clicks to be verified with the
+project's UI check or in a running disposable copy of the app. RockFlow never
+enables scripts in HTML Preview.
 While any comparison is outstanding, `task_status` reports `manual_preview: True`
 and `blocked: True`, and the engine refuses Accept with the `manual_preview`
 blocker. Completing the checklist by hand cannot authorize acceptance.

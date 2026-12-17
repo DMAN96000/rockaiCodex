@@ -19,6 +19,15 @@ elements lists what the page shows, in reading order (top to bottom), each with 
 page, its role, its visible label and the region that contains it. actions holds, for each control the probe operated,
 what the page displayed just before and just after, as plain data.
 
+A probe that exits nonzero or prints no usable report on the original resolves nothing: the request's control is then
+unresolved, which is missing evidence. The candidate and its exact patch are kept, Accept is held back, and the reason
+says which control, place and action stay unverified and what the probe did instead.
+
+Without a registered probe nothing observes the original page, so a moved or replaced control is never verified. Such a
+request is held whenever the original's own source shows the control it moves or replaces as visible text (page_text),
+even if the candidate declares no UI check and an unrelated ordinary test passes. A request that names nothing the
+original's source shows (moving a helper function, using JSON instead of pickle) is left to the usual evidence rules.
+
 How a request is read. The kind is not taken from a verb: it is resolved against the original page.
 - A control the original has, given a place it is not in on the original, moves. A stated earlier place ("instead of
   below it") must be where the original shows it. Whatever the verb (move, put, place, show, ...).
@@ -37,12 +46,15 @@ result that changed, or a replacement that is not there stops the candidate. A m
 control that changed identity or an action the probe did not operate leaves the candidate and its exact patch in place,
 with Accept held back and the unverified control, place or action named.
 
+A person checking a held candidate is told to inspect layout in HTML Preview, which runs no scripts, and to verify what
+a click does with the project's UI check or a running disposable copy of the app. Scripts are never enabled in Preview.
+
 Nothing here runs or imports project code. The probe runs as a configured check, through the configured runner.
 """
 import json
 import re
 
-from .ui_observations import _fixture_path, _plain, _text
+from .ui_observations import CLICK_CHECK, LAYOUT_ONLY, _fixture_path, _plain, _text
 from .verification import change_intent, keeps_behavior, moves_control
 
 MARKER = "ROCKFLOW_UI_PROBE"
@@ -81,6 +93,18 @@ CORRECT = {
     "not_met": "Change the candidate so that the requested control is where the request puts it and operating it "
                "displays what it did on the original, unless the request says to change that.",
 }
+_PRONOUNS = ("it", "them", "this", "that")
+# What a page's markup shows, read from the original's source when no probe observes it: a tag's own text, a label
+# attribute, or a label or text argument. The role words a tag stands for name it in a request ("the Export button").
+_TEXT_NODE = re.compile(r"<([A-Za-z][A-Za-z0-9-]*)\b[^<>]*>\s*([^<>{}]{1,80}?)\s*</\1\s*>")
+_LABEL_ATTRIBUTE = re.compile(r"<([A-Za-z][A-Za-z0-9-]*)\b[^<>]*?\b(?:aria-label|title|placeholder|alt|value)\s*=\s*"
+                              r"[\"']([^\"'<>{}]{1,80})[\"']")
+_LABEL_ARGUMENT = re.compile(r"\b(?:label|text)\s*=\s*[\"']([^\"'<>{}\n]{1,80})[\"']")
+_TAG = re.compile(r"<([A-Za-z][A-Za-z0-9]*)\b")
+_TAG_ROLES = {"button": "button", "a": "link", "caption": "table", "table": "table", "th": "column", "label": "field",
+              "input": "field", "select": "field", "textarea": "field", "option": "option", "summary": "summary",
+              "li": "item", "img": "image", **{f"h{level}": "heading" for level in range(1, 7)}}
+_NOT_SOURCE = (".md", ".rst", ".txt", ".adoc", ".json", ".csv", ".lock")
 
 
 def _words(text):
@@ -120,6 +144,18 @@ def _named(element):
 
 def _brief(element):
     return {key: element[key] for key in ("id", "role", "label", "region")}
+
+
+def resolved(req):
+    """Whether the probe resolved this requirement on the original page: a probe that failed there, or a record that
+    names a probe but no control, resolved nothing, whatever probe it names."""
+    if not req.get("probe") or req.get("unresolved"):
+        return False
+    if req["kind"] == "move":
+        return isinstance(req.get("control"), dict) and isinstance((req.get("place") or {}).get("anchor"), dict)
+    if req["kind"] == "replace":
+        return isinstance(req.get("replaced"), dict)
+    return req["kind"] == "add" and isinstance((req.get("place") or {}).get("anchor"), dict)
 
 
 def read(output):
@@ -364,14 +400,85 @@ def resolve(parsed, report, answers=()):
                 result=parsed["result"], quoted=parsed["quoted"], words=parsed["sentence"])
 
 
-def unresolved(parsed):
+def unresolved(parsed, probe=None, why=""):
     """A requirement no probe resolved: what the request's words alone say about it. None for a fix or refactor whose
-    place only says which control is meant."""
+    place only says which control is meant. probe and why: the registered probe that did not report the original page,
+    and what it did instead."""
     kind = "replace" if parsed["replaced"] else "move" if parsed["moves"] or parsed["earlier"] else "place"
     if kind == "place" and parsed["intent"] in ("fix", "refactor"):
         return None
-    return dict(kind=kind, subject=parsed["subject"], place=parsed["place"], earlier=parsed["earlier"],
-                result=parsed["result"], quoted=parsed["quoted"], words=parsed["sentence"], probe=None)
+    found = dict(kind=kind, subject=parsed["subject"], place=parsed["place"], earlier=parsed["earlier"],
+                 result=parsed["result"], quoted=parsed["quoted"], words=parsed["sentence"], probe=probe)
+    if probe:
+        found["unresolved"] = why or "it did not report the original page"
+    return found
+
+
+def page_text(raw, tree, is_test):
+    """What the original's source shows on a page, from `git grep -n -z` output of the original commit: each visible
+    text with its file and the role words its tag stands for, and every role a tag on the page stands for."""
+    labels, roles, position = [], set(), 0
+    while position < len(raw) and len(labels) < 2000:
+        name_end = raw.find("\0", position)
+        number_end = raw.find("\0", name_end + 1) if name_end >= 0 else -1
+        if number_end < 0:
+            break
+        line_end = raw.find("\n", number_end + 1)
+        if line_end < 0:
+            break  # Cut off by the read's size bound: half a line is not read.
+        path = raw[position:name_end]
+        path = path[len(tree) + 1:] if path.startswith(tree + ":") else path
+        line = raw[number_end + 1:line_end]
+        position = line_end + 1
+        if is_test(path) or path.lower().endswith(_NOT_SOURCE):
+            continue
+        for tag in _TAG.findall(line):
+            if tag.casefold() in _TAG_ROLES:
+                roles.update({tag.casefold(), _TAG_ROLES[tag.casefold()]})
+        found = [(tag, text) for tag, text in _TEXT_NODE.findall(line)] + _LABEL_ATTRIBUTE.findall(line) + [
+            ("", text) for text in _LABEL_ARGUMENT.findall(line)]
+        for tag, text in found:
+            text = " ".join(text.split())
+            if re.search(r"[^\W\d_]{2,}", text):
+                tag = tag.casefold()
+                labels.append(dict(label=text, path=path, roles=sorted({tag, _TAG_ROLES.get(tag, "")} - {""})))
+    return dict(labels=labels, roles=sorted(roles))
+
+
+def _shows(phrase, row, spatial):
+    """Whether a phrase names this visible text: every word of the text is in it, and, unless the request places it
+    relative to something on the page, at most one more word, the role its tag stands for ("the Export button")."""
+    own, words = _tokens(row["label"]), _tokens(phrase)
+    if not own or not own <= words:
+        return False
+    extra = words - own
+    return spatial or not extra or (len(extra) == 1 and extra <= {_stem(role) for role in row["roles"]})
+
+
+def on_page(parsed, page):
+    """Without a probe: the visible texts of the original's source that the control a request moves or replaces
+    names, or [] when the request names nothing the source shows. A place the request gives must name something the
+    source shows too, a text or a role ("the table"), so "Move the parse helper above the main function" is not read
+    as a page."""
+    if not (parsed["replaced"] or parsed["moves"] or parsed["earlier"]):
+        return []
+    places = [place for place in (parsed["place"], parsed["earlier"], (parsed["replaced"] or {}).get("place")) if place]
+    phrase = parsed["replaced"]["phrase"] if parsed["replaced"] and _tokens(parsed["replaced"]["phrase"]) else \
+        parsed["subject"]
+    found = [row for row in page["labels"] if _shows(phrase, row, bool(places))]
+    roles = {_stem(role) for role in page["roles"]}
+    for place in places:
+        anchor = place["anchor"]
+        if anchor.casefold() in _PRONOUNS:
+            continue
+        if not (any(_shows(anchor, row, True) for row in page["labels"]) or (_tokens(anchor) and _tokens(anchor) <= roles)):
+            return []
+    seen, shown = set(), []
+    for row in found:
+        if (row["label"], row["path"]) not in seen:
+            seen.add((row["label"], row["path"]))
+            shown.append(dict(label=row["label"], path=row["path"]))
+    return shown[:3]
 
 
 def _shown(value):
@@ -418,11 +525,18 @@ def _where(elements, target, place):
 
 def verify(req, original, candidate, same_fixture):
     """(status, reasons, unverified) for the requirement, from the probe's report on each version."""
+    what = f"{json.dumps(req['subject'])}" + (f" {req['place']['words']}" if req.get("place") else "")
     if req.get("probe") is None:
-        what = f"{json.dumps(req['subject'])}" + (f" {req['place']['words']}" if req.get("place") else "")
+        shown = "".join(f" The original's source shows {json.dumps(row['label'])} in {row['path']}."
+                        for row in (req.get("shown") or [])[:1])
         return UNVERIFIED, [f"No project UI probe observed the original page, so which control {what} names, where it "
-                            "was, and what operating it displays are unverified. Checks written with this candidate "
-                            "cannot stand in for that."], ["control", "location", "action"], "probe"
+                            "was, and what operating it displays are unverified." + shown + " Checks written with this "
+                            "candidate cannot stand in for that."], ["control", "location", "action"], "probe"
+    if not resolved(req):
+        return UNVERIFIED, [f"The project's UI probe ({req['probe']}) did not report the original page: "
+                            f"{req.get('unresolved') or 'it resolved no control there'}. So which control {what} names, "
+                            "where it was, and what operating it displays are unverified."], \
+            ["control", "location", "action"], "report"
     for label, seen in (("original", original), ("candidate", candidate)):
         if not isinstance(seen, dict) or "error" in seen:
             why = (seen or {}).get("error", "it did not run") if isinstance(seen, dict) else "it did not run"
@@ -504,14 +618,21 @@ def verify(req, original, candidate, same_fixture):
 
 def describe(req):
     """One sentence for the operator: what this request was resolved to, before anything runs."""
+    verb = {"move": "moves", "replace": "replaces"}.get(req["kind"], "places")
     if req.get("probe") is None:
-        verb = {"move": "moves", "replace": "replaces"}.get(req["kind"], "places")
         held = ("a declared check cannot verify that, so this candidate is kept with its patch but cannot be accepted"
                 if req["kind"] in ("move", "replace") else
                 "this candidate can be accepted only when a declared check reports that control missing on the original "
                 "and shows it on the candidate; otherwise it is kept with its patch but cannot be accepted")
-        return (f"This request {verb} {json.dumps(req['subject'])} on the page, and no project UI probe is registered "
-                f"to observe the original: {held}.")
+        shown = "".join(f" (the original's source shows {json.dumps(row['label'])} in {row['path']})"
+                        for row in (req.get("shown") or [])[:1])
+        return (f"This request {verb} {json.dumps(req['subject'])} on the page{shown}, and no project UI probe is "
+                f"registered to observe the original: {held}.")
+    if not resolved(req):
+        return (f"This request {verb} {json.dumps(req['subject'])} on the page, but the project's UI probe "
+                f"({req['probe']}) did not report the original page: {req.get('unresolved') or 'it resolved no control'}. "
+                "Which control it names is unresolved, so this candidate is kept with its patch but cannot be accepted. "
+                "To correct: " + CORRECT["report"])
     if req["kind"] == "add":
         return (f"RockFlow resolved this request against the original page: {json.dumps(req['subject'])} is new and "
                 f"goes {req['place']['words']}. The project's UI probe checks that the candidate shows it there.")
@@ -532,11 +653,12 @@ def _steps(req, reasons):
         json.dumps(req["subject"])
     where = req["place"]["words"] if req.get("place") else "in the place of the control it replaces"
     steps = [" ".join(reasons)[:600],
-             f"Open the original and this candidate in Preview with the same data. Confirm {subject} is {where} on the "
-             "candidate" + (" and was elsewhere on the original." if req["kind"] != "add" else ".")]
+             f"Inspect the original and this candidate in HTML Preview with the same data and confirm {subject} is "
+             f"{where} on the candidate" + (" and was elsewhere on the original. " if req["kind"] != "add" else ". ")
+             + LAYOUT_ONLY]
     if req["kind"] != "add":
-        steps.append(f"Operate it on both and confirm what each displays "
-                     + ("changes as the request says." if req["result"] == "changed" else "is the same."))
+        steps.append(f"Verify the click with {CLICK_CHECK}, on both versions with the same data: confirm what operating "
+                     "it displays " + ("changes as the request says." if req["result"] == "changed" else "is the same."))
     return steps
 
 
@@ -548,7 +670,7 @@ def apply(proof, req, verdict, binding, *, decides=True):
     seen["binding"] = binding
     record = dict(kind=req["kind"], subject=req["subject"], status=status, reason=" ".join(reasons)[:1500],
                   unverified=missing, words=req.get("words", ""), probe=req.get("probe"))
-    for key in ("control", "replaced", "place", "earlier", "result", "quoted"):
+    for key in ("control", "replaced", "place", "earlier", "result", "quoted", "unresolved", "shown"):
         if req.get(key) is not None:
             record[key] = req[key]
     if correct:
@@ -572,6 +694,12 @@ def apply(proof, req, verdict, binding, *, decides=True):
                                 steps=_steps(req, reasons))]
         held = (said + " The candidate and its exact patch are kept, but Accept is held back until this is shown. "
                 "To correct: " + CORRECT[correct])[:2000]
+        if proof.get("status") == "not_demonstrated" and not seen.get("blocker") and not resolved(req):
+            # Nothing observed the requested control, so this verdict is no observation and cannot replace the run's
+            # own reason for stopping: it stays stopped, and what the request still needs is said too.
+            proof["reason"] = (proof.get("reason", "") + " The requested control is unverified as well: " + said)[:2000]
+            return
+        # Either way the record above lists this request for the operator, and Accept refuses it until it is shown.
         if decides and not proof.get("incomplete"):
             seen.pop("blocker", None)
             proof.update(status="manual_preview", reason_code="ui_request_unverified", request_coverage="unverified",

@@ -395,3 +395,41 @@ class SubprocessAdapterTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaisesRegex(Stop, "limit"):
                 self.model(mode, **options).complete("plan", "instructions", {})
             self.assert_clean()
+
+
+    # config_path is optional. Supplied, it is validated and sent exactly as before; left out, the runner is sent no
+    # config_path field at all, under its own name or a configured replacement.
+    MINIMAL = ("import json, sys\n"
+               "request = json.load(open(sys.argv[2], encoding='utf-8'))\n"
+               "assert 'config_path' not in request and 'settings' not in request, sorted(request)\n"
+               "json.dump({'success': True, 'complete': True, 'text': '{\"ok\": true}'}, open(sys.argv[4], 'w'))\n")
+
+    def test_without_a_runner_config_no_config_path_is_sent(self):
+        minimal = self.root / "minimal runner.py"
+        minimal.write_text(self.MINIMAL, encoding="utf-8")
+        configured = self.model("ok")
+        unconfigured = {key: value for key, value in self.options.items() if key != "config_path"}
+        sent = []
+        with self.spy(sent):
+            configured.complete("analysis", "instructions", {"request": "Assess saves"})
+            for fields in ({}, {"request_fields": {"config_path": "settings"}}):
+                model = load_model("rockflow.subprocess_adapter:SubprocessModel",
+                                   {**unconfigured, "runner": str(minimal), **fields})
+                self.assertIsNone(model.config)
+                self.assertEqual(json_object(model.complete("analysis", "instructions", {"request": "Assess saves"})),
+                                 {"ok": True})
+                self.assertEqual(model.last_call["category"], "ok")
+        (with_config, _, _), (without, directory, names), (renamed, _, _) = sent
+        self.assertEqual(with_config["config_path"], str(self.config.resolve()))
+        self.assertEqual(set(with_config) - set(without), {"config_path"})
+        self.assertEqual(set(without), {"model_label", "prompt", "main_file", "attachments"})
+        self.assertEqual(set(renamed), set(without))
+        self.assertEqual((without["model_label"], without["main_file"], without["attachments"]),
+                         ("planner", str(directory / "context.json"), []))
+        self.assertEqual(without["prompt"], with_config["prompt"])
+        self.assertEqual(names, ["context.json", "request.json", "response.json"])
+
+    def test_a_supplied_runner_config_is_still_checked(self):
+        for value in ("", "relative.json", str(self.root / "missing.json")):
+            with self.subTest(value=value), self.assertRaises(Stop):
+                load_model("rockflow.subprocess_adapter:SubprocessModel", {**self.options, "config_path": value})

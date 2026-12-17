@@ -39,8 +39,8 @@ class SubprocessModel:
     normalizes_json_fence = True
 
     def __init__(self, options):
-        object_keys(options, ("interpreter", "runner", "config_path", "models"), (
-            "request_argument", "response_argument", "timeout", "max_output_tokens", "max_context_bytes",
+        object_keys(options, ("interpreter", "runner", "models"), (
+            "config_path", "request_argument", "response_argument", "timeout", "max_output_tokens", "max_context_bytes",
             "max_request_bytes", "max_response_bytes", "request_fields", "response_fields", "environment_provider",
             "api_types", PNG_ATTACHMENTS,
         ))
@@ -48,7 +48,8 @@ class SubprocessModel:
         if not os.access(self.interpreter, os.X_OK):
             raise Stop("Runner interpreter must be executable")
         self.runner = self._path(options, "runner")
-        self.config = self._path(options, "config_path")
+        # Optional: a runner that reads no configuration file is sent no config_path field at all.
+        self.config = self._path(options, "config_path") if "config_path" in options else None
         self.request_argument = self._argument(options.get("request_argument", "--request"))
         self.response_argument = self._argument(options.get("response_argument", "--response"))
         if self.request_argument == self.response_argument:
@@ -254,6 +255,8 @@ class SubprocessModel:
                     main_file=str(main_file), config_path=str(self.config),
                     attachments=[{"path": str(path), "mime_type": screenshots.MIME} for path, _ in staged],
                 )
+                if self.config is None:
+                    del fields["config_path"]
                 if role in self.tokens:
                     fields["max_output_tokens"] = self.tokens[role]
                 if self.api_type:

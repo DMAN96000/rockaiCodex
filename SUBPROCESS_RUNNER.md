@@ -49,7 +49,9 @@ The runner must accept the arguments as an argv array with two absolute
 file paths and write to the precreated empty response file. Its working
 directory is a private temporary directory. The default request has
 `model_label`, `prompt`, `main_file`, `config_path`, and `attachments`
-(empty). Only an explicit override adds `max_output_tokens`. The prompt
+(empty). `config_path` is optional: when it is not configured, the request
+has no `config_path` field at all. Only an explicit override adds
+`max_output_tokens`. The prompt
 includes the role instructions. `main_file` contains a JSON object with
 `role` and `context`, including inspection observations and review evidence
 where applicable. The default response fields are `success`, `complete`, and
@@ -63,9 +65,10 @@ role, including review, and adds `api_type` from the same entry. Without a
 selected model, `api_type` is never sent and the configured role labels apply as
 before. [Named models](#named-models) describes the full contract.
 
-Save approved options as a local JSON object. Set `interpreter`, `runner`,
-and `config_path` to absolute file paths and `models` to all four verified
-role labels. Set `environment_provider` to the approved host-local hook.
+Save approved options as a local JSON object. Set `interpreter` and
+`runner` to absolute file paths and `models` to all four verified role
+labels. Set `config_path` to an absolute file path only if the runner reads a
+configuration file; when it is set, it must name a readable file. Set `environment_provider` to the approved host-local hook.
 The hook may be omitted for portable use with an existing ambient
 environment. The live template requires the hook explicitly.
 

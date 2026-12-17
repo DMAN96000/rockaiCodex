@@ -75,7 +75,8 @@ CONTRADICTED = ("not_kept", "not_absent", "not_moved")
 HELD = ("skipped", "click_unproven")
 # What the operator is told to correct, by the kind of problem an outcome shows.
 CORRECTIONS = {
-    "skipped": "Run the check where its UI driver is available, or check it in Preview.",
+    "skipped": "Run the check where its UI driver is available, or operate the control in a running disposable copy "
+               "of the app. HTML Preview runs no scripts, so it cannot show what a click does.",
     "fixture": "Feed both versions the same fixture: keep the project's fixture file as it is, or add a new one "
                "with this candidate.",
     "observation": "Make the test report what the page displayed (one ROCKFLOW_UI_OBSERVATION line) on both versions.",
@@ -476,18 +477,23 @@ def assess(repo, base, tree, declared, report):
     return rows
 
 
+# Where a person checks what automation did not. HTML Preview runs no scripts: it shows layout, never a click.
+LAYOUT_ONLY = "HTML Preview runs no scripts, so use it only to inspect layout."
+CLICK_CHECK = "the project's UI check or a running disposable copy of the app"
+
+
 def _steps(row):
     path, origin = row["fixture"]["path"], row["fixture"]["origin"]
     if origin in ("missing", "changed"):
-        first = f"The fixture {path} is {origin}. Use the same fixture on both versions before inspecting the app in Preview."
+        first = f"The fixture {path} is {origin}. Use one and the same fixture on both versions in {CLICK_CHECK}."
     else:
         owner = "the project's own" if origin == "project" else "approved with this candidate"
-        first = f"Open the app in Preview with the fixture {path} ({owner})."
+        first = f"With the fixture {path} ({owner}), use {CLICK_CHECK}. {LAYOUT_ONLY}"
     if row.get("original") == "moved" and isinstance(row["expected"], dict):
-        return [first + " Open the original the same way.",
-                f"Find {row['control']} on both: the candidate must show it at "
+        return [first + " Do the same on the original.",
+                f"Find {row['control']} on both (HTML Preview can show this layout): the candidate must show it at "
                 + json.dumps(row["expected"].get("location"), ensure_ascii=False)[:300] + " and the original elsewhere.",
-                f"On both, {row['action']} and confirm both then show "
+                f"On both, {row['action']} in {CLICK_CHECK} and confirm both then show "
                 + json.dumps(row["expected"].get("result"), ensure_ascii=False)[:300] + "."]
     return [first,
             f"In {row['control']}: {row['action']}.",
@@ -497,8 +503,9 @@ def _steps(row):
 def _move_steps(control):
     """What a person checks for a moved control that no declared check showed still works."""
     return [f"{control} was moved, and no declared check showed that operating it still does what it did.",
-            f"Open the original and this candidate in Preview with the same data, operate {control} on both, and "
-            "confirm both display the same result.",
+            f"Inspect where {control} sits on the original and on this candidate in HTML Preview with the same data. "
+            + LAYOUT_ONLY,
+            f"Operate {control} on both with {CLICK_CHECK}, with the same data, and confirm both display the same result.",
             "This does not make the candidate acceptable: " + CORRECTIONS["move_unproven"]]
 
 
@@ -568,7 +575,8 @@ def pending_items(state):
     request = (proof.get("ui_behavior") or {}).get("request")
     if request and (request.get("status") != "verified" or not binding_matches(state, proof)):
         for item in request.get("items") or [dict(test="request::" + str(request.get("subject", "control")),
-                                                  steps=[request.get("reason") or "Check the requested control in Preview."])]:
+                                                  steps=[request.get("reason") or "Check the requested control: "
+                                                         f"its place in HTML Preview, its click with {CLICK_CHECK}."])]:
             items.setdefault(item["test"], item)
     # A move no declared check showed, in a record written before requests were resolved against the original page.
     move = (proof.get("ui_behavior") or {}).get("move") or {}
@@ -578,14 +586,14 @@ def pending_items(state):
 
     # A missing row cannot discharge an approved declaration or an excused suite skip.
     for label in sorted(skipped.difference(rows)):
-        items[label] = dict(test=label, steps=[f"Check {label} in Preview. Its displayed result is missing."])
+        items[label] = dict(test=label, steps=[f"Run {label} with {CLICK_CHECK}. Its displayed result is missing."])
     plan = (state.get("evidence_plan") or {}).get("ui_observations", ())
     for declared in plan:
         if not any(row["test"] == declared["test"] and row["fixture"]["path"] == declared["fixture"]
                    and row["control"] == declared["control"] and row["action"] == declared["action"]
                    and declared.get("module", row["module"]) == row["module"] for row in rows.values()):
             label = declared.get("module", "") + "::" + declared["test"]
-            step = (f"Check {declared['control']} ({declared['action']}) in Preview with {declared['fixture']}. "
+            step = (f"Operate {declared['control']} ({declared['action']}) with {declared['fixture']} in {CLICK_CHECK}. "
                     "Its displayed result is missing.")
             items[label] = dict(test=label, steps=[step])
     listed = state.get("manual_preview") or {}
@@ -593,7 +601,7 @@ def pending_items(state):
         for item in listed.get("items", ()):
             items.setdefault(item["test"], item)
     if not items and (listed.get("status") == "needed" or proof.get("status") == MANUAL):
-        return [dict(test="UI check", steps=listed.get("checklist") or ["Check the required UI behavior in Preview."])]
+        return [dict(test="UI check", steps=listed.get("checklist") or [f"Check the required UI behavior with {CLICK_CHECK}."])]
     return list(items.values())
 
 
