@@ -2317,6 +2317,15 @@ class Engine:
             cases = changed_cases(repo, state["base"], tree, paths, selected)
             # Changed tests their module declares as observations of displayed UI behavior. Read as a literal.
             ui_declared = ui_observations.declarations(repo, tree, cases, state["base"])
+            # A request that moves or replaces a control is decided by that control, its place and its click result,
+            # however the original's source writes it and whatever else the candidate's tests show: an ordinary test
+            # never says which control it observed. Only the project's UI probe can show them; without it the candidate
+            # is kept with its exact patch and Accept is withheld. A placed control is decided this way when the probe
+            # or a declared check of it can show it.
+            ui_required = bool(requirement) and bool(probe_name or ui_declared or requirement["kind"] in ("move", "replace"))
+            # What such a request still needs when nothing resolved it, said instead of advice to set up unittest
+            # examples, which cannot show a control.
+            ui_missing = ui_requests.missing(requirement) if ui_required else None
             recommendation = (trigger.get("prior_analysis") or {}).get("selected_recommendation", "")
             intent = change_intent(request, repair=bool(state["forced_checks"]))
             if recommendation and intent != "fix":
@@ -2476,6 +2485,11 @@ class Engine:
                     if attempt["edited"]:
                         state.setdefault("staged_summaries", []).append(reply["summary"])
                     continue
+                if ui_missing and (needs_comparison or changes_existing):
+                    state.update(verification="unverified_fix",
+                                 evidence_blocker=dict(code="independent_observation_missing", missing=ui_missing))
+                    raise Stop("No check here can show the requested control, so RockFlow stopped before asking for any "
+                               "approval. " + ui_missing + " Candidate checks have not run.", category="verification")
                 if needs_comparison:
                     blocker = (dict(code="independent_observation_missing", missing=observation_gap + " Missing: " +
                                     "; ".join(map(requested_checks.describe, examples))) if examples
@@ -2506,7 +2520,7 @@ class Engine:
                                                   call_observation=grant)
                 if bindings:
                     state["evidence_plan"]["assertion_scopes"] = bindings
-                if requirement and (probe_name or ui_declared or requirement.get("shown")):  # As in ui_requests.apply.
+                if ui_required:  # As in ui_requests.apply below.
                     state["evidence_plan"]["ui_request"] = ui_requests.describe(requirement)
                     if probed and ui_requests.resolved(requirement) and state["evidence_plan"]["status"] == "none":
                         state["evidence_plan"].update(status="assembled", ui_probe_compares=True)
@@ -2633,7 +2647,7 @@ class Engine:
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
                                       preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep)
-            if requirement and (probe_name or ui_declared or requirement.get("shown")):
+            if ui_required:
                 # The requested control, place and action decide, observed by the project's probe on both versions.
                 ui_requests.apply(proof, requirement, self._request_verdict(repo, state, tree, requirement, selected,
                                                                             results, baseline, proof),
@@ -2719,7 +2733,8 @@ class Engine:
                 continue
             if unverified_fix:
                 if not bindings:
-                    if not examples and not proof["fail_to_pass"] and not proof.get("incomplete") and not changes_existing:
+                    if (not examples and not proof["fail_to_pass"] and not proof.get("incomplete") and not changes_existing
+                            and not ui_required):  # A requested control's own correction is already in the reason.
                         proof["reason"] += " " + SETUP_ACTION
                     state["evidence_blocker"] = {"code": "independent_observation_missing", "missing": proof["reason"]}
                 state.update(proof_of_fix=proof_summary(proof), verification="unverified_fix")
@@ -2993,9 +3008,8 @@ class Engine:
         if parsed and probe is None:
             requirement = ui_requests.unresolved(parsed)
             if requirement and requirement["kind"] in ("move", "replace"):
-                # Nothing observes the original page. What its own source shows decides whether this request moves or
-                # replaces a control the original has: then it needs evidence about that control, which only a probe
-                # can give, whatever else the candidate's tests show.
+                # Nothing observes the original page, so the requested control is never verified (see ui_required
+                # below). Where the original's own source shows its label is added to the reason; it decides nothing.
                 shown = ui_requests.on_page(parsed, self._page_text(repo, state["base"]))
                 if shown:
                     requirement["shown"] = shown

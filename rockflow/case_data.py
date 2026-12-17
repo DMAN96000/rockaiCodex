@@ -235,7 +235,8 @@ def evidence_statement(plan):
                 lines.append("The project interpreter will run paired unittest discovery with RockFlow's call observer to measure these calls and equality operands:")
             for row in plan["requested_calls"]:
                 lines.append(f'{row["operation"]}({json.dumps(row["input"])}) should return {json.dumps(row["expected"])}.')
-        elif plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples"):
+        elif plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples") and not plan.get("ui_request"):
+            # A request that names a control already said above what shows it: never unittest examples.
             lines.append("The check will report test outcomes. To measure a standalone string example, name the "
                          "function, quoted input and expected return. For fixture-dependent behavior, use Set up regression testing.")
         return lines
@@ -243,7 +244,9 @@ def evidence_statement(plan):
     lines.append("No before-and-after case covers this change. With approval, RockFlow runs the project's configured "
                  "checks on this exact candidate and reports their results, but it cannot show the same case failing "
                  "before and passing after.")
-    if not setup.get("ready") and setup.get("missing"):
+    if plan.get("ui_request"):
+        pass  # What the requested control needs is said above; regression examples cannot show it.
+    elif not setup.get("ready") and setup.get("missing"):
         lines.append("What is missing: " + setup["missing"] + ".")
     elif setup.get("asked"):
         lines.append("RockFlow asked the model for an example in " + ", ".join(setup.get("files", []))

@@ -23,10 +23,14 @@ A probe that exits nonzero or prints no usable report on the original resolves n
 unresolved, which is missing evidence. The candidate and its exact patch are kept, Accept is held back, and the reason
 says which control, place and action stay unverified and what the probe did instead.
 
-Without a registered probe nothing observes the original page, so a moved or replaced control is never verified. Such a
-request is held whenever the original's own source shows the control it moves or replaces as visible text (page_text),
-even if the candidate declares no UI check and an unrelated ordinary test passes. A request that names nothing the
-original's source shows (moving a helper function, using JSON instead of pickle) is left to the usual evidence rules.
+Without a registered probe nothing observes the original page, so a moved or replaced control is never verified. Every
+request read as a move or a replacement is then held, however the original's source writes the control's label
+(st.button("Export"), st.button(label="Export"), markup) and whatever else the candidate's tests show: an ordinary test
+that fails before and passes after does not say which control it observed (ORDINARY). Its stops name the UI check, never
+unittest examples (missing). What the original's source shows (page_text) only adds where the label appears to the
+reason; it decides nothing. Without a page to resolve it against, a code request worded as a replacement ("use JSON
+instead of pickle") is held the same way. A request worded as placing a control is decided by the probe, or by a
+declared check of it, when there is one, and otherwise by the usual evidence rules.
 
 How a request is read. The kind is not taken from a verb: it is resolved against the original page.
 - A control the original has, given a place it is not in on the original, moves. A stated earlier place ("instead of
@@ -54,6 +58,7 @@ Nothing here runs or imports project code. The probe runs as a configured check,
 import json
 import re
 
+from .behavior_examples import SETUP_ACTION
 from .ui_observations import CLICK_CHECK, LAYOUT_ONLY, _fixture_path, _plain, _text
 from .verification import change_intent, keeps_behavior, moves_control
 
@@ -93,6 +98,9 @@ CORRECT = {
     "not_met": "Change the candidate so that the requested control is where the request puts it and operating it "
                "displays what it did on the original, unless the request says to change that.",
 }
+# Why an ordinary test never decides a requested control: it does not say which control it observed.
+ORDINARY = ("A test that fails on the original and passes on the candidate does not show this control, where it is, or "
+            "what operating it displays: only the project's UI check, run on both versions with the same fixture, can.")
 _PRONOUNS = ("it", "them", "this", "that")
 # What a page's markup shows, read from the original's source when no probe observes it: a tag's own text, a label
 # attribute, or a label or text argument. The role words a tag stands for name it in a request ("the Export button").
@@ -529,13 +537,14 @@ def verify(req, original, candidate, same_fixture):
     if req.get("probe") is None:
         shown = "".join(f" The original's source shows {json.dumps(row['label'])} in {row['path']}."
                         for row in (req.get("shown") or [])[:1])
-        return UNVERIFIED, [f"No project UI probe observed the original page, so which control {what} names, where it "
-                            "was, and what operating it displays are unverified." + shown + " Checks written with this "
-                            "candidate cannot stand in for that."], ["control", "location", "action"], "probe"
+        return UNVERIFIED, [f"No project UI probe observed the original page, so which control {what} names, if it "
+                            "names one, where it was, and what operating it displays are unverified." + shown + " "
+                            + ORDINARY], \
+            ["control", "location", "action"], "probe"
     if not resolved(req):
         return UNVERIFIED, [f"The project's UI probe ({req['probe']}) did not report the original page: "
                             f"{req.get('unresolved') or 'it resolved no control there'}. So which control {what} names, "
-                            "where it was, and what operating it displays are unverified."], \
+                            "where it was, and what operating it displays are unverified. " + ORDINARY], \
             ["control", "location", "action"], "report"
     for label, seen in (("original", original), ("candidate", candidate)):
         if not isinstance(seen, dict) or "error" in seen:
@@ -616,11 +625,22 @@ def verify(req, original, candidate, same_fixture):
         "not_met" if result == CONTRADICTED else "report"
 
 
+def missing(req):
+    """What a move or replacement nothing resolved still needs, and how to provide it: said wherever RockFlow would
+    otherwise ask for unittest examples, which cannot show a control. None once the project's probe resolved the
+    request on the original, or for a placed control, which a declared check of it can show."""
+    if req["kind"] not in ("move", "replace") or resolved(req):
+        return None
+    _, reasons, _, correct = verify(req, None, None, False)
+    return " ".join(reasons) + " To correct: " + CORRECT[correct]
+
+
 def describe(req):
     """One sentence for the operator: what this request was resolved to, before anything runs."""
     verb = {"move": "moves", "replace": "replaces"}.get(req["kind"], "places")
     if req.get("probe") is None:
-        held = ("a declared check cannot verify that, so this candidate is kept with its patch but cannot be accepted"
+        held = ("only the project's UI check can verify which control it names, where it is and what operating it "
+                "displays, so this candidate is kept with its patch but cannot be accepted. " + ORDINARY[:-1]
                 if req["kind"] in ("move", "replace") else
                 "this candidate can be accepted only when a declared check reports that control missing on the original "
                 "and shows it on the candidate; otherwise it is kept with its patch but cannot be accepted")
@@ -696,8 +716,11 @@ def apply(proof, req, verdict, binding, *, decides=True):
                 "To correct: " + CORRECT[correct])[:2000]
         if proof.get("status") == "not_demonstrated" and not seen.get("blocker") and not resolved(req):
             # Nothing observed the requested control, so this verdict is no observation and cannot replace the run's
-            # own reason for stopping: it stays stopped, and what the request still needs is said too.
-            proof["reason"] = (proof.get("reason", "") + " The requested control is unverified as well: " + said)[:2000]
+            # own reason for stopping: it stays stopped, and what the request still needs is said too. Advice to set up
+            # unittest examples is dropped: no example can show a control, only the project's UI check can.
+            proof["reason"] = (" ".join(proof.get("reason", "").replace(SETUP_ACTION, "").split())
+                               + " The requested control is unverified as well: " + said + " To correct: "
+                               + CORRECT[correct])[:2000]
             return
         # Either way the record above lists this request for the operator, and Accept refuses it until it is shown.
         if decides and not proof.get("incomplete"):

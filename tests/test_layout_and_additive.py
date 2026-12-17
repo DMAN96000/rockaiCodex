@@ -408,6 +408,7 @@ class Board(unittest.TestCase):
     probe = True  # The project registers its UI probe. Without it, a moved or replaced control is never verified.
     regression_protects_probe = True  # The generated regression check protects every file under tests/, the probe too.
     probe_text = PROBE_TEXT
+    files = {}  # Project files that replace or add to the board's own; None leaves one out.
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -416,6 +417,7 @@ class Board(unittest.TestCase):
         project = root / "board"
         files = {SOURCE: self.app, DRIVER: DRIVER_TEXT, FIXTURE: json.dumps(TASKS, indent=1) + "\n",
                  EXISTING: EXISTING_TEST, **({PROBE: self.probe_text} if self.probe else {})}
+        files = {name: text for name, text in {**files, **self.files}.items() if text is not None}
         for name, content in files.items():
             (project / name).parent.mkdir(parents=True, exist_ok=True)
             (project / name).write_text(content)
@@ -794,9 +796,9 @@ class OrdinaryTestWithoutAProbe(Board):
 
 class UnchangedExportWithoutAProbe(Board):
     """Astra's case: no registered probe and no declared UI check. The candidate changes only the table caption, with
-    an ordinary test of it that fails on the original and passes on the candidate, and Export is left as it was. The
-    original's own source shows Export, so a request that moves or replaces it needs evidence about Export itself, which
-    nothing here can give: the candidate keeps its exact patch and Accept stays unavailable."""
+    an ordinary test of it that fails on the original and passes on the candidate, and Export is left as it was. A
+    request that moves or replaces Export needs evidence about Export itself, which nothing here can give: the candidate
+    keeps its exact patch and Accept stays unavailable. The reason also names the file where the source shows it."""
     app = TWO
     probe = False
 
@@ -894,6 +896,253 @@ class ProbeFailsEverywhere(UnresolvedControl):
     WHY = "it exited 3"
 
 
+# The same board as a Streamlit page. The project's tests and its UI probe read the page through a small stand-in for
+# Streamlit (tests/streamlit.py), so the fictional project needs no Streamlit installed. Its Export button is written
+# with a positional label, st.button("Export"), and, in ST_KEYWORD, with a keyword label, st.button(label="Export").
+ST_STUB = '''"""A stand-in for the Streamlit calls the board makes: it records what the page shows, in order."""
+shown, pressed = [], set()
+
+
+def _show(role, label, key):
+    shown.append({"role": role, "label": label, "key": key})
+
+
+def title(body):
+    _show("heading", body, "title")
+
+
+def caption(body):
+    _show("caption", body, "caption")
+
+
+def table(data):
+    _show("table", "", "tasks")
+
+
+def success(body):
+    _show("status", body, "status")
+
+
+def button(label, key=None, **_):
+    _show("button", label, key or label.lower())
+    return shown[-1]["key"] in pressed
+
+
+def run(page, tasks, press=()):
+    """What the page shows for one run, with the buttons in press pressed."""
+    shown.clear()
+    pressed.clear()
+    pressed.update(press)
+    page(tasks)
+    return list(shown)
+'''
+ST_APP = '''"""The task board of a fictional orchard, as a Streamlit page."""
+import streamlit as st
+
+
+def page(tasks):
+    st.title("Tasks")
+    st.caption("Tasks")
+    st.table(tasks)
+    if st.button("Export"):
+        st.success("Exported %d tasks" % len(tasks))
+'''
+ST_KEYWORD = ST_APP.replace('st.button("Export")', 'st.button(label="Export")')
+
+
+def st_moved(app):
+    """Export above the table. What pressing it does is the same lines of code, untouched."""
+    button = app[app.index("    if st.button("):]
+    return app.replace(button, "").replace("    st.table(tasks)\n", button + "    st.table(tasks)\n")
+
+
+def st_captioned(app):
+    """Only the caption changes. Export stays where it was and does what it did."""
+    return app.replace('st.caption("Tasks")', 'st.caption("All tasks")')
+
+
+ST_EXISTING = '''import unittest
+
+import board
+import streamlit
+
+
+class Board(unittest.TestCase):
+    def test_title(self):
+        self.assertEqual(streamlit.run(board.page, [])[0], {"role": "heading", "label": "Tasks", "key": "title"})
+'''
+# An ordinary test of the caption, unrelated to Export: it fails on the original and passes on st_captioned.
+ST_CAPTION_TEST = '''import json
+import unittest
+from pathlib import Path
+
+import board
+import streamlit
+
+
+class Caption(unittest.TestCase):
+    def test_the_caption_reads_all_tasks(self):
+        shown = streamlit.run(board.page, json.loads(Path("tests/fixtures/board_tasks.json").read_text()))
+        self.assertIn("All tasks", [element["label"] for element in shown if element["role"] == "caption"])
+'''
+ST_PROBE = '''"""The board page as the project observes it, through its Streamlit stand-in: its elements in reading order, the
+table labeled by its caption, and what pressing each button displays."""
+import json
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+import board  # noqa: E402
+import streamlit  # noqa: E402
+
+FIXTURE = "tests/fixtures/board_tasks.json"
+tasks = json.loads((HERE.parent / FIXTURE).read_text())
+
+
+def observe(press=()):
+    elements, status, caption = [], {"status": ""}, ""
+    for shown in streamlit.run(board.page, tasks, press):
+        if shown["role"] == "caption":
+            caption = shown["label"]
+        elif shown["role"] == "status":
+            status = {"status": shown["label"]}
+        else:
+            label = caption if shown["role"] == "table" else shown["label"]
+            elements.append(dict(id=shown["key"], role=shown["role"], label=label, region="main"))
+    return elements, status
+
+
+elements, before = observe()
+actions = {element["id"]: {"before": before, "after": observe([element["id"]])[1]}
+           for element in elements if element["role"] == "button"}
+print("ROCKFLOW_UI_PROBE " + json.dumps({"fixture": FIXTURE, "elements": elements, "actions": actions}))
+'''
+ST_FILES = {DRIVER: None, "tests/streamlit.py": ST_STUB, EXISTING: ST_EXISTING}
+# A change with nothing to do with the page: a new helper and an ordinary test of it.
+ST_HELPER = ST_APP + '''
+
+def open_count(tasks):
+    """How many tasks are not marked done."""
+    return sum(1 for task in tasks if not task.get("done"))
+'''
+ST_HELPER_TEST = '''import unittest
+
+import board
+
+
+class OpenCount(unittest.TestCase):
+    def test_done_tasks_are_not_counted(self):
+        self.assertEqual(board.open_count([{"title": "Mend the gate", "done": True}, {"title": "Mulch the beds"}]), 1)
+'''
+
+
+class StreamlitWithoutAProbe(Board):
+    """The release blocker. An existing Streamlit Export button, no registered UI probe and no declared UI check. The
+    candidate changes only the caption, with an ordinary caption test that fails on the original and passes on the
+    candidate; Export is untouched. Nothing shows the requested control, its place or its click result, so Accept is
+    withheld, what is missing is said, the recovery names the UI check rather than unittest setup, and the exact patch
+    stays downloadable. This depends on the request, not on how the source writes the button's label."""
+    app = ST_APP
+    probe = False
+    files = ST_FILES
+    REQUESTS = ("Move the Export button above the task table.", "Put Export above the task table instead of below it.",
+                "Add an Export shortcut in place of the one below it.", "Add an Export shortcut instead of the Export button.",
+                "Replace the Export button with an Export shortcut.")
+
+    def test_an_unrelated_passing_test_never_unlocks_a_requested_move_or_replacement(self):
+        for request in self.REQUESTS:
+            with self.subTest(request=request):
+                run = self.run_request(request, [edit(self.app, st_captioned(self.app)), added(ST_CAPTION_TEST)])
+                self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+                self.assert_exact_patch(run)
+                # The caption test failed on the original and passed on the candidate: real, and about something else.
+                self.assertEqual(run["proof_of_fix"]["fail_to_pass"], [ADDED + "::Caption.test_the_caption_reads_all_tasks"])
+                record = self.request(run)
+                self.assertEqual((record["status"], record["unverified"]), ("unverified", ["control", "location", "action"]))
+                self.assert_says_what_is_missing(run.get("error") or run["proof_of_fix"]["reason"])
+                self.assertIn("no project UI probe is registered to observe the original: only the project's UI check "
+                              "can verify which control it names, where it is and what operating it displays",
+                              self.pending["question"])
+                self.assertNotIn("Set up regression testing", self.pending["question"])
+                if run["status"] == "ready":
+                    self.assertEqual(run["proof_of_fix"]["reason_code"], "ui_request_unverified")
+                    with self.assertRaises(Stop):
+                        self.ws.accept("board", run["id"], run["commit"])
+                else:
+                    self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"))
+                    self.assertNotIn("commit", run)
+                self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_without_any_test_it_stops_before_approval_and_says_what_is_missing(self):
+        run = self.run_request("Move the Export button above the task table.", [edit(self.app, st_moved(self.app))], [])
+        self.assertEqual(self.model.implement_calls, 2)  # Asked once for a test, which it does not supply.
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
+        self.assertIn("No check here can show the requested control, so RockFlow stopped before asking for any "
+                      "approval.", run["error"])
+        self.assert_says_what_is_missing(run["error"])
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assert_exact_patch(run)
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def assert_exact_patch(self, run):
+        """The exact candidate patch stays downloadable, whether the run is held or stopped."""
+        tree = run.get("candidate_tree") or run["checkpoint"]
+        patch = self.ws.candidate_patch("board", run["id"])
+        self.assertEqual((patch["state"], patch["tree"]), ("changes", tree))
+        self.assertEqual(patch["diff"], self.repo.diff("--src-prefix=a/", "--dst-prefix=b/", "--unified=3",
+                                                       self.base, tree, complete=True))
+
+    def assert_says_what_is_missing(self, said):
+        """What is unverified and the UI check that would show it; never advice to set up unittest examples."""
+        for text in ("No project UI probe observed the original page, so which control",
+                     "where it was, and what operating it displays are unverified",
+                     "A test that fails on the original and passes on the candidate does not show this control",
+                     "To correct: " + ui_requests.CORRECT["probe"]):
+            self.assertIn(text, said)
+        self.assertNotIn("Set up regression testing", said)
+        self.assertNotIn("module.function", said)
+
+    def test_ordinary_changes_keep_their_path(self):
+        run = self.run_request("Rename the caption to All tasks.",
+                               [edit(self.app, st_captioned(self.app)), added(ST_CAPTION_TEST)])
+        self.assertNotIn("ui_behavior", run["proof_of_fix"])
+        self.assert_accepted(run, st_captioned(self.app))
+
+    def test_a_change_off_the_page_keeps_its_path(self):
+        helper = ST_HELPER.replace(ST_APP, self.app)
+        run = self.run_request("Add an open_count helper that counts the tasks not marked done.",
+                               [edit(self.app, helper), added(ST_HELPER_TEST)])
+        self.assertNotIn("ui_behavior", run["proof_of_fix"])
+        self.assert_accepted(run, helper)
+
+
+class StreamlitKeywordWithoutAProbe(StreamlitWithoutAProbe):
+    """The same, with the label written as a keyword argument: st.button(label="Export")."""
+    app = ST_KEYWORD
+
+
+class StreamlitWithAProbe(Board):
+    """The configured happy path on the Streamlit board: the project's own probe observes the page on both versions."""
+    app = ST_APP
+    files = ST_FILES
+    probe_text = ST_PROBE
+
+    def test_a_valid_move_that_keeps_its_click_result_is_verified_and_accepted(self):
+        run = self.run_request("Move the Export button above the task table.", [edit(self.app, st_moved(self.app))])
+        proof = self.assert_verified(run, st_moved(self.app))
+        self.assertIn('displays the same {"status": "Exported 3 tasks"} on both', proof["reason"])
+
+    def test_an_unrelated_passing_test_does_not_count_for_the_move(self):
+        run = self.run_request("Move the Export button above the task table.",
+                               [edit(self.app, st_captioned(self.app)), added(ST_CAPTION_TEST)])
+        self.assert_not_met(run, 'Export (button "export" in main) is not above the task table on the candidate page')
+
+
+class StreamlitKeywordWithAProbe(StreamlitWithAProbe):
+    app = ST_KEYWORD
+
+
 class TwoExports(Board):
     """Two buttons labeled Export: the request is resolved to one stable id before any model call, by its region."""
     app = COLLIDING
@@ -945,8 +1194,10 @@ class WithoutAProbe(Board):
     def test_a_move_with_a_declared_check_of_it_is_kept_but_not_acceptable(self):
         run = self.run_request(MovedButton.REQUEST, [edit(APP, MOVED), added(moved_test())])
         self.assertIn('This request moves "Export button" on the page (the original\'s source shows "Export" in '
-                      "board.py), and no project UI probe is registered to observe the original: a declared check cannot verify that, so this candidate is kept with its patch but "
-                      "cannot be accepted.", self.pending["question"])
+                      "board.py), and no project UI probe is registered to observe the original: only the project's UI "
+                      "check can verify which control it names, where it is and what operating it displays, so this "
+                      "candidate is kept with its patch but cannot be accepted. " + ui_requests.ORDINARY,
+                      self.pending["question"])
         self.assertEqual(self.rows(run)[MOVE]["outcome"], "moved")
         proof = self.assert_unverified(run, 'No project UI probe observed the original page, so which control "Export '
                                             'button" above the task table names', ui_requests.CORRECT["probe"])
@@ -964,8 +1215,13 @@ class WithoutAProbe(Board):
                 run = self.run_request(request, [edit(APP, MOVED)], [])
                 self.assertEqual(self.model.implement_calls, 2)  # Asked once, not again.
                 self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
-                self.assertEqual(run["evidence_blocker"]["code"], "observing_test_not_supplied")
-                self.assertIn('verified only by a registered UI probe (a check with "ui_probe": true)', run["error"])
+                # No test the model could add shows a moved or replaced control, so asking again cannot help: the stop
+                # names the UI check instead, and Continue is not offered.
+                self.assertEqual(run["evidence_blocker"]["code"], "independent_observation_missing")
+                self.assertIn("No check here can show the requested control", run["error"])
+                self.assertIn(ui_requests.ORDINARY + " To correct: " + ui_requests.CORRECT["probe"], run["error"])
+                self.assertNotIn("Set up regression testing", run["error"])
+                self.assertFalse(task_status(self.ws.view(self.chat)["turns"][-1])["continuable"])
                 self.assertEqual(self.model.reviewed, [])
                 self.assertEqual(self.repo.head("main"), self.base)
 

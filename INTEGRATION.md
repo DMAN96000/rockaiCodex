@@ -870,16 +870,23 @@ stayed put, a changed result or a missing replacement stops the candidate
 code and the request's finding is added to the reason. Missing or inconclusive
 evidence keeps the candidate and its exact patch, refuses Accept with the
 `manual_preview` blocker and names the unverified control, location or action
-(`ui_request_unverified`). Without a probe, the requirement applies when the
-candidate declares UI checks, or when the request moves or replaces a control
-whose visible label the original's own source shows (markup text, a `title`,
-`aria-label`, `placeholder`, `alt` or `value` attribute, or a `label=` or
-`text=` argument, outside tests and documentation; the reason names the file).
-A moved or replaced control is then never verified, so an unrelated test that
-fails before and passes after cannot unlock Accept. A new control can still be
-shown by a declared `"absent"` check of it. A code request, such as moving a
-helper function, names no visible control, and the usual evidence rules decide
-it.
+(`ui_request_unverified`). Without a probe, the requirement applies to every
+request read as moving or replacing a control, however the original's source
+writes its label (`st.button("Export")`, `st.button(label="Export")` or
+markup), and whatever else the candidate's tests show. An ordinary test that
+fails before and passes after does not say which control it observed, so it
+cannot unlock Accept: the candidate is kept with its exact patch, Accept is
+withheld, and the reason says which control, location and action are
+unverified. A stop names the UI check to register, never unittest examples or
+regression setup, and is not offered Continue: no test the model adds can
+show the control. Where the original's source shows the label (markup text,
+label attributes, `label=`/`text=` arguments) is added to the reason; it
+decides nothing. Without a page to resolve it against, a code request worded
+as a replacement ("use JSON instead of pickle") is held the same way;
+registering the probe lets RockFlow tell it from a control. A request worded
+as placing a control is decided by the probe, or by a declared check of it
+(a new control is shown by a declared `"absent"` check), and otherwise by the
+usual evidence rules.
 
 A request worded as an addition whose patch changes existing program code
 needs a result observed on both versions (a test that fails on the original
