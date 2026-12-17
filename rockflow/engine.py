@@ -25,7 +25,7 @@ from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, edit
 from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
-from .verification import (change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
+from .verification import (assets_blocker, change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
                            inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
@@ -580,14 +580,8 @@ class Engine:
     @staticmethod
     def _assets_changed(state, assets, listed):
         """Edits to existing verification assets are part of the staged candidate, so no Continue can remove them."""
-        reason = "Existing verification assets need project-owner reconciliation before this candidate can be checked: " + listed
-        action = ("Continue cannot change this: the candidate keeps those edits. Abandon this candidate. If an existing "
-                  "test asserts the behavior this request changes, update it in the project's own review workflow, then "
-                  "send the request again from that revision. Otherwise send the request again: an edit to these files "
-                  "is now refused before it is written, and new tests go in a new test module.")
-        state["blocker"] = dict(kind="verification", code="verification_assets_changed", reason=reason, action=action,
-                                continuable=False, assets=list(assets))
-        return Stop(reason + ". " + action, category="verification")
+        state["blocker"] = blocker = assets_blocker(assets, listed)
+        return Stop(blocker["reason"] + ". " + blocker["action"], category="verification")
 
     @staticmethod
     def _implementation(value, *, allow_replan=False):

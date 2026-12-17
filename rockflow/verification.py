@@ -288,6 +288,40 @@ def inventory_problem(before, after, not_automated=()):
     return "Newly collected tests did not pass: " + ", ".join(new_skips[:12]) if new_skips else ""
 
 
+ASSETS_CHANGED = "Existing verification assets need project-owner reconciliation before this candidate can be checked: "
+ASSETS_ACTION = ("Continue cannot change this: the candidate keeps those edits. Abandon this candidate. If an existing test "
+                 "asserts the behavior this request changes, update it in the project's own review workflow, then send the "
+                 "request again from that revision. Otherwise send the request again: an edit to these files is now "
+                 "refused before it is written, and new tests go in a new test module.")
+_PROBE_FILES = "the UI probe's files "
+
+
+def assets_blocker(assets, listed):
+    """The stop of a staged candidate that changes existing verification assets: no Continue can remove those edits."""
+    return dict(kind="verification", code="verification_assets_changed", reason=ASSETS_CHANGED + listed,
+                action=ASSETS_ACTION, continuable=False, assets=list(assets))
+
+
+def recorded_assets_blocker(state):
+    """The same stop for a candidate an earlier build blocked here. That build recorded the stop's message and the
+    staged paths but no blocker, so this reads, and never rewrites, what it recorded: the message only counts when the
+    files it names were all staged by the last attempt."""
+    error = state.get("error") or ""
+    if (state.get("blocker") or state.get("status") != "blocked" or state.get("failure_category") != "verification"
+            or not error.startswith(ASSETS_CHANGED)):
+        return None
+    listed = error[len(ASSETS_CHANGED):]
+    probe = listed.startswith(_PROBE_FILES)
+    named = listed[len(_PROBE_FILES):] if probe else listed
+    assets = named.split(", ")
+    if len(error) >= 4000 or (probe and len(named) >= 600):
+        assets = assets[:-1]  # The recorded error, or the probe's file list, was cut there: its last name can be partial.
+    staged = ((state.get("attempts") or [{}])[-1] or {}).get("paths") or []
+    if not assets or not all(asset and asset in staged for asset in assets):
+        return None
+    return assets_blocker(assets, listed)
+
+
 def changed_baseline_assets(check, base_files, paths):
     """Identify changes to existing assets within the registered discovery scope."""
     discovery = _discovery(check.argv)

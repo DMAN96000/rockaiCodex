@@ -4,17 +4,18 @@ An implementer edit to one is refused before anything is written, whatever the c
 the implementer is told to put new assertions in a new test module. A plan may still name such a file. A candidate
 that already staged an edit to one (before this refusal existed) is blocked with what the owner can do, and Continue
 is not offered: it would keep the same edits. Nothing here edits, deletes or skips an existing test, and a fixture is
-never evidence.
+never evidence. A run blocked here by an earlier build reads as the same stop.
 
 Uses the fictional task board and Streamlit stand-in of test_layout_and_additive. Model replies are scripted. Git,
 the unittest runs, approvals and acceptance are real and stay in a temporary folder.
 """
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from rockflow.core import load, save
+from rockflow.core import Stop, load, save
 from rockflow.engine import Engine
 from rockflow.workspace import task_status
 import test_layout_and_additive as board
@@ -236,6 +237,54 @@ class StagedBeforeTheRefusal(Assets):
                          ("stopped", False, "verification_assets_changed"))
         self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
         self.assertEqual(self.repo.head("main"), self.base)
+
+
+def f616a23_stop(state, assets, listed):
+    """f616a23's stop for a staged candidate that changes existing verification assets, verbatim: the message alone,
+    and no blocker."""
+    return Stop(BLOCKED + listed, category="verification")
+
+
+class BlockedOnAnOlderBuild(Assets):
+    """Codex's finding on fa7864a. A candidate f616a23 blocked for its edit to tests/test_board.py recorded only that
+    message. Reopened on a later build it offered Continue and no owner guidance until Continue ran. It now reads at
+    once as the same stop does when this build blocks it, and nothing it recorded changes."""
+    def blocked(self, build):
+        with patch.object(Engine, "_refuse_asset_edits", lambda engine, edits: None):  # Neither build refuses it early.
+            with patch.object(Engine, "_assets_changed", staticmethod(f616a23_stop)) if build == "f616a23" else nullcontext():
+                run = self.run_request(MOVE, [board.edit(self.app, board.st_moved(self.app)),
+                                              board.edit(board.ST_EXISTING, REWRITTEN, path=EXISTING)])
+        return run, self.ws.view(self.chat)["turns"][-1]
+
+    def test_a_run_blocked_on_f616a23_reopens_with_the_same_guidance_and_no_continue(self):
+        old, view = self.blocked("f616a23")
+        # What f616a23 records for this stop: its message, the staged candidate and the paths it staged; no blocker.
+        self.assertEqual((old["status"], old["failure_category"], old["error"]), ("blocked", "verification", BLOCKED + EXISTING))
+        self.assertNotIn("blocker", old)
+        self.assertEqual((old["checkpoint"], old["attempts"][-1]["paths"]), (old["attempts"][-1]["tree"], [board.SOURCE, EXISTING]))
+        record = Path(view["run_directory"]) / "run.json"
+        stored, calls = record.read_bytes(), len(self.model.roles)
+
+        opened = task_status(self.ws.view(self.chat)["turns"][-1])
+        self.assertEqual((opened["key"], opened["continuable"]), ("stopped", False))  # Continue is not offered.
+        self.assertEqual((opened.get("blocker") or {}).get("code"), "verification_assets_changed")
+        candidate = self.ws.candidate_patch("board", old["id"])
+        self.assertEqual((candidate["state"], candidate["tree"]), ("changes", old["checkpoint"]))
+        self.assertEqual(candidate["diff"], self.repo.diff("--src-prefix=a/", "--dst-prefix=b/", "--unified=3", self.base,
+                                                           old["checkpoint"], complete=True))
+        self.assertIn("b/" + EXISTING, candidate["diff"])
+        self.assertFalse(self.ws.acceptance("board", old["id"])["eligible"])
+        with self.assertRaises(Stop):
+            self.ws.accept("board", old["id"], old["checkpoint"])
+        self.assertEqual(record.read_bytes(), stored)  # Read, never rewritten: the candidate and its record stay as stopped.
+        self.assertEqual(len(self.model.roles), calls)  # No model call.
+        self.assertEqual(self.repo.head("main"), self.base)
+
+        new, view = self.blocked("current")
+        self.assertEqual(new["blocker"]["code"], "verification_assets_changed")
+        fresh = task_status(view)
+        self.assertEqual((opened["detail"], opened["blocker"], opened["continuable"]),
+                         (fresh["detail"], fresh["blocker"], fresh["continuable"]))
 
 
 if __name__ == "__main__":

@@ -37,6 +37,7 @@ from .case_data import evidence_setup, regression_preflight
 from .memory import FIELDS, notes_path, read_notes
 from .model import load_model, model_entry
 from .troubleshooting import recorded_runner_failure
+from .verification import recorded_assets_blocker
 
 AUTOMATIC = "Automatic"
 HOME_VARIABLE = "ROCKFLOW_DASHBOARD_HOME"
@@ -287,6 +288,11 @@ def task_status(view, *, live=False, eligibility=None):
                 detail += f" Retry after {retry_at}."
             return result("stopped", detail or f"The model provider asked RockFlow to wait until {retry_at or 'later'}",
                           continuable=True, retry_at=retry_at)
+        recorded = recorded_assets_blocker(state)
+        if recorded:
+            # An earlier build stopped this candidate for its edits to existing verification assets and recorded no
+            # blocker. It reads as the same stop does now, without rewriting the record: Continue would only repeat it.
+            return result("stopped", recorded["reason"] + ". " + recorded["action"], blocker=recorded, continuable=False)
         blocker = state.get("blocker")
         if blocker:
             # A stop that waits for the operator: the reason and what they can do are recorded, not inferred. Where
