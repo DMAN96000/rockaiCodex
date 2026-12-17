@@ -1,167 +1,152 @@
-# Review note: evidence tied to the control or code a request names
+# Review note: evidence that depends on the named code or the requested control
 
 For the reviewer of branch `review/rockflow-exact-candidate-diff`.
 
-- Parent: `08ce2d4b89d67370a7386aa810cd7ede8b4854b6`. That commit's note listed two open gaps.
-- Fix: `126fb7d2f2a93e231d6aff0f8e71a23a801d62d6`, pushed and confirmed with `git ls-remote`.
+- Parent: `008e74cd8163e2c90e2d2be4f4511bc8c8589504`.
+- Fix: `da075c4337b438b49a3df66660de12fa5568cba3`, pushed and confirmed with `git ls-remote`.
 - This note is the commit after the fix and changes nothing else.
-- Earlier round, still in place: `6a5d581`, which made an unrelated test unable to unlock a requested move or
-  replacement.
+- I couldn't open Codex's review page from this environment: the proxy refuses `chatgpt.com`, and the page needs a
+  login. The three findings below are as stated in the handoff.
 
-## The two gaps, now closed
+## Findings and results
 
-| Gap | Request | Before the fix (`08ce2d4`) | With the fix (`126fb7d`) |
-| --- | --- | --- | --- |
-| Placement | "Add the Export button above the task table." with only a caption test passing, no UI probe | Accept eligible (`observed_pair`) | Held: `ui_request_unverified`, exact patch kept. With no test at all it stops before approval. |
-| Code worded as a replacement | "Add a done check instead of counting every task in open_count." with a test that calls open_count, no UI probe | Held for a UI probe (`ui_request_unverified`) | Accepted under the usual evidence rules |
+All three are on a project with no UI probe, where only an unrelated test (the caption) fails before and passes after.
 
-Neither fix uses a list of verbs or of phrasings.
-
-## How evidence is decided
-
-Without a probe, RockFlow can't see the page. It resolves what the request names against the original's parsed program
-instead.
-
-**1. What the request names as code** (`ui_requests.code_named`)
-
-- Only the parts of the sentence that say what is placed, moved or replaced, and where.
-- Only names written as code is written: an underscore, an inner capital, a dot, a path, call parentheses, or
-  backticks.
-- A plain word such as "page", "table" or "Export" is never read as code.
-- Another clause doesn't count. In "…, and keep open_count as it is", open_count is not part of the change.
-
-**2. Whether the original defines it** (`Engine._named_code`)
-
-- One bounded `git grep -w -F` of the original commit, then the parsed module.
-- It must be a function, class, method or top-level name, or a named file.
-- Test files and unparsable files resolve to nothing.
-
-**3. Whether it is only code** (`ui_requests.code_only`)
-
-The request is a code change only when none of the named code contains text the request also names. That covers the
-code's own string constants and its module's top-level string constants; docstrings are excepted. Code that contains
-such text, such as `page()` showing "Tasks" and "Export", may render the requested control, so the request is not
-established as code.
-
-**4. Which evidence applies**
-
-| What the request names | Evidence that can unlock Accept | Otherwise |
+| Finding | Before (`008e74c`) | After (`da075c4`) |
 | --- | --- | --- |
-| Code only, as above | The usual evidence rules. A test that fails before and passes after counts only if the failing test method refers to that code (`ui_requests.calls`, `Engine._tied`). | `unverified_request_scope`: blocked, exact patch kept, correction `CORRECT["code"]`. No UI probe is asked for. |
-| Anything else: placement, move or replacement | The project's UI probe; for a control new with this change, a declared check that reports it missing on the original (`shown_new`). An ordinary test never counts. | Held or stopped, exact patch kept. The reason names the unverified control, location and action. `CORRECT["probe"]` now also says how to name code if the request changes only code. |
+| A. The request names a page function whose labels come from another module (`st.button(labels.EXPORT)`, `from labels import EXPORT`). | Read as a code change. Placement: Accept eligible. Move: blocked by the generic gate, with regression-setup advice and no control record. | Decided by the control and never acceptable, with the exact patch kept. The placement is held (`ui_request_unverified`); the move stops in verification. The reason names the unverified control, location and action, and where the text came from: `…reads the text "Tasks" from labels.py…`. |
+| B. The failing test only refers to the helper (`callable(board.open_count)`, `count = board.open_count`). | Accept eligible | Blocked: `unverified_request_scope`, exact patch kept |
+| C. The failing test calls `board.open_count(tasks)` and ignores the result. | Accept eligible | Blocked: `unverified_request_scope`, exact patch kept |
 
-With a probe, nothing changes: the page decides, and a request that names nothing on it is left to the usual rules.
+## What changed
 
-Unchanged: protected checks, independent review, the separate final Accept, and the Studio runner. Preview is not
-touched.
+**1. What named code can show (`ui_requests.reach`, used by `Engine._named_code`).**
 
-## Files changed
+RockFlow follows names from the code, through the original's parsed files, without running anything. It reads text
+from:
 
-- `rockflow/ui_requests.py`:
-  - `code_named`, `definitions`, `texts`, `code_only`, `calls`, `untied`.
-  - Placement wording in `verify`, `describe`, `missing` and the Preview checklist.
-  - `CORRECT["code"]`, and the code hint in `CORRECT["probe"]`.
-- `rockflow/engine.py`:
-  - `ui_required` now covers placements unless code is established.
-  - `_named_code` and `_tied`, plus the untied-code stop.
-- `INTEGRATION.md`: the no-probe paragraph.
-- `tests/test_layout_and_additive.py`: the new tests below.
+- the code's own constants and its module's;
+- what it reads from modules of the project, through either import style, re-exports or a table of labels;
+- the class of a method;
+- what the project's own callers pass it, including local variables in the caller;
+- data files it names (for example `words.json`).
 
-## Tests added (`tests/test_layout_and_additive.py`)
+If the text the code can show can't all be read, the request is not treated as a code change. That covers a name bound
+nowhere, a module that doesn't parse, and more code than RockFlow follows.
 
-**No probe, Streamlit-style board.** The placement tests run with both `st.button("Export")` and
-`st.button(label="Export")`.
+**2. What counts as proof for a code change (`ui_requests.tied`, used by `Engine._tied`).**
 
-- An unrelated passing test never verifies a requested placement. Requests: "Add …" and "Show the Export button above
-  the task table."
-- Without any test, a placement stops before approval and names the UI check.
-- Naming the code that shows the control (`page()`, `` `page` ``) does not make it a code change.
-- A new control backed only by an ordinary test is kept but can't be accepted.
-- Code "instead of" (`StreamlitCodeWithoutAProbe`):
-  - accepted when the test calls `open_count`, in three phrasings;
-  - blocked (`unverified_request_scope`, exact patch kept) when only the caption test passes;
-  - held as a UI move when `open_count` is named only in a trailing clause.
+The assertion that failed on the original must depend on what the named code returns or changes. RockFlow locates it
+from the recorded traceback frame; without one, it uses any assertion in the test. These count:
 
-**With a probe.**
+- the code's result, or a value derived from it;
+- an argument the code changes: one it assigns through, calls a method on for its effect, or opens with `with`;
+- the error it raises (`assertRaises`);
+- the output of project code that runs it, such as `streamlit.run(board.page, …)`.
 
-- A correctly verified move: the existing test of the Export move that keeps "Exported 3 tasks".
-- Placement wording for the existing Export button is decided as its move: verified and accepted when moved, not met
-  when only the caption changed.
-- A genuinely new Import button is resolved as new, verified above the table and accepted.
-- Existing new-control tests: `NewButton` and `NewButtonWithoutAProbe`, the latter shown by a declared `"absent"`
-  check.
+These don't count:
 
-**Unit tests (`CodeNamed`).** Plain words are never code, and code is named as it is written. Named code is a code
-change only when it contains no text the request names. Definitions and calls are read from the parsed program.
+- a reference to the code;
+- a call to it whose result is ignored;
+- a function of the same name in another module (`json.load` is not `board.load`).
+
+**3. Messages.** `untied` and `CORRECT["code"]` now ask for an assertion on the code's result, on an argument it
+changes, or on the error it raises. `_shows_text` gives the module the text came from, or what couldn't be read.
+
+**Unchanged:** probe-verified moves, declared checks, independent review and the separate final Accept. Studio and
+Preview are not touched.
+
+## Tests (`tests/test_layout_and_additive.py`)
+
+**Regressions for the findings**
+
+- A: `StreamlitLabelsWithoutAProbe` and `StreamlitLabelsImportedWithoutAProbe`, each with a move and a placement.
+- B and C: in `StreamlitCodeWithoutAProbe`.
+
+**Guards: cases that must keep working**
+
+- `open_count` accepted when its result is asserted.
+- `finish` accepted when the test asserts on the task it changed (`StreamlitEffectWithoutAProbe`).
+- A helper beside the labeled page that reads no label is still a code change, and is accepted.
+- The existing probe-verified Export move, placement as a move, and the new Import control.
+
+**Unit tests**
+
+- `ShownText`: each source of text listed under item 1.
+- `AssertionTie`: each case that counts and each that doesn't, and the failing-line selection.
 
 ## Fail before, pass after
 
-I copied the same test file onto a `git archive` of `08ce2d4` and ran the `Streamlit` and `CodeNamed` tests on both
-commits.
+I copied the final test file onto a `git archive` of `008e74c` and ran the same 36 tests there.
 
-- **On the parent:** 31 tests ran, with 13 failures and 10 errors.
-  - Behavioral failures: the placement is Accept-eligible (`True is not false`); the code request is held
-    (`'ui_behavior' unexpectedly found … ui_request_unverified`); the untied code request is ready, not blocked;
-    `` `page` `` placement is Accept-eligible; and a new control with an ordinary test is `observed_pair`.
-  - The `CodeNamed` errors are `AttributeError`s: those functions don't exist on the parent.
-- **On the fix:** all 31 pass.
-- **Guards that pass on both:**
-  - the with-probe move, placement-as-move and new-control tests;
-  - the ordinary and off-page change tests;
-  - the trailing-clause test, which guards against this fix's own code path.
+- **On the parent:** 5 failures and 17 errors.
+  - Failures:
+    - B and C are Accept eligible (`True is not false`).
+    - A's placement is Accept eligible, with both import styles.
+    - The old untied message.
+  - Errors:
+    - 15 are unit tests of functions the parent lacks (`AttributeError`, plus one tuple unpack).
+    - 2 are A's move, which has no requested-control record on the parent (`KeyError: 'ui_behavior'`).
+- **On the fix:** all 36 pass.
 
 ## Checks run
 
-The same 22 focused files as last round, each with an isolated `HOME`. This is not the full suite.
+Each file ran with an isolated `HOME`. This is not the full suite.
 
-| Interpreter | Tests | Skipped | Exit codes |
-| --- | --- | --- | --- |
-| Python 3.13.18 + Git 2.43.0 | 674 OK | 149, all needing Streamlit | all 0 |
-| Python 3.9.25 + Streamlit 1.50.0 + Git 2.43.0 | 674 OK | 0 | all 0 |
+| File | Python 3.13.18 + Git 2.43.0 | Python 3.9.25 + Streamlit 1.50.0 + Git 2.43.0 |
+| --- | --- | --- |
+| `test_layout_and_additive` | 115 OK | 115 OK |
+| `test_proof_of_fix` | 14 OK | 14 OK |
+| `test_ui_observations` | 48 OK, 3 skipped (need Streamlit) | 48 OK |
+| `test_early_stops` | 11 OK | 11 OK |
+| `test_acceptance` | 22 OK | 22 OK |
+| `test_options_journey` | 15 OK | 15 OK |
+| **Total** | **225 OK, 3 skipped** | **225 OK, 0 skipped** |
 
-These six files also exercise the replayed conversation journeys. They ran on both interpreters, 147 OK each:
-`test_conversation`, `test_continuity`, `test_analysis`, `test_analysis_evidence`, `test_selection`,
-`test_studio_pilot`.
+Every run exited 0.
 
 **Demos.** `python -m rockflow demo`, `--weekly` and `python -m example.conversations.demo` each exit 2 on both the
-parent and the fix, as before. The two `rockflow` demos are identical once run IDs and paths are normalized. The
-conversation replay differs in one approval question. "Show Waiting on beside each item…" is now read as a placement
-with no UI probe, so the question says a declared check of it is needed. The replay stops at that question on both
-commits, so what happens after approval there was not run.
+parent and the fix, as before. Once run IDs and paths are normalized:
 
-## Behavior changes and trade-offs
+- the standard demo and the conversation replay are identical;
+- the weekly demo differs only in its random weekly ID.
 
-- **New controls need a check of the control.** On a project without a probe, a placed control is no longer verified
-  by an ordinary test, even for a genuinely new one. It needs a declared UI check reporting it missing on the
-  original, or the probe. The scripted replay's "Show Waiting on beside each item" now says so; past approval it would
-  be held without such a check. That is inferred, not run.
-- **Code requests that name no code are held.** On a project without a probe, "Use JSON instead of pickle." or "Add a
-  docstring above the class." name nothing written as code, so what evidence applies can't be established. They are
-  held with the exact patch, and the correction says to name the code (for example `save_board` or `` `Board` ``).
-- **Overlapping text causes conservative holds.** If the named code contains text the request names, such as a data
-  key "done" in code the request says to change around "done", the request is held.
-- **The code tie is direct only.** A failing test method must refer to the named code itself. A test that reaches it
-  only through a helper doesn't count, and the run is blocked with a message.
-- **Python only.** Code is resolved from Python files only. A name defined only in non-Python files resolves to
-  nothing, so the request is held.
-- **One narrow route remains.** A request can name, in what it changes, a page function whose labels come from another
-  module rather than from its own text or its module's top-level constants. If a test calls that function, fails
-  before and passes after, the request follows the code rules.
+## Trade-offs and limits
+
+**More holds and blocks, in the safe direction**
+
+- More text is attributed to named code, such as a method's whole class or a whole module that is imported and used
+  bare. Some requests on projects without a probe are held that weren't before.
+- Some legitimate tests are now blocked, each with the message. These are tests that see the code's effect only through:
+  - a file the code opens through another object, such as `Path(path).write_text(...)` or `json.dump(data, f)`;
+  - module globals;
+  - patches.
+
+**Not covered**
+
+- **Text from outside the project's files** (an installed package, the environment, a database) is not read. A page
+  function whose label comes only from there, and which contains no text the request names, is still treated as code.
+  A test that runs it through project code and asserts on its output can then count. That output can be unrelated to
+  the request, such as the caption.
+- **Arguments from code outside the project**, such as a framework callback, are not read.
+- **Methods are matched by name**, not by type. A call to any object's method with that name counts as the named
+  method.
 
 ## Not verified
 
-- **Git 2.25.1:** not available here. The new git call (`git grep -I -l -z -w -F -e <name> <tree>`) uses flags 2.25.1
-  supports, but that has not been run.
+- **Git 2.25.1:** not available here. No new Git flags were added: `cat-file blob` and the existing `grep -I -l -z -w -F`.
 - **Full suite:** not run.
 - **Live TST:** not run.
 - **Studio:** untouched.
 
 ## Live validation still needed
 
-1. **Studio, no probe:**
-   - "Add the Export button above the task table." with only an unrelated test passing: Accept is withheld, the
-     message names control, location and action, and the downloaded patch matches Git.
-   - "Add a done check instead of counting every task in open_count." with a test that calls `open_count`: it reaches
-     Accept.
-2. **The same project with its probe registered:** a valid Export move that keeps its click result still reaches
-   Accept.
+On a project without a probe:
+
+1. A page function whose labels live in `labels.py`.
+   - "Move the Export button above the task table in `render_board`." with only a caption test: Accept is withheld,
+     the reason names `labels.py`, and the downloaded patch matches Git.
+2. "Add a done check instead of counting every task in open_count."
+   - With a test asserting on `open_count`'s result: it reaches Accept.
+   - With a test that only calls it: blocked, with the correction.
+3. With the project's probe registered, a valid Export move still reaches Accept.
