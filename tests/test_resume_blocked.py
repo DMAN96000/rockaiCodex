@@ -240,6 +240,9 @@ class UnfinishedOriginal(Stopped):
 
 class OtherBaselineCheck(Stopped):
     """A mandatory baseline check that is not unittest discovery: it has no inventory to cut short."""
+    # A regular package, so `tests.test_tags` resolves to the project's own tests. As a namespace package it would
+    # lose to any regular `tests` package elsewhere on the interpreter's path, and the original run would fail.
+    extra_files = {"tests/__init__.py": ""}
     extra_checks = (dict(name="smoke", kind="behavioral", baseline=True,
                          argv=[sys.executable, "-m", "unittest", "tests.test_tags"]),)
 
