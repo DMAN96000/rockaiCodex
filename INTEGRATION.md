@@ -788,9 +788,16 @@ with any other defect wording is a fix whatever else it says.
 A request is a reproduction when the operator's own words
 (`verification.reproduction_request`) ask to reproduce (`reproduc\w*`) and
 either limit the change to tests (the tests-only expression above) or say not
-to fix it (`(do not|don't|without|no) (fix|correct|repair)\w*`). The
-conversation routes it as a change in the selected project without a routing
-call. It stands alone: `Engine.change` refuses it (`unsupported`, before
+to fix the defect: a negated `fix`, `correct` or `repair` whose object is the
+defect ("don't fix it", "without fixing the crash") or nothing ("do not
+fix."), or "no fix". "No fixtures", "without correct rounding" and "do not fix
+unrelated tests" are not such words. A message that still asks for a fix once
+its negated mentions are set aside ("Fix the crash. Reproduce it with no
+fixtures.") is not a reproduction, and neither is a question about reproducing
+("How would we reproduce it without fixing it?"; a polite "Can you reproduce
+...?" or "Please reproduce ..." is still a request): those are routed like any
+other message. The conversation routes a reproduction as a change in the
+selected project without a routing call. It stands alone: `Engine.change` refuses it (`unsupported`, before
 anything is read or written) with a selected option, an item binding or an
 earlier candidate, and the conversation refuses it typed with an option or sent
 with an option's button (`selection`; the turn ends and the answer can still be
@@ -828,8 +835,13 @@ Every outcome then stops the run as `blocked` with a blocker of kind
 `evidence`, its outcome as code and `continuable: false`. Nothing is corrected,
 no independent review runs, nothing is committed, and the run is never
 `ready`: `acceptance_status` lists the `reproduction` blocker and `accept`
-refuses it. Continue, retry and the dashboard's Continue are refused, and
-`candidate_patch` shows the exact staged patch. The record and the stop say
+refuses it. Once `reproduction` is recorded, Continue, retry and the
+dashboard's Continue are refused, and `candidate_patch` shows the exact staged
+patch. A reproduction run that stops before then (a refused edit, an empty
+candidate, an interruption) is still a reproduction: a resume or retry of it
+reads `reproduction_request` and stages new test modules only. A retry is a new
+run and asks for approval again; a resume keeps an approval only for the exact
+tree it named. The record and the stop say
 what RockFlow observed of an unreviewed test; neither claims a confirmed
 defect. A fix is a new request, held to the usual fail-before, pass-after
 proof.

@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow import verification as V
-from rockflow.core import Stop, load, save
+from rockflow.core import Check, Stop, load, save
 from rockflow.engine import REPRODUCTION_ALONE, REPRODUCTION_DONE, REPRODUCTION_EVIDENCE, Engine, _digest
 from rockflow.git import GitRepo
 from rockflow.workspace import Workspace, task_status
@@ -285,6 +285,54 @@ class Wording(unittest.TestCase):
             with self.subTest(request):
                 self.assertIs(V.reproduction_request(request), expected)
 
+    def test_a_request_that_also_asks_for_a_fix_or_asks_a_question_is_not_a_reproduction(self):
+        for request, expected in (
+                # Fix requests whose other words only resemble "no fix": "no fixtures", "without correct rounding",
+                # "do not fix unrelated tests". Each asks for a fix and is routed like any other message.
+                ("Fix the export crash. Reproduce it with a unit test that uses no fixtures.", False),
+                ("Reproduce the case where it prints without correct rounding, then fix it.", False),
+                ("Implement option 1. Reproduce first; do not fix unrelated tests.", False),
+                ("Reproduce the rounding bug, tests only, then correct it.", False),
+                # Questions about reproducing are routed too.
+                ("How would we reproduce the tag spacing issue without fixing it?", False),
+                ("Should we reproduce the tag bug with a failing test only?", False),
+                # Requests still are, however politely put, and whatever else they ask or exclude.
+                ("Can you reproduce the tag bug without fixing it?", True),
+                ("Please reproduce the tag bug with a failing test only.", True),
+                ("Reproduce the tag bug, tests only. Why does it happen?", True),
+                ("Don't fix it yet: reproduce the totals bug first.", True),
+                ("Reproduce the parser error. Tests only; no fixtures needed.", True),
+                ("Reproduce the export crash without fixing the crash.", True),
+                ("Reproduce the rounding bug with a test; don't correct it.", True)):
+            with self.subTest(request):
+                self.assertIs(V.reproduction_request(request), expected)
+
+    def test_an_import_failure_the_original_already_had_is_not_the_reproductions(self):
+        check = Check(name="regression", argv=("python", "-m", "unittest", "discover", "-s", "tests", "-v"),
+                      kind="behavioral", visibility="visible")
+        legacy = "unittest.loader._FailedTest.test_legacy"
+        old = {legacy: {"status": "ERROR", "failures": 0}, "test_tags.Tags.test_upper": {"status": "ok", "failures": 0}}
+        original = {"code": 1, "error": "", "runner_invoked": True, "unittest_outcomes": old, "inventory_complete": True,
+                    "errors_attributed": True, "output": "ERROR: test_legacy (unittest.loader._FailedTest)\n"
+                                                         "ImportError: Failed to import test module: test_legacy\n"}
+        failing = dict(original, unittest_outcomes=dict(old, **{"test_new.Repro.test_spaces": {"status": "FAIL",
+                                                                                                 "failures": 1}}),
+                       assertion_sites={"test_new.Repro.test_spaces": [("tests/test_new.py", 7, "test_spaces")]})
+        found = V.reproduction([check], [failing], {"regression": original}, ["tests/test_new.py"])
+        self.assertEqual(found["outcome"], "defect_reproduced", found["reason"])
+        # The new module's own import failure is still one, and only it is named.
+        unimported = dict(original, unittest_outcomes=dict(old, **{"unittest.loader._FailedTest.test_new": {
+            "status": "ERROR", "failures": 0}}))
+        found = V.reproduction([check], [unimported], {"regression": original}, ["tests/test_new.py"])
+        self.assertEqual(found["outcome"], "reproduction_import_error")
+        self.assertTrue(found["reason"].endswith("regression could not import test_new"), found["reason"])
+        # An original module that no longer imports beside the new one changed outcome: an unrelated failure.
+        broken = dict(failing, unittest_outcomes={legacy: old[legacy], "unittest.loader._FailedTest.test_tags": {
+            "status": "ERROR", "failures": 0}, "test_new.Repro.test_spaces": {"status": "FAIL", "failures": 1}})
+        found = V.reproduction([check], [broken], {"regression": original}, ["tests/test_new.py"])
+        self.assertEqual(found["outcome"], "reproduction_unrelated_failure", found["reason"])
+        self.assertIn("unittest.loader._FailedTest.test_tags", found["reason"])
+
     def test_expected_and_observed_values_are_read_only_from_a_direct_literal_assertion(self):
         block = "Traceback\nAssertionError: ' moss ' != 'moss'\n- ' moss '\n+ 'moss'\n"
         source = 'class T:\n    def test(self):\n        self.assertEqual(f(" MOSS "), "moss")\n'
@@ -297,6 +345,33 @@ class Wording(unittest.TestCase):
                 source = "class T:\n    def test(self):\n" + unreadable
                 self.assertEqual(V.assertion_values(source, 3, block), (None, None, "' moss ' != 'moss'"))
         self.assertEqual(V.assertion_values("def broken(:\n", 1, ""), (None, None, None))
+
+
+class Routing(ReproductionProject):
+    """Messages that mention reproducing but are not reproductions go through the routing call as before."""
+
+    def assert_routed_as_a_change(self, run):
+        self.assertEqual(self.model.routed, 1, run.get("error"))
+        state = self.ws.engine("nursery").status(run["id"])
+        self.assertNotIn("reproduction_request", state)
+        self.assertNotIn("reproduction", state)
+        self.assertNotIn("Reproduction run", (run.get("error") or "") + (run.get("question") or ""))
+        self.assertNotIn("A reproduction only adds new test modules", run.get("error") or "")
+
+    def test_a_fix_request_that_says_no_fixtures_is_a_fix(self):
+        self.use(SOURCE_EDIT, dict(path=NEW, old="", new=FAILING))
+        chat = self.ws.create_conversation("nursery")["id"]
+        run = self.ws.send(chat, 'Fix labels.format_label so that it returns the label in capitals. Add a test that '
+                                 'reproduces it first; it needs no fixtures.')
+        self.assert_routed_as_a_change(run)
+        self.assertGreaterEqual(self.model.implement_calls, 1)
+        self.assertIn(SOURCE, self.ws.engine("nursery").status(run["id"])["plan"]["paths"])
+
+    def test_a_question_about_reproducing_goes_to_the_router(self):
+        self.use(dict(path=NEW, old="", new=FAILING))
+        chat = self.ws.create_conversation("nursery")["id"]
+        run = self.ws.send(chat, "How would we reproduce the tag spacing issue without fixing it?")
+        self.assert_routed_as_a_change(run)  # This scripted router answers every message with a change.
 
 
 if __name__ == "__main__":

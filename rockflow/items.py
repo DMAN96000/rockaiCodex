@@ -313,10 +313,12 @@ def parse(value, inspected, visual=False):
 
 # A report whose only problems are finding qualifications that break the text rule may have those fields, and only
 # those, replaced once. A qualification states a finding's limitation or uncertainty: eligibility (evaluate) reads a
-# finding's claim and basis, never its qualification, so a replacement cannot change what any item permits. Every
-# other field stays exactly as the model returned it, and the merged report goes through every check a report gets
-# before anything is published. The engine decides whether a reply qualifies (rockflow.engine.Engine._analyze) by
-# validating it with each named field provisionally satisfied.
+# finding's claim and basis, never its qualification, so a replacement cannot make any item eligible. Its words can
+# only add work: delegated_read, run on the merged report, may follow a call it names into one more cited read, or
+# replace the report with an evidence request when that read cannot be made. Every other field stays exactly as the
+# model returned it, and the merged report goes through every check a report gets before anything is published. The
+# engine decides whether a reply qualifies (rockflow.engine.Engine._analyze) by validating it with each named field
+# provisionally satisfied.
 REPAIRABLE = "qualification"
 REPAIR_PROMPT = """Return a single JSON object. Your analysis report met its contract except for the finding fields
 named in field_repair.fields. Each entry gives the field, its limit in characters and what is wrong with it.

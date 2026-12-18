@@ -422,17 +422,45 @@ def characterization(request):
 
 
 _REPRODUCE = re.compile(r"\breproduc\w*", re.I)
-# The operator says the defect is not to be fixed in this request.
-_NO_FIX = re.compile(r"\b(?:do not|don[’']?t|without|no)\s+(?:fix\w*|correct\w*|repair\w*)", re.I)
+# The operator says the defect is not to be fixed in this request: a negated fix verb whose object is the defect itself
+# ("don't fix it", "without fixing the crash") or nothing ("do not fix."), or "no fix". "No fixtures", "without correct
+# rounding" and "do not fix unrelated tests" say nothing about fixing the defect.
+_DEFECT = r"(?:bugs?|defects?|issues?|problems?|crash(?:es)?|errors?|failures?|regressions?)"
+_NO_FIX = re.compile(
+    r"\b(?:(?:do not|don[’']?t|without)\s+(?:fix|correct|repair)(?:ing)?"
+    r"(?:\s+(?:it|this|that|them)\b|\s+the\s+(?:[\w-]+\s+){0,3}?" + _DEFECT + r"\b|\s*(?=[.;:,!)]|$))"
+    r"|no\s+(?:fix(?:es)?|corrections?|repairs?)\b)", re.I)
+# Any negated mention, removed before looking for a fix the request still asks for.
+_NEGATED_FIX = re.compile(r"\b(?:do not|don[’']?t|without|no|not)\s+(?:fix\w*|correct\w*|repair\w*)", re.I)
+_ASKS_FIX = re.compile(r"\b(?:fix(?:es|ing)?|repair(?:s|ing)?)\b|\bcorrect(?:s|ing)?\s+(?:it|this|that|them)\b", re.I)
+# A sentence that asks about reproducing rather than asking for it. A polite request ("Can you reproduce ...?",
+# "Please reproduce ...") is still a request.
+_ASKING = re.compile(r"^\W*(?:(?:how|what|why|when|where|which|who|whose|whether)\b"
+                     r"|(?:is|are|was|were|do|does|did|should|shall|may|might|must|has|have|had)\s+"
+                     r"(?:we|i|it|this|that|these|those|there|they|you|the|a|an)\b)", re.I)
+_POLITE = re.compile(r"^\W*(?:please\b|(?:can|could|would|will)\s+(?:you|we)\b)", re.I)
+
+
+def _asks_about(sentence):
+    """True when a sentence is a question about something rather than a polite request to do it."""
+    sentence = sentence.strip()
+    return not _POLITE.search(sentence) and bool(_ASKING.search(sentence) or sentence.endswith("?"))
 
 
 def reproduction_request(request):
     """True when the operator's own request explicitly asks to reproduce a defect without fixing it: it asks to
     reproduce ("reproduce", "reproduction", "reproducing") and either limits the change to tests (tests_only) or says
-    not to fix it ("do not fix", "don't fix", "without fixing", "no fix", likewise correct or repair). Never read
-    from a model's wording. A request that only asks to reproduce, or only for tests, is not one."""
+    not to fix the defect ("do not fix it", "don't fix the bug", "without fixing it", "no fix", likewise correct or
+    repair). Never read from a model's wording. A request that only asks to reproduce, or only for tests, is not one;
+    neither is one that also asks for a fix ("Fix the crash. Reproduce it with no fixtures.") or a question about
+    reproducing ("How would we reproduce it without fixing it?"): those are routed like any other message."""
     request = request or ""
-    return bool(_REPRODUCE.search(request) and (tests_only(request) or _NO_FIX.search(request)))
+    asking = [sentence for sentence in re.split(r"(?<=[.!?])\s+", request) if _REPRODUCE.search(sentence)]
+    if not asking or all(_asks_about(sentence) for sentence in asking):
+        return False
+    if _ASKS_FIX.search(_NEGATED_FIX.sub(" ", request)):
+        return False
+    return bool(tests_only(request) or _NO_FIX.search(request))
 
 
 def characterization_intent(request):
@@ -1057,11 +1085,12 @@ def reproduction(checks, results, baseline, paths):
             problem("reproduction_incomplete", f"{check.name} did not report a complete unittest inventory. "
                     + result.get("inventory_diagnostic", ""))
             continue
-        if modules and (any("_FailedTest" in key for key in outcomes)
-                        or "Failed to import test module" in result.get("output", "")):
-            failed = sorted(key.rpartition(".")[2] for key in outcomes if "_FailedTest" in key)
-            problem("reproduction_import_error", f"{check.name} could not import " + (", ".join(failed[:6]) or
-                                                                                    "a test module"))
+        # Only a new module's own import failure is one. An original module that fails to import on the original as
+        # well kept its result; one that no longer imports changed outcome, an unrelated failure, below.
+        failed = sorted(key.partition("_FailedTest.")[2] for key in (outcomes if modules else ())
+                        if key.partition("_FailedTest.")[2] in modules)
+        if failed:
+            problem("reproduction_import_error", f"{check.name} could not import " + ", ".join(failed[:6]))
             continue
 
         def new(key):
