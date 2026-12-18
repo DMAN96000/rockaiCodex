@@ -268,6 +268,8 @@ def main(argv=None):
     change.add_argument("request")
     change.add_argument("--from-analysis", metavar="RUN_ID")
     change.add_argument("--from-config", type=Path, help="Source project config for a cross-project analysis")
+    change.add_argument("--reproduce-only", action="store_true",
+                        help="Add new failing test modules only, run the checks once, record what they observe and stop")
     analysis = commands.add_parser("analyze")
     analysis.add_argument("request")
     commands.add_parser("weekly")
@@ -314,7 +316,8 @@ def main(argv=None):
             if args.from_config:
                 path = args.from_config.resolve()
                 source = Settings.parse(load(path), path.parent)
-            return show_change(engine, engine.change(args.request, from_analysis=args.from_analysis, source_settings=source))
+            return show_change(engine, engine.change(args.request, from_analysis=args.from_analysis, source_settings=source,
+                                                     reproduction=args.reproduce_only))
         if args.command == "analyze":
             return show_change(engine, engine.analyze(args.request))
         if args.command == "weekly":

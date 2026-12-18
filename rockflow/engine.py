@@ -28,7 +28,7 @@ from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (assets_blocker, change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
                            inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
 from .verification import characterization, characterization_intent, characterized, characterizes, tests_only
-from .verification import _BLOCK, _test_id, assertion_values, reproduction, reproduction_request
+from .verification import _BLOCK, _test_id, assertion_values, reproduction
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -45,9 +45,11 @@ OBSERVING_TEST = (
     "both versions, not by a test of this candidate: a declared check of it can only add evidence, never stand in for "
     "the requested control, place or result. Request a replan if the test file is outside the plan. Do not invent a "
     "direct-call example the request did not state.")
-# A reproduction run, recorded with the run when the operator's own request asks for one (see
-# verification.reproduction_request). It adds new failing tests to the original as evidence, and nothing more.
-REPRODUCTION_MODE = {"version": 1, "rule": "operator request: reproduce, and tests only or no fix"}
+# A reproduction run, recorded with the run when the operator explicitly asks for one: the reply "reproduce only" to
+# the conversation's offer, or reproduction=True from the command line or the API. Never inferred from a request's
+# words. It adds new failing tests to the original as evidence, and nothing more. Version 1 records were started from
+# the words alone; they read the same.
+REPRODUCTION_MODE = {"version": 2, "rule": "explicit operator choice: reproduce only"}
 REPRODUCTION_ALONE = (
     "A reproduction is a request of its own: it adds new tests to the original code and is never built on a selected "
     "option or an earlier candidate. Send it as a separate request.")
@@ -1531,7 +1533,8 @@ class Engine:
         return report
 
     def change(self, request, *, from_analysis=None, source_settings=None, key=None, recommendation=None,
-               require_current=False, from_change=None, answers=(), model_selection=None, selection=None):
+               require_current=False, from_change=None, answers=(), model_selection=None, selection=None,
+               reproduction=False):
         """Start a change. With from_analysis, the analysis is evidence; with recommendation or selection as well,
         the change implements one published item of it.
 
@@ -1543,9 +1546,10 @@ class Engine:
         targets. An answer recorded before structured items cannot be implemented from: it must be refreshed.
         """
         request = text(request, "Change request", 8000)
-        # Decided from the operator's words alone, before anything is read or written. A reproduction has less authority
-        # than a change: it never implements a selected option and never builds on an earlier candidate.
-        reproducing = reproduction_request(request)
+        # A reproduction is asked for explicitly (reproduction=True: the conversation passes it only on the operator's
+        # explicit reply), never inferred from the request's words. It has less authority than a change: it never
+        # implements a selected option and never builds on an earlier candidate. Refused before anything is read.
+        reproducing = reproduction is True
         if reproducing and (from_change or recommendation is not None or selection is not None):
             raise Stop(REPRODUCTION_ALONE, category="unsupported")
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)

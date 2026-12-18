@@ -785,32 +785,30 @@ with any other defect wording is a fix whatever else it says.
 
 ### Deliberate reproduction (evidence only)
 
-A request is a reproduction when the operator's own words
-(`verification.reproduction_request`) have three things. A clause asks for the
-reproduction in the imperative ("Reproduce ...", "Write a test that reproduces
-...", "Can you reproduce ...?", "Please reproduce ..."); a question or a
-statement about reproducing ("How would we reproduce it?", "Explain how to
-reproduce it", "We could not reproduce it") does not. The change is limited to
-tests (the tests-only expression above), or a negated `fix`, `correct` or
-`repair` leaves the defect itself alone: its object is nothing, a pronoun, the
-defect named generically or in the reproduction's own words, or code by its
-name ("don't fix it", "do not fix anything", "without fixing the crash", "no
-fix yet"). "Don't fix the other issues" and "no fixes to other modules" leave
-something else alone and do not count. And nothing else asks for a change: no
-fix in any form, no other change verb opening a clause ("and resolve it",
-"patch it", "make it pass"), and no further step after "then" other than
-reporting, stopping or waiting ("then correct `format_label`"). Any other
-message, including a reproduction request worded otherwise, is routed and
-verified as an ordinary change. These are fixed expressions over the
-operator's words; they decide nothing from a model's wording.
+A reproduction runs only when the operator explicitly chooses it. Words cannot
+tell "only reproduce it" from "reproduce it first; don't fix it yet, then make
+it pass", or a request from a question about reproducing, so they decide
+nothing. They only offer one: when the operator's own words
+(`verification.reproduction_request`) ask to reproduce (`reproduc\w*`) and
+either limit the change to tests (the tests-only expression above) or negate a
+fix, correct or repair ("do not fix it", "without fixing", "no fix yet"; "no
+fixtures" is not one), the conversation asks, without any model call, whether to
+run it as a reproduction (`conversation.REPRODUCTION_OFFER`). Only the reply
+`reproduce only` starts one (`conversation.REPRODUCE_ONLY`); any other reply
+routes the message as an ordinary request, through the routing call and every
+usual check. A message that does not offer one is routed at once.
+`Engine.change` never reads a reproduction from the request's words: it runs
+one only with `reproduction=True`, which the conversation passes on that reply
+and the command line passes with `change --reproduce-only`.
 
-The conversation routes a reproduction as a change in the selected project
-without a routing call. It stands alone: `Engine.change` refuses it
-(`unsupported`, before anything is read or written) with a selected option, an item binding or an
-earlier candidate, and the conversation refuses it typed with an option or sent
-with an option's button (`selection`; the turn ends and the answer can still be
-chosen from). The run records `reproduction_request`, which resume, retry and a
-restart read; the words are never read again.
+On that reply the conversation routes a reproduction as a change in the
+selected project without a routing call. It stands alone: `Engine.change`
+refuses it (`unsupported`, before anything is read or written) with a selected
+option, an item binding or an earlier candidate, and the conversation refuses
+words that offer one typed with an option or sent with an option's button,
+before asking (`selection`; the turn ends and the answer can still be chosen
+from). The run records `reproduction_request` (version 2: the explicit choice),
+which resume, retry and a restart read; the words are never read again.
 
 A reproduction plans and stages only new test modules that a mandatory,
 visible unittest discovery check collects. A plan that names program source, an

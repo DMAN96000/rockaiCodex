@@ -10,12 +10,14 @@ Model replies are scripted. Git, the unittest runs on the local runner and appro
 temporary directory.
 """
 import json
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 from rockflow import verification as V
-from rockflow.core import Check, Stop, load, save
+from rockflow.conversation import REPRODUCTION_OFFER
+from rockflow.core import Check, Settings, Stop, load, save
 from rockflow.engine import REPRODUCTION_ALONE, REPRODUCTION_DONE, REPRODUCTION_EVIDENCE, Engine, _digest
 from rockflow.git import GitRepo
 from rockflow.workspace import Workspace, task_status
@@ -78,10 +80,23 @@ class ReproductionProject(LabelProject):
         self.addCleanup(patcher.stop)
         return self.model
 
+    def offer(self, chat, request):
+        """A request whose words offer a reproduction: RockFlow asks, without any model call, and starts nothing."""
+        asked = self.ws.send(chat, request)
+        self.assertEqual((asked["status"], asked.get("question")), ("route_question", REPRODUCTION_OFFER),
+                         asked.get("error"))
+        self.assertEqual((self.model.routed, self.model.implement_calls), (0, 0))
+        return asked
+
+    def confirmed(self, chat, request):
+        """The offer, then the operator's explicit reply."""
+        self.offer(chat, request)
+        return self.ws.send(chat, "reproduce only")
+
     def reproduce(self, content=FAILING, request=REPRODUCE):
         self.use(dict(path=NEW, old="", new=content))
         chat = self.ws.create_conversation("nursery")["id"]
-        pending = self.ws.send(chat, request)
+        pending = self.confirmed(chat, request)
         self.assertEqual(pending["status"], "needs_input", pending.get("error"))
         self.ran_before_approval = {event["tree"] for event in self.events(pending) if event["stage"] == "check_start"}
         return pending, self.ws.send(chat, approval(pending)), chat
@@ -194,7 +209,7 @@ class Reproduction(ReproductionProject):
             with self.subTest(name):
                 self.use(*edits)
                 chat = self.ws.create_conversation("nursery")["id"]
-                run = self.ws.send(chat, REPRODUCE)
+                run = self.confirmed(chat, REPRODUCE)
                 self.assertEqual(run["status"], "blocked", run.get("error"))
                 self.assertIn("A reproduction only adds new test modules", run["error"])
                 self.assertEqual((self.model.implement_calls, run.get("checkpoint")), (0, None))
@@ -214,14 +229,14 @@ class Reproduction(ReproductionProject):
                            {"from_analysis": "20260101-000000-0000000000", "selection": binding},
                            {"from_change": "20260101-000000-0000000000"}):
                 with self.subTest(sorted(kwargs)), self.assertRaises(Stop) as caught:
-                    engine.change(REPRODUCE, **kwargs)
+                    engine.change(REPRODUCE, reproduction=True, **kwargs)
                 self.assertEqual((str(caught.exception), caught.exception.category), (REPRODUCTION_ALONE, "unsupported"))
         self.assert_target_unchanged()
 
     def test_an_approval_of_an_earlier_tree_runs_nothing(self):
         self.use(dict(path=NEW, old="", new=FAILING))
         chat = self.ws.create_conversation("nursery")["id"]
-        pending = self.ws.send(chat, REPRODUCE)
+        pending = self.confirmed(chat, REPRODUCE)
         self.assertEqual(pending["status"], "needs_input", pending.get("error"))
         checkout = Path(pending["checkout"])
         (checkout / NEW).write_text(FAILING.replace('"moss"', '"MOSS"'))
@@ -270,7 +285,7 @@ class SlowReproduction(ReproductionProject):
 
 
 class Wording(unittest.TestCase):
-    def test_only_an_explicit_request_to_reproduce_without_a_fix_is_a_reproduction(self):
+    def test_only_words_that_ask_to_reproduce_without_a_fix_offer_a_reproduction(self):
         for request, expected in (
                 (REPRODUCE, True),
                 ("Reproduce the crash in the export. Tests only.", True),
@@ -285,72 +300,34 @@ class Wording(unittest.TestCase):
             with self.subTest(request):
                 self.assertIs(V.reproduction_request(request), expected)
 
-    def test_a_request_that_also_asks_for_a_fix_or_asks_a_question_is_not_a_reproduction(self):
-        for request, expected in (
-                # Fix requests whose other words only resemble "no fix": "no fixtures", "without correct rounding",
-                # "do not fix unrelated tests". Each asks for a fix and is routed like any other message.
-                ("Fix the export crash. Reproduce it with a unit test that uses no fixtures.", False),
-                ("Reproduce the case where it prints without correct rounding, then fix it.", False),
-                ("Implement option 1. Reproduce first; do not fix unrelated tests.", False),
-                ("Reproduce the rounding bug, tests only, then correct it.", False),
-                # Questions about reproducing are routed too.
-                ("How would we reproduce the tag spacing issue without fixing it?", False),
-                ("Should we reproduce the tag bug with a failing test only?", False),
-                # Requests still are, however politely put, and whatever else they ask or exclude.
-                ("Can you reproduce the tag bug without fixing it?", True),
-                ("Please reproduce the tag bug with a failing test only.", True),
-                ("Reproduce the tag bug, tests only. Why does it happen?", True),
-                ("Don't fix it yet: reproduce the totals bug first.", True),
-                ("Reproduce the parser error. Tests only; no fixtures needed.", True),
-                ("Reproduce the export crash without fixing the crash.", True),
-                ("Reproduce the rounding bug with a test; don't correct it.", True)):
+    def test_the_words_only_offer_a_reproduction(self):
+        """Words cannot tell "only reproduce it" from "reproduce it first, then fix it", or a request from a question:
+        all of these are offered one, and the operator's reply decides (Routing)."""
+        for request in (
+                "Reproduce the tag bug with a failing test first; don't fix it yet. Once it fails, make format_tag "
+                "strip the spaces.",
+                "Reproduce the label bug, then correct format_label so it returns the label in capitals. Don't fix "
+                "the other issues.",
+                "- Reproduce the tag bug with a failing test, don't fix it yet.\n- Patch format_tag.\n- Run the suite.",
+                "How would we reproduce the tag spacing issue without fixing it?",
+                "Explain how to reproduce the tag spacing bug without fixing it.",
+                "Reproduce the tag bug with a failing test. Do not fix anything.",
+                "Reproduce the tag bug, don\u2018t fix it.",
+                "Reproduce the tag bug, don\u02bct fix it.",
+                "Reproduce the tag bug but don't try to fix it."):
             with self.subTest(request):
-                self.assertIs(V.reproduction_request(request), expected)
+                self.assertTrue(V.reproduction_request(request))
+        for request in ("Fix the export crash. Reproduce it with a unit test that uses no fixtures.",
+                        "Reproduce the tag bug and make it pass."):
+            with self.subTest(request):
+                self.assertFalse(V.reproduction_request(request))
 
-    def test_the_request_is_read_from_its_structure_not_from_single_words(self):
-        """Phrasings from the independent review of the first wording fix, in both directions."""
-        for request, expected in (
-                # Fix requests that mention reproducing, with fix wording other than "fix" or with a restriction
-                # that leaves something else alone.
-                ("Reproduce the label bug, then correct format_label so it returns the label in capitals. "
-                 "Don't fix the other issues.", False),
-                ("Reproduce the label bug with a test (tests only), then correct format_label so it returns "
-                 "capitals.", False),
-                ("Reproduce the parser crash and patch it, without fixing the unrelated test failures.", False),
-                ("Write a test that reproduces the crash, then make it pass. Don't fix the unrelated flaky "
-                 "failures.", False),
-                ("Reproduce the tag bug and make sure it gets fixed. Don't fix the other issues.", False),
-                ("Reproduce the export crash with a test. There is no fix for it yet, so implement one.", False),
-                ("Users report the crash and there is no fix. Reproduce it and resolve it.", False),
-                ("Reproduce the bug and resolve it; no fixes to other modules.", False),
-                ("Reproduce the crash, then make the parser handle empty input. Leave the other crash; "
-                 "don't fix that.", False),
-                # Questions and statements about reproducing.
-                ("Explain how to reproduce the tag spacing bug without fixing it.", False),
-                ("We could not reproduce the tag bug. Don't fix it yet; what do you think?", False),
-                ("Would we be able to reproduce the tag spacing bug without fixing it?", False),
-                ("Can you explain how to reproduce the tag bug without fixing it?", False),
-                ("Please describe how we could reproduce the tag bug, tests only.", False),
-                ("Quick question - how would we reproduce the tag bug without fixing it", False),
-                ("I couldn't reproduce the bug, don't fix it.", False),
-                ("Don't reproduce it, don't fix it.", False),
-                # Reproduction requests in ordinary words.
-                ("Reproduce the tag bug with a failing test. Do not fix anything.", True),
-                ("Reproduce the tag bug, don't fix the code.", True),
-                ("Reproduce the tag bug without fixing format_label.", True),
-                ("Reproduce the tag bug without fixing the underlying cause.", True),
-                ("Don't fix - just reproduce the tag bug.", True),
-                ("Reproduce the tag bug, no fixing.", True),
-                ("Reproduce the tag bug without fixing it; a fix comes in a separate request.", True),
-                ("Reproduce the tag bug but don't try to fix it.", True),
-                ("Reproduce the tag bug, do not yet fix it.", True),
-                ("Reproduce the tag bug, don\u2018t fix it.", True),
-                ("Reproduce the tag bug, don\u02bct fix it.", True),
-                ("Could you add a test that reproduces the tag bug? Don't fix it.", True),
-                ("Reproduce the bug -- don't fix it!", True),
-                ("Reproduce the export crash. It crashes on empty input. Tests only.", True)):
-            with self.subTest(request):
-                self.assertIs(V.reproduction_request(request), expected)
+    def test_reading_the_words_takes_linear_time(self):
+        for request in ("Reproduce" + " " * 32000 + "x", "Reproduce " + "do not " * 4000, "Reproduce, then " * 2000,
+                        "Reproduce " + "no " * 8000 + "fix"):
+            started = time.monotonic()
+            V.reproduction_request(request)
+            self.assertLess(time.monotonic() - started, 0.5)
 
     def test_an_import_failure_the_original_already_had_is_not_the_reproductions(self):
         check = Check(name="regression", argv=("python", "-m", "unittest", "discover", "-s", "tests", "-v"),
@@ -393,7 +370,8 @@ class Wording(unittest.TestCase):
 
 
 class Routing(ReproductionProject):
-    """Messages that mention reproducing but are not reproductions go through the routing call as before."""
+    """Words only offer a reproduction. Any reply but "reproduce only" routes the message through the routing call as
+    before, and a message whose words offer none is routed at once."""
 
     def assert_routed_as_a_change(self, run):
         self.assertEqual(self.model.routed, 1, run.get("error"))
@@ -403,40 +381,57 @@ class Routing(ReproductionProject):
         self.assertNotIn("Reproduction run", (run.get("error") or "") + (run.get("question") or ""))
         self.assertNotIn("A reproduction only adds new test modules", run.get("error") or "")
 
-    def test_a_fix_request_that_says_no_fixtures_is_a_fix(self):
+    def test_a_test_first_fix_request_is_offered_and_any_other_reply_routes_it_as_a_fix(self):
+        self.use(SOURCE_EDIT, dict(path=NEW, old="", new=FAILING))
+        chat = self.ws.create_conversation("nursery")["id"]
+        self.offer(chat, "Reproduce the label bug with a failing test first; don't fix it yet. Once it fails, make "
+                         "format_label return the label in capitals.")
+        run = self.ws.send(chat, "No, fix it as described.")
+        self.assert_routed_as_a_change(run)
+        self.assertIn(SOURCE, self.ws.engine("nursery").status(run["id"])["plan"]["paths"])
+
+    def test_a_question_is_offered_and_any_other_reply_routes_it(self):
+        self.use(dict(path=NEW, old="", new=FAILING))
+        chat = self.ws.create_conversation("nursery")["id"]
+        self.offer(chat, "How would we reproduce the tag spacing issue without fixing it?")
+        run = self.ws.send(chat, "Just answer the question.")
+        self.assert_routed_as_a_change(run)  # This scripted router answers every message with a change.
+
+    def test_a_fix_request_whose_words_offer_nothing_is_routed_at_once(self):
         self.use(SOURCE_EDIT, dict(path=NEW, old="", new=FAILING))
         chat = self.ws.create_conversation("nursery")["id"]
         run = self.ws.send(chat, 'Fix labels.format_label so that it returns the label in capitals. Add a test that '
                                  'reproduces it first; it needs no fixtures.')
         self.assert_routed_as_a_change(run)
-        self.assertGreaterEqual(self.model.implement_calls, 1)
         self.assertIn(SOURCE, self.ws.engine("nursery").status(run["id"])["plan"]["paths"])
 
-    def test_a_fix_request_worded_with_correct_and_another_restriction_is_a_fix(self):
-        self.use(SOURCE_EDIT, dict(path=NEW, old="", new=FAILING))
-        chat = self.ws.create_conversation("nursery")["id"]
-        run = self.ws.send(chat, "Reproduce the label bug, then correct format_label so it returns the label in "
-                                 "capitals. Don't fix the other issues.")
-        self.assert_routed_as_a_change(run)
-        self.assertIn(SOURCE, self.ws.engine("nursery").status(run["id"])["plan"]["paths"])
-
-    def test_a_request_to_explain_how_to_reproduce_goes_to_the_router(self):
-        self.use(dict(path=NEW, old="", new=FAILING))
-        chat = self.ws.create_conversation("nursery")["id"]
-        run = self.ws.send(chat, "Explain how to reproduce the tag spacing bug without fixing it.")
-        self.assert_routed_as_a_change(run)
-
-    def test_do_not_fix_anything_is_a_reproduction(self):
+    def test_do_not_fix_anything_reproduces_on_the_explicit_reply(self):
         pending, run, chat = self.reproduce(request="Reproduce the tag bug with a failing test. Do not fix anything.")
         self.assertTrue(pending["question"].startswith("Reproduction run: nothing has run."), pending["question"])
         self.assert_evidence_only(run, chat, "defect_reproduced")
 
-    def test_a_question_about_reproducing_goes_to_the_router(self):
-        self.use(dict(path=NEW, old="", new=FAILING))
-        chat = self.ws.create_conversation("nursery")["id"]
-        run = self.ws.send(chat, "How would we reproduce the tag spacing issue without fixing it?")
-        self.assert_routed_as_a_change(run)  # This scripted router answers every message with a change.
+    def test_the_command_line_reproduces_only_with_its_flag(self):
+        from rockflow.__main__ import main
+        from rockflow.engine import REPRODUCTION_MODE
+        for flag, expected in ((["--reproduce-only"], REPRODUCTION_MODE), ([], None)):
+            with self.subTest(flag=flag):
+                self.use(dict(path=NEW, old="", new=FAILING))
+                engine = Engine(Settings.parse(load(self.config), self.config.parent), self.model)
+                shown = []
+                with patch("rockflow.__main__.project", return_value=engine), \
+                        patch("rockflow.__main__.show_change", side_effect=lambda _, state: shown.append(state) or 0):
+                    main(["--config", str(self.config), "change", REPRODUCE] + flag)
+                self.assertEqual(engine.status(shown[0]["id"]).get("reproduction_request"), expected)
 
+    def test_the_engine_never_infers_a_reproduction_from_words(self):
+        self.use(SOURCE_EDIT, dict(path=NEW, old="", new=FAILING))
+        engine = Engine(Settings.parse(load(self.config), self.config.parent), self.model)
+        request = 'Reproduce the tag bug: labels.format_tag(" MOSS ") should return "moss". Do not fix it.'
+        self.assertTrue(V.reproduction_request(request))
+        state = engine.status(engine.change(request)["id"])
+        self.assertNotIn("reproduction_request", state)
+        self.assertNotIn("reproduction", state)
+        self.assertIn(SOURCE, state["plan"]["paths"])  # An ordinary change: no reproduction scope was applied.
 
 if __name__ == "__main__":
     unittest.main()

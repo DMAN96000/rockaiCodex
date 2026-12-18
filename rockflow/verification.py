@@ -422,86 +422,24 @@ def characterization(request):
 
 
 _REPRODUCE = re.compile(r"\breproduc\w*", re.I)
-# A reproduction is decided from the structure of the operator's words, not from any one word. Three things must hold:
-# a clause asks for the reproduction in the imperative, a restriction leaves the defect itself alone (or the change is
-# limited to tests), and nothing else in the request asks for a change. Every other message is routed as before.
-_REPRO_CLAUSES = re.compile(r"(?<=[.!?])\s+|[;:]\s+|\s+[-–—]+\s+|[—–]|,?\s+(?:and\s+)?then\b|,\s*(?:but|so)\b", re.I)
-# The clause opens with the request itself: "Reproduce ...", "Write a test that reproduces ...", politely or not.
-# "Explain how to reproduce", "How would we reproduce", "We could not reproduce" and "Don't reproduce" do not.
-_REPRO_ASKED = re.compile(r"^\W*(?:(?:please|first|now|just|also|ok(?:ay)?)\W+|(?:can|could|would|will)\s+you\s+)*"
-                    r"(?:reproduc\w*|(?:write|add|create)\b.*\breproduc\w*)", re.I)
-_REPRO_NOT = r"(?:do not|don[’'‘ʼ]?t|without|never)"
-# Words that can stand between the negation and the verb: "do not yet fix", "don't try to fix", "do not attempt a fix".
-_REPRO_FILLER = r"(?:(?:yet|try|attempt|bother|ever|to|a|an)\s+)*"
-_REPRO_KEEP = re.compile(_REPRO_NOT + r"\s+" + _REPRO_FILLER + r"(?:fix|correct|repair)(?:ing|es)?\b(?P<object>[^.;:!?,)—–]*)"
-                   r"|\bno\s+(?:fix(?:es|ing)?|corrections?|repairs?)\b(?P<rest>[^.;:!?,)—–]*)", re.I)
-# What the restriction may name: the defect, generically or in the reproduction's own words, or code by its name.
-_REPRO_DEFECT = {"it", "this", "that", "them", "the", "a", "an", "its", "anything", "nothing", "yet", "now", "for",
-               "either", "here", "just", "please", "needed", "required", "bug", "bugs", "defect", "defects", "issue",
-               "issues", "problem", "problems", "crash", "crashes", "error", "errors", "failure", "failures",
-               "regression", "code", "source", "behavior", "behaviour", "underlying", "root", "cause", "itself"}
-# Any change the request still asks for once its negated mentions are set aside: a fix in any form, or another change
-# verb that opens a clause or follows "and", "so" or "then" with something to change.
-_REPRO_NEGATED = re.compile(r"(?:" + _REPRO_NOT + r"|\bno|\bnot)\s+" + _REPRO_FILLER + r"\w+(?:\s+(?:or|and|nor)\s+\w+)*",
-                            re.I)
-_REPRO_A_FIX = re.compile(r"\b(?:a|an|the|any|no|separate|later|own|its|their)\s+(?:\w+\s+)?(?:fix(?:es)?|repairs?)\b", re.I)
-_REPRO_CHANGE = re.compile(
-    r"\b(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?)\b"
-    r"|(?:^|[.;:!?,]\s*|\b(?:and|so|then|also|please)\s+)(?:correct|patch|resolve|address|implement|change|update"
-    r"|modify|edit|rewrite|refactor|adjust)\w*\s+(?:(?:it|them|this|that|these|those|the|a|an|one|its|their)\b"
-    r"|\w+(?:[_.]\w+)+|\w+\(\))"
-    r"|\bmake\s+(?:it|them|this|that|the\s+\w+(?:\s+\w+)?)\s+(?:pass|work)\b|\b(?:and|so|also)\s+make\s+(?!sure\b)"
-    r"|\bget\s+(?:it|them|this|that)\s+(?:fixed|corrected|repaired|working)\b", re.I | re.M)
-
-
-# "Then" introduces a further step. One that only reports, stops or waits leaves a reproduction a reproduction; any
-# other ("then make format_label return capitals") is a change the request asks for.
-_REPRO_THEN = re.compile(r"(?:^|[,.;:]\s*|\s)(?:and\s+)?then\s+(?:please\s+)?(?P<step>[\w’']+)", re.I)
-_REPRO_AFTERWARDS = {"stop", "report", "record", "show", "tell", "explain", "describe", "summarize", "summarise", "wait",
-                     "ask", "run", "list", "share", "let", "confirm", "check", "i", "i'll", "i’ll", "we", "we'll", "we’ll",
-                     "it", "that", "this", "the", "you", "nothing"}
-
-
-def _leaves_the_defect(words, own):
-    """True when a restriction's object names only the defect being reproduced (or nothing at all)."""
-    return len(words) <= 8 and all(word.lower() in _REPRO_DEFECT or word.lower() in own or re.search(r"[_.(]", word)
-                                   for word in words)
+# A negated fix, correct or repair anywhere in the request ("do not fix it", "without fixing", "no fix yet", "don't
+# try to fix it"). "No fixtures" is not one.
+_NO_FIX = re.compile(r"\b(?:do not|don[’'‘ʼ]?t|dont|without|never|no|not)\s+(?:(?:yet|try|attempt|to|a|an)\s+)*"
+                     r"(?:fix(?!ture)|correct|repair)\w*", re.I)
 
 
 def reproduction_request(request):
-    """True when the operator's own request explicitly asks to reproduce a defect without fixing it. Never read from
-    a model's wording.
+    """True when the operator's own words may ask to reproduce a defect without fixing it: they ask to reproduce
+    ("reproduce", "reproduction", "reproducing") and either limit the change to tests (tests_only) or negate a fix
+    ("do not fix it", "without fixing", "no fix yet", likewise correct or repair). Never read from a model's wording.
 
-    - A clause asks for it in the imperative ("Reproduce ...", "Write a test that reproduces ...", "Can you reproduce
-      ...?", "Please reproduce ..."). A question or statement about reproducing is not one ("How would we reproduce
-      it?", "Explain how to reproduce it", "We could not reproduce it").
-    - The change is limited to tests (tests_only), or a restriction leaves the defect itself alone: a negated fix,
-      correct or repair whose object is nothing, a pronoun, the defect named generically or in the reproduction's own
-      words, or code by its name ("don't fix it", "do not fix anything", "without fixing the crash", "no fix yet").
-      "Don't fix the other issues" or "no fixes to other modules" leave something else alone and do not count.
-    - Nothing else asks for a change: no fix in any form ("then fix it", "make sure it gets fixed"), no other change
-      verb opening a clause ("and resolve it", "patch it", "make it pass"), and no further step after "then" other
-      than reporting, stopping or waiting ("then correct format_label", "then make the parser handle empty input").
-    Anything else, including a reproduction request worded otherwise, is routed like any other message and verified
-    as a change: the safe direction, since that keeps the ordinary review, proof and acceptance.
+    This only offers a reproduction. Words cannot tell "only reproduce it" from "reproduce it first, then fix it", so
+    nothing is decided from them: the conversation asks, and only the operator's explicit reply starts a reproduction
+    (rockflow.conversation.REPRODUCE_ONLY). Any other reply, and every message this does not match, is handled as an
+    ordinary request.
     """
     request = request or ""
-    clauses = [clause.strip() for clause in _REPRO_CLAUSES.split(request) if clause and clause.strip()]
-    asked = [clause for clause in clauses if _REPRO_ASKED.search(clause)]
-    if not asked:
-        return False
-    if _REPRO_CHANGE.search(_REPRO_A_FIX.sub(" ", _REPRO_NEGATED.sub(" ", request))):
-        return False
-    if any(step.group("step").lower() not in _REPRO_AFTERWARDS for step in _REPRO_THEN.finditer(request)):
-        return False
-    if tests_only(request):
-        return True
-    own = {word.lower() for clause in asked for word in re.findall(r"\w+", clause)}
-    for found in _REPRO_KEEP.finditer(request):
-        words = re.findall(r"[\w.()]+", found.group("object") if found.group("object") is not None else found.group("rest"))
-        if _leaves_the_defect([word.strip(".") for word in words if word.strip(".")], own):
-            return True
-    return False
+    return bool(_REPRODUCE.search(request) and (tests_only(request) or _NO_FIX.search(request)))
 
 
 def characterization_intent(request):

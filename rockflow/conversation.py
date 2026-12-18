@@ -87,6 +87,14 @@ _ANY = re.compile(r"\b" + _PICK + r"\s*(?:number\s+|no\.\s*|#\s*)?(\d{1,3})\b|\b
 _BARE = re.compile(r"\W*(?:the\s+)?(?:" + _PICK + r"\s*)?(?:number\s+|#\s*)?(\d{1,3}|" + "|".join(_ORDINAL_WORDS)
                    + r")\b(?:\s+" + _PICK + r"\b)?", re.I)
 SELECT_AGAIN = "That names more than one option. Which one displayed option do you want to implement?"
+# A reproduction starts only on the operator's explicit reply to this question, never from the words of the request:
+# "Reproduce it first; don't fix it yet, then make it pass" reads like a reproduction and asks for a fix.
+REPRODUCTION_OFFER = (
+    "This reads as a request to reproduce a defect without fixing it. A reproduction run adds new test modules only, "
+    "runs the checks once on the original code with those tests, records what they observed and stops: nothing is "
+    "fixed, reviewed or offered for Accept. To run it that way, reply: reproduce only. Any other reply handles your "
+    "message as an ordinary request.")
+REPRODUCE_ONLY = re.compile(r"\s*reproduce only[.!]?\s*", re.I)
 
 
 def _missing(number, count):
@@ -200,11 +208,16 @@ def route(engine, record, assessment):
     # A button sends the binding of the option it showed. The message may name it too, but never another one.
     pressed = state.get("selection") if (state.get("selection") or {}).get("origin") == "button" else None
     if reproduction_request(state["message"]):
-        # Decided from the operator's own words, without a routing call: a change run of its own in this project.
-        # It never implements an option, typed or pressed, and never revises an earlier candidate.
+        # Offered from the operator's words and started only by their explicit reply, without a routing call: a
+        # change run of its own in this project. It never implements an option, typed or pressed, and never revises
+        # an earlier candidate. Any other reply routes the message as usual.
         if implement or pressed is not None:
             raise Stop(REPRODUCTION_ALONE, category="selection")
-        return {"action": "change", "target": engine.cfg.repo.name}
+        replies = [answer["answer"] for answer in state["answers"] if answer.get("about") == "reproduction"]
+        if not replies:
+            return {"question": REPRODUCTION_OFFER, "about": "reproduction"}
+        if REPRODUCE_ONLY.fullmatch(replies[-1]):
+            return {"action": "change", "target": engine.cfg.repo.name, "reproduction": True}
     if pressed is not None:
         if number is None and not problem:
             number, implement = pressed.get("display_number"), True
@@ -886,4 +899,5 @@ class Conversation:
                     raise
                 # Otherwise not readable here: the engine refuses it with its own reason, as before.
         return engine.change(message, key=state["run"], answers=state["answers"],
-                             from_analysis=source["id"] if same_source else None, model_selection=selection)
+                             from_analysis=source["id"] if same_source else None, model_selection=selection,
+                             reproduction=decision.get("reproduction") is True)

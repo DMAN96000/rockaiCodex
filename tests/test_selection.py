@@ -357,8 +357,9 @@ class SelectionTests(unittest.TestCase):
                          items.item_at(state["published"], 2)["id"])
 
     def test_a_reproduction_never_implements_a_selected_option(self):
-        """A reproduction stands alone. Typed with an option, sent with an option's button or passed to the engine
-        with an item, it is refused before routing and planning, and the answer can still be chosen from."""
+        """A reproduction stands alone. Typed with an option, sent with an option's button or asked of the engine
+        (reproduction=True) with an item, it is refused before routing and planning, and the answer can still be
+        chosen from."""
         state = self.analysed()
         request = "Reproduce the missing waiting reason with a failing test only; do not fix it."
         before = len(self.calls)
@@ -371,7 +372,7 @@ class SelectionTests(unittest.TestCase):
         engine = self.engine()
         for kwargs in ({"recommendation": 2}, {"selection": items.binding(state["published"], 2, "api")}):
             with self.subTest(sorted(kwargs)), self.never_started(), self.assertRaises(Stop) as caught:
-                engine.change(request, from_analysis=state["id"], **kwargs)
+                engine.change(request, from_analysis=state["id"], reproduction=True, **kwargs)
             self.assertEqual(caught.exception.category, "unsupported")
         self.assertFalse(self.branches())
         self.talk("Implement option 2")
