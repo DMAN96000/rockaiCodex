@@ -116,9 +116,28 @@ and `verification` of `{expectation, required: bool, condition?}`), `open_questi
 and `kind` of `question`, `experiment` or `evidence`; at most 12) and an optional report-wide
 `verification`. Unknown, missing, mistyped or out-of-range fields, booleans used as numbers,
 duplicate or dangling finding references and unknown enum values are refused with the field named,
-through the existing bounded correction. A reply that never meets the contract records
+through the existing bounded correction. A finding's `claim` and `qualification` are each at most
+2000 characters and its `evidence` lists 1 to 12 paths of at most 400; `PROMPT` states these limits
+from the validator's own constants. A text field that breaks its rule is refused with its path and
+what is wrong, never its text: empty, blank, the length and how far it is over the limit, the JSON
+type it has instead, a NUL character or invalid UTF-8. A reply that never meets the contract records
 `contract_validation: {status: "failed", error}`, publishes nothing and is never read as an older
 reply.
+
+A report whose only problems are finding `qualification` values that break the text rule gets one
+field repair in place of the whole-reply correction it would otherwise get. "Only" is established by
+the validator itself: the reply must pass with each of those fields provisionally satisfied. The
+repair is one `analysis` call whose system prompt is `items.REPAIR_PROMPT` and whose context holds
+only `field_repair`: each named field with its limit and diagnostic, and the findings they belong to
+(a current value is sent back only when it is text that is merely too long). The reply must be
+exactly `{"replacements": {"findings[N].qualification": "..."}}` with one entry per named field. The
+replacements are merged into the reply as returned, every other field unchanged, and the merged report
+goes through every check a report gets before it is published. The repair is made only where that
+correction would be, within the same `invalid_responses`, per-role and per-run call budgets, never
+twice in one request, and a temporary failure of it is retried like any call. `field_repair` in
+`run.json` records the fields (paths, limits, problem codes, lengths) and the outcome. A repair that
+is invalid, names another field, leaves one out or still breaks the rule stops the analysis with the
+precise diagnostic: nothing is published and no option can be selected.
 
 RockFlow, not the model, decides what each item permits. A proposed change is `eligible` only when
 it names at least one target, has at least one required verification, declares no blocker, and rests

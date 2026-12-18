@@ -167,7 +167,7 @@ class Engine:
             raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
 
     def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None,
-             review_tree=None, correction_base=None, evidence_read=None, attachments=None):
+             review_tree=None, correction_base=None, evidence_read=None, attachments=None, repair=None):
         """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it.
         prompt replaces the role's own instructions: a contract analysis is asked for the contract's reply.
 
@@ -176,6 +176,12 @@ class Engine:
 
         attempts caps the calls of this one request below the role's budget. With 1 the request is a single
         call: a reply that cannot be used, or a temporary failure, ends it and is not tried again.
+
+        repair(value) names the fields of a reply that validate refused when they are its only problems (see
+        rockflow.items.repairable), else None. Such a reply gets one field repair in place of the whole-reply
+        correction it would otherwise get: one call that asks only for those fields, merged into the reply, which is
+        then validated again in full. It is made only where that correction would be, within the same call budgets,
+        once per request; a repair that does not give a valid reply ends the request.
         """
         self.check_retry_time(record.state)
         if attachments and not accepts_png(self.model):
@@ -196,6 +202,7 @@ class Engine:
         invalid = 0
         failed_replies, output_limits = set(), 0  # Consecutive invalid replies: identical ones cannot succeed.
         failed_errors = set()  # The same refusal after its correction: asking again would repeat the same call.
+        field_repair, repair_spent = None, False  # The one field repair of this request: (reply, fields) until asked.
         review_mode = record.state.get("review_preset") is not None
         notes = {} if review_mode else {k: v[-6:] for k, v in read_notes(self).items() if v}
         while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, budgets.context_bytes // 8):
@@ -226,37 +233,42 @@ class Engine:
                 progress["decision"] = ("Does the requested implementation already provide the proposed behavior? "
                                         "If so, return a discuss_or_clarify item explaining why to keep the current behavior. "
                                         "Cite the exact path from each read. A report still needs at least one item.")
-            memory = [] if review_mode else list(self.decisions)
-            while memory and len(json.dumps(memory, ensure_ascii=True)) > budgets.context_bytes // 4:
-                memory.pop(0)
-            payload = {"project_decisions": memory, **context, "observations": observations, "inspection_progress": progress}
-            if notes:
-                payload["project_notes"] = notes
-            if error:
-                payload["response_error"] = error
-            if continuation:
-                payload["inspection_continuation"] = continuation
-            prior_omitted = omitted
-            while len(observations) > 1 and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
-                observations.pop(0)
-                omitted += 1
-            if observations and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
-                if dependency:
-                    return validate(contract.missing_dependency(dependency, "The requested source exceeded the context budget."))
-                observations.clear()
-                omitted += 1
-                payload["response_error"] = (
-                    "The latest inspection page exceeded the context budget. Request fewer items or a smaller read window."
-                )
-            progress["omitted_observations"] = omitted
-            if omitted != prior_omitted:
-                record.note("context_compacted", role=role, omitted_observations=omitted)
-            if len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
-                raise Stop(
-                    f"{role} exceeded the source context limit with required evidence. "
-                    "Split the task or adjust the configured context budget within the model's limits.",
-                    category="budget",
-                )
+            if field_repair:
+                # The one field repair asks only for the named fields, beside the findings they belong to. Neither
+                # the report's context nor a whole report is sent or asked for again.
+                payload = contract.repair_request(*field_repair)
+            else:
+                memory = [] if review_mode else list(self.decisions)
+                while memory and len(json.dumps(memory, ensure_ascii=True)) > budgets.context_bytes // 4:
+                    memory.pop(0)
+                payload = {"project_decisions": memory, **context, "observations": observations, "inspection_progress": progress}
+                if notes:
+                    payload["project_notes"] = notes
+                if error:
+                    payload["response_error"] = error
+                if continuation:
+                    payload["inspection_continuation"] = continuation
+                prior_omitted = omitted
+                while len(observations) > 1 and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                    observations.pop(0)
+                    omitted += 1
+                if observations and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                    if dependency:
+                        return validate(contract.missing_dependency(dependency, "The requested source exceeded the context budget."))
+                    observations.clear()
+                    omitted += 1
+                    payload["response_error"] = (
+                        "The latest inspection page exceeded the context budget. Request fewer items or a smaller read window."
+                    )
+                progress["omitted_observations"] = omitted
+                if omitted != prior_omitted:
+                    record.note("context_compacted", role=role, omitted_observations=omitted)
+                if len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                    raise Stop(
+                        f"{role} exceeded the source context limit with required evidence. "
+                        "Split the task or adjust the configured context budget within the model's limits.",
+                        category="budget",
+                    )
             record.state["model_calls"] = run_calls + 1
             if role == "review" and record.state.get("checkpoint"):
                 record.state["verify_checkpoint"] = True
@@ -276,19 +288,21 @@ class Engine:
                 explorer.delivered_paths = delivered_paths
                 explorer.read_paths = reads
                 explorer.refused_paths = refused - reads
-            system = COMMON + "\n\n" + (prompt or ROLES[role]) + suffix
+            system = contract.REPAIR_PROMPT if field_repair else COMMON + "\n\n" + (prompt or ROLES[role]) + suffix
             review_call = None
             if role == "review":
                 review_call = review_input(run_calls + 1, system, payload, review_tree, correction_base)
                 record.state.setdefault("review_calls", []).append(review_call)
             # The suffix is outside the context budget, so its size is recorded whenever one is sent.
+            images = attachments if not field_repair else None  # A field repair needs no screenshot.
             record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
-                        **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix else {}),
-                        **({"attachments": len(attachments)} if attachments else {}))  # A count, never the image.
+                        **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix and not field_repair else {}),
+                        **({"attachments": len(images)} if images else {}),  # A count, never the image.
+                        **({"field_repair": len(field_repair[1])} if field_repair else {}))
             record.state.pop("model_diagnostic", None)
             try:
                 # Every other call keeps the three-argument form every adapter has always been given.
-                reply = (self.model.complete(role, system, payload, attachments=attachments) if attachments
+                reply = (self.model.complete(role, system, payload, attachments=images) if images
                          else self.model.complete(role, system, payload))
             except TemporaryFailure as exc:
                 if review_call is not None:
@@ -344,9 +358,14 @@ class Engine:
                 record.note("temporary_recovered", role=role, retries=temporary_tries)
                 temporary_tries = 0
             continuation = {}
+            repairing, field_repair = field_repair, None  # The repair call came back: it is never asked again.
+            value, repair_fields = None, None
             try:
                 value = model_object(reply, allow_fence=not getattr(self.model, "normalizes_json_fence", False),
                                      max_chars=getattr(self.model, "response_limit", 200000))
+                if repairing:
+                    # Exactly the named fields, merged into the reply as it was. The whole is validated below.
+                    value = contract.repaired(*repairing, value)
                 automatic_read = None
                 if "inspect" not in value:
                     if inspect and not delivered_source:
@@ -358,7 +377,11 @@ class Engine:
                     except Stop:
                         if role == "review" and context.get("blocking_findings"):
                             record.state["verify_checkpoint"] = False
+                        if repair is not None and not repair_spent:
+                            repair_fields = repair(value)
                         raise
+                    if repairing:
+                        record.state["field_repair"]["outcome"] = "repaired"
                     if evidence_read:
                         missing = evidence_read(validated, observations)
                         if missing:
@@ -441,6 +464,15 @@ class Engine:
                     record.note("inspection_budget", role=role, error=error)
                 else:
                     record.note("invalid_response", role=role, error=error, category=exc.category)
+                kept = ("policy", "malformed_json", "likely_truncation", "response_size", "output_limit")
+                if repairing:
+                    # The one field repair did not give a valid reply. Neither it nor a whole new reply is asked for:
+                    # the request ends with what was wrong.
+                    record.state["field_repair"]["outcome"] = "failed"
+                    raise Stop(f"{role} returned invalid responses: the field repair did not give a valid reply: "
+                               f"{str(exc).rstrip('.')}." + self._invalid_cause(
+                                   exc.category, record.state.get("model_diagnostic", {}), repeated),
+                               category=exc.category if exc.category in kept else "invalid_response") from exc
                 if (invalid >= budgets.invalid_responses or repeated or corrected or output_limits >= 2
                         or (attempts and call >= limit)):
                     if exc.category == "budget":
@@ -451,9 +483,20 @@ class Engine:
                         "same question again." + (" Next: ask for a change inside the project's read and write scope "
                         "and configured checks, or change the project's setup." if exc.category == "policy" else "")
                         if corrected else ""), category=(
-                        exc.category if exc.category in ("policy", "malformed_json", "likely_truncation", "response_size",
-                                                         "output_limit") else "invalid_response"
+                        exc.category if exc.category in kept else "invalid_response"
                     )) from exc
+                if repair_fields:
+                    # In place of the whole-reply correction this reply would get, one call asks for the named fields.
+                    if not progress["calls_remaining"]:
+                        raise Stop(f"{role} returned invalid responses: {str(exc).rstrip('.')}. No model call remained "
+                                   "for a field repair.", category="budget") from exc
+                    if len(json.dumps(contract.repair_request(value, repair_fields), ensure_ascii=True)) <= budgets.context_bytes:
+                        field_repair, repair_spent, error = (value, repair_fields), True, ""
+                        # Field paths, limits, problem codes and lengths: never the text.
+                        fields = [{key: field[key] for key in ("field", "limit", "problems", "characters") if key in field}
+                                  for field in repair_fields]
+                        record.state["field_repair"] = {"role": role, "fields": fields, "outcome": "requested"}
+                        record.note("field_repair", role=role, fields=fields)
                 continue
             if "inspect" in value:
                 if review_call is not None:
@@ -1195,6 +1238,18 @@ class Engine:
                 return contract.delegated_read(report, observations, self._target_scope(repo, state["base"], explorer, evidence))
             return None
 
+        def repair(value):
+            # Finding qualifications that break the text rule are repairable only when they are the reply's only
+            # problems: the same validator must pass the reply with each of them provisionally satisfied.
+            fields = contract.repairable(value)
+            if not fields:
+                return None
+            try:
+                validate(contract.provisional(value, fields))
+            except Stop:
+                return None
+            return fields
+
         if (state.get("guidance_selection") or {}).get("source") == "pending":
             self._choose_guidance(record)
         if state.get("evidence_structure") == "pending":
@@ -1217,6 +1272,7 @@ class Engine:
                 # A screenshot answer is never implemented, so there is no proposed change to check behind it.
                 evidence_read=evidence_read if version is not None and not visual else None,
                 attachments=(attachment,) if visual else None,
+                repair=repair if version is not None else None,
             )
         except Stop as exc:
             if version is not None and exc.category not in ("rate_limit", "temporary_failure", "budget", "attachment"):

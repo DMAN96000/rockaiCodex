@@ -278,7 +278,8 @@ def _activity(directory):
                 step = _LOCAL_STEPS.get(stage)
                 if stage == "model_call":
                     number += 1
-                    prefix = f"- Model call {number} ({role}) at {at} | "
+                    kind = ", field repair" if event.get("field_repair") else ""
+                    prefix = f"- Model call {number} ({role}{kind}) at {at} | "
                     pending = (len(lines), role, prefix)
                     lines.append(prefix + "transport metadata not available")
                     step = f"Waiting for model reply ({role})"
@@ -293,6 +294,8 @@ def _activity(directory):
                 elif stage == "invalid_response":
                     reason = _fixed(event.get("category"), ("output_limit", "likely_truncation", "malformed_json"))
                     step = f"Model reply rejected ({reason})"
+                elif stage == "field_repair":
+                    step = f"Field repair requested ({role})"
                 elif stage in ("model_failed", "temporary_failure"):
                     step = "Local inspection failed" if event.get("operation") == "inspection" else "Model call failed"
                 if step:
