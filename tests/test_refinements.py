@@ -256,6 +256,24 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(ready["proof_of_fix"]["fail_to_pass"], [])
         self.assertIn("preserves_defect", str(ready["attempts"][-1]["review"]))
 
+    def test_characterization_worded_as_regression_tests_still_asks_about_a_contradicted_finding(self):
+        """"Regression tests" in a characterization request is not a fix, and it hides no contradicted finding."""
+        self.cli("talk", "Analysis only. Find defects.")
+        self.model.mode = "characterize"
+        self.cli("talk", "Write characterization regression tests only", code=2)
+        _, pending = self.state()
+        self.assertEqual(pending["status"], "needs_input", pending.get("error"))
+        self.assertIn("test_zero", pending["question"])
+        self.assertIn("keep characterization", pending["question"])
+        self.assertEqual(self.repo.head(pending["branch"]), self.original)
+        self.cli("talk", "keep characterization")
+        _, ready = self.state()
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual((ready["proof_of_fix"]["category"], ready["proof_of_fix"]["fail_to_pass"]),
+                         ("characterization", []))
+        self.assertIn("preserves_defect", str(ready["attempts"][-1]["review"]))
+        self.assertEqual(self.repo.head("main"), self.original)
+
     def test_model_failures_have_redacted_diagnostics_and_distinct_categories(self):
         for raw, category in [('{"edits":[{"new":"private-token', "likely_truncation"),
                               ('{"private-token":!}', "malformed_json")]:

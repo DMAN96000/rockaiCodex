@@ -24,6 +24,7 @@ CATEGORIES = {
     "bug_fix": "bug fix: fail-before/pass-after expected",
     "refactor": "behavior-preserving refactor: no fail-before expected",
     "new_feature": "new feature",
+    "characterization": "characterization: tests record current behavior, no fix claimed",
 }
 
 

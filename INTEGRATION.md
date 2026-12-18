@@ -735,6 +735,34 @@ Continue runs the original suite again.
   starts (too long, or a model pick the adapter cannot run) is refused first,
   and the candidate stays as it stopped.
 
+### Explicit test-only characterization
+
+A request is an explicit characterization when the operator's own words
+(`verification.characterization`) both limit the change to tests (the
+tests-only expression: `tests only`, `test-only`, `only add|write|modify
+tests`, `do not edit|modify|change (application) source`) and name
+characterization (`characteri[sz]\w*`). A selected option's text, a weekly
+task and any model wording never count. In such a request "regression
+test(s)" (or "regression test cases", "regression suite") names a kind of test
+and is not read as defect wording; every other defect word ("fix", "bug",
+"broken", "a regression in") still makes it a fix
+(`verification.characterization_intent`).
+
+Whether the candidate is that characterization is decided from facts
+(`verification.characterizes`): it adds only new test modules (and empty
+package markers under a tests directory), changes no file the original has,
+every new module has identified tests, and every added test was compared on
+both versions with complete inventories and passed on both. It is then
+recorded as `proof_of_fix` status `not_applicable`, category and reason code
+`characterization`, and goes on to the independent review and the normal
+`ready` state and Accept. The mandatory checks, the test-run approval of the
+exact tree, protected tests, the asset guard and the review's
+`preserves_defect` comparison (and the `keep characterization` reply) are
+unchanged. A candidate that is not such a characterization is read as its words
+always were: when they said "regression tests" it is a fix, and tests that pass
+on both versions leave it an unverified fix that cannot be accepted. A request
+with any other defect wording is a fix whatever else it says.
+
 ### Declared UI observations
 
 A project test module can declare what one of its tests observes in the UI as

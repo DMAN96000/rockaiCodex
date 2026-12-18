@@ -27,6 +27,7 @@ PROOF_REASON_CODES = {
     "candidate_only_api": "The fix's tests depend on code only the candidate defines.",
     "behavior_preserving_refactor": "A behavior-preserving refactor is not expected to fail before.",
     "passes_on_both": "The changed tests also pass on the original code.",
+    "characterization": "Characterization tests only: every added test passed on the original code and on the candidate.",
 }
 
 
@@ -397,6 +398,60 @@ _MISSING = re.compile(
     r"|TypeError: (?:[\w.]+\.)?(?P<call>\w+)\(\) got an unexpected keyword argument '(?P<keyword>\w+)'")
 _BLOCK = re.compile(r"^={70}\r?\n(?:FAIL|ERROR): (\w+) \(([\w.]+)\)[^\n]*\n(.*?)(?=^={70}\r?$|^-{70}\r?\nRan |\Z)",
                     re.M | re.S)
+
+
+# The operator's words that limit a change to tests.
+_TESTS_ONLY = re.compile(r"\b(?:tests?[ -]only|only (?:add|write|modify) tests|do not (?:edit|modify|change) (?:application )?source)\b",
+                         re.I)
+_CHARACTERIZE = re.compile(r"\bcharacteri[sz]\w*", re.I)
+# "Regression tests" names a kind of test. Only that phrase is read differently in a characterization request: any
+# other defect wording there ("fix", "bug", "a regression in") still makes it a fix.
+_REGRESSION_TESTS = re.compile(r"\bregression[ -](?=(?:tests?|cases?|suites?)\b)", re.I)
+
+
+def tests_only(request):
+    """True when the operator's request limits the change to tests."""
+    return bool(_TESTS_ONLY.search(request or ""))
+
+
+def characterization(request):
+    """True when the operator's own request explicitly asks for characterization tests only: it limits the change to
+    tests (tests_only) and names characterization ("characterize", "characterization", "characterise"). Never read
+    from a model's wording. Whether a candidate is such a characterization is decided from it (characterizes)."""
+    return tests_only(request) and bool(_CHARACTERIZE.search(request or ""))
+
+
+def characterization_intent(request):
+    """change_intent of an explicit characterization request, where "regression test(s)" names the kind of test."""
+    return change_intent(_REGRESSION_TESTS.sub("", request))
+
+
+def characterizes(proof, cases, paths, base_files):
+    """Whether a candidate is the characterization an explicit test-only request asks for, from facts alone.
+
+    It adds only new test modules (and empty package markers under a tests directory) and changes no file the original
+    has: no program source and no existing test. Every new module has identified tests, and every added test was
+    compared on both versions with complete inventories (compare_tests) and passed on both. A test that failed, errored
+    or was not run on either version, or test support that would differ between the runs, is not a characterization.
+    """
+    if not paths or not cases:
+        return False
+    for path in paths:
+        name = PurePosixPath(path)
+        if path in base_files or not (test_module(path) or (name.name == "__init__.py" and "tests" in name.parts[:-1])):
+            return False
+    if {path for path in paths if test_module(path)} - {path for path, _, _ in cases.values()}:
+        return False
+    return (bool(proof.get("comparisons")) and not proof.get("incomplete") and not proof.get("not_discovered")
+            and not proof["fail_to_pass"] and set(proof["pass_on_both"]) == set(cases))
+
+
+def characterized(proof):
+    """Record a qualifying characterization. It claims no fix: nothing was expected to fail first."""
+    proof.update(status="not_applicable", category="characterization", reason_code="characterization", reason=(
+        "Characterization tests only: every added test passed on the original code and on the candidate, so they "
+        "record what the code does now. Nothing is claimed fixed."))
+    return proof
 
 
 def change_intent(request, *, repair=False):

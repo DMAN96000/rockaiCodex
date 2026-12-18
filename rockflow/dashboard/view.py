@@ -45,6 +45,7 @@ _NOT_DEMONSTRATED = {
     "comparison_unavailable": "The before/after comparison could not be set up.",
     "new_feature_partly_unproven": "Some tests need the new code; the others did not show a before/after difference.",
     "insufficient_behavioral_evidence": "No test was seen failing on the original code and passing with the change.",
+    "characterization": "Only tests were added, and they pass on both versions: they record current behavior.",
 }
 
 
@@ -163,6 +164,10 @@ def proof_copy(run):
             return "Behavior changed", "orange", "A named test changed from failure to pass during a behavior-preserving refactor."
         return "Observed change", "orange", "A named test failed before and passed after. Coverage of this request is unconfirmed."
     if status == "not_applicable":
+        if category == "characterization":
+            return PROOF_LABELS[status], "gray", ("You asked for characterization tests only. Each added test passed on "
+                                                  "the original code and on the change, so they record what the code "
+                                                  "does now. Nothing is claimed fixed.")
         if category == "refactor" or code == "behavior_preserving_refactor":
             runs = proof.get("regression") or []
             sentence = "This change is meant to keep behavior the same, so nothing was expected to fail first."

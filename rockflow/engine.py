@@ -27,6 +27,7 @@ from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (assets_blocker, change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
                            inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
+from .verification import characterization, characterization_intent, characterized, characterizes, tests_only
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -2134,8 +2135,7 @@ class Engine:
         self._preflight(state)
         checkout = Path(state["checkout"])
         request = state["request"]
-        self.tests_only = bool(re.search(r"\b(?:tests?[ -]only|only (?:add|write|modify) tests|do not (?:edit|modify|change) (?:application )?source)\b",
-                                         request, re.I))
+        self.tests_only = tests_only(request)
         self.baseline_tests, self.verification_assets = set(), set()
         measuring = [c for c in self.checks.values() if measures_inventory(c)]
         if measuring or any(c.protect_baseline_tests for c in self.checks.values()):
@@ -2360,6 +2360,12 @@ class Engine:
             intent = change_intent(request, repair=bool(state["forced_checks"]))
             if recommendation and intent != "fix":
                 intent = change_intent(recommendation)
+            # An explicit request for characterization tests only, in the operator's own words (never a selected item's
+            # or a weekly task's): "regression tests" there names a kind of test, not a defect. Whether the candidate is
+            # that characterization is decided below from what it changes and how its tests ran, not from the words.
+            characterizing = characterization(request) and not recommendation and not state["forced_checks"]
+            if characterizing:
+                intent = characterization_intent(request)
             existing_source = any(p in base_files and p.endswith(".py") and not test_module(p)
                                   and "tests" not in Path(p).parts[:-1] for p in paths)
             needs_comparison = intent == "fix" or (intent is None and existing_source and
@@ -2368,7 +2374,7 @@ class Engine:
                 # The entire request specifies existing calls. Words inside quoted data cannot turn it into a feature.
                 needs_comparison = True
                 intent = "fix"
-            wording = request if intent == change_intent(request) else recommendation
+            wording = request if characterizing or intent == change_intent(request) else recommendation
             # A request worded as an addition whose patch replaces existing program code, rather than only inserting
             # next to it, changes existing behavior: the wording does not decide, the diff does. It needs evidence
             # observed on both versions. A genuinely new control or operation can still be shown with evidence from
@@ -2542,6 +2548,8 @@ class Engine:
                 # What the approved run can show, recorded before the operator is asked for anything.
                 state["evidence_plan"] = self._evidence_plan(state, additions, cases, selected, prior_assertions,
                                                              retained_failure, needs_comparison, intent, setup)
+                if characterizing and not needs_comparison:
+                    state["evidence_plan"]["characterization"] = True
                 if examples:
                     state["evidence_plan"].update(requested_calls=examples, observation_gap=observation_gap,
                                                   call_observation=grant)
@@ -2656,10 +2664,20 @@ class Engine:
                     overlay = repo.overlay_tests(state["base"], tree, [path], record.directory)
                     before = self._run_check(repo, record, overlay, check)
                     record_case_comparison(proof, check, additions[path], before, result, scope=bindings.get(path))
+            # Only where nothing else already holds this candidate to a comparison: other defect wording, a declared UI
+            # check or a requested control keep their own rules.
+            characterizes_now = (characterizing and not needs_comparison and not (ui_declared or ui_required)
+                                 and characterizes(proof, cases, paths, base_files))
+            if characterizing and not characterizes_now and change_intent(request) == "fix":
+                # Not the characterization the request asked for (a test that did not pass on both versions, or a
+                # change to a file the original has): its wording is read as it always was, so a fix keeps its bar.
+                intent, needs_comparison = "fix", True
             classify(proof, intent, [
                 {"check": check.name, "baseline": run_counts(baseline[check.name]), "candidate": run_counts(result)}
                 for check, result in zip(selected, results) if check.kind == "behavioral" and check.name in baseline],
                 paths=paths, existing_behavior=needs_comparison)
+            if characterizes_now:
+                characterized(proof)
             if bindings:
                 registered_proof(repo, state, tree, paths, selected, bindings, proof,
                                  request + " " + recommendation, self.cfg, self.hidden_paths)

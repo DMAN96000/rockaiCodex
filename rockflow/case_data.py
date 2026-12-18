@@ -228,6 +228,10 @@ def evidence_statement(plan):
     if plan.get("status") == "assembled":
         lines.append("With approval, RockFlow runs the configured checks on the original with this evidence and on "
                      "this exact candidate, and reports whether the same case failed before and passes after.")
+        if plan.get("characterization"):
+            lines.append("You asked for characterization tests only. They qualify only when the candidate adds new test "
+                         "modules and changes nothing else, and every added test passes on the original and on this "
+                         "candidate. They then record what the code does now; nothing is claimed fixed.")
         if plan.get("requested_calls"):
             if plan.get("observation_gap"):
                 lines.append(plan["observation_gap"])
