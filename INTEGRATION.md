@@ -786,19 +786,27 @@ with any other defect wording is a fix whatever else it says.
 ### Deliberate reproduction (evidence only)
 
 A request is a reproduction when the operator's own words
-(`verification.reproduction_request`) ask to reproduce (`reproduc\w*`) and
-either limit the change to tests (the tests-only expression above) or say not
-to fix the defect: a negated `fix`, `correct` or `repair` whose object is the
-defect ("don't fix it", "without fixing the crash") or nothing ("do not
-fix."), or "no fix". "No fixtures", "without correct rounding" and "do not fix
-unrelated tests" are not such words. A message that still asks for a fix once
-its negated mentions are set aside ("Fix the crash. Reproduce it with no
-fixtures.") is not a reproduction, and neither is a question about reproducing
-("How would we reproduce it without fixing it?"; a polite "Can you reproduce
-...?" or "Please reproduce ..." is still a request): those are routed like any
-other message. The conversation routes a reproduction as a change in the
-selected project without a routing call. It stands alone: `Engine.change` refuses it (`unsupported`, before
-anything is read or written) with a selected option, an item binding or an
+(`verification.reproduction_request`) have three things. A clause asks for the
+reproduction in the imperative ("Reproduce ...", "Write a test that reproduces
+...", "Can you reproduce ...?", "Please reproduce ..."); a question or a
+statement about reproducing ("How would we reproduce it?", "Explain how to
+reproduce it", "We could not reproduce it") does not. The change is limited to
+tests (the tests-only expression above), or a negated `fix`, `correct` or
+`repair` leaves the defect itself alone: its object is nothing, a pronoun, the
+defect named generically or in the reproduction's own words, or code by its
+name ("don't fix it", "do not fix anything", "without fixing the crash", "no
+fix yet"). "Don't fix the other issues" and "no fixes to other modules" leave
+something else alone and do not count. And nothing else asks for a change: no
+fix in any form, no other change verb opening a clause ("and resolve it",
+"patch it", "make it pass"), and no further step after "then" other than
+reporting, stopping or waiting ("then correct `format_label`"). Any other
+message, including a reproduction request worded otherwise, is routed and
+verified as an ordinary change. These are fixed expressions over the
+operator's words; they decide nothing from a model's wording.
+
+The conversation routes a reproduction as a change in the selected project
+without a routing call. It stands alone: `Engine.change` refuses it
+(`unsupported`, before anything is read or written) with a selected option, an item binding or an
 earlier candidate, and the conversation refuses it typed with an option or sent
 with an option's button (`selection`; the turn ends and the answer can still be
 chosen from). The run records `reproduction_request`, which resume, retry and a
