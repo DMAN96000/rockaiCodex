@@ -1544,6 +1544,9 @@ class Engine:
         must not have moved, and the item's recorded effective action decides. In its own project only an eligible
         implement_change starts a candidate; into another project only its linked evidence is carried, never its
         targets. An answer recorded before structured items cannot be implemented from: it must be refreshed.
+
+        reproduction=True runs a deliberate reproduction (new failing test modules only, evidence only, never
+        accepted). It is the operator's explicit choice and is never read from the request's words.
         """
         request = text(request, "Change request", 8000)
         # A reproduction is asked for explicitly (reproduction=True: the conversation passes it only on the operator's
@@ -1775,7 +1778,8 @@ class Engine:
 
     @staticmethod
     def _question(record, question):
-        answers = record.state["answers"]
+        # The reply to the conversation's reproduction offer is no clarification of the change.
+        answers = [answer for answer in record.state["answers"] if answer.get("about") != "reproduction"]
         if len(answers) >= 3 or any(answer["question"] == question for answer in answers):
             raise Stop("The model could not resolve the product decision within the clarification budget")
         return record.finish("needs_input", question=question)

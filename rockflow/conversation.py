@@ -9,7 +9,7 @@ from . import guidance as specialist
 from . import items as contract
 from .behavior_examples import require_recoverable_evidence
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
-from .engine import REPRODUCTION_ALONE, Engine
+from .engine import Engine
 from .verification import reproduction_request
 from .memory import remember
 from .model import accepts_png, bind_model, choice_selection, load_model, model_choice
@@ -94,7 +94,14 @@ REPRODUCTION_OFFER = (
     "runs the checks once on the original code with those tests, records what they observed and stops: nothing is "
     "fixed, reviewed or offered for Accept. To run it that way, reply: reproduce only. Any other reply handles your "
     "message as an ordinary request.")
-REPRODUCE_ONLY = re.compile(r"\s*reproduce only[.!]?\s*", re.I)
+# The reply, in any letter case, with or without quotes, a hyphen, a leading "yes," or a trailing "please". "Yes" alone
+# is not one: the question asks for these words.
+REPRODUCE_ONLY = re.compile(r"[\W_]*(?:(?:yes|ok(?:ay)?|sure)\W+)?reproduce[\s_-]*only(?:\W+please)?[\W_]*", re.I)
+
+
+def clarifications(answers):
+    """The operator's answers that count toward the clarification limit: the reproduction offer's reply does not."""
+    return [answer for answer in answers if answer.get("about") != "reproduction"]
 
 
 def _missing(number, count):
@@ -207,12 +214,11 @@ def route(engine, record, assessment):
             number, problem, implement = found
     # A button sends the binding of the option it showed. The message may name it too, but never another one.
     pressed = state.get("selection") if (state.get("selection") or {}).get("origin") == "button" else None
-    if reproduction_request(state["message"]):
+    if reproduction_request(state["message"]) and not implement and pressed is None:
         # Offered from the operator's words and started only by their explicit reply, without a routing call: a
-        # change run of its own in this project. It never implements an option, typed or pressed, and never revises
-        # an earlier candidate. Any other reply routes the message as usual.
-        if implement or pressed is not None:
-            raise Stop(REPRODUCTION_ALONE, category="selection")
+        # change run of its own in this project. An option chosen in the message, a reply or a button is never
+        # offered one: the selection is routed as usual (and Engine.change refuses a reproduction with an item).
+        # Any reply but "reproduce only" routes the message as usual.
         replies = [answer["answer"] for answer in state["answers"] if answer.get("about") == "reproduction"]
         if not replies:
             return {"question": REPRODUCTION_OFFER, "about": "reproduction"}
@@ -600,7 +606,7 @@ class Conversation:
         elif str(config) != state["config"]:
             raise Stop("Finish the pending turn or use talk --new to start a separate request.")
         elif status == "route_question":
-            if len(state["answers"]) >= 3:
+            if len(clarifications(state["answers"])) >= 3:
                 raise Stop("Clarification limit reached. Use talk --new with a revised objective.")
             about = state.pop("question_about", None)
             about = "reference" if state.get("pending_decision") else about
@@ -751,7 +757,7 @@ class Conversation:
                 progress, question = continuity.resolve(state["message"], earlier, progress,
                                                         answer if (progress or {}).get("asked") else None,
                                                         limit=engine.follow_up_limit, project=engine.cfg.repo.name)
-            if question and len(state["answers"]) >= 3:
+            if question and len(clarifications(state["answers"])) >= 3:
                 # No fourth question: it could not be answered. Both analyses are carried and none is preferred.
                 if progress.get("pool"):  # Which analysis an assumption is in was the question: the default scope stands.
                     earlier = self._scope(engine, source_engine, assessment)

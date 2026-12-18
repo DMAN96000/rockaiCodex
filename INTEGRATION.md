@@ -791,12 +791,17 @@ it pass", or a request from a question about reproducing, so they decide
 nothing. They only offer one: when the operator's own words
 (`verification.reproduction_request`) ask to reproduce (`reproduc\w*`) and
 either limit the change to tests (the tests-only expression above) or negate a
-fix, correct or repair ("do not fix it", "without fixing", "no fix yet"; "no
-fixtures" is not one), the conversation asks, without any model call, whether to
-run it as a reproduction (`conversation.REPRODUCTION_OFFER`). Only the reply
-`reproduce only` starts one (`conversation.REPRODUCE_ONLY`); any other reply
-routes the message as an ordinary request, through the routing call and every
-usual check. A message that does not offer one is routed at once.
+fix, correct or repair verb ("do not fix it", "without fixing", "no fix yet";
+"no fixtures" and "not correctly rounded" are not one), the conversation asks,
+without any model call, whether to run it as a reproduction
+(`conversation.REPRODUCTION_OFFER`). Only the reply `reproduce only` starts one
+(`conversation.REPRODUCE_ONLY`: any letter case, with or without quotes, a
+hyphen, a leading "yes," or a trailing "please"; "yes" alone is not it). Any
+other reply routes the message as an ordinary request, through the routing call
+and every usual check. A message that does not offer one is routed at once, and
+so is one that chooses an option, typed, in a reply or with a button: a
+reproduction never implements an option. The reply to the offer does not count
+toward the three clarification answers.
 `Engine.change` never reads a reproduction from the request's words: it runs
 one only with `reproduction=True`, which the conversation passes on that reply
 and the command line passes with `change --reproduce-only`.
@@ -804,10 +809,7 @@ and the command line passes with `change --reproduce-only`.
 On that reply the conversation routes a reproduction as a change in the
 selected project without a routing call. It stands alone: `Engine.change`
 refuses it (`unsupported`, before anything is read or written) with a selected
-option, an item binding or an earlier candidate, and the conversation refuses
-words that offer one typed with an option or sent with an option's button,
-before asking (`selection`; the turn ends and the answer can still be chosen
-from). The run records `reproduction_request` (version 2: the explicit choice),
+option, an item binding or an earlier candidate. The run records `reproduction_request` (version 2: the explicit choice),
 which resume, retry and a restart read; the words are never read again.
 
 A reproduction plans and stages only new test modules that a mandatory,

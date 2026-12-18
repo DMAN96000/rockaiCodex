@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow import verification as V
-from rockflow.conversation import REPRODUCTION_OFFER
+from rockflow.conversation import REPRODUCE_ONLY, REPRODUCTION_OFFER, clarifications
 from rockflow.core import Check, Settings, Stop, load, save
 from rockflow.engine import REPRODUCTION_ALONE, REPRODUCTION_DONE, REPRODUCTION_EVIDENCE, Engine, _digest
 from rockflow.git import GitRepo
@@ -58,7 +58,7 @@ OUTCOMES = {
 
 
 class ReproductionModel(Model):
-    """The nursery implementer; routing is counted, because a reproduction is routed from the operator's words."""
+    """The nursery implementer; routing is counted, because a reproduction is routed without a routing call."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -318,9 +318,41 @@ class Wording(unittest.TestCase):
             with self.subTest(request):
                 self.assertTrue(V.reproduction_request(request))
         for request in ("Fix the export crash. Reproduce it with a unit test that uses no fixtures.",
-                        "Reproduce the tag bug and make it pass."):
+                        "Reproduce the tag bug and make it pass.",
+                        "Reproduce the issue where totals are not correctly rounded, then fix it.",
+                        "Reproducible crash: the parser does not correctly handle tabs. Please fix it."):
             with self.subTest(request):
                 self.assertFalse(V.reproduction_request(request))
+
+    def test_only_the_words_the_offer_asks_for_start_a_reproduction(self):
+        for reply in ("reproduce only", "Reproduce only.", "Reproduce only, please.", "Yes, reproduce only",
+                      "'reproduce only'", "reproduce-only", "reproduce  only", "REPRODUCE ONLY!"):
+            with self.subTest(reply):
+                self.assertTrue(REPRODUCE_ONLY.fullmatch(reply))
+        for reply in ("yes", "ok", "Reproduce it", "don't reproduce only", "reproduce only the parser bug",
+                      "No, fix it as described.", "Implement option 1"):
+            with self.subTest(reply):
+                self.assertFalse(REPRODUCE_ONLY.fullmatch(reply))
+
+    def test_the_offer_reply_is_no_clarification(self):
+        answers = [{"question": REPRODUCTION_OFFER, "answer": "No, fix it.", "about": "reproduction"},
+                   {"question": "Which label?", "answer": "The tag."},
+                   {"question": "Which case?", "answer": "Upper."}]
+        self.assertEqual(clarifications(answers), answers[1:])
+        finished = []
+
+        class Record:
+            state = {"answers": answers}
+
+            @staticmethod
+            def finish(status, **fields):
+                finished.append((status, fields["question"]))
+
+        Engine._question(Record, "Which file?")  # Two clarifications so far: a third may be asked.
+        self.assertEqual(finished, [("needs_input", "Which file?")])
+        Record.state = {"answers": answers + [{"question": "Which file?", "answer": "labels.py"}]}
+        with self.assertRaisesRegex(Stop, "clarification budget"):
+            Engine._question(Record, "Which line?")
 
     def test_reading_the_words_takes_linear_time(self):
         for request in ("Reproduce" + " " * 32000 + "x", "Reproduce " + "do not " * 4000, "Reproduce, then " * 2000,
@@ -396,6 +428,16 @@ class Routing(ReproductionProject):
         self.offer(chat, "How would we reproduce the tag spacing issue without fixing it?")
         run = self.ws.send(chat, "Just answer the question.")
         self.assert_routed_as_a_change(run)  # This scripted router answers every message with a change.
+
+    def test_a_reply_that_names_an_option_is_routed_as_a_selection(self):
+        self.use(dict(path=NEW, old="", new=FAILING))
+        chat = self.ws.create_conversation("nursery")["id"]
+        self.offer(chat, REPRODUCE)
+        asked = self.ws.send(chat, "Implement option 1")  # There is no answer to choose from here.
+        self.assertEqual(asked["status"], "route_question", asked.get("error"))
+        self.assertNotEqual(asked.get("question"), REPRODUCTION_OFFER)
+        self.assertNotIn("A reproduction is a request of its own", asked.get("error") or "")
+        self.assertEqual((self.model.routed, self.model.implement_calls), (0, 0))
 
     def test_a_fix_request_whose_words_offer_nothing_is_routed_at_once(self):
         self.use(SOURCE_EDIT, dict(path=NEW, old="", new=FAILING))

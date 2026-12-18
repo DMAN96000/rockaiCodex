@@ -422,10 +422,10 @@ def characterization(request):
 
 
 _REPRODUCE = re.compile(r"\breproduc\w*", re.I)
-# A negated fix, correct or repair anywhere in the request ("do not fix it", "without fixing", "no fix yet", "don't
-# try to fix it"). "No fixtures" is not one.
+# A negated fix, correct or repair verb anywhere in the request ("do not fix it", "without fixing", "no fix yet", "don't
+# try to fix it"). "No fixtures" and "not correctly rounded" are not one.
 _NO_FIX = re.compile(r"\b(?:do not|don[’'‘ʼ]?t|dont|without|never|no|not)\s+(?:(?:yet|try|attempt|to|a|an)\s+)*"
-                     r"(?:fix(?!ture)|correct|repair)\w*", re.I)
+                     r"(?:fix(?:es|ing)?|correct(?:s|ing)?|repair(?:s|ing)?)\b", re.I)
 
 
 def reproduction_request(request):

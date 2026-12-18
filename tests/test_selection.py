@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from rockflow import items
 from rockflow.__main__ import main
-from rockflow.conversation import Conversation, project
+from rockflow.conversation import REPRODUCTION_OFFER, Conversation, project
 from rockflow.core import Stop, load, save
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
@@ -357,28 +357,25 @@ class SelectionTests(unittest.TestCase):
                          items.item_at(state["published"], 2)["id"])
 
     def test_a_reproduction_never_implements_a_selected_option(self):
-        """A reproduction stands alone. Typed with an option, sent with an option's button or asked of the engine
-        (reproduction=True) with an item, it is refused before routing and planning, and the answer can still be
-        chosen from."""
+        """A reproduction stands alone: asked of the engine (reproduction=True) with an item, it is refused before
+        planning. Words that would offer one never stop an option the operator chose, typed or pressed: no
+        reproduction is offered, and the selection is routed and verified as usual."""
         state = self.analysed()
         request = "Reproduce the missing waiting reason with a failing test only; do not fix it."
-        before = len(self.calls)
-        self.refused("Implement option 2. " + request, "A reproduction is a request of its own")
-        self.assertEqual(self.calls[before:], [])  # Decided from the words: no routing call.
-        self.assertEqual((self.turn()["status"], self.turn()["failure_category"]), ("handoff_stopped", "selection"))
-        with self.never_started(), self.assertRaises(Stop) as caught:
-            Conversation(self.root / "conversation").send(request, selection=items.binding(state["published"], 2, "button"))
-        self.assertEqual(caught.exception.category, "selection")
         engine = self.engine()
         for kwargs in ({"recommendation": 2}, {"selection": items.binding(state["published"], 2, "api")}):
             with self.subTest(sorted(kwargs)), self.never_started(), self.assertRaises(Stop) as caught:
                 engine.change(request, from_analysis=state["id"], reproduction=True, **kwargs)
             self.assertEqual(caught.exception.category, "unsupported")
         self.assertFalse(self.branches())
-        self.talk("Implement option 2")
-        candidate = current(self.root)
-        self.assertEqual(candidate["status"], "ready", candidate.get("error"))
-        self.assertNotIn("reproduction_request", candidate)
+        before = len(self.calls)
+        self.talk("Implement option 2. " + request, code=2)
+        turn = self.turn()
+        self.assertEqual(self.calls[before:], ["intake"])  # Routed by the model, as any selection is.
+        self.assertNotEqual(turn.get("question"), REPRODUCTION_OFFER)
+        self.assertNotEqual(turn["status"], "handoff_stopped", turn.get("error"))
+        self.assertNotIn("reproduction", (turn.get("decision") or {}))
+        self.assertFalse(self.branches())
 
     # ------------------------------------------------------------------ retry, resume and refresh
     def test_retry_uses_the_saved_item_not_the_latest_answer(self):
