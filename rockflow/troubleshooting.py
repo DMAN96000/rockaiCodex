@@ -260,6 +260,37 @@ def _transport_line(event):
     return f"transport: {category}{exit_text} | elapsed: {duration} | finish: {finish or UNKNOWN} | tokens: {tokens}"
 
 
+def _call_numbers(event):
+    """Where a model call stands in its request and how much context it carried. Numbers only; "" for older logs."""
+    if type(event.get("request_call")) is not int:
+        return ""
+    place = [f"request call {_integer(event['request_call'], 1)}", f"retry {_integer(event.get('retry'))}",
+             f"correction {_integer(event.get('correction'))}"]
+    if "attempt" in event:
+        place.append(f"attempt {_integer(event['attempt'], 1)}")
+    return (", ".join(place) + f" | context: {_integer(event.get('context_bytes'))} bytes, "
+            f"{_integer(event.get('observation_pages'))} observation pages ({_integer(event.get('observation_bytes'))} bytes) | ")
+
+
+# What stopped a call that failed temporarily, as the engine classified it from the adapter's typed facts.
+_STOPPED_BY = {"local_deadline": "local deadline", "provider_reported": "provider-reported failure",
+               "not_reported": "cause not reported by the adapter"}
+
+
+def _stop_facts(event):
+    stopped = event.get("stopped_by")
+    if not isinstance(stopped, str) or stopped not in _STOPPED_BY:
+        return ""
+    facts = f" | stopped by: {_STOPPED_BY[stopped]}"
+    deadline = event.get("deadline_seconds")
+    if type(deadline) in (int, float) and 0 < deadline <= 86400:
+        facts += f" | deadline: {deadline:g} s"
+    elapsed = event.get("elapsed_seconds")
+    if type(elapsed) in (int, float) and 0 <= elapsed < 1e8:
+        facts += f" | engine elapsed: {elapsed:.3f} s"
+    return facts
+
+
 def _activity(directory):
     """Summarize one turn or run log in order. A retry starts its own row."""
     lines = []
@@ -278,23 +309,30 @@ def _activity(directory):
                 step = _LOCAL_STEPS.get(stage)
                 if stage == "model_call":
                     number += 1
-                    prefix = f"- Model call {number} ({role}) at {at} | "
-                    pending = (len(lines), role, prefix)
-                    lines.append(prefix + "transport metadata not available")
+                    kind = ", field repair" if event.get("field_repair") else ""
+                    prefix = f"- Model call {number} ({role}{kind}) at {at} | " + _call_numbers(event)
+                    pending = [len(lines), role, prefix, "transport metadata not available", ""]
+                    lines.append(prefix + pending[3])
                     step = f"Waiting for model reply ({role})"
                 elif stage == "model_transport":
                     if pending:
-                        index, call_role, prefix = pending
+                        index, call_role, prefix, _, facts = pending
                         if "role" not in event or role == call_role:
-                            lines[index] = prefix + _transport_line(event)
+                            pending[3] = _transport_line(event)
+                            lines[index] = prefix + pending[3] + facts
                     step = "Model transport recorded (" + _fixed(event.get("category"), _TRANSPORT_STATES) + ")"
                 elif stage == "model_result":
                     step = f"Model reply validated ({role})"
                 elif stage == "invalid_response":
                     reason = _fixed(event.get("category"), ("output_limit", "likely_truncation", "malformed_json"))
                     step = f"Model reply rejected ({reason})"
+                elif stage == "field_repair":
+                    step = f"Field repair requested ({role})"
                 elif stage in ("model_failed", "temporary_failure"):
                     step = "Local inspection failed" if event.get("operation") == "inspection" else "Model call failed"
+                    if stage == "temporary_failure" and event.get("operation") == "model" and pending:
+                        pending[4] = _stop_facts(event)
+                        lines[pending[0]] = pending[2] + pending[3] + pending[4]
                 if step:
                     last = f"{step} at {at}"
                     if stage in _LOCAL_STEPS and stage not in ("git", "git_result"):

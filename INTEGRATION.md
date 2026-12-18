@@ -116,9 +116,28 @@ and `verification` of `{expectation, required: bool, condition?}`), `open_questi
 and `kind` of `question`, `experiment` or `evidence`; at most 12) and an optional report-wide
 `verification`. Unknown, missing, mistyped or out-of-range fields, booleans used as numbers,
 duplicate or dangling finding references and unknown enum values are refused with the field named,
-through the existing bounded correction. A reply that never meets the contract records
+through the existing bounded correction. A finding's `claim` and `qualification` are each at most
+2000 characters and its `evidence` lists 1 to 12 paths of at most 400; `PROMPT` states these limits
+from the validator's own constants. A text field that breaks its rule is refused with its path and
+what is wrong, never its text: empty, blank, the length and how far it is over the limit, the JSON
+type it has instead, a NUL character or invalid UTF-8. A reply that never meets the contract records
 `contract_validation: {status: "failed", error}`, publishes nothing and is never read as an older
 reply.
+
+A report whose only problems are finding `qualification` values that break the text rule gets one
+field repair in place of the whole-reply correction it would otherwise get. "Only" is established by
+the validator itself: the reply must pass with each of those fields provisionally satisfied. The
+repair is one `analysis` call whose system prompt is `items.REPAIR_PROMPT` and whose context holds
+only `field_repair`: each named field with its limit and diagnostic, and the findings they belong to
+(a current value is sent back only when it is text that is merely too long). The reply must be
+exactly `{"replacements": {"findings[N].qualification": "..."}}` with one entry per named field. The
+replacements are merged into the reply as returned, every other field unchanged, and the merged report
+goes through every check a report gets before it is published. The repair is made only where that
+correction would be, within the same `invalid_responses`, per-role and per-run call budgets, never
+twice in one request, and a temporary failure of it is retried like any call. `field_repair` in
+`run.json` records the fields (paths, limits, problem codes, lengths) and the outcome. A repair that
+is invalid, names another field, leaves one out or still breaks the rule stops the analysis with the
+precise diagnostic: nothing is published and no option can be selected.
 
 RockFlow, not the model, decides what each item permits. A proposed change is `eligible` only when
 it names at least one target, has at least one required verification, declares no blocker, and rests
@@ -354,7 +373,8 @@ is retried, within `temporary_retries`, and only the failed call is sent
 again. An adapter that sets `last_call = {"category": "provider_unavailable",
 "status_code": 503}` (any of 408, 502, 503, 504) before raising it gets a
 2 second and then a 5 second wait between tries; `"category": "timeout"`, or
-no reported cause, is retried at once. See
+no reported cause, is retried at once. A `timeout` is the adapter's own
+deadline; an adapter that knows it can add `"deadline_seconds"`. See
 [Temporary model failures](#temporary-model-failures).
 The subprocess adapter accepts an optional `analysis` model label and
 defaults it to the configured `plan` label for existing configurations.
@@ -1039,7 +1059,14 @@ were saved without a checklist.
 Each temporary model failure is kept in `state["model_retries"]` as typed
 facts (`role`, `call`, `attempt`, `cause`, `status_code`, `wait_seconds`,
 `outcome` of `retried`, `exhausted`, `budget` or `recovered`, `retries`,
-`limit`) and listed in the troubleshooting bundle. The bundle names a final
+`limit`) and listed in the troubleshooting bundle. A failed call's row also
+has `elapsed_seconds`, measured by the engine around the call, and
+`stopped_by`: `local_deadline` for a `timeout`, `provider_reported` for
+`provider_unavailable`, `not_reported` when the adapter named no cause. A
+timeout row adds `deadline_seconds` when the adapter reported it: the
+subprocess runner's effective timeout, including a selected model's override,
+or the Codex bridge's timeout. These fields only describe the failure; what is
+retried, and how long the engine waits, is unchanged. The bundle names a final
 cause only while the run is stopped on it; once the run went on, the same row
 reads as the last temporary failure. A run
 that used up its retries stops as `blocked` with `failure_category`
@@ -1089,6 +1116,16 @@ distinct evidence. HTTP 400 alone leaves the cause unknown, and 5xx alone
 cannot establish deployment support. No retry decision follows from this
 bundle. The new activity section includes only fixed labels, validated times
 and numbers. Event logs and run records themselves remain private.
+
+Each call's line also says where it stands in its role's request: the request
+call number, its temporary-failure retry and its correction, and for an
+implementation or review the candidate attempt it serves. It then gives the
+context sent, in bytes, and the inspection pages it carried with their bytes,
+so growth across a long inspection is visible. A call that failed temporarily
+ends with what stopped it, the local deadline when one was reported, and the
+engine's own elapsed time; a provider-reported failure is never shown as a
+local deadline. These are counts and fixed codes from the `model_call` and
+`temporary_failure` events; no prompt or reply text is logged for them.
 
 ### Offline answer comparison
 

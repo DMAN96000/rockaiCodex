@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import tempfile
+import time
 
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import Stop, TemporaryFailure, capture, number, object_keys, strings, text
@@ -534,8 +535,11 @@ class CodexModel:
         self.model = text(options["model"], "model", 120) if "model" in options else None
         self.timeout = number(options.get("timeout", 240), 1, 900, "Model timeout")
         self.label = "Codex CLI" + (f" ({self.model})" if self.model else " (configured model)")
+        self.last_call = None
 
     def complete(self, role, system, context):
+        self.last_call = None  # Typed facts of this call only. The bridge reports them for a call it stopped.
+        started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="rockflow-model-") as directory:
             directory = Path(directory)
             result_file = directory / "reply.json"
@@ -548,6 +552,9 @@ class CodexModel:
             prompt = system + "\n\nRole: " + role + "\nData (JSON):\n" + json.dumps(context, ensure_ascii=True)
             result = capture([*argv, "-"], directory, self.timeout, None, input_text=prompt)
             if result.error:
+                # The only error capture reports: RockFlow stopped the CLI at this bridge's own deadline.
+                self.last_call = {"role": role if role in ROLES else "unknown", "category": "timeout",
+                                  "deadline_seconds": self.timeout, "elapsed_seconds": round(time.monotonic() - started, 3)}
                 raise TemporaryFailure(result.error)
             if result.code or not result_file.is_file():
                 details = result.output.splitlines()

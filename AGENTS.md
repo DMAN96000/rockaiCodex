@@ -11,11 +11,11 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/engine.py` | One change engine for direct requests, analyses, weekly repairs, and `accept` |
 | `rockflow/conversation.py` | Durable `talk` sessions and project selection |
 | `rockflow/memory.py` | Per-project notes: decisions, rejected approaches, facts, hypotheses |
-| `rockflow/items.py` | The analysis contract: strict validation of a reply, the eligibility of each proposed change, and the published snapshot with identities and digest |
+| `rockflow/items.py` | The analysis contract: strict validation of a reply and its one field repair, the eligibility of each proposed change, and the published snapshot with identities and digest |
 | `rockflow/actions.py` | For records made before the analysis contract: what each option leads to, read from its wording, and whether an assessment supports a change |
 | `rockflow/continuity.py` | What a follow-up analysis points at in an earlier one, and the bounded copy it carries |
 | `rockflow/guidance.py` | Specialist guidance for one analysis: the registry with revisions, the order in which a text is chosen, the composed suffix and its limits |
-| `rockflow/verification.py` | Fail-before/pass-after proof on isolated base and candidate trees |
+| `rockflow/verification.py` | Fail-before/pass-after proof on isolated base and candidate trees; the operator's explicit characterization and reproduction requests, and what a reproduction run observed |
 | `rockflow/git.py` | Task worktrees, scoped reads and edits, check exports, and ref CAS |
 | `rockflow/model.py`, `rockflow/subprocess_adapter.py` | Model roles and the host-neutral runner adapter |
 | `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |
@@ -48,7 +48,9 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
   pins each revision's digest. A resumed or retried run carries the words saved
   beside it, never newer ones.
 - Keep earlier model output out of prompts. A follow-up carries it only under `follow_up` in
-  the context, as whole items or named omissions within `continuity.MAX_BYTES`. Ask the
+  the context, as whole items or named omissions within `continuity.MAX_BYTES`. The one field
+  repair of an analysis reply carries that reply's own findings only under `field_repair` in the
+  context (`items.repair_request`), never in the system prompt. Ask the
   operator when a numbered reference is missing or fits two recent analyses; never pick one.
 - Offer "Implement" only for an option that plainly asks for a repository change, or that is a concrete
   patch in substance (`actions._patch`: a target, an edit order on named code, specific tests, and no

@@ -107,8 +107,11 @@ class Recovery(Project):
         self.assertEqual((len(self.calls("edit_start")), len(self.calls("candidate"))), (1, 1))
         self.assertEqual(len(state["attempts"]), 1)
         failed, recovered = state["model_retries"]
+        elapsed = failed.pop("elapsed_seconds")  # Measured by the engine around the failed call.
+        self.assertTrue(type(elapsed) is float and 0 <= elapsed < 60, elapsed)
         self.assertEqual(failed, {"role": "review", "call": 5, "attempt": 1, "cause": "provider_unavailable",
-                                  "status_code": 503, "wait_seconds": 2, "outcome": "retried", "retries": 0, "limit": 1})
+                                  "status_code": 503, "wait_seconds": 2, "outcome": "retried", "retries": 0, "limit": 1,
+                                  "stopped_by": "provider_reported"})
         self.assertEqual(recovered, {"role": "review", "call": 6, "outcome": "recovered", "retries": 1})
         # Both tries of the review are on record, and only the second one carries a verdict.
         self.assertEqual([(call["result"], call.get("verdict")) for call in state["review_calls"]],
