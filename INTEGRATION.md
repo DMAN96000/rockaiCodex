@@ -763,6 +763,57 @@ always were: when they said "regression tests" it is a fix, and tests that pass
 on both versions leave it an unverified fix that cannot be accepted. A request
 with any other defect wording is a fix whatever else it says.
 
+### Deliberate reproduction (evidence only)
+
+A request is a reproduction when the operator's own words
+(`verification.reproduction_request`) ask to reproduce (`reproduc\w*`) and
+either limit the change to tests (the tests-only expression above) or say not
+to fix it (`(do not|don't|without|no) (fix|correct|repair)\w*`). The
+conversation routes it as a change in the selected project without a routing
+call. It stands alone: `Engine.change` refuses it (`unsupported`, before
+anything is read or written) with a selected option, an item binding or an
+earlier candidate, and the conversation refuses it typed with an option or sent
+with an option's button (`selection`; the turn ends and the answer can still be
+chosen from). The run records `reproduction_request`, which resume, retry and a
+restart read; the words are never read again.
+
+A reproduction plans and stages only new test modules that a mandatory,
+visible unittest discovery check collects. A plan that names program source, an
+existing test or any other file is refused before any edit; a refused edit or
+an empty candidate stops without a correction. A project without such a check
+stops before any model call (`reproduction_unsupported`). Before anything runs
+on the candidate, the engine checks that its tree is the original plus the new
+test blobs (`GitRepo.overlay_tests`) and asks for the usual approval of that
+exact tree (`Run reviewed tests <run> <tree>`); the question says it is a
+reproduction run, names the new modules and says nothing is offered for
+Accept. An approval of an earlier tree runs nothing.
+
+After approval the selected checks run once on that tree, beside the original's
+recorded runs. `verification.reproduction` classifies them, without running
+anything, into one outcome: `defect_reproduced` (a new test failed with its
+`AssertionError` raised in a new module, and every original test and other
+check kept its result), or `reproduction_incomplete`,
+`reproduction_import_error`, `reproduction_not_collected`,
+`reproduction_error`, `reproduction_unrelated_failure`,
+`reproduction_unattributed`, `reproduction_skipped` or `not_reproduced`. The
+run record keeps `reproduction`: the outcome and reason, base commit and tree,
+approved tree, each new test (path, blob, identity, status, assertion site,
+bounded expected and observed values when a direct literal `assertEqual` shows
+them), each check (name, contract and argv digests, exit code, tests run,
+inventory completeness, output digest, and the original's), the time,
+`observed_by: engine` and `claim: unreviewed`. The test-run approval is
+withdrawn.
+
+Every outcome then stops the run as `blocked` with a blocker of kind
+`evidence`, its outcome as code and `continuable: false`. Nothing is corrected,
+no independent review runs, nothing is committed, and the run is never
+`ready`: `acceptance_status` lists the `reproduction` blocker and `accept`
+refuses it. Continue, retry and the dashboard's Continue are refused, and
+`candidate_patch` shows the exact staged patch. The record and the stop say
+what RockFlow observed of an unreviewed test; neither claims a confirmed
+defect. A fix is a new request, held to the usual fail-before, pass-after
+proof.
+
 ### Declared UI observations
 
 A project test module can declare what one of its tests observes in the UI as

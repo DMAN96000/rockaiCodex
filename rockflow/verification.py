@@ -421,6 +421,20 @@ def characterization(request):
     return tests_only(request) and bool(_CHARACTERIZE.search(request or ""))
 
 
+_REPRODUCE = re.compile(r"\breproduc\w*", re.I)
+# The operator says the defect is not to be fixed in this request.
+_NO_FIX = re.compile(r"\b(?:do not|don[’']?t|without|no)\s+(?:fix\w*|correct\w*|repair\w*)", re.I)
+
+
+def reproduction_request(request):
+    """True when the operator's own request explicitly asks to reproduce a defect without fixing it: it asks to
+    reproduce ("reproduce", "reproduction", "reproducing") and either limits the change to tests (tests_only) or says
+    not to fix it ("do not fix", "don't fix", "without fixing", "no fix", likewise correct or repair). Never read
+    from a model's wording. A request that only asks to reproduce, or only for tests, is not one."""
+    request = request or ""
+    return bool(_REPRODUCE.search(request) and (tests_only(request) or _NO_FIX.search(request)))
+
+
 def characterization_intent(request):
     """change_intent of an explicit characterization request, where "regression test(s)" names the kind of test."""
     return change_intent(_REGRESSION_TESTS.sub("", request))
@@ -998,3 +1012,160 @@ def proof_summary(report):
     if runs:
         summary["runs"] = runs
     return summary
+
+
+# What a reproduction run observed. Each outcome stops the run: none is corrected, reviewed or offered for Accept.
+REPRODUCTION_OUTCOMES = {
+    "defect_reproduced": "A new test failed its own assertion on the original code, and nothing else changed outcome.",
+    "reproduction_incomplete": "A run did not complete: a timeout, a runner that never started, or an incomplete "
+                               "unittest inventory.",
+    "reproduction_import_error": "A new test module could not be imported.",
+    "reproduction_not_collected": "No mandatory unittest discovery check collected a new test.",
+    "reproduction_error": "A new test raised an exception instead of failing an assertion.",
+    "reproduction_unrelated_failure": "A test or check outside the new tests changed outcome from the original run.",
+    "reproduction_unattributed": "A new test failed, but its failing assertion was not located in a new test module.",
+    "reproduction_skipped": "A new test was skipped or marked as an expected failure, so it observed nothing.",
+    "not_reproduced": "Every new test passed on the original code.",
+}
+
+
+def reproduction(checks, results, baseline, paths):
+    """Classify the one run of a reproduction: the original plus new test modules (paths), already approved and run.
+
+    checks and results are the selected checks and their runs on that tree, in order; baseline maps a check name to its
+    run on the original alone. Reproduced only when every run completed, a mandatory, non-hidden unittest discovery
+    check collected the new tests, at least one new test failed with its AssertionError raised in a new test module, no
+    new test raised another exception or failed to import, every test of the original kept its status, and every other
+    check behaved as on the original. Anything else is the first of the typed outcomes in REPRODUCTION_OUTCOMES that
+    applies. Pure: reads the recorded results only.
+    """
+    problems, tests, observed_by = {}, [], set()
+
+    def problem(code, detail):
+        problems.setdefault(code, detail[:600])
+
+    for check, result in zip(checks, results):
+        before = baseline.get(check.name)
+        modules = sorted({m for m in (discovered_module(check, path) for path in paths) if m}) if _discovery(check.argv) else []
+        if result["code"] is None or result.get("error") or not result.get("runner_invoked"):
+            problem("reproduction_incomplete", f"{check.name} did not complete on the candidate: "
+                    + (result.get("error") or "the runner reported no result"))
+            continue
+        outcomes = result.get("unittest_outcomes")
+        complete = outcomes is not None and result.get("inventory_complete") and result.get("errors_attributed")
+        if modules and not complete:
+            problem("reproduction_incomplete", f"{check.name} did not report a complete unittest inventory. "
+                    + result.get("inventory_diagnostic", ""))
+            continue
+        if modules and (any("_FailedTest" in key for key in outcomes)
+                        or "Failed to import test module" in result.get("output", "")):
+            failed = sorted(key.rpartition(".")[2] for key in outcomes if "_FailedTest" in key)
+            problem("reproduction_import_error", f"{check.name} could not import " + (", ".join(failed[:6]) or
+                                                                                    "a test module"))
+            continue
+
+        def new(key):
+            return any(key.startswith(module + ".") for module in modules)
+
+        earlier = (before or {}).get("unittest_outcomes")
+        base_complete = (before is not None and before.get("code") is not None and not before.get("error")
+                         and earlier is not None and before.get("inventory_complete"))
+        if measures_inventory(check) and not base_complete:
+            problem("reproduction_incomplete", f"{check.name} has no complete run of the original to compare with. "
+                    + ((before or {}).get("error") or (before or {}).get("inventory_diagnostic", "")))
+            continue
+        if outcomes is not None and complete:
+            if base_complete:
+                changed = sorted({key for key, row in earlier.items() if outcomes.get(key, {}).get("status") != row["status"]}
+                                 | {key for key in outcomes if key not in earlier and not new(key)})
+            else:  # Nothing of the original to compare with: what is not new must pass.
+                changed = sorted(key for key, row in outcomes.items() if not new(key) and row["status"] != "ok")
+            if changed:
+                problem("reproduction_unrelated_failure", f"{check.name}: " + ", ".join(changed[:8])
+                        + (" changed from the original run" if base_complete else " did not pass"))
+        elif before is not None and (before.get("code"), bool(before.get("error"))) != (result["code"], False):
+            problem("reproduction_unrelated_failure", f"{check.name} exited {result['code']}; on the original it "
+                    f"exited {before.get('code')}")
+        elif before is None and result["code"] != 0:
+            problem("reproduction_unrelated_failure", f"{check.name} exited {result['code']} and has no run of the "
+                    "original to compare with")
+        if not (modules and measures_inventory(check) and check.visibility != "hidden"):
+            continue
+        sites = result.get("assertion_sites") or {}
+        for key in sorted(key for key in outcomes if new(key)):
+            observed_by.add(check.name)
+            site = next(([path, line] for path, line, _ in sites.get(key, ()) if path in paths), None)
+            module = next(module for module in modules if key.startswith(module + "."))
+            path = next(path for path in sorted(paths) if discovered_module(check, path) == module)
+            tests.append({"check": check.name, "identity": key, "path": path, "status": outcomes[key]["status"],
+                          "site": site})
+    statuses = [row["status"] for row in tests]
+    reproduced = [row for row in tests if row["status"] == "FAIL" and row["site"]]
+    for code, applies in (
+            ("reproduction_incomplete", "reproduction_incomplete" in problems),
+            ("reproduction_import_error", "reproduction_import_error" in problems),
+            ("reproduction_not_collected", not tests),
+            ("reproduction_error", "ERROR" in statuses),
+            ("reproduction_unrelated_failure", "reproduction_unrelated_failure" in problems),
+            ("defect_reproduced", bool(reproduced)),
+            ("reproduction_unattributed", "FAIL" in statuses),
+            ("reproduction_skipped", any(status != "ok" for status in statuses))):
+        if applies:
+            break
+    else:
+        code = "not_reproduced"
+    detail = problems.get(code, "")
+    if code == "reproduction_not_collected":
+        detail = "no new test identity was reported by a mandatory, visible unittest discovery check"
+    elif code == "reproduction_error":
+        detail = ", ".join(row["identity"] for row in tests if row["status"] == "ERROR")[:600]
+    elif code == "reproduction_unattributed":
+        detail = ", ".join(row["identity"] for row in tests if row["status"] == "FAIL")[:600]
+    elif code == "reproduction_skipped":
+        detail = ", ".join(f"{row['identity']} ({row['status']})" for row in tests if row["status"] != "ok")[:600]
+    elif code == "defect_reproduced":
+        detail = ", ".join(f"{row['identity']} at {row['site'][0]} line {row['site'][1]}" for row in reproduced)[:600]
+    elif code == "not_reproduced":
+        detail = ", ".join(row["identity"] for row in tests)[:600]
+    return {"outcome": code, "reason": REPRODUCTION_OUTCOMES[code] + (" " + detail if detail else ""),
+            "tests": tests[:50], "checks": sorted(observed_by)}
+
+
+def assertion_values(source, line, block):
+    """(expected, observed, message) of a failed direct equality assertion, each bounded, or None where unreadable.
+
+    Read without running anything: the AssertionError line from the failure listing (block), and from the test's
+    source the assertEqual call on the reported line. When exactly one of its two arguments is a literal, that
+    literal is the expected value, and the observed value is the other side of the listing's "first != second".
+    """
+    message = next((text[len("AssertionError: "):].strip() for text in (block or "").splitlines()
+                    if text.startswith("AssertionError: ")), None)
+    message = message[:300] if message else None
+    expected = observed = None
+    try:
+        module = bounded_parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError, TypeError):
+        return expected, observed, message
+    for node in ast.walk(module):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("assertEqual", "assertEquals") and len(node.args) == 2
+                and node.lineno <= line <= getattr(node, "end_lineno", node.lineno)):
+            continue
+        literals = []
+        for index, arg in enumerate(node.args):
+            try:
+                literals.append((index, ast.literal_eval(arg)))
+            except (ValueError, TypeError, SyntaxError, RecursionError, MemoryError):
+                pass
+        if len(literals) == 1:
+            index, value = literals[0]
+            shown = repr(value)
+            expected = shown[:300]
+            if message and len(shown) <= 300:
+                first, separator, second = message.partition(" != ")
+                if separator and index == 1 and second == shown:
+                    observed = first[:300]
+                elif separator and index == 0 and first == shown:
+                    observed = second[:300]
+        break
+    return expected, observed, message

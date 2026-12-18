@@ -356,6 +356,29 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(candidate["trigger"]["prior_analysis"]["selected_item"]["item_id"],
                          items.item_at(state["published"], 2)["id"])
 
+    def test_a_reproduction_never_implements_a_selected_option(self):
+        """A reproduction stands alone. Typed with an option, sent with an option's button or passed to the engine
+        with an item, it is refused before routing and planning, and the answer can still be chosen from."""
+        state = self.analysed()
+        request = "Reproduce the missing waiting reason with a failing test only; do not fix it."
+        before = len(self.calls)
+        self.refused("Implement option 2. " + request, "A reproduction is a request of its own")
+        self.assertEqual(self.calls[before:], [])  # Decided from the words: no routing call.
+        self.assertEqual((self.turn()["status"], self.turn()["failure_category"]), ("handoff_stopped", "selection"))
+        with self.never_started(), self.assertRaises(Stop) as caught:
+            Conversation(self.root / "conversation").send(request, selection=items.binding(state["published"], 2, "button"))
+        self.assertEqual(caught.exception.category, "selection")
+        engine = self.engine()
+        for kwargs in ({"recommendation": 2}, {"selection": items.binding(state["published"], 2, "api")}):
+            with self.subTest(sorted(kwargs)), self.never_started(), self.assertRaises(Stop) as caught:
+                engine.change(request, from_analysis=state["id"], **kwargs)
+            self.assertEqual(caught.exception.category, "unsupported")
+        self.assertFalse(self.branches())
+        self.talk("Implement option 2")
+        candidate = current(self.root)
+        self.assertEqual(candidate["status"], "ready", candidate.get("error"))
+        self.assertNotIn("reproduction_request", candidate)
+
     # ------------------------------------------------------------------ retry, resume and refresh
     def test_retry_uses_the_saved_item_not_the_latest_answer(self):
         state = self.analysed()

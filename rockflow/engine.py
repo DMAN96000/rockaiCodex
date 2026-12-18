@@ -28,6 +28,7 @@ from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (assets_blocker, change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
                            inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
 from .verification import characterization, characterization_intent, characterized, characterizes, tests_only
+from .verification import _BLOCK, _test_id, assertion_values, reproduction, reproduction_request
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
@@ -44,6 +45,16 @@ OBSERVING_TEST = (
     "both versions, not by a test of this candidate: a declared check of it can only add evidence, never stand in for "
     "the requested control, place or result. Request a replan if the test file is outside the plan. Do not invent a "
     "direct-call example the request did not state.")
+# A reproduction run, recorded with the run when the operator's own request asks for one (see
+# verification.reproduction_request). It adds new failing tests to the original as evidence, and nothing more.
+REPRODUCTION_MODE = {"version": 1, "rule": "operator request: reproduce, and tests only or no fix"}
+REPRODUCTION_ALONE = (
+    "A reproduction is a request of its own: it adds new tests to the original code and is never built on a selected "
+    "option or an earlier candidate. Send it as a separate request.")
+REPRODUCTION_DONE = (
+    "This reproduction is recorded and finished: it cannot be continued, retried or accepted, and nothing was "
+    "corrected. To fix the defect, send a new request that asks for the fix.")
+REPRODUCTION_EVIDENCE = "A reproduction records evidence only. It is never committed or accepted."
 # The settings a run or conversation turn was recorded under, by group, with the words used to explain a
 # change. Records keep one digest per group (no values), so a change can be named without storing options.
 CONTEXT_GROUPS = (
@@ -74,6 +85,7 @@ class Engine:
         self.tests_only = False
         self.expectation_paths = set()  # Protected tests whose one pinned expectation a request contradicts, per run advanced.
         self.selected_targets = None  # The targets of the item a candidate implements, set for each run advanced.
+        self.reproduction_base = None  # The original's files when the run advanced is a reproduction, else None.
         self.checks = {check.name: check for check in settings.checks}
         self.check_ids = {name: f"check-{index}" for index, name in enumerate(self.checks, 1)}
         self.hidden_paths = tuple(path for c in settings.checks if c.visibility in ("contract-only", "hidden") for path in c.protected_paths)
@@ -548,6 +560,14 @@ class Engine:
         return {"summary": summary, "steps": steps, "paths": paths, "checks": checks}
 
     def _ensure_unprotected(self, paths):
+        if self.reproduction_base is not None:
+            # A reproduction adds new test modules that a mandatory unittest discovery runs, and nothing else.
+            outside = [p for p in paths if p in self.reproduction_base or not test_module(p) or not any(
+                discovered_module(c, p) for c in self.checks.values() if measures_inventory(c) and c.visibility != "hidden")]
+            if outside:
+                raise Stop("A reproduction only adds new test modules that the project's mandatory unittest discovery "
+                           "runs. It cannot change program source, existing tests or any other file: "
+                           + ", ".join(outside[:8]) + ". Plan only new test modules", category="policy")
         case_files = {c.regression_cases for c in self.checks.values() if c.regression_cases}
         if self.tests_only and any(not (p in case_files or test_module(p) or p.startswith("tests/")) for p in paths):
             raise Stop("Tests-only request: source edits are outside the configured turn scope", category="policy")
@@ -741,6 +761,7 @@ class Engine:
             "check_id": self.check_ids[check.name], "runner_invoked": invoked,
             "code": result.code, "output": output, "error": (result.error or evidence["evidence_error"])[:2000],
             "executed_argv": result.executed_argv,
+            "output_digest": sha256(result.output.encode("utf-8", "surrogatepass")).hexdigest(),
             "observed_failure_line": bool(check.failure_line and check.failure_line in result.output.splitlines()),
             **evidence,
         }
@@ -1369,6 +1390,8 @@ class Engine:
         def verify(rev):
             return repo.output("rev-parse", "--verify", "-q", "--end-of-options", rev, ok=(0, 1)) or None
 
+        if state.get("reproduction_request"):
+            block("reproduction", REPRODUCTION_EVIDENCE)
         if state["status"] != "ready":
             block("not_ready", "Acceptance requires a ready, reviewed candidate")
         elif not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", state.get("commit") or ""):
@@ -1445,6 +1468,11 @@ class Engine:
         targets. An answer recorded before structured items cannot be implemented from: it must be refreshed.
         """
         request = text(request, "Change request", 8000)
+        # Decided from the operator's words alone, before anything is read or written. A reproduction has less authority
+        # than a change: it never implements a selected option and never builds on an earlier candidate.
+        reproducing = reproduction_request(request)
+        if reproducing and (from_change or recommendation is not None or selection is not None):
+            raise Stop(REPRODUCTION_ALONE, category="unsupported")
         base = self.repository(self.cfg.repo).resolve(self.cfg.base)
         trigger = None
         if selection is not None and not from_analysis:
@@ -1550,15 +1578,17 @@ class Engine:
                 "previous_checks": previous["plan"]["checks"],
             })
             base = previous["commit"]
-        return self._start(request, base, trigger=trigger, key=key, answers=answers, selection=model_selection)
+        return self._start(request, base, trigger=trigger, key=key, answers=answers, selection=model_selection,
+                           reproduction=REPRODUCTION_MODE if reproducing else None)
 
-    def _start(self, request, base, *, key=None, forced=(), answers=(), trigger=None, recovery=None, selection=None):
+    def _start(self, request, base, *, key=None, forced=(), answers=(), trigger=None, recovery=None, selection=None,
+               reproduction=None):
         selection = model_selection(selection)
         with self.using_model(selection):
             return self._open(request, base, key=key, forced=forced, answers=answers, trigger=trigger,
-                              recovery=recovery, selection=selection)
+                              recovery=recovery, selection=selection, reproduction=reproduction)
 
-    def _open(self, request, base, *, key, forced, answers, trigger, recovery, selection):
+    def _open(self, request, base, *, key, forced, answers, trigger, recovery, selection, reproduction=None):
         fixed_id = key is not None
         key = key or run_id()
         directory = self._run_directory(key)
@@ -1578,6 +1608,8 @@ class Engine:
             })
             if selection:
                 record.state["model_selection"] = selection
+            if reproduction:  # Kept with the run: resume, retry and restart read it, never the request again.
+                record.state["reproduction_request"] = dict(reproduction)
             if recovery:
                 record.state.update(recovery)
                 if recovery.get("rebased_from") or recovery.get("checkpoint"):
@@ -1791,6 +1823,8 @@ class Engine:
                 raise Stop(screenshots.NOT_KEPT, category="attachment")
             require_recoverable_evidence(state)
             self.check_retry_time(state)
+            if state.get("reproduction"):
+                raise Stop(REPRODUCTION_DONE, category="evidence")
             if state["status"] not in ("running", "interrupted", "blocked"):
                 raise Stop("Retry is available for blocked or interrupted runs")
             selection = state.get("model_selection")
@@ -1886,6 +1920,7 @@ class Engine:
             return self._start(
                 state["request"], base, key=new_key, forced=state["forced_checks"], answers=state["answers"],
                 trigger={**(state["trigger"] or {}), "retry_of": key}, recovery=recovery, selection=selection,
+                reproduction=state.get("reproduction_request"),
             )
 
     @staticmethod
@@ -1974,6 +2009,8 @@ class Engine:
             if self.recovery_mode(key) != "resume":
                 raise Stop("This run has no staged candidate to continue in place. Use retry.")
             state = self.status(key)
+            if state.get("reproduction"):
+                raise Stop(REPRODUCTION_DONE, category="evidence")
             require_recoverable_evidence(state)
             self.check_retry_time(state)
             record = Record(directory, state)
@@ -2136,6 +2173,14 @@ class Engine:
         checkout = Path(state["checkout"])
         request = state["request"]
         self.tests_only = tests_only(request)
+        # Recorded with the run when the operator's own request asked for a reproduction: new failing tests as
+        # evidence, run once after approval, and never corrected, reviewed, committed or accepted.
+        reproducing = bool(state.get("reproduction_request"))
+        if reproducing and not any(measures_inventory(c) and c.visibility != "hidden" for c in self.checks.values()):
+            raise self._early(state, "evidence", "reproduction_unsupported", continuable=False, reason=(
+                "A reproduction needs a mandatory, visible unittest discovery check to collect its new tests, and this "
+                "project has none"), action="Register such a check in the project's setup, or ask for a change instead.")
+        self.reproduction_base = set(repo.entries(state["base"])) if reproducing else None
         self.baseline_tests, self.verification_assets = set(), set()
         measuring = [c for c in self.checks.values() if measures_inventory(c)]
         if measuring or any(c.protect_baseline_tests for c in self.checks.values()):
@@ -2158,7 +2203,8 @@ class Engine:
         stated_examples = requested_checks.direct_examples(state)
         literal_request = stated_examples if requested_checks.answers_keep_examples(state) else []
         self.expectation_paths, pinned = set(), None
-        if (literal_request and type(self.runner) is LocalRunner and not any(c.regression_cases for c in self.checks.values())
+        if (literal_request and not reproducing and type(self.runner) is LocalRunner
+                and not any(c.regression_cases for c in self.checks.values())
                 and any(measures_inventory(c) and c.baseline and c.visibility == "visible" for c in self.checks.values())):
             shared["requested_call_examples"] = {
                 "examples": literal_request,
@@ -2183,7 +2229,16 @@ class Engine:
         shared.update(target_base=state["base"], target_project=str(self.cfg.repo))
         # What the request asks of a page's controls, resolved against the original page before any model call, so a
         # request that does not single out one control is asked about first.
-        requirement = self._ui_requirement(record, repo, state, trigger)
+        requirement = None if reproducing else self._ui_requirement(record, repo, state, trigger)
+        if reproducing:
+            shared["reproduction"] = {"instructions": (
+                "Reproduction only. Add one or more new unittest modules, in files that do not exist yet, that the "
+                "project's mandatory unittest discovery collects. Each new test states the behavior the request "
+                "expects with a direct assertion (for example assertEqual with the expected literal), so that it "
+                "fails on the current code because of the reported defect. Do not change program source, existing "
+                "tests or any other file, and do not fix the defect. RockFlow runs the new tests once after the "
+                "operator approves, records what they observed and stops: nothing is corrected, reviewed or offered "
+                "for Accept.")}
         if requirement and "question" in requirement:
             return self._question(record, requirement["question"])
         probe_name = (requirement or {}).get("probe")
@@ -2283,6 +2338,11 @@ class Engine:
                 if not isinstance(exc, Stop) or exc.category in ("git_tool", "temporary_failure"):
                     raise
                 attempt["edits_rejected"] = str(exc)
+                if reproducing:  # Never corrected: the operator sends the reproduction again.
+                    raise self._blocked(state, exc.category, "reproduction_edits_refused", continuable=False, reason=(
+                        "Reproduction run: the implementer's edits were refused: " + str(exc)[:600]), action=(
+                        "Nothing was run, corrected or committed. Send the reproduction request again; it may add "
+                        "only new test modules."))
                 asked = (state.get("feedback") or {}).get("protected_expectation")
                 if asked and pinned:
                     # Asked for the one edit a protected test needs and answered with edits that cannot apply: the
@@ -2313,6 +2373,10 @@ class Engine:
                 whole = set(repo.names("diff", "--name-only", "--no-renames", "-z", origin, tree)) if origin else paths
                 attempt["target_changes"] = {path: path in whole for path in sorted(self.selected_targets)}
             state.update(checkpoint=tree, verify_checkpoint=bool(paths))
+            if not paths and reproducing:
+                raise self._blocked(state, "evidence", "reproduction_empty", continuable=False, reason=(
+                    "Reproduction run: the implementer staged no new test module"), action=(
+                    "Nothing was run, corrected or committed. Send the reproduction request again."))
             if not paths:
                 state["feedback"] = {"edit_error": "There is no change to verify"}
                 record.note("empty_candidate")
@@ -2327,6 +2391,8 @@ class Engine:
                 continue
             diff = self._record_diff(record, repo, checkout)
             record.note("candidate", tree=tree, paths=paths)
+            if reproducing:
+                return self._reproduce(record, repo, tree, paths, diff, selected, baseline, reply, attempt)
             additions = {}
             for check in selected:
                 if check.regression_cases in paths:
@@ -2917,6 +2983,103 @@ class Engine:
                    "without the conflicting value.",
             feedback={"protected_expectation": dict(edit=edit_needed, instruction=(
                 "Stage exactly one more edit: replace only that expected string literal with the requested value."))})
+
+    def _reproduce(self, record, repo, tree, paths, diff, selected, baseline, reply, attempt):
+        """The one run of a reproduction: the original plus new test modules, after approval of that exact tree.
+
+        Before approval it asks for it and nothing runs. After, it runs the selected checks once, records what they
+        observed (verification.reproduction) and stops for good: nothing is corrected, reviewed, committed or offered
+        for Accept, and the record claims no confirmed defect. The candidate stays as staged, with its exact patch.
+        """
+        state = record.state
+        base = state["base"]
+        outside = sorted(p for p in paths if p in self.reproduction_base or not test_module(p))
+        if outside or tree != repo.overlay_tests(base, tree, paths, record.directory):
+            raise self._blocked(state, "policy", "reproduction_scope", continuable=False, reason=(
+                "Reproduction run: the candidate is not the original plus new test modules" + (
+                    ": it changes " + ", ".join(outside[:8]) if outside else "")),
+                action="Nothing was run, corrected or committed. Send the reproduction request again; it may add "
+                       "only new test modules.")
+        if not all(self._check_permitted(repo, record, tree, c) for c in selected):
+            if diff != repo.diff(base, tree, complete=True):
+                raise Stop("The displayed diff differs from the candidate. Review this change manually.")
+            if attempt["edited"]:
+                state.setdefault("staged_summaries", []).append(reply["summary"])
+            state.update(test_review_summary=reply["summary"], test_review_tree=tree,
+                         test_review_digest=sha256(diff.encode("utf-8")).hexdigest())
+            for field in ("evidence_plan", "test_review_supersedes", "protected_expectation_review",
+                          "approved_expectation"):
+                state.pop(field, None)
+            state["attempts"].pop()  # Waiting for the operator does not consume a correction.
+            return record.finish("needs_input", question=(
+                "Reproduction run: nothing has run. This candidate only adds new test modules to the original code: "
+                + ", ".join(paths) + ". With approval, RockFlow runs the configured checks on this exact candidate "
+                "once, compares them with the original, records whether a new test fails its own assertion, and "
+                "stops. Nothing is corrected, no review runs, and nothing is offered for Accept. Review the complete "
+                "diff. To approve this exact candidate for the configured checks, reply: "
+                f"Run reviewed tests {state['id']} {tree}"))
+        if state.get("staged_summaries"):
+            attempt["staged_summaries"] = state.pop("staged_summaries")
+        results = []
+        attempt["checks"] = results
+        for check in selected:
+            result = self._run_check(repo, record, tree, check)
+            if check.always and result["verification_evidence"] == "pytest":
+                result["error"] = "Mandatory pytest coverage comparison is unsupported."
+            results.append(result)
+            record.note("verification_progress", done=len(results), total=len(selected))
+        if repo.candidate(Path(state["checkout"]), state["branch"], base, state["plan"]["paths"]) != (tree, paths):
+            raise Stop("The task tree changed while checks ran")
+        original = {name: row for name, row in baseline.items() if row.get("tree") == base}
+        found = reproduction(selected, results, original, paths)
+        blobs = {}
+        for entry in repo.git("ls-tree", "-z", tree, "--", *paths).decode("utf-8", "surrogateescape").split("\0"):
+            if entry:
+                meta, name = entry.split("\t", 1)
+                blobs[name] = meta.split()[2]
+        by_name = {result["name"]: result for result in results}
+        tests = []
+        for row in found["tests"]:
+            expected = observed = message = None
+            if row["status"] == "FAIL" and row["site"]:
+                source = repo.git("cat-file", "blob", blobs[row["path"]], max_stdout=300001)
+                block = next((text for name, owner, text in _BLOCK.findall(by_name[row["check"]]["output"])
+                              if _test_id(name, owner) == row["identity"]), "")
+                if len(source) <= 300000:
+                    expected, observed, message = assertion_values(
+                        source.decode("utf-8", "replace"), row["site"][1], block)
+            tests.append(dict(row, blob=blobs.get(row["path"]), expected=expected, observed=observed, message=message))
+        checks = []
+        for check, result in zip(selected, results):
+            before = original.get(check.name)
+            checks.append({
+                "name": check.name, "contract_digest": _digest(check.contract(state["forced_checks"])),
+                "argv_digest": _digest(list(result["argv"])), "code": result["code"],
+                "tests_run": result.get("tests_run"), "inventory_complete": result.get("inventory_complete"),
+                "output_digest": result.get("output_digest"), "error": (result.get("error") or "")[:600],
+                "original": None if before is None else {
+                    "code": before.get("code"), "tests_run": before.get("tests_run"),
+                    "inventory_complete": before.get("inventory_complete"), "output_digest": before.get("output_digest")},
+            })
+        approved = state.get("approved_test_tree")
+        state["reproduction"] = {
+            "version": 1, "outcome": found["outcome"], "reason": found["reason"], "base": base,
+            "base_tree": repo.head(base + "^{tree}"), "approved_tree": approved, "tree": tree, "paths": list(paths),
+            "tests": tests, "checks": checks,
+            "observed_by": "engine", "claim": "unreviewed", "review": "not_run", "time": now(),
+        }
+        # Spent: the approval covered this one run. Nothing else is run on it, here or from another run.
+        withdrawn = sorted(field for field in self.CANDIDATE_GRANTS if state.pop(field, None) is not None)
+        state["verify_checkpoint"] = False
+        record.note("reproduction_recorded", outcome=found["outcome"], tree=tree, approved_tree=approved,
+                    tests=len(tests), withdrawn=withdrawn)
+        raise self._blocked(
+            state, "evidence", found["outcome"], unrun=False, continuable=False,
+            reason="Reproduction run: " + found["reason"].rstrip(". ") + ". This is what RockFlow observed when it ran "
+                   "a new, unreviewed test; it does not confirm a defect",
+            action="Nothing was corrected, reviewed or committed, and this candidate is never offered for Accept. The "
+                   "record keeps the exact patch and the observed results. To fix the defect, send a new request that "
+                   "asks for the fix.")
 
     @staticmethod
     def _blocked(state, category, code, *, reason, action, feedback=None, unrun=True, **details):

@@ -9,7 +9,8 @@ from . import guidance as specialist
 from . import items as contract
 from .behavior_examples import require_recoverable_evidence
 from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save, text
-from .engine import Engine
+from .engine import REPRODUCTION_ALONE, Engine
+from .verification import reproduction_request
 from .memory import remember
 from .model import accepts_png, bind_model, choice_selection, load_model, model_choice
 
@@ -198,6 +199,12 @@ def route(engine, record, assessment):
             number, problem, implement = found
     # A button sends the binding of the option it showed. The message may name it too, but never another one.
     pressed = state.get("selection") if (state.get("selection") or {}).get("origin") == "button" else None
+    if reproduction_request(state["message"]):
+        # Decided from the operator's own words, without a routing call: a change run of its own in this project.
+        # It never implements an option, typed or pressed, and never revises an earlier candidate.
+        if implement or pressed is not None:
+            raise Stop(REPRODUCTION_ALONE, category="selection")
+        return {"action": "change", "target": engine.cfg.repo.name}
     if pressed is not None:
         if number is None and not problem:
             number, implement = pressed.get("display_number"), True
