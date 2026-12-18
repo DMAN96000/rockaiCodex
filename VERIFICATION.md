@@ -1,5 +1,99 @@
 # Verification record
 
+## Reproduction as evidence, test-only characterization, analysis field repair and call diagnostics
+
+**READY FOR INDEPENDENT REVIEW.** Base `b89e90d46c7c69daed83774e25357bb35339b6c7`
+(`review/rockflow-exact-candidate-diff`). Branch `review/rockflow-reproduction-integrated`. Tested code commit
+`2804537df444d73a95887329a7f7b11c920fc7ae`, from a clean export; the commit that adds this section changes only this
+file and `REVIEW_NOTE.md`. Two build lanes were developed in separate worktrees and pushed as their own review
+branches (`review/rockflow-verification-recovery` at `8ee6459`, `review/rockflow-analysis-reliability` at `527a48f`),
+then merged without conflicts. Every project and fixture is fictional (the nursery label formatter of
+`test_protected_expectations`). Model replies are scripted. Git, the unittest runs on the local runner and approvals
+are real and stay in temporary directories. Nothing here ran in Studio or against a real model.
+
+### What shipped
+
+| Commit | Behavior | Tests |
+| --- | --- | --- |
+| `c1f5961` | `OtherBaselineCheck`'s fixture project gets an empty `tests/__init__.py`, so its smoke check `python -m unittest tests.test_tags` resolves the project's own package, not a regular `tests` package elsewhere on the interpreter's path. The smoke stays non-discovery; the test still checks that Continue reuses the kept baseline result without rerunning the original. Tests only. | `tests/test_resume_blocked.py`, 31 tests. |
+| `1e603e4` | An explicit test-only characterization (`verification.characterization`: the operator's own words limit the change to tests and name characterization) whose added test modules all pass on the original and on the candidate, with complete inventories, is recorded as proof `not_applicable`, category `characterization`, and goes on to the independent review, `ready` and the normal Accept. Only "regression test(s)/cases/suite" is read as a kind of test there. Anything else keeps the fix bar: the same pass/pass tree under a fix request stops as "Fix unverified", is not continuable and is not eligible. | `tests/test_characterization_intent.py`, 6 tests; one in `tests/test_refinements.py`. |
+| `8ee6459` | Deliberate reproduction as evidence only. The run stages new test modules only, asks for approval of that exact tree, runs the checks once, records the typed outcome and observed facts (`reproduction`, `observed_by: engine`, `claim: unreviewed`), withdraws the approval and stops with a non-continuable `evidence` blocker. Nothing is corrected, reviewed, committed or offered for Accept; Continue and retry are refused once the outcome is recorded. It never implements an option or builds on an earlier candidate. (How a reproduction is asked for changed in `ae66b64`.) | `tests/test_reproduction.py`, 9 tests; one in `tests/test_selection.py`. |
+| `eb1103c` | Explicit finding text limits (`CLAIM_CHARS`, `QUALIFICATION_CHARS`, `EVIDENCE_PATHS`, `PATH_CHARS`, stated in the prompt) and a precise diagnostic naming the field, the limit and the size. A report whose only problems are over-limit or invalid finding qualifications gets one budgeted field-only repair call. Every other field is kept, the merged reply is validated strictly, and `run.json` records `field_repair` (`requested`, `repaired` or `failed`). A failed repair stops the analysis; nothing incomplete is published or selectable. | `tests/test_analysis_repair.py`, 12 tests. |
+| `527a48f` | Numeric call diagnostics: observation pages and bytes, request call, retry and correction index, and the implement or review attempt on each `model_call`. A temporarily failed call records `elapsed_seconds` (monotonic) and `stopped_by` (`local_deadline`, `provider_reported` or `not_reported`), plus `deadline_seconds` on a timeout when the adapter knows it. No prompt text is logged; retry behavior and timeout defaults are unchanged. | `tests/test_call_diagnostics.py`, 11 tests; one updated assertion in `tests/test_transient_recovery.py`. |
+| `b124ee5` | Merge of the two lanes. `AGENTS.md` names the `field_repair` context key and the new verification responsibilities. | (the whole suite) |
+| `53184c7` | Fixes for the first independent review: only a new module's own import failure is `reproduction_import_error` (an import failure the original already had is not); comment and `INTEGRATION.md` corrections; a first wording fix for fix requests read as reproductions, superseded by `ae66b64`. | 4 tests in `tests/test_reproduction.py`. |
+| `640c8b1` | A second wording fix after the second review, superseded by `ae66b64`. | 4 tests in `tests/test_reproduction.py`. |
+| `ae66b64` | A reproduction starts only on the operator's explicit choice. Wording only offers one: the conversation asks once, without a model call (`REPRODUCTION_OFFER`), and only the reply `reproduce only` starts it; any other reply routes the message as an ordinary request. `Engine.change` runs a reproduction only with `reproduction=True` (the conversation on that reply, the command line with `change --reproduce-only`), never from the request's words. The record says `reproduction_request` version 2. The wording check is linear-time again. | `tests/test_reproduction.py`, 18 tests; `tests/test_selection.py` passes the explicit flag. |
+| `2804537` | Fixes for the fourth review. An option chosen in the message, a reply or with a button is never offered a reproduction and is routed as usual (before, the words refused an ordinary "Implement option 2"). The offer's reply does not count toward the three clarification answers. Plain variants of the reply ("Reproduce only, please.", "Yes, reproduce only", quoted, hyphenated) start it; "yes" alone does not. Only fix, correct and repair verbs offer one ("not correctly rounded" does not). | `tests/test_reproduction.py`, 21 tests; the selection test rewritten for this contract. |
+
+### Fail before, pass after
+
+Each new or changed test file was run against its commit's parent from a `git archive`, with the new tests copied in.
+
+| Commit | On the parent | On the commit |
+| --- | --- | --- |
+| `c1f5961` | With a `tests/__init__.py` package in the interpreter's site-packages, `OtherBaselineCheck` stops `blocked` instead of `needs_input` (smoke failed on the original), on Python 3.13 and on Python 3.9 with Git 2.25.1. | Passes on both. |
+| `1e603e4` | `test_characterization_intent`: 6 tests, 2 failures and 13 errors (subtests that call the new functions); `test_refinements`: 1 failure of 12. | All pass. |
+| `8ee6459` | `test_reproduction` cannot import on the parent (its constants are new), so that is not behavioral proof. Behavioral: the same request and candidate on the parent stop as "Correction limit reached" (category `budget`) after 2 implement calls, with no reproduction record. `test_selection`: 1 failure of 23. | Stops `blocked`, `evidence`, `defect_reproduced` after 1 implement call, with the record; all pass. |
+| `eb1103c` | `test_analysis_repair`: 10 of 12 fail. | All pass. |
+| `527a48f` | `test_call_diagnostics`: 9 of 11 fail. | All pass. |
+| `53184c7` | On `b124ee5`, the original's own import failure was classified as the reproduction's (the import-failure test fails there). | Passes. |
+| `ae66b64` | `test_reproduction` cannot import on `640c8b1` (`REPRODUCTION_OFFER` is new). Behavioral, end to end on `640c8b1`: "Reproduce the label bug with a failing test first; don't fix it yet. Once it fails, make format_label return the label in capitals." made no routing call, recorded `reproduction_request` and stopped `blocked` ("A reproduction only adds new test modules"): the fix could not be made. The third reviewer showed the same for further phrasings, and the wording check took about 15 s on 32,000 spaces. | The same message is offered, and the reply "No, fix it as described." routes it as an ordinary change whose plan includes `labels.py`. The check takes under 1 ms on that input. All 18 pass. |
+| `2804537` | On `ae66b64` (the new helper name shimmed in a copy so the module imports): 7 failures and 2 errors in `test_reproduction`, and the rewritten selection test fails ("Implement option 2. ..." was refused before routing). | All 21 and 23 pass. |
+
+### Commands and results
+
+| Command | Environment | Result |
+| --- | --- | --- |
+| `python -m unittest discover -s tests` on `b124ee5` | Python 3.13.18, Git 2.43.0, no Streamlit | 1208 tests in 536 s, OK, 158 skipped |
+| `python -m unittest discover -s tests` on `b124ee5` | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1208 tests in 1051 s, OK, 2 skipped |
+| `python -m unittest discover -s tests` on `53184c7` | Python 3.13.18, Git 2.43.0, no Streamlit | 1212 tests in 554 s, OK, 158 skipped |
+| `python -m unittest discover -s tests` on `53184c7` | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1212 tests in 1091 s, OK, 2 skipped |
+| `python -m unittest discover -s tests` on `ae66b64` | Python 3.13.18, Git 2.43.0, no Streamlit | 1217 tests in 538 s, OK, 158 skipped |
+| `python -m unittest discover -s tests` on `ae66b64` | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1217 tests in 1023 s, OK, 2 skipped |
+| `python -m unittest discover -s tests` on `2804537` | Python 3.13.18, Git 2.43.0, no Streamlit | 1220 tests in 547 s, OK, 158 skipped |
+| `python -m unittest discover -s tests` on `2804537` | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1220 tests in 1026 s, OK, 2 skipped |
+| Focused on `2804537`: `test_reproduction` (21), `test_selection` (23), `test_characterization_intent` (6), `test_conversation` (44), `test_refinements` (12), `test_workspace` (13), `test_dashboard_app` (124; skipped on 3.13, which has no Streamlit); `test_layout_and_additive` (115) on `ae66b64` | both | all OK |
+| `python -m rockflow demo`, `python -m rockflow demo --weekly`, `python -m example.conversations.demo`, `./offline_smoke.sh --check`, `./offline_smoke.sh` on `53184c7`, `640c8b1`, `ae66b64` and `2804537` | Python 3.13.18 | Exit 2, 2, 2, 0 and 1, the same as on `b89e90d`; outputs identical apart from run identifiers. The demo projects stop at the approval question or for a missing before-and-after case there too. Not a regression, and not a passing demonstration. |
+
+`640c8b1` was superseded before its full suite finished; that run was stopped. By their skip conditions, the skips on
+Python 3.13 are the tests that need Streamlit, which is not installed for that interpreter, and the fresh-venv
+`setuptools` case; the 2 on Python 3.9 need `wheel` in the interpreter. The base `b89e90d` ran 1168 tests.
+
+### Limits
+
+- A reproduction costs one extra reply: the operator answers the offer with `reproduce only` (or a plain variant of
+  it), then approves the exact tree. Any other reply, including "yes", routes the message as an ordinary request:
+  the safe direction, but an operator who meant a reproduction gets the ordinary change.
+- The offer is shown even when the project has no mandatory, visible unittest discovery check; `reproduce only`
+  then stops as `reproduction_unsupported` before any model call.
+- An early reproduction stop (edits refused, empty candidate, scope) is marked not continuable, yet a typed
+  `continue` retries it as a new reproduction run, which asks for its own approval and can never be accepted
+  (documented in `INTEGRATION.md`; the flag and the behavior differ).
+- The offer is made from fixed expressions over the operator's words (reproduce, plus tests only or a negated fix).
+  A reproduction request worded otherwise ("no need to fix", "not fixed") is not offered one; the command line's
+  `--reproduce-only` and the `reproduction=True` API need no wording. The adjective "not correct" still offers one
+  (one extra question).
+- Only an option chosen at the start of the message suppresses the offer; elsewhere, `reproduce only` runs a
+  standalone reproduction without the option, and any other reply routes the message as usual.
+- A reproduction records expected and observed values only from a direct `assertEqual` with one literal side;
+  otherwise only the assertion message is kept.
+- When a characterization request fails to qualify and its only defect wording is "regression tests", its tests are
+  approved and run before the fix bar applies. It still ends as an unverified fix and is not eligible for Accept.
+- The field repair covers finding qualifications only and runs at most once per analysis call, within the call
+  budget. A qualification's words can lead to one more cited read or an evidence request, never to eligibility.
+- `deadline_seconds` is recorded only when the adapter reports its own deadline (the bundled subprocess adapter
+  does); `stopped_by` comes from the adapter's typed category, never from its message.
+- `items.HELD` (held turns such as "do not implement") reads straight and right-curly apostrophes only; it predates
+  this branch and is unchanged.
+
+### Not verified here
+
+- Nothing ran in Studio, against a real model, or with the private runner. Whether real models produce reports
+  that need the field repair, and whether the private adapter reports `deadline_seconds`, are unknown.
+- How the offer question and the `reproduce only` reply read to operators in the dashboard is unknown.
+- The dashboard was exercised through Streamlit AppTest on Python 3.9, not in a rendered browser.
+
 ## Required UI evidence at Accept
 
 Parent `4b31c746d2ec75a253bb82cec71c10e288b79ea4` contains the runtime from
