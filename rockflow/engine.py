@@ -295,11 +295,19 @@ class Engine:
                 record.state.setdefault("review_calls", []).append(review_call)
             # The suffix is outside the context budget, so its size is recorded whenever one is sent.
             images = attachments if not field_repair else None  # A field repair needs no screenshot.
+            # Numbers only: how far inspection has grown the context, and where this call stands in the request (its
+            # call number, the temporary-failure retry and the correction it is, and the candidate attempt it serves).
+            pages = payload.get("observations") or []
+            attempt = record.state.get("attempts")
+            attempt = len(attempt) + (role == "implement") if role in ("implement", "review") and isinstance(attempt, list) else 0
             record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
+                        observation_pages=len(pages), observation_bytes=len(json.dumps(pages, ensure_ascii=True)) if pages else 0,
+                        request_call=call, retry=temporary_tries, correction=invalid, **({"attempt": attempt} if attempt else {}),
                         **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix and not field_repair else {}),
                         **({"attachments": len(images)} if images else {}),  # A count, never the image.
                         **({"field_repair": len(field_repair[1])} if field_repair else {}))
             record.state.pop("model_diagnostic", None)
+            started = time.monotonic()
             try:
                 # Every other call keeps the three-argument form every adapter has always been given.
                 reply = (self.model.complete(role, system, payload, attachments=images) if images
@@ -322,9 +330,20 @@ class Engine:
                     row["status_code"] = reported["status_code"]
                 if retry_wait:
                     row["wait_seconds"] = retry_wait
+                # Measured here, whatever the adapter reports. A timeout is the adapter's own deadline, which it
+                # names when it knows it; provider_unavailable is a failure the provider or runner reported. Typed
+                # facts only: nothing is read from the adapter's message.
+                timing = {"elapsed_seconds": round(time.monotonic() - started, 3),
+                          "stopped_by": {"timeout": "local_deadline", "provider_unavailable": "provider_reported"}.get(
+                              cause, "not_reported")}
+                deadline = reported.get("deadline_seconds")
+                if cause == "timeout" and type(deadline) in (int, float) and 0 < deadline <= 86400:
+                    timing["deadline_seconds"] = deadline
+                row.update(timing)
                 record.state["model_retries"] = (record.state.get("model_retries") or [])[-23:] + [row]
                 record.note("temporary_failure", role=role, operation="model", error=str(exc), will_retry=will_retry,
-                            attempt=temporary_tries, cause=cause, **({"wait_seconds": retry_wait} if retry_wait else {}))
+                            attempt=temporary_tries, cause=cause, **({"wait_seconds": retry_wait} if retry_wait else {}),
+                            **timing)
                 if not will_retry:
                     raise
                 temporary_left -= 1
