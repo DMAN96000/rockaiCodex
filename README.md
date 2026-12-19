@@ -395,7 +395,7 @@ For a fix that needs behavioral proof, RockFlow records each named test's
 original and candidate outcomes. A project using mandatory visible unittest discovery
 with the local runner can verify explicit standalone string examples directly. For example,
 `Fix copper.parse("  Lime  ") to return "lime" and indigo.parse("  Plum  ") to return "plum".`
-If intake asks which project contains the calls, choose **Use these exact examples in this project** to keep the displayed inputs and expected returns.
+If intake asks which project contains the calls, choose **Use these exact examples in this project** to keep the displayed inputs and expected returns. A typed answer keeps them only when it restates exactly the same examples and nothing else, for example the direct `self.assertEqual` lines.
 RockFlow can reuse a failing direct assertion or propose separate tests. After approval of the
 exact candidate, its comparison measures the actual arguments, returns and equality operands.
 Accept shows the original and corrected values for every example when the independent review passes.

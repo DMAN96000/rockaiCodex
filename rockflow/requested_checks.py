@@ -3,6 +3,7 @@ import ast
 from hashlib import sha256
 import json
 import re
+import textwrap
 
 from .core import matches, scoped
 from .verification import bounded_parse, test_module
@@ -10,19 +11,47 @@ from .verification import bounded_parse, test_module
 
 # Consume the entire request. Taking recognizable examples out of a larger instruction could drop a requirement.
 _NAME = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*){1,6}"
-_STRING = r'"(?:[^"\\\x00-\x1f]|\\.){0,512}"'
-_CLAUSE = re.compile(rf'({_NAME})\s*\(\s*({_STRING})\s*\)\s*(?:->|→|==|(?:should |must |to )?returns?\b)\s*({_STRING})')
+# Ordinary ways to quote one string: a JSON double-quoted string, a Python single-quoted string, or typographic quotes
+# around text that holds no quote or backslash. Each spelling decodes to exactly one value (see _literal).
+_STRING = (r'"(?:[^"\\\x00-\x1f]|\\.){0,512}"'
+           r"|'(?:[^'\\\x00-\x1f]|\\.){0,512}'"
+           "|\u201c[^\"'\u201c\u201d\u2018\u2019\\\\\x00-\x1f]{0,512}\u201d"
+           "|\u2018[^\"'\u201c\u201d\u2018\u2019\\\\\x00-\x1f]{0,512}\u2019")
+_CALL = rf"({_NAME})\s*\(\s*({_STRING})\s*\)"
+_VALUE = rf"({_STRING})"
+# Code spans around the call and around the expected value are formatting: `call` and `"value"`, never `value`.
+_CLAUSE = re.compile(rf'(?:`{_CALL}`|{_CALL})\s*(?:->|→|=>|==|(?:should |must |to )?returns?\b|'
+                     rf'so (?:that )?(?:it )?(?:returns|should return|must return)\b)\s*(?:`{_VALUE}`|{_VALUE})')
 _PROSE = re.compile(rf'({_NAME}) (?:should |must )?return[s]? ({_STRING}) for (?:input )?({_STRING})')
 _SHARED = re.compile(rf'({_NAME}) and ({_NAME})\s*[:,]\s*both (?:should |must )?return ({_STRING}) for (?:input )?({_STRING})')
+# Between two complete examples: "and", a semicolon, a comma, or a new line with an optional list bullet.
+_SEPARATOR = re.compile(r"(?:[ \t]*(?:[;,][ \t]*)?\n\s*(?:[-*\u2022][ \t]+)?|\s+and\s+|\s*;\s*|,\s*(?:and\s+)?)")
 DIRECT_TESTS_NEEDED = "The candidate needs a separate direct unittest equality for each example, without setup or rebinding."
 _TRANSFORMS = {"lower", "upper", "casefold", "strip", "rstrip", "lstrip", "replace", "capitalize",
                "title", "swapcase", "removeprefix", "removesuffix"}
 
 
+def _literal(raw):
+    """The one string a quoted spelling denotes. Anything else raises ValueError."""
+    if raw[0] == '"':
+        value = json.loads(raw)
+    elif raw[0] == "'":
+        value = ast.literal_eval(raw)
+    else:
+        value = raw[1:-1]
+    if type(value) is not str:
+        raise ValueError("not a string")
+    return value
+
+
 def requested_examples(text):
     if not isinstance(text, str) or len(text) > 5000:
         return []
-    text = re.sub(r"^(?:please\s+)?(?:fix|correct)\s+(?:both\s+)?", "", text.strip(), count=1, flags=re.I).removesuffix(".")
+    text = re.sub(r"^(?:please\s+)?(?:fix|correct)(?:\s*:)?\s+(?:both\s+)?(?:[-*\u2022][ \t]+)?", "", text.strip(),
+                  count=1, flags=re.I)
+    # One closing full stop or exclamation mark, also after a space, ends the request without adding to it.
+    if text.endswith((".", "!")):
+        text = text[:-1].rstrip()
     shared = _SHARED.fullmatch(text)
     clauses = []
     if shared:
@@ -32,7 +61,9 @@ def requested_examples(text):
         while text and len(clauses) < 8:
             match = _CLAUSE.match(text)
             if match:
-                clauses.append(match.groups())
+                groups = match.groups()
+                name, raw_input = groups[0:2] if groups[0] else groups[2:4]
+                clauses.append((name, raw_input, groups[4] or groups[5]))
             else:
                 match = _PROSE.match(text)
                 if not match:
@@ -42,7 +73,7 @@ def requested_examples(text):
             text = text[match.end():]
             if not text:
                 break
-            sep = re.match(r"(?:\s+and\s+|\s*;\s*|,\s*(?:and\s+)?)", text)
+            sep = _SEPARATOR.match(text)
             if not sep or not text[sep.end():]:
                 return []
             text = text[sep.end():]
@@ -51,13 +82,13 @@ def requested_examples(text):
     rows = []
     try:
         for name, raw_input, raw_expected in clauses:
-            value, expected = json.loads(raw_input), json.loads(raw_expected)
+            value, expected = _literal(raw_input), _literal(raw_expected)
             if any(len(x.encode("utf-8")) > 512 for x in (value, expected)):
                 return []
             if any((row["operation"], row["input"]) == (name, value) for row in rows):
                 return []
             rows.append(dict(operation=name, input=value, expected=expected))
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, SyntaxError, MemoryError, RecursionError):
         return []
     return rows
 
@@ -84,16 +115,98 @@ def direct_examples(state):
     return [] if "prior_analysis" in trigger or "prior_change" in trigger else requested_examples(state.get("request"))
 
 
-def answers_keep_examples(state):
+def _scope_confirmed(state):
     answers = state.get("answers")
-    if answers == []:
-        return True
     if not isinstance(answers, list) or len(answers) != 1 or not isinstance(answers[0], dict):
         return False
     answer = answers[0]
     return bool(state.get("project_identity") and answer.get("question") and answer.get("answer") == PROJECT_SCOPE_REPLY
                 and answer.get("confirmed_scope") == _scope_digest(state["project_identity"], state.get("request"),
                                                                    answer["question"]))
+
+
+def answers_keep_examples(state):
+    """No answer, the bound scope choice, or answers that state exactly the request's examples again and nothing else."""
+    answers = state.get("answers")
+    if answers == []:
+        return True
+    if _scope_confirmed(state):
+        return True
+    examples = requested_examples(state.get("request"))
+    return bool(examples and isinstance(answers, list) and answers
+                and all(isinstance(a, dict) and _same(restated_examples(a.get("answer"), examples), examples)
+                        for a in answers))
+
+
+def _same(rows, examples):
+    key = lambda row: (row["operation"], row["input"], row["expected"])
+    return rows is not None and sorted(map(key, rows)) == sorted(map(key, examples))
+
+
+_FENCE = re.compile(r"```[A-Za-z0-9_+-]{0,20}[ \t]*\n(.*)\n[ \t]*```", re.S)
+
+
+def restated_examples(text, examples):
+    """The examples an answer states when it is nothing but stated examples, else None.
+
+    An answer counts in the request's own example wording, or as test text: optionally fenced code made only of
+    imports of unittest and the requested modules, docstrings, a unittest.main() guard, direct unittest classes, and
+    bare self.assertEqual(call("literal"), "literal") lines. The caller compares the result with the request's
+    examples: an answer that changes, drops or adds any call, input or expected value never matches.
+    """
+    if not isinstance(text, str) or len(text) > 5000 or not examples:
+        return None
+    stated = requested_examples(text)
+    if stated:
+        return stated
+    body = text.strip()
+    fence = _FENCE.fullmatch(body)
+    if fence:
+        body = fence.group(1)
+    operations = {row["operation"] for row in examples}
+    modules = {name.rpartition(".")[0] for name in operations}
+    try:
+        module = bounded_parse(textwrap.dedent(body))
+    except (SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+        return None
+    imports, classes, rows = {}, [], []
+    for node in module.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if not _admit_import(node, modules, imports):
+                return None
+        elif isinstance(node, ast.ClassDef):
+            classes.append(node)
+        elif isinstance(node, ast.Expr) and _assertion_parts(node.value):
+            function, value, expected = _assertion_parts(node.value)
+            if not (isinstance(function.value, ast.Name) and function.value.id == "self"):
+                return None
+            call = node.value.args[0].func
+            operation = _operation(call, imports)
+            # Pasted without its import (nothing else in an answer can bind a name): a dotted requested call names
+            # itself, a bare name the one requested function with that name.
+            if isinstance(call, ast.Attribute) and isinstance(call.value, ast.Name) and call.value.id not in imports:
+                operation = call.value.id + "." + call.attr
+            elif isinstance(call, ast.Name) and call.id not in imports:
+                named = [name for name in operations if name.rpartition(".")[2] == call.id]
+                operation = named[0] if len(named) == 1 else ""
+            rows.append(dict(operation=operation, input=value, expected=expected))
+        elif not (_docstring(node) or _main_guard(node, imports)):
+            return None
+    if classes:
+        methods = _direct_assertions(ast.Module(body=[n for n in module.body if not isinstance(n, ast.Expr)],
+                                                type_ignores=[]), modules)
+        if sum(1 for cls in classes for fn in cls.body if isinstance(fn, ast.FunctionDef)) != len(methods):
+            return None
+        for operation, assertion in methods.values():
+            _, value, expected = _assertion_parts(assertion)
+            rows.append(dict(operation=operation, input=value, expected=expected))
+    if not rows or any(row["operation"] not in operations for row in rows):
+        return None
+    unique = []
+    for row in rows:
+        if row not in unique:
+            unique.append(row)
+    return unique
 
 
 def describe(row):
@@ -135,50 +248,103 @@ def _operation(node, imports):
     return ""
 
 
-def _direct_methods(module, allowed_modules):
-    """Only transparent unittest modules. Setup, helpers, redirects and custom assertions stay uncredited."""
-    found, imports = {}, {}
+def _docstring(node):
+    return isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and type(node.value.value) is str
+
+
+def _main_guard(node, imports):
+    """if __name__ == "__main__": unittest.main(). Discovery imports the module under its own name: it never runs."""
+    test = node.test if isinstance(node, ast.If) else None
+    return bool(test and not node.orelse and len(node.body) == 1 and isinstance(test, ast.Compare)
+                and isinstance(test.left, ast.Name) and test.left.id == "__name__" and len(test.ops) == 1
+                and isinstance(test.ops[0], ast.Eq) and len(test.comparators) == 1
+                and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value == "__main__"
+                and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Call)
+                and not node.body[0].value.args and not node.body[0].value.keywords
+                and _operation(node.body[0].value.func, imports) == "unittest.main")
+
+
+def _admit_import(node, allowed_modules, imports):
+    """Record one import of unittest or a requested module under its local name. False for anything else."""
+    if isinstance(node, ast.ImportFrom):
+        if node.level:
+            return False
+        if node.module == "__future__":
+            return True  # A compiler directive. Annotations, the only feature that could matter, are refused below.
+        if node.module == "unittest":
+            if any(alias.name != "TestCase" for alias in node.names):
+                return False
+        elif node.module not in allowed_modules:
+            return False
+    for alias in node.names:
+        if isinstance(node, ast.Import):
+            if alias.name not in allowed_modules | {"unittest"}:
+                return False
+            target = alias.name if alias.asname else alias.name.split(".")[0]
+        else:
+            target = node.module + "." + alias.name
+        local = alias.asname or alias.name.split(".")[0]
+        if (local in imports and imports[local] != target) or alias.name == "*":
+            return False
+        imports[local] = target
+    return True
+
+
+def _assertion_parts(call):
+    """(assertEqual attribute, input, expected) for self.assertEqual(f("literal"), "literal"[, "message"]), else None."""
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "assertEqual"
+            and 2 <= len(call.args) <= 3 and len(call.args) + len(call.keywords) <= 3
+            and all(k.arg == "msg" for k in call.keywords)
+            and all(isinstance(v, ast.Constant) and type(v.value) is str for v in call.args[1:] + [k.value for k in call.keywords])):
+        return None
+    inner = call.args[0]
+    if not (isinstance(inner, ast.Call) and isinstance(inner.func, (ast.Attribute, ast.Name)) and len(inner.args) == 1
+            and not inner.keywords and isinstance(inner.args[0], ast.Constant) and type(inner.args[0].value) is str):
+        return None
+    return call.func, inner.args[0].value, call.args[1].value
+
+
+def _direct_assertions(module, allowed_modules):
+    """{(class, method): (operation, assertion call)}. Only transparent unittest modules: one direct equality per
+    test method. Docstrings, a unittest.main() guard and a literal failure message are inert and admitted. Setup,
+    helpers, redirects, rebinding and custom assertions leave the whole module uncredited."""
+    found, imports, classes = {}, {}, []
     for node in module.body:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
-            if isinstance(node, ast.ImportFrom) and (node.level or node.module not in allowed_modules):
+            if not _admit_import(node, allowed_modules, imports):
                 return {}
-            for alias in node.names:
-                if isinstance(node, ast.Import):
-                    if alias.name not in allowed_modules | {"unittest"}:
-                        return {}
-                    target = alias.name if alias.asname else alias.name.split(".")[0]
-                else:
-                    target = node.module + "." + alias.name
-                local = alias.asname or alias.name.split(".")[0]
-                if (local in imports and imports[local] != target) or alias.name == "*":
-                    return {}
-                imports[local] = target
-            continue
-        if not (isinstance(node, ast.ClassDef) and imports.get("unittest") == "unittest" and
-                not node.decorator_list and not node.keywords and len(node.bases) == 1
-                and isinstance(node.bases[0], ast.Attribute) and node.bases[0].attr == "TestCase"
-                and isinstance(node.bases[0].value, ast.Name) and node.bases[0].value.id == "unittest"):
+        elif isinstance(node, ast.ClassDef):
+            classes.append(node)
+        elif not (_docstring(node) or isinstance(node, ast.If)):
             return {}
-        for fn in node.body:
+    for node in module.body:
+        if isinstance(node, ast.If) and not _main_guard(node, imports):
+            return {}
+    for node in classes:
+        if not (not node.decorator_list and not node.keywords and len(node.bases) == 1
+                and _operation(node.bases[0], imports) == "unittest.TestCase"):
+            return {}
+        for fn in node.body[1:] if node.body and _docstring(node.body[0]) else node.body:
+            body = fn.body[1:] if isinstance(fn, ast.FunctionDef) and len(fn.body) == 2 and _docstring(fn.body[0]) else (
+                getattr(fn, "body", None))
             if not (isinstance(fn, ast.FunctionDef) and fn.name.startswith("test") and not fn.decorator_list
-                    and len(fn.body) == 1 and isinstance(fn.body[0], ast.Expr)):
+                    and len(body) == 1 and isinstance(body[0], ast.Expr)):
                 return {}
             args = fn.args
             if (args.defaults or args.kw_defaults or args.vararg or args.kwarg or args.posonlyargs
                     or len(args.args) != 1 or args.args[0].arg != "self" or args.args[0].annotation or fn.returns):
                 return {}
-            assertion = fn.body[0].value
-            if not (isinstance(assertion, ast.Call) and isinstance(assertion.func, ast.Attribute)
-                    and isinstance(assertion.func.value, ast.Name) and assertion.func.value.id == "self"
-                    and assertion.func.attr == "assertEqual" and len(assertion.args) == 2 and not assertion.keywords):
+            assertion = body[0].value
+            parts = _assertion_parts(assertion)
+            if not (parts and isinstance(parts[0].value, ast.Name) and parts[0].value.id == "self"):
                 return {}
-            call, expected = assertion.args
-            if not (isinstance(call, ast.Call) and isinstance(call.func, (ast.Attribute, ast.Name))
-                    and len(call.args) == 1 and not call.keywords
-                    and all(isinstance(v, ast.Constant) and type(v.value) is str for v in (call.args[0], expected))):
-                return {}
-            found[(node.name, fn.name)] = (_operation(call.func, imports), [assertion.lineno, assertion.end_lineno])
+            found[(node.name, fn.name)] = (_operation(assertion.args[0].func, imports), assertion)
     return found
+
+
+def _direct_methods(module, allowed_modules):
+    return {key: (operation, [assertion.lineno, assertion.end_lineno])
+            for key, (operation, assertion) in _direct_assertions(module, allowed_modules).items()}
 
 
 def observation_plan(repo, base, tree, paths, cases, examples, cfg, hidden, *, expectation=None):
@@ -290,7 +456,11 @@ def apply_observations(proof, examples, state, tree, problem):
 def binding(state, tree):
     result = dict(run=state["id"], policy=state["policy"], base=state["base"], candidate_tree=tree)
     if state.get("answers") and answers_keep_examples(state):
-        result["confirmed_scope"] = state["answers"][0]["confirmed_scope"]
+        if _scope_confirmed(state):
+            result["confirmed_scope"] = state["answers"][0]["confirmed_scope"]
+        else:
+            result["restated_answers"] = sha256(json.dumps([a.get("answer") for a in state["answers"]],
+                                                           ensure_ascii=True).encode("ascii")).hexdigest()
     return result
 
 

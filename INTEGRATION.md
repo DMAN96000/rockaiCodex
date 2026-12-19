@@ -1209,14 +1209,23 @@ A direct fix request can state up to eight complete examples, such as
 `Fix copper.parse("  Lime  ") to return "lime" and indigo.parse("  Plum  ") to return "plum".`
 Two functions can share one example with `Fix copper.parse and indigo.parse: both should return "mint" for input " MINT ".`
 The whole request must specify those examples. Additional requirements, ambiguous names and partial matches receive no credit on this path.
+Ordinary formatting of the same examples is read the same way: Python single-quoted or typographic quotes,
+code spans around the call and the expected value, `=>` or "so it returns", one closing full stop or
+exclamation mark, and one example per line with optional list bullets. A bare function name without its module
+and a request with any other text receive no credit on this path.
 
-If intake asks which project contains the calls, the dashboard shows the exact examples with **Use these exact examples in this project**. This answers the first clarification on a fresh direct request. The choice binds the selected project, turn, question and original request. A typed reply or a later clarification can change the requirements. For an unregistered fix needing those measurements, RockFlow stops before execution approval and asks for the complete revised request with `--new`.
+If intake asks which project contains the calls, the dashboard shows the exact examples with **Use these exact examples in this project**. This answers the first clarification on a fresh direct request. The choice binds the selected project, turn, question and original request. A typed reply or a later clarification can change the requirements. A clarification answer that consists only of the same examples again, in the request's example wording or as test text (bare `self.assertEqual(...)` lines or a direct unittest module, optionally fenced, with only imports of unittest and the requested modules), keeps them; its exact text is part of the observation binding. Any other answer, including one that restates the examples beside other words or changes, drops or adds a call, input or expected value, does not. For an unregistered fix needing those measurements, RockFlow then stops before execution approval and asks for the complete revised request with `--new`.
 The execution plan records these examples under `requested_calls`. Its `examples` list describes project-registered fixture cases.
 
 The built-in local runner supports a visible, mandatory baseline check using the project interpreter's
 `-m unittest discover`. RockFlow measures a new direct test method per example, or existing protected failing
 methods when no tests were proposed. Each method directly compares a literal-string call to its expected string
-with standard `self.assertEqual`. The implementation must be a tracked module-level function on both revisions
+with standard `self.assertEqual` (a literal failure message is allowed). The test module may also hold
+docstrings, an `if __name__ == "__main__": unittest.main()` guard, `from unittest import TestCase`,
+`__future__` imports and aliased imports of unittest and the requested modules; any other module-level code,
+setup, helper or rebinding leaves the module uncredited. An approved edit to a protected expectation is still
+offered only for the plain shape: one undecorated assertion with no message, in a `unittest.TestCase` class.
+The implementation must be a tracked module-level function on both revisions
 that returns a string literal, its argument, or a chain of supported built-in string transformations.
 A source check admits that closed form so that setup or ambient state cannot supply the result.
 

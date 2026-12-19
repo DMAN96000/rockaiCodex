@@ -11,7 +11,7 @@ from hashlib import sha256
 import json
 import re
 
-from .requested_checks import _direct_methods
+from .requested_checks import _direct_assertions
 from .verification import bounded_parse, test_module
 
 VERSION = 1
@@ -64,9 +64,13 @@ def direct_assertions(module, modules):
             reduced = ast.Module(body=[*kept, ast.ClassDef(name=cls.name, bases=cls.bases, keywords=cls.keywords,
                                                            body=[fn], decorator_list=cls.decorator_list)],
                                  type_ignores=[])
-            direct = _direct_methods(reduced, set(modules)).get((cls.name, fn.name))
-            if direct and direct[0]:
-                found[(cls.name, fn.name)] = None if (cls.name, fn.name) in found else (direct[0], fn.body[0].value)
+            direct = _direct_assertions(reduced, set(modules)).get((cls.name, fn.name))
+            # Narrower than requested checks admit for new tests: an edit to a protected test is offered only for
+            # the one plain shape (no docstring, no message, unittest.TestCase spelled out).
+            if (direct and direct[0] and len(fn.body) == 1 and len(direct[1].args) == 2 and not direct[1].keywords
+                    and isinstance(cls.bases[0], ast.Attribute) and isinstance(cls.bases[0].value, ast.Name)
+                    and cls.bases[0].value.id == "unittest"):
+                found[(cls.name, fn.name)] = None if (cls.name, fn.name) in found else direct
     return {key: value for key, value in found.items() if value}
 
 
