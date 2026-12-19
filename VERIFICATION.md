@@ -1,5 +1,86 @@
 # Verification record
 
+## Studio repair reliability: stated examples and direct assertions through ordinary formatting
+
+**READY FOR INDEPENDENT REVIEW.** Base `e7d0a06a66a424ae10e3708caa485d3092281b82`
+(`review/rockflow-reproduction-integrated`). Branch `review/studio-repair-reliability`. Tested code commit
+`8b25f651f78e204917c478e80abae6747e2abbc6`, from a clean export; the commit that adds this section changes only this
+file. The fixture is fictional (`labels.tidy(value)` returning `value.lower()`; request
+`Fix labels.tidy(" Fern ") to return "fern".`; repair `value.strip().lower()`). Model replies are scripted. Git, the
+unittest runs on the local runner and approvals are real and stay in temporary directories. Nothing was accepted.
+Nothing ran in Studio, on a shared project or against a real model or adapter.
+
+### Reproduction and first divergence
+
+`tests/test_studio_repair_reliability.py` builds a fresh project for each run with the same base, check
+configuration (`regression_check`, mandatory visible `-m unittest discover -v -b -s tests`), write scope and
+candidate, then varies one input at a time. On the base:
+
+| Layer | Input varied (everything else equal) | Result on `e7d0a06` |
+| --- | --- | --- |
+| Canonical | none, both assertion styles (`from labels import tidy` + `tidy(' Fern ')`; `import labels` + `labels.tidy(" Fern ")`) | `ready`, `requested_examples_demonstrated`, both values observed. Repeated runs give the same candidate tree. |
+| Check configuration | without `-b`; with `-p test_*.py` (scratch runs of the same fixture, not in the suite) | no divergence |
+| Assertion eligibility | the same assertion line in a module with a module, class or method docstring; `if __name__ == "__main__": unittest.main()`; `from unittest import TestCase`; `from __future__ import annotations`; `import unittest as ut`; a literal message | stops before approval: "The candidate needs a separate direct unittest equality for each example, without setup or rebinding." The assertion itself is admitted when the module holds nothing else. |
+| Intake (request wording) | single quotes, code spans, `"fern"!`, `"fern" .`, "so it returns", typographic quotes, `=>` | `requested_examples` returns nothing, so no call observer is planned. The **identical candidate tree** is approved, runs, and ends "Fix unverified. A named assertion was recorded. The configured check did not independently compare the standalone input and result." |
+| Clarification | any answer to an intake question, including one that is exactly the same `self.assertEqual(...)` | stops before approval: "Your clarification may change which calls or results to verify." |
+
+The two reported symptoms have separate causes: the pre-approval refusal is reproduced by assertion eligibility
+(module formatting) and by clarification; the same-tree "Fix unverified" is reproduced only by request wording.
+A follow-up run (`trigger.prior_change` or `trigger.prior_analysis`) also reaches it by design, because a follow-up's
+examples are not operator-stated; that safeguard is unchanged.
+
+**Not proven:** which of these produced the reported Studio runs. That needs both Studio run records (`run.json`),
+specifically: `request`, `answers` (each `question`, `answer`, `confirmed_scope`), `trigger`, `base`,
+`attempts[-1].tree` and the candidate test module at that tree (or `candidate.diff`), `error`, `failure_category`,
+`evidence_blocker`, `evidence_plan` (`requested_calls`, `observation_gap`, `call_observation`),
+`approved_call_observation`, `selected_checks[].argv`, `execution_context.checks`, `runtime_identity`, and for the
+"Fix unverified" run `proof_of_fix` (`reason`, `reason_code`, `requested_observations`) with
+`comparisons[].baseline_with_tests.call_observations` and `comparisons[].candidate.call_observations`.
+
+### What changed (`8b25f65`)
+
+| File | Change |
+| --- | --- |
+| `rockflow/requested_checks.py` | `requested_examples` reads the same examples through ordinary formatting: Python single-quoted and typographic quotes (each decodes to one string), code spans around the call and the expected value, `=>` and "so (that) it returns", one closing `.` or `!`, and one example per line with optional bullets. Still the whole request: a bare function name, other text, conflicting duplicates and mixed quotes give nothing. The check stays linear (worst case 0.19 ms on 5,000-character inputs). |
+| | `_direct_methods` (now `_direct_assertions` plus a wrapper) also admits docstrings, the exact `unittest.main()` guard, `from unittest import TestCase`, `__future__` imports, aliased imports and a literal message. Setup, helpers, rebinding, other guarded code, computed messages and other imports still leave the module uncredited. |
+| | `answers_keep_examples` also keeps the examples when every answer is nothing but the same examples (`restated_examples`): the request's own wording, or test text (bare `self.assertEqual` lines or a direct unittest module, optionally fenced, importing only unittest and the requested modules). A bare call name maps only to the one requested function of that name. `binding` records the answers' digest as `restated_answers`, so an edited answer no longer matches at Accept. |
+| `rockflow/protected_expectations.py` | Uses the new helper and keeps its previous admission exactly: an edit to a protected expectation is offered only for the plain shape (no docstring, no message, `unittest.TestCase` spelled out), as `test_every_other_shape_is_left_protected` pins. |
+| `INTEGRATION.md`, `README.md` | The accepted forms and the restated-answer rule. |
+
+Unchanged: protected baseline tests, the exact-tree execution approval and call-observation grant, the observer and
+its independent fail-before/pass-after receipts, independent review, human Accept, reproduction-only and
+characterization behavior.
+
+### Fail before, pass after
+
+`tests/test_studio_repair_reliability.py` (11 tests) run against a clean export of `e7d0a06` with the new file copied in:
+34 failures and 5 errors, in the six tests that cover the fixes (formatting 10, wording on the same tree 16, multiple
+examples 3, restated clarification 5 errors, safe aliases 1, protected shape 4 from the new helper's half). The
+canonical reproducer and the four negative-control tests (non-inert modules, changed or added clarification answers,
+ambiguous requests, an unrelated assertion) pass on both. On `8b25f65` all 11 pass.
+
+### Commands and results
+
+| Command | Environment | Result |
+| --- | --- | --- |
+| `python -m unittest discover -s tests -v` on `8b25f65` | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1231 tests in 971 s, OK, 2 skipped (the venv has no `wheel` distribution, as in earlier records); the 11 new tests included |
+| Focused on the working tree before commit: `test_requested_checks`, `test_protected_expectations`, `test_reproduction`, `test_resume_blocked`, `test_ui_observations`, `test_literal_regressions`, `test_studio_pilot`, `test_conversation`, `test_characterization_intent`, `test_proof_reasons` | Python 3.13.18, Git 2.43.0, no Streamlit | 249 tests, OK, 9 skipped (Streamlit) |
+| `python -m rockflow demo`, `python -m rockflow demo --weekly`, `python -m example.conversations.demo`, `./offline_smoke.sh --check`, `./offline_smoke.sh` on `8b25f65` | Python 3.9.25, Git 2.25.1 | Exit 2, 2, 2, 0 and 1, the same as recorded for the base. The demos stop at approval or for a missing comparison. Not a passing demonstration. |
+
+Real-adapter trial: none. No real model, private runner or Studio was available in this environment.
+
+### Live validation still needed
+
+- In Studio, with a real model: `Fix labels.tidy(" Fern ") to return "fern".` on a scratch project with a mandatory
+  visible unittest discovery check. Repeat until the model writes a test module with a docstring or a `__main__`
+  guard; the plan must reach the approval question listing `labels.tidy(" Fern ") should return "fern"`, and after
+  approval Accept must show `Original returned ' fern '` and `Candidate returned 'fern'`.
+- The same request typed with single quotes and with a closing `!`; then a run whose intake asks a question,
+  answered first with the bare `self.assertEqual(labels.tidy(" Fern "), "fern")` (kept) and then with "Yes." (stops
+  before approval).
+- Retrieve the two original Studio `run.json` files and compare the fields listed above to confirm which cause each
+  run hit.
+
 ## Reproduction as evidence, test-only characterization, analysis field repair and call diagnostics
 
 **READY FOR INDEPENDENT REVIEW.** Base `b89e90d46c7c69daed83774e25357bb35339b6c7`
