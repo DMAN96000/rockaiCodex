@@ -69,6 +69,29 @@ ambiguous requests, an unrelated assertion) pass on both. On `8b25f65` all 11 pa
 
 Real-adapter trial: none. No real model, private runner or Studio was available in this environment.
 
+### Review fix: clarification text Python ignores (`e08bc7b`)
+
+The review of `befe9b3` found that a clarification answer whose code restated the example kept the examples even
+when it also carried a comment, a docstring or standalone string, an assertion message, or words on the code fence.
+Python ignores that text, so the original example alone still qualified for verification while the answer could
+add a requirement. `restated_examples` now refuses an answer with any comment token, any literal other than the
+examples' inputs and expected values (and the guard's `"__main__"`), or a fence marked other than `python`, `py`,
+`python3` or nothing. Such an answer stops before approval, as other changed answers do. New test modules written
+by the candidate keep the formatting admitted in `8b25f65`.
+
+`test_clarification_cannot_hide_requirements_in_comments_or_strings` drives 11 forms end to end (trailing comment,
+comment line, comment in a fenced module, comment in the guard, standalone string before and after the assertion,
+module docstring, class and method docstrings, words on the fence, positional and keyword messages). On a clean
+export of `befe9b3` with the new test file: 11 failures, one per form; the other 11 tests pass there too, including
+fenced restatements with a standard `unittest.main()` guard. On `e08bc7b` all 12 pass.
+
+| Command | Environment | Result |
+| --- | --- | --- |
+| `python -m unittest test_studio_repair_reliability test_requested_checks test_protected_expectations test_conversation test_reproduction test_selection` on a clean export of `e08bc7b` | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 174 tests, OK, 0 skipped |
+| the same | Python 3.13.18, Git 2.43.0, no Streamlit | 174 tests, OK, 6 skipped (Streamlit) |
+
+The full suite was not rerun for `e08bc7b`; its last full run is the one on `8b25f65` above.
+
 ### Live validation still needed
 
 - In Studio, with a real model: `Fix labels.tidy(" Fern ") to return "fern".` on a scratch project with a mandatory
