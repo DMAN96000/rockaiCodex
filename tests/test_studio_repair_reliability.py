@@ -285,7 +285,8 @@ class StudioRepairReliability(unittest.TestCase):
             'self.assertEqual(labels.tidy(" Fern "), "fern")',
             "self.assertEqual(tidy(' Fern '), 'fern')",
             "```python\nfrom labels import tidy\nself.assertEqual(tidy(' Fern '), 'fern')\n```",
-            "```\n" + with_docstrings(FROM_IMPORT) + "```",
+            "```python\n" + FROM_IMPORT + MAIN_GUARD + "```",
+            "```\n" + MODULE_IMPORT + MAIN_GUARD.replace('"__main__"', "'__main__'") + "\n```",
             'labels.tidy(" Fern ") should return "fern".',
         ]
         for answer in answers:
@@ -298,6 +299,40 @@ class StudioRepairReliability(unittest.TestCase):
                 self.assert_observed(run, FERN)
                 self.assertEqual(run["proof_of_fix"]["observation_binding"]["restated_answers"],
                                  requested_checks.binding(run, run["candidate_tree"])["restated_answers"])
+
+    def test_clarification_cannot_hide_requirements_in_comments_or_strings(self):
+        """Text Python ignores can still be an instruction to the operator's reader. With it, the answer is not a
+        restatement: the original example alone must not qualify for verification."""
+        question = "Should I add a unittest for this, and what should it assert?"
+        line = 'self.assertEqual(labels.tidy(" Fern "), "fern")'
+        hidden = {
+            "a trailing comment": line + "  # and collapse inner spaces too",
+            "a comment line": "# Also drop accents from every label.\n" + line,
+            "a comment in a fenced module": "```python\n" + MODULE_IMPORT.replace(
+                "    def test_fern", "    # Labels must also be title case on screen.\n    def test_fern") + "```",
+            "a comment in the guard": "```\n" + MODULE_IMPORT + MAIN_GUARD.replace(
+                "unittest.main()", "unittest.main()  # also rename tidy to clean") + "```",
+            "a standalone string": '"Also collapse inner spaces."\n' + line,
+            "a string after the assertion": line + "\n'Keep the old behaviour for empty labels.'",
+            "a module docstring": "```python\n" + '"""Also strip tabs."""\n' + MODULE_IMPORT + "```",
+            "class and method docstrings": "```python\n" + with_docstrings(MODULE_IMPORT)[len('"""Requested label examples."""\n'):] + "```",
+            "words on the fence": "```keep-tabs\n" + line + "\n```",
+            "an assertion message": line.replace('"fern")', '"fern", "and drop accents")'),
+            "a message keyword": line.replace('"fern")', '"fern", msg="and drop accents")'),
+        }
+        for name, answer in hidden.items():
+            with self.subTest(form=name):
+                project = Nursery(self, MODULE_IMPORT, question)
+                self.assertEqual(project.send(REQUEST)["question"], question)
+                run = project.send(answer)
+                self.assert_held(project, run, "complete intended calls")
+                self.assertNotIn("test_review_tree", run)
+                self.assertNotIn("approved_test_tree", run)
+                self.assertFalse(project.model.reviewed)
+                # The same candidate with the plain restatement does reach the exact-tree approval.
+        plain = Nursery(self, MODULE_IMPORT, question)
+        plain.send(REQUEST)
+        self.assertEqual(plain.send(line)["evidence_plan"]["requested_calls"], [FERN])
 
     def test_clarification_that_changes_or_adds_anything_still_stops(self):
         question = "Should I add a unittest for this, and what should it assert?"

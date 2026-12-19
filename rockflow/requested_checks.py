@@ -1,9 +1,11 @@
 """Literal input/output examples stated by the operator, measured by a configured unittest check."""
 import ast
 from hashlib import sha256
+import io
 import json
 import re
 import textwrap
+import tokenize
 
 from .core import matches, scoped
 from .verification import bounded_parse, test_module
@@ -143,7 +145,24 @@ def _same(rows, examples):
     return rows is not None and sorted(map(key, rows)) == sorted(map(key, examples))
 
 
-_FENCE = re.compile(r"```[A-Za-z0-9_+-]{0,20}[ \t]*\n(.*)\n[ \t]*```", re.S)
+# A fence names only the language: any other word on it could be an instruction.
+_FENCE = re.compile(r"```(?:python3?|py)?[ \t]*\n(.*)\n[ \t]*```", re.S | re.I)
+
+
+def _only_example_literals(module):
+    """True when every literal in an answer is a call's input, its expected return or the guard's "__main__".
+
+    Docstrings, standalone strings and assertion messages run no code, but they are text the operator wrote and can
+    state another requirement. Only the values that make up the examples themselves may appear.
+    """
+    allowed = set()
+    for node in ast.walk(module):
+        parts = isinstance(node, ast.Call) and _assertion_parts(node)
+        if parts and len(node.args) == 2 and not node.keywords:
+            allowed.update((id(node.args[0].args[0]), id(node.args[1])))
+        elif isinstance(node, ast.If) and _main_guard(node, {"unittest": "unittest"}):
+            allowed.add(id(node.test.comparators[0]))
+    return all(id(node) in allowed for node in ast.walk(module) if isinstance(node, (ast.Constant, ast.JoinedStr)))
 
 
 def restated_examples(text, examples):
@@ -165,9 +184,16 @@ def restated_examples(text, examples):
         body = fence.group(1)
     operations = {row["operation"] for row in examples}
     modules = {name.rpartition(".")[0] for name in operations}
+    body = textwrap.dedent(body)
     try:
-        module = bounded_parse(textwrap.dedent(body))
-    except (SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError):
+        module = bounded_parse(body)
+        # Python ignores a comment, but the operator's words in it can add a requirement. Such an answer is not a
+        # restatement of the examples.
+        if any(token.type == tokenize.COMMENT for token in tokenize.generate_tokens(io.StringIO(body).readline)):
+            return None
+    except (SyntaxError, ValueError, RecursionError, MemoryError, UnicodeError, tokenize.TokenError):
+        return None
+    if not _only_example_literals(module):
         return None
     imports, classes, rows = {}, [], []
     for node in module.body:
