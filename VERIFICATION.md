@@ -1,5 +1,63 @@
 # Verification record
 
+## Deadlines, recovery from an implementation timeout, and the terminal clarification pilot
+
+**READY FOR REVIEW. Not merged, not deployed, no live adapter used.** Base `1086a024afa4d7eef86632034c76efddb4116529`
+(`review/studio-repair-reliability`). Branch `claude/modest-bell-ium86r`. Tested code commit
+`06151365a67790ef6ac69c4c2456f2cea8f22103`, from a clean export; the commit that adds this section changes only this
+file. Model replies are scripted, projects fictional. No test waits for a long deadline.
+
+### Commits
+
+| Commit | What |
+| --- | --- |
+| `e0d8888` | A model call stopped at RockFlow's own deadline is sent once and stops as `local_deadline`. A provider 408/502/503/504 keeps its bounded retry. |
+| `f86fabe` | Optional `role_timeouts` in both built-in adapters. Changing only their deadlines no longer strands recorded work; private adapter options stay opaque. |
+| `f53695b` | Continue after an implementation deadline keeps the plan and reads the recorded windows again, for the same base, tree, plan, request, answers and scope only. A repeated excerpt is sent once. A staged insertion is refused a second time. |
+| `fe249b5` | `talk --confirm-example`, `example/labels_pilot.py` and [TERMINAL_PILOT.md](TERMINAL_PILOT.md). |
+| `0615136` | Fixes for the independent review below. |
+
+### Fail before, pass after
+
+The final test files (and, for the pilot, its new helper) on the base, Python 3.9.25; all pass on `0615136`:
+
+| Module | Base |
+| --- | --- |
+| `test_call_diagnostics` | 7 failures of 12 |
+| `test_deadline_recovery` | 8 failures and 13 errors across 23 tests (subtests counted) |
+| `test_labels_pilot` | cannot be loaded: the pathway does not exist there |
+
+Some of these fail because an option or name is new, not because of a defect. The defect itself is shown by the
+existing one-second fixture in `test_call_diagnostics`: the base sent the identical timed-out request twice.
+
+### Independent review
+
+A separate agent that wrote none of the code reviewed `1086a02..fe249b5`. It found no way around approval, exact-tree
+binding, review or Accept. Its six findings were confirmed and fixed in `0615136`: a refused final batch forgot the
+staged insertions, so one was applied twice; naming dropped files could push a request over its limit; a partly
+dropped file was not named; "Do not implement yet." as the reply to `--confirm-example` started a change; the advice
+after a deadline was wrong for a model with its own timeout; and one screenshot test still expected the retry.
+The fixes themselves were not reviewed independently.
+
+### Commands and results (`0615136`)
+
+| Command | Environment | Result |
+| --- | --- | --- |
+| Every test `unittest discover -s tests` finds, one process per class, four at a time | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1265 tests, OK, 0 skipped |
+| `python -m rockflow demo`, `demo --weekly`, `python -m example.conversations.demo`, `./offline_smoke.sh --check`, `./offline_smoke.sh` | same | Exit 2, 2, 2, 0 and 1, the same as on the base run beside it. They stop at approval or for a missing comparison. Not a passing demonstration. |
+| The commands of `TERMINAL_PILOT.md` with a scripted runner | same | `exact`, `extra` and `deadline` MET; the fixture's `main` unchanged |
+
+The full suite was not run on a newer Python on this commit.
+
+### Limitations and live validation still needed
+
+- Planning and analysis deadlines have no read recovery. An identical inspection request is still refused, also when
+  its excerpt was dropped for space: the model must ask for a different window.
+- A private adapter is protected from the repeat only when it reports `last_call["category"] = "timeout"`.
+- A run recorded by an earlier build cannot continue after its deadline is changed.
+- Live: all three scenarios of `TERMINAL_PILOT.md` with the configured adapter; an implementation stopped after it
+  has read files, continued, with `deadline_reads_recovered` in `events.jsonl`; one real provider 503 still retried.
+
 ## Studio repair reliability: stated examples and direct assertions through ordinary formatting
 
 **READY FOR INDEPENDENT REVIEW.** Base `e7d0a06a66a424ae10e3708caa485d3092281b82`
