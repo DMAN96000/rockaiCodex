@@ -141,10 +141,13 @@ How a reply that cannot be used is handled:
   - The final error names the likely cause: no `finish_reason` reported, an
     unrecognized one, or a normal finish, which means malformed JSON rather than
     truncation.
-- **Timeouts and other temporary failures** are still retried within
-  `temporary_retries` (default 1, at most 2). Only the failed call is sent
-  again; finished planning, edits, checks and reviews are kept.
-  - A runner timeout is retried at once, as before.
+- **RockFlow's own deadline** (`timeout`) stops the call once. It is not
+  retried, whatever `temporary_retries` says: the request, with every page
+  inspected so far, would be the same and would meet the same deadline. The run
+  stops with `failure_category` `local_deadline` and can be continued.
+- **Temporary provider failures** are retried within `temporary_retries`
+  (default 1, at most 2). Only the failed call is sent again; finished planning,
+  edits, checks and reviews are kept.
   - A response with `success` not `true` and a `status_code` of 408, 502, 503
     or 504 is read as the provider being temporarily unavailable. It is retried
     after a 2 second wait, then a 5 second wait.

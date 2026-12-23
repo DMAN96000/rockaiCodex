@@ -174,7 +174,7 @@ class EngineTests(unittest.TestCase):
             ("provider_meta", 1, {"error": {"code": "permission_denied", "message": marker}},
              "process", ("provider", "permission", "exit 1")),
             ("provider_meta", 1, {"status_code": 429}, "rate_limit", ("provider", "rate limit", "HTTP 429", "exit 1")),
-            ("timeout", None, {}, "temporary_failure", ("RockFlow", "deadline", "1 s")),
+            ("timeout", None, {}, "local_deadline", ("RockFlow", "deadline", "1 s")),
         )
         for mode, exit_code, fields, category, expected in cases:
             with self.subTest(mode=mode, fields=fields):

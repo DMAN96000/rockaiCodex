@@ -116,8 +116,8 @@ class Diagnostics(Project):
 
 
 class Growth(Diagnostics):
-    def test_a_paged_request_that_timed_out_and_recovered_shows_its_growth_place_and_local_deadline(self):
-        model = Paged([(TemporaryFailure("Model runner timed out"), TIMEOUT)], pause=0.05)
+    def test_a_paged_request_that_failed_and_recovered_shows_its_growth_and_place(self):
+        model = Paged([(TemporaryFailure("Provider unavailable"), UNAVAILABLE)], pause=0.05)
         state = self.run_model(model, retries=1)
         self.assertEqual(state["status"], "ready", state.get("error"))
 
@@ -139,24 +139,47 @@ class Growth(Diagnostics):
         failed, recovered = state["model_retries"]
         elapsed = failed.pop("elapsed_seconds")
         self.assertTrue(type(elapsed) is float and 0.05 <= elapsed < 60, elapsed)  # Measured by the engine.
-        self.assertEqual(failed, {"role": "plan", "call": 3, "attempt": 1, "cause": "timeout", "outcome": "retried",
-                                  "retries": 0, "limit": 1, "deadline_seconds": 240, "stopped_by": "local_deadline"})
+        self.assertEqual(failed, {"role": "plan", "call": 3, "attempt": 1, "cause": "provider_unavailable",
+                                  "status_code": 503, "wait_seconds": 2, "outcome": "retried",
+                                  "retries": 0, "limit": 1, "stopped_by": "provider_reported"})
         self.assertEqual(recovered, {"role": "plan", "call": 4, "outcome": "recovered", "retries": 1})
-        self.assertEqual(self.waits, [])
+        self.assertEqual(self.waits, [2])
         event, = [e for e in self.events if e["stage"] == "temporary_failure"]
-        self.assertEqual((event["stopped_by"], event["deadline_seconds"], event["elapsed_seconds"]),
-                         ("local_deadline", 240, elapsed))
+        self.assertEqual((event["stopped_by"], event["elapsed_seconds"]), ("provider_reported", elapsed))
 
         self.assertEqual(self.activity(state, 3).split(" | ", 1)[1],
                          f"request call 3, retry 0, correction 0 | context: {context[2]} bytes, 2 observation pages "
-                         f"({pages[2]} bytes) | transport: timeout | elapsed: 240.000 s | finish: not available | "
+                         f"({pages[2]} bytes) | transport: provider_unavailable | elapsed: not available | finish: not available | "
                          f"tokens: input not available, output not available, total not available | "
-                         f"stopped by: local deadline | deadline: 240 s | engine elapsed: {elapsed:.3f} s")
+                         f"stopped by: provider-reported failure | engine elapsed: {elapsed:.3f} s")
         retried = self.activity(state, 4)
         self.assertIn(f"| request call 4, retry 1, correction 0 | context: {context[3]} bytes, 2 observation pages "
                       f"({pages[3]} bytes) | transport: ok |", retried)
         self.assertNotIn("stopped by", retried)
         self.assertIn("| request call 2, retry 0, correction 0, attempt 1 | ", self.activity(state, 6))
+        self.assert_private(state)
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_a_grown_request_that_met_the_local_deadline_is_sent_once(self):
+        """The same pages under the same deadline would stop the same way: the call is not repeated."""
+        model = Paged([(TemporaryFailure("Model runner timed out"), TIMEOUT)] * 3, pause=0.05)
+        state = self.run_model(model, retries=2)
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "local_deadline"))
+        self.assertEqual([(e["request_call"], e["retry"], e["observation_pages"]) for e in self.model_calls("plan")],
+                         [(1, 0, 0), (2, 0, 1), (3, 0, 2)])
+        failed, = state["model_retries"]
+        elapsed = failed.pop("elapsed_seconds")
+        self.assertEqual(failed, {"role": "plan", "call": 3, "attempt": 1, "cause": "timeout", "outcome": "deadline",
+                                  "retries": 0, "limit": 2, "deadline_seconds": 240, "stopped_by": "local_deadline"})
+        event, = [e for e in self.events if e["stage"] == "temporary_failure"]
+        self.assertEqual((event["stopped_by"], event["deadline_seconds"], event["elapsed_seconds"], event["will_retry"]),
+                         ("local_deadline", 240, elapsed, False))
+        self.assertTrue(self.activity(state, 3).endswith(
+            f" | stopped by: local deadline | deadline: 240 s | engine elapsed: {elapsed:.3f} s"))
+        report = bundle(state, run_directory=self.directory)
+        self.assertIn("cause: timeout | not retried: the same request would meet the same deadline\n"
+                      "Final cause: timeout at plan | automatic retries used: 0 of 2\n", report)
+        self.assertEqual(self.waits, [])
         self.assert_private(state)
         self.assertEqual(self.repo.head("main"), self.base)
 
@@ -240,21 +263,21 @@ class LocalDeadlines(Diagnostics):
     def test_the_subprocess_runner_deadline_is_recorded_when_the_runner_is_stopped(self):
         model = load_model(ADAPTER, self.subprocess_options(timeout=1))
         state = self.run_model(model, retries=1)
-        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "local_deadline"))
         rows = state["model_retries"]
         self.assertEqual([(row["outcome"], row["cause"], row["stopped_by"], row["deadline_seconds"]) for row in rows],
-                         [("retried", "timeout", "local_deadline", 1), ("exhausted", "timeout", "local_deadline", 1)])
+                         [("deadline", "timeout", "local_deadline", 1)])
         self.assertTrue(all(1 <= row["elapsed_seconds"] < 9 for row in rows), rows)
         self.assertEqual(self.waits, [])
-        self.assertIn(" | stopped by: local deadline | deadline: 1 s | engine elapsed: ", self.activity(state, 2))
+        self.assertIn(" | stopped by: local deadline | deadline: 1 s | engine elapsed: ", self.activity(state, 1))
 
     def test_a_per_model_timeout_override_is_the_deadline_recorded(self):
         model = load_model(ADAPTER, self.subprocess_options(timeout=30)).for_model(
             {"name": "Fictional model", "deployment": "fixture", "api_type": None, "timeout": 1})
         state = self.run_model(model, retries=0)
-        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "local_deadline"))
         row, = state["model_retries"]
-        self.assertEqual((row["outcome"], row["deadline_seconds"], row["stopped_by"]), ("exhausted", 1, "local_deadline"))
+        self.assertEqual((row["outcome"], row["deadline_seconds"], row["stopped_by"]), ("deadline", 1, "local_deadline"))
         self.assertTrue(1 <= row["elapsed_seconds"] < 9, row)
 
     def fake_codex(self):
@@ -286,36 +309,36 @@ class LocalDeadlines(Diagnostics):
             # A later call that completes carries no facts from the one that was stopped.
             model.complete("plan", "Fictional instructions", {})
             self.assertIsNone(model.last_call)
-        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "local_deadline"))
         row, = state["model_retries"]
         self.assertEqual((row["cause"], row["outcome"], row["deadline_seconds"], row["stopped_by"]),
-                         ("timeout", "exhausted", 1, "local_deadline"))
+                         ("timeout", "deadline", 1, "local_deadline"))
         self.assertIn(" | transport: timeout | elapsed: ", self.activity(state, 1))
         self.assertIn(" | stopped by: local deadline | deadline: 1 s | engine elapsed: ", self.activity(state, 1))
         self.assert_private(state)
 
 
-class RetryBehaviorUnchanged(Diagnostics):
-    """The same scripts give the same retries, waits, outcomes and calls as b89e90d: the new fields only describe."""
+class RetryBehavior(Diagnostics):
+    """What is retried, with which waits and outcomes: as b89e90d, except that a local deadline is never retried."""
 
     def rows(self, state):
         return [{key: row[key] for key in OLD_KEYS if key in row} for row in state.get("model_retries", [])]
 
-    def test_scripted_failures_are_retried_exactly_as_before(self):
+    def test_scripted_failures_are_retried_by_their_reported_cause(self):
         cases = (
-            ("a timeout, then an answer", [(TemporaryFailure("timed out"), TIMEOUT)], 1, "ready", [],
-             [{"role": "plan", "call": 3, "attempt": 1, "cause": "timeout", "outcome": "retried", "retries": 0, "limit": 1},
-              {"role": "plan", "call": 4, "outcome": "recovered", "retries": 1}]),
             ("two provider failures, then an answer", [(TemporaryFailure("unavailable"), UNAVAILABLE)] * 2, 2, "ready", [2, 5],
              [{"role": "plan", "call": 3, "attempt": 1, "cause": "provider_unavailable", "status_code": 503,
                "wait_seconds": 2, "outcome": "retried", "retries": 0, "limit": 2},
               {"role": "plan", "call": 4, "attempt": 2, "cause": "provider_unavailable", "status_code": 503,
                "wait_seconds": 5, "outcome": "retried", "retries": 1, "limit": 2},
               {"role": "plan", "call": 5, "outcome": "recovered", "retries": 2}]),
-            ("timeouts beyond the limit", [(TemporaryFailure("timed out"), TIMEOUT)] * 3, 1, "blocked", [],
-             [{"role": "plan", "call": 3, "attempt": 1, "cause": "timeout", "outcome": "retried", "retries": 0, "limit": 1},
-              {"role": "plan", "call": 4, "attempt": 2, "cause": "timeout", "outcome": "exhausted", "retries": 1,
-               "limit": 1}]),
+            ("a local deadline, with retries left", [(TemporaryFailure("timed out"), TIMEOUT)], 2, "blocked", [],
+             [{"role": "plan", "call": 3, "attempt": 1, "cause": "timeout", "outcome": "deadline", "retries": 0, "limit": 2}]),
+            ("a provider failure, then a local deadline",
+             [(TemporaryFailure("unavailable"), UNAVAILABLE), (TemporaryFailure("timed out"), TIMEOUT)], 2, "blocked", [2],
+             [{"role": "plan", "call": 3, "attempt": 1, "cause": "provider_unavailable", "status_code": 503,
+               "wait_seconds": 2, "outcome": "retried", "retries": 0, "limit": 2},
+              {"role": "plan", "call": 4, "attempt": 2, "cause": "timeout", "outcome": "deadline", "retries": 1, "limit": 2}]),
             ("an unreported cause without retries", [(TemporaryFailure("stopped"), {})], 0, "blocked", [],
              [{"role": "plan", "call": 3, "attempt": 1, "cause": "temporary_failure", "outcome": "exhausted",
                "retries": 0, "limit": 0}]),
@@ -330,17 +353,16 @@ class RetryBehaviorUnchanged(Diagnostics):
                 plans = 2 + len(rows)  # Two pages, then each failed call and the one that answered.
                 self.assertEqual(calls, ["plan"] * plans + (["implement", "implement", "review"] if status == "ready" else []))
 
-    def test_a_real_runner_timeout_is_retried_as_before(self):
+    def test_a_real_runner_timeout_is_not_retried(self):
         self.config.write_text(json.dumps({"mode": "timeout"}))
         model = load_model(ADAPTER, {"interpreter": sys.executable, "runner": str(self.runner),
                                      "config_path": str(self.config), "timeout": 1,
                                      "models": dict.fromkeys(("plan", "implement", "review", "weekly"), "fixture")})
         state = self.run_model(model, retries=1)
-        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "local_deadline"))
         self.assertEqual((self.waits, self.rows(state)), ([], [
-            {"role": "plan", "call": 1, "attempt": 1, "cause": "timeout", "outcome": "retried", "retries": 0, "limit": 1},
-            {"role": "plan", "call": 2, "attempt": 2, "cause": "timeout", "outcome": "exhausted", "retries": 1, "limit": 1}]))
-        self.assertEqual([event["role"] for event in self.events if event["stage"] == "model_call"], ["plan", "plan"])
+            {"role": "plan", "call": 1, "attempt": 1, "cause": "timeout", "outcome": "deadline", "retries": 0, "limit": 1}]))
+        self.assertEqual([event["role"] for event in self.events if event["stage"] == "model_call"], ["plan"])
 
 
 if __name__ == "__main__":

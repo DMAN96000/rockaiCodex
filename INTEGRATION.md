@@ -369,12 +369,15 @@ An adapter may raise `TemporaryFailure` for a confirmed safe-to-retry
 transport failure. Keep rate limits and authorization failures actionable
 for the operator. Ordinary adapter errors stop the model call sequence.
 The engine never guesses that an error was temporary: only `TemporaryFailure`
-is retried, within `temporary_retries`, and only the failed call is sent
+is retried, unless its reported cause is the adapter's own deadline, within `temporary_retries`, and only the failed call is sent
 again. An adapter that sets `last_call = {"category": "provider_unavailable",
 "status_code": 503}` (any of 408, 502, 503, 504) before raising it gets a
-2 second and then a 5 second wait between tries; `"category": "timeout"`, or
-no reported cause, is retried at once. A `timeout` is the adapter's own
-deadline; an adapter that knows it can add `"deadline_seconds"`. See
+2 second and then a 5 second wait between tries; no reported cause is retried
+at once. `"category": "timeout"` means the adapter's own deadline, which it can
+name with `"deadline_seconds"`: that call is never retried, because the same
+request would meet the same deadline. A private adapter that raises
+`TemporaryFailure` for its own deadline without setting this category is still
+retried at once, because the engine does not read messages. See
 [Temporary model failures](#temporary-model-failures).
 The subprocess adapter accepts an optional `analysis` model label and
 defaults it to the configured `plan` label for existing configurations.
@@ -1078,19 +1081,22 @@ were saved without a checklist.
 
 Each temporary model failure is kept in `state["model_retries"]` as typed
 facts (`role`, `call`, `attempt`, `cause`, `status_code`, `wait_seconds`,
-`outcome` of `retried`, `exhausted`, `budget` or `recovered`, `retries`,
-`limit`) and listed in the troubleshooting bundle. A failed call's row also
+`outcome` of `retried`, `exhausted`, `budget`, `deadline` or `recovered`,
+`retries`, `limit`) and listed in the troubleshooting bundle. A failed call's row also
 has `elapsed_seconds`, measured by the engine around the call, and
 `stopped_by`: `local_deadline` for a `timeout`, `provider_reported` for
 `provider_unavailable`, `not_reported` when the adapter named no cause. A
 timeout row adds `deadline_seconds` when the adapter reported it: the
 subprocess runner's effective timeout, including a selected model's override,
-or the Codex bridge's timeout. These fields only describe the failure; what is
-retried, and how long the engine waits, is unchanged. The bundle names a final
+or the Codex bridge's timeout. A row with outcome `deadline` was not retried. The bundle names a final
 cause only while the run is stopped on it; once the run went on, the same row
 reads as the last temporary failure. A run
 that used up its retries stops as `blocked` with `failure_category`
-`temporary_failure` and can be continued. What is and is not retried is listed
+`temporary_failure`, and one stopped at the adapter's own deadline with
+`local_deadline`; both can be continued. A reply that could not be used stops
+under its own category (such as `malformed_json`, `output_limit` or
+`invalid_response`) and a request outside the project's scope or checks under
+`policy`. What is and is not retried is listed
 in the [runner response contract](SUBPROCESS_RUNNER.md#response-contract).
 
 ## What to validate in the host environment

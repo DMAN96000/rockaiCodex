@@ -17,6 +17,7 @@ from unittest.mock import patch
 from example.dashboard import fixture, scripted
 from rockflow.core import Record, Stop, TemporaryFailure, load, save
 from rockflow.dashboard import view as V
+from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.workspace import AUTOMATIC, RUNNER, Workspace, short_title, task_status
 
@@ -348,19 +349,20 @@ class WorkspaceTests(unittest.TestCase):
             if role == "analysis" and ctx["observations"]:
                 waits.append(self.latest(conversation)["status"]["detail"])
                 if len(waits) == 1:
-                    model.last_call = {"role": role, "category": "timeout"}
+                    model.last_call = {"role": role, "category": "provider_unavailable"}
                     raise TemporaryFailure("Synthetic transport failure")
                 model.last_call = None
                 raise SystemExit  # The worker disappears with its last model_call still on disk.
             return complete(model, role, system, ctx)
 
-        with patch.object(scripted.PantryModel, "complete", runner), patch.object(Record, "note", observe_read):
+        with patch.object(scripted.PantryModel, "complete", runner), patch.object(Record, "note", observe_read), \
+                patch.object(Engine, "pause", staticmethod(lambda seconds: None)):
             RUNNER.start(self.ws, conversation, scripted.ASK)
             self.assertTrue(RUNNER.wait(10))
         self.assertEqual(reads, ["Reading locally"])
         self.assertEqual(len(waits), 2)
         self.assertRegex(waits[0], r"Waiting on the model · \d+s elapsed")
-        self.assertRegex(waits[1], r"Retrying after a timeout · \d+s elapsed")
+        self.assertRegex(waits[1], r"Retrying after a temporary provider failure · \d+s elapsed")
         stopped = self.latest(conversation)
         self.assertEqual((stopped["run"]["status"], stopped["status"]["key"]), ("running", "stopped"))
         self.assertNotIn("elapsed", stopped["status"]["detail"])

@@ -14,7 +14,7 @@ from . import items as contract
 from . import guidance as specialist
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import (
-    CHECK_OUTPUT_BYTES, Budgets, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, load, lock, matches, now, object_keys, run_id, save,
+    CHECK_OUTPUT_BYTES, Budgets, LocalDeadline, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, load, lock, matches, now, object_keys, run_id, save,
     pytest_command, scoped, strings, text,
 )
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
@@ -171,7 +171,8 @@ class Engine:
                         local_read=self.cfg.local_read, **revision)
 
     # Seconds waited before the first and the later automatic retries of a call the provider itself reported as
-    # temporarily unavailable. A timeout already spent its whole deadline and is retried at once, as before.
+    # temporarily unavailable. A failure without a reported cause is retried at once. A call stopped at the adapter's
+    # own deadline is not retried: the request, with every page inspected so far, would be the same.
     RETRY_WAITS = (2, 5)
     pause = staticmethod(time.sleep)
 
@@ -330,16 +331,18 @@ class Engine:
             except TemporaryFailure as exc:
                 if review_call is not None:
                     review_call["result"] = "temporary failure"
-                will_retry = bool(temporary_left and progress["calls_remaining"])
                 # What the adapter itself identified, as typed facts. Its message is kept out of the retry record.
                 reported = getattr(self.model, "last_call", None)
                 reported = reported if isinstance(reported, dict) else {}
                 cause = reported.get("category") if reported.get("category") in TEMPORARY_STATES else "temporary_failure"
+                local_deadline = cause == "timeout"
+                will_retry = bool(temporary_left and progress["calls_remaining"]) and not local_deadline
                 temporary_tries += 1
                 if will_retry and cause == "provider_unavailable":
                     retry_wait = self.RETRY_WAITS[min(temporary_tries, len(self.RETRY_WAITS)) - 1]
                 row = dict(role=role, call=run_calls + 1, attempt=temporary_tries, cause=cause,
-                           outcome="retried" if will_retry else "exhausted" if not temporary_left else "budget",
+                           outcome="retried" if will_retry else "deadline" if local_deadline else
+                           "exhausted" if not temporary_left else "budget",
                            retries=budgets.temporary_retries - temporary_left, limit=budgets.temporary_retries)
                 if type(reported.get("status_code")) is int and cause != "temporary_failure":
                     row["status_code"] = reported["status_code"]
@@ -359,6 +362,8 @@ class Engine:
                 record.note("temporary_failure", role=role, operation="model", error=str(exc), will_retry=will_retry,
                             attempt=temporary_tries, cause=cause, **({"wait_seconds": retry_wait} if retry_wait else {}),
                             **timing)
+                if local_deadline:
+                    raise LocalDeadline(str(exc)) from exc
                 if not will_retry:
                     raise
                 temporary_left -= 1
@@ -1318,7 +1323,7 @@ class Engine:
                 repair=repair if version is not None else None,
             )
         except Stop as exc:
-            if version is not None and exc.category not in ("rate_limit", "temporary_failure", "budget", "attachment"):
+            if version is not None and exc.category not in ("rate_limit", "temporary_failure", "local_deadline", "budget", "attachment"):
                 # Corrections are exhausted: the reply never met the contract. Nothing is published, and the older
                 # reading is never tried in its place.
                 state["contract_validation"] = {"contract_version": version, "status": "failed",

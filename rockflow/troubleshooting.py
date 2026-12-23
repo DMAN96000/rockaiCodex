@@ -23,7 +23,8 @@ RUNNER_FAILURES = ("timeout", "process", "runner_failure", "rate_limit", "quota_
                    "provider_unavailable")
 # Provider answers that are temporary by definition. A status outside this table is never retried on its own.
 TRANSIENT_STATUS = {408: "request timed out", 502: "bad gateway", 503: "service unavailable", 504: "gateway timed out"}
-# Transport states an adapter reports for a failure it identified as temporary. Only these are retried.
+# Transport states an adapter reports for a failure it identified as temporary. Of these only provider_unavailable is
+# retried: a timeout is the adapter's own deadline, and the same request would meet it again.
 TEMPORARY_STATES = ("timeout", "provider_unavailable")
 
 # Only these runner-reported codes carry a provider-specific explanation.
@@ -221,7 +222,9 @@ def recorded_runner_failure(run):
     if (run.get("runtime_identity") or {}).get("adapter") != "subprocess" or not isinstance(call, dict):
         return ""
     category = call.get("category")
-    if run.get("failure_category") != ("temporary_failure" if category in TEMPORARY_STATES else category):
+    recorded = {"provider_unavailable": ("temporary_failure",),
+                "timeout": ("local_deadline", "temporary_failure")}  # The second in runs recorded by earlier builds.
+    if run.get("failure_category") not in recorded.get(category, (category,)):
         return ""  # A later stop can have a different cause.
     if category == "process" and "exit_code" not in call:
         # Earlier adapters kept the exit code and deadline only in fixed RockFlow messages.
@@ -346,6 +349,7 @@ def _activity(directory):
 
 
 _RETRY_OUTCOMES = {"retried": "retried", "exhausted": "not retried: retry limit reached",
+                   "deadline": "not retried: the same request would meet the same deadline",
                    "budget": "not retried: no model calls left for this step", "recovered": "completed"}
 
 
@@ -375,10 +379,10 @@ def model_retries(run):
         lines.append(f"{call} | attempt {_integer(row.get('attempt'), 1)} | cause: {cause}{waited} | "
                      + _RETRY_OUTCOMES.get(outcome if isinstance(outcome, str) else "", NOT_RETAINED))
         final = (role, cause, row)
-    if final and final[2].get("outcome") in ("exhausted", "budget"):
+    if final and final[2].get("outcome") in ("exhausted", "budget", "deadline"):
         role, cause, row = final
         used = f"automatic retries used: {_integer(row.get('retries'))} of {_integer(row.get('limit'))}"
-        if run.get("status") == "blocked" and run.get("failure_category") == "temporary_failure":
+        if run.get("status") == "blocked" and run.get("failure_category") in ("temporary_failure", "local_deadline"):
             lines.append(f"Final cause: {cause} at {role} | {used}")
         else:
             # The run went on after it, or stopped later for another reason. It is not what the run ended on.

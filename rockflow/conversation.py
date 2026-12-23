@@ -179,8 +179,9 @@ def smaller_step(state):
 
     Nothing is retried or planned for the operator. Continue would send the same request again.
     """
-    if ((state or {}).get("status") != "blocked" or state.get("failure_category") != "temporary_failure"
-            or not TIMED_OUT.search(str(state.get("error", "")))):
+    if (state or {}).get("status") != "blocked" or not (
+            state.get("failure_category") == "local_deadline"
+            or state.get("failure_category") == "temporary_failure" and TIMED_OUT.search(str(state.get("error", "")))):
         return ""  # Only a model call that timed out: a Git or check timeout is not helped by a smaller question.
     return ("Continuing would send the same request again, which may time out again. To make progress, start a separate, "
             "smaller first step with --new, for example: --new Which files implement this? Then ask about those files.")

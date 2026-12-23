@@ -32,6 +32,15 @@ class TemporaryFailure(Stop):
         super().__init__(message, category="temporary_failure")
 
 
+class LocalDeadline(TemporaryFailure):
+    """A model call RockFlow's own adapter stopped at its deadline. The engine raises it from the adapter's typed
+    report and never sends the same request again: it would meet the same deadline."""
+
+    def __init__(self, message):
+        super().__init__(message)
+        self.category = "local_deadline"
+
+
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
