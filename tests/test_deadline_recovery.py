@@ -178,7 +178,8 @@ class Recovery(Project):
 
     def start(self, implement, *, review=(PASS,), budgets=None, corrections=0):
         self.model = Steps(implement, review)
-        raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": corrections, "checks": []}
+        raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": corrections, "checks": [],
+               "adapter": ADAPTER}
         self.engine = Engine(Settings.parse(dict(raw, budgets=budgets) if budgets else raw, self.root), self.model, LocalRunner())
         return self.engine.change(REQUEST)
 
@@ -314,6 +315,15 @@ class Advice(unittest.TestCase):
         self.assertNotIn("in the model connection", own)
         self.assertIn("--new", own)
         self.assertIn("longer timeout", own)
+
+    def test_a_private_adapters_changed_deadline_is_not_said_to_continue(self):
+        state = {"status": "blocked", "failure_category": "local_deadline", "deadline_recovery": {"reads": [], "times": 1},
+                 "runtime_identity": {"adapter": "subprocess"}}
+        self.assertIn("in the model connection first", smaller_step(state))
+        private = smaller_step(dict(state, runtime_identity={"adapter": "custom"}))
+        self.assertNotIn("in the model connection first", private)
+        self.assertIn("cannot be continued", private)
+        self.assertIn("--new", private)
 
 
 LOOK = reads("web/site.css")

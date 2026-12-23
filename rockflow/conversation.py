@@ -198,6 +198,11 @@ def smaller_step(state):
         return ("Continue keeps the plan, reads the files it had inspected again and asks for a smaller batch of edits. "
                 "This task keeps its selected model's own deadline: if it stops again, give that model a longer timeout "
                 "and send the request again with --new.")
+    if "reads" in stopped and (state.get("runtime_identity") or {}).get("adapter") == "custom":
+        # The engine cannot tell a private adapter's deadline from its other options: a changed one ends the turn.
+        return ("Continue keeps the plan, reads the files it had inspected again and asks for a smaller batch of edits, "
+                "under the same deadline. After any change to this private model connection, a longer deadline included, "
+                "this turn cannot be continued: send the request again with --new.")
     if "reads" in stopped:
         return ("Continue keeps the plan, reads the files it had inspected again and asks for a smaller batch of edits. "
                 + ("The deadline stopped this more than once: " if stopped.get("times", 0) > 1 else "If it stops again, ")
