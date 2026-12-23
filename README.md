@@ -147,7 +147,9 @@ change again. An assessment with zero findings cannot seed an implementation.
 
 Use `talk --new "objective"` for a separate request; in the dashboard, start the message with `--new`. It works
 after a turn that timed out or was interrupted too: that turn and its run records stay as they were, and nothing
-is retried for you. After a model timeout RockFlow suggests asking a smaller first step this way. An independent change starts from the configured base. A request to revise the last
+is retried for you. After a model timeout RockFlow suggests asking a smaller first step this way. When an
+implementation call met its deadline, `continue` instead keeps the validated plan, reads the files it had inspected
+again from the current candidate and asks for the edits in smaller batches. An independent change starts from the configured base. A request to revise the last
 reviewed change in this project starts from its reviewed commit. A reviewed task commit becomes part of that base through your
 normal integration process. To keep two conversations active across unrelated
 requests, pass a distinct `--session /trusted/directory` before `talk` each time.
@@ -696,7 +698,9 @@ The optional `budgets` object in the project JSON supports:
 | `context_bytes` | 300,000 | 4,096–340,000 serialized payload bytes |
 | `temporary_retries` | 1 | 0–2 per role invocation, shared by temporary provider failures and Git timeouts during inspection. A model call stopped at RockFlow's own deadline is never retried |
 
-Older inspection observations are dropped first under context pressure.
+Older inspection observations are dropped first under context pressure, and
+the files left out are named to the model. An excerpt read again in full is
+sent once.
 The actual candidate diff is kept for review. Use narrower inspection pages
 or a smaller task if required evidence exceeds the configured context.
 Rate limits are reported for operator retry according to provider guidance.

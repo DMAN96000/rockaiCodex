@@ -1105,6 +1105,29 @@ under its own category (such as `malformed_json`, `output_limit` or
 `policy`. What is and is not retried is listed
 in the [runner response contract](SUBPROCESS_RUNNER.md#response-contract).
 
+#### An implementation stopped at its deadline
+
+`state["deadline_recovery"]` then records which file windows the request had
+read (paths and line cursors, never text), its searches, the staged tree and a
+digest of the base, tree, plan, request, answers and read scope. On Continue
+the engine reads those windows again from the staged candidate, so nothing
+saved is ever shown as source:
+
+- Planned files always come. Other files come newest first within a quarter
+  of `context_bytes`. What is left out, and every search, is named under
+  `implementation_recovery.not_repeated`.
+- The request asks for a small batch with `more_edits`, and carries the diff
+  of any batch already staged. A batch that repeats an insertion this
+  candidate already has is refused before it is written.
+- With another base, candidate, plan, request, answer or scope the record is
+  dropped (`deadline_reads_dropped`, or `resume_invalidated`) and the
+  implementer inspects again.
+- Nothing about approval changes: an approval names one exact tree, and a
+  recovered implementation makes a new one.
+
+A deadline during planning or analysis has no such record: Continue asks
+again. A review stopped at its deadline is asked again alone, on the same tree.
+
 ## What to validate in the host environment
 
 Exercise one small application change with the real SDK against a disposable

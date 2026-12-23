@@ -16,6 +16,7 @@ from rockflow.core import LocalRunner, Result, Settings, Stop, TemporaryFailure
 from rockflow.engine import Engine
 from rockflow.model import CodexModel, load_model
 from rockflow.subprocess_adapter import SubprocessModel
+from rockflow.workspace import task_status
 from test_transient_recovery import ADAPTER, REPLIES, REQUEST, Project
 
 STAGES = ("intake", "analysis", "plan", "implement", "review", "weekly")
@@ -111,6 +112,262 @@ class ChangedDeadline(Project):
         record = {"policy": old.policy, "recovery_policy": old.earlier_recovery_policy}
         self.assertNotEqual(old.recovery_policy, old.earlier_recovery_policy)
         self.assertTrue(new.matches_policy(record))
+
+
+BIG = "Fictional background, line {}. " + "x" * 60 + "\n"
+CSS = ".summary { font-size: 14px; }\n.total { margin: 0; }\n"
+MARGIN = {"path": "web/site.css", "old": ".total { margin: 0; }\n", "new": ".total { margin: 0; }\n.total { padding: 4px; }\n"}
+FONT = {"path": "web/site.css", "old": "font-size: 14px", "new": "font-size: 16px"}
+PLANNED = {"summary": "Raise the font size", "steps": ["Edit the stylesheet."], "paths": ["web/site.css"], "checks": []}
+DEADLINE = "deadline"  # A scripted step: the adapter reports that it stopped the call at its own deadline.
+PASS = {"verdict": "pass", "summary": "Only the stylesheet changed.", "findings": []}
+
+
+def edits(*items, more=False):
+    return {"summary": "Edit the stylesheet", "edits": list(items), **({"more_edits": True} if more else {})}
+
+
+def reads(*items, **extra):
+    return {"inspect": {"reads": list(items), **extra}}
+
+
+class Steps:
+    """implement and review answer from their own scripts in order; planning reads the stylesheet and plans once."""
+    label = "scripted implementer"
+
+    def __init__(self, implement, review=(PASS,)):
+        self.script = {"implement": list(implement), "review": list(review)}
+        self.calls = []
+        self.last_call = None
+
+    def complete(self, role, system, context):
+        self.last_call = {"role": role, "category": "ok"}
+        self.calls.append((role, json.loads(json.dumps(context))))
+        if role == "plan":
+            return PLANNED if context["observations"] else reads("web/site.css")
+        step = self.script[role].pop(0)
+        if step == DEADLINE:
+            self.last_call.update(category="timeout", deadline_seconds=240)
+            raise TemporaryFailure("Fictional runner stopped at its deadline")
+        if isinstance(step, Exception):
+            self.last_call.update(category="provider_unavailable", status_code=503)
+            raise step
+        return step
+
+    def contexts(self, role):
+        return [context for name, context in self.calls if name == role]
+
+
+def delivered(context):
+    """The files whose text a call carried."""
+    return [row["path"] for page in context["observations"] for row in page["reads"] if "text" in row]
+
+
+class Recovery(Project):
+    def setUp(self):
+        super().setUp()
+        web = self.root / "app" / "web"
+        (web / "site.css").write_text(CSS)
+        (web / "notes.txt").write_text("Fictional order notes.\n")
+        for name in ("a", "b", "c", "d"):
+            (web / f"background_{name}.txt").write_text("".join(BIG.format(n) for n in range(240)))
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-m", "Add notes and background")
+        self.base = self.repo.head("main")
+
+    def start(self, implement, *, review=(PASS,), budgets=None, corrections=0):
+        self.model = Steps(implement, review)
+        raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": corrections, "checks": []}
+        self.engine = Engine(Settings.parse(dict(raw, budgets=budgets) if budgets else raw, self.root), self.model, LocalRunner())
+        return self.engine.change(REQUEST)
+
+    def go_on(self, state):
+        """Continue, as the conversation does: in place when a candidate is staged, else a new run on the same base."""
+        if self.engine.recovery_mode(state["id"]) == "resume":
+            return self.engine.resume_blocked(state["id"])
+        return self.engine.retry(state["id"])
+
+    def events(self, state, stage):
+        path = self.engine.status_path(state["id"]).parent / "events.jsonl"
+        return [event for event in map(json.loads, path.read_text().splitlines()) if event["stage"] == stage]
+
+    def assert_deadline(self, state):
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "local_deadline"), state.get("error"))
+
+    def candidate(self, state):
+        return self.repo.git("show", state["commit"] + ":web/site.css").decode()
+
+
+class ImplementationDeadline(Recovery):
+    def test_continue_reuses_the_plan_and_the_files_already_read(self):
+        stopped = self.start([reads("web/notes.txt", queries=["Fictional"]), reads("web/site.css"), DEADLINE, edits(FONT)])
+        self.assert_deadline(stopped)
+        before = self.model.contexts("implement")[-1]
+        detail = task_status({"turn": {"status": "dispatched"}, "run": stopped})["detail"]
+        self.assertIn("Continue keeps the plan", detail)
+        self.assertIn("raise the implementation deadline", detail)
+        self.assertNotIn("Fictional order notes", self.engine.status_path(stopped["id"]).read_text())  # Requests, not text.
+
+        ready = self.go_on(stopped)
+
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual(len(self.model.contexts("plan")), 2)  # Planning was not repeated.
+        self.assertEqual(json.dumps(ready["plan"]), json.dumps(stopped["plan"]))
+        after = self.model.contexts("implement")[-1]
+        self.assertEqual(len(self.model.contexts("implement")), 4)  # One call: nothing had to be read again.
+        self.assertEqual(sorted(delivered(after)), ["web/notes.txt", "web/site.css"])
+        self.assertEqual(delivered(after)[-1], "web/site.css")  # The planned file is dropped last under pressure.
+        # The new request differs in substance: no search pages, and it asks for a bounded batch.
+        self.assertLess(len(json.dumps(after["observations"])), len(json.dumps(before["observations"])))
+        recovery = after["implementation_recovery"]
+        self.assertEqual((recovery["stopped_by"], recovery["deadline_seconds"], recovery["times"]), ("local_deadline", 240, 1))
+        self.assertIn("more_edits", recovery["instructions"])
+        self.assertEqual(recovery["not_repeated"], {"reads": [], "searches": ["Fictional"]})
+        self.assertNotIn("implementation_recovery", before)
+        self.assertNotIn("deadline_recovery", ready)
+        self.assertEqual(self.candidate(ready), CSS.replace("14px", "16px"))
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_a_second_deadline_keeps_the_plan_and_every_file_read_so_far(self):
+        stopped = self.go_on(self.start([reads("web/site.css"), DEADLINE, reads("web/notes.txt"), DEADLINE, edits(FONT)]))
+        self.assert_deadline(stopped)
+        ready = self.go_on(stopped)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        after = self.model.contexts("implement")[-1]
+        self.assertEqual(sorted(delivered(after)), ["web/notes.txt", "web/site.css"])
+        self.assertEqual(after["implementation_recovery"]["times"], 2)
+        self.assertEqual(len(self.model.contexts("plan")), 2)
+
+    def test_background_files_are_bounded_and_named_and_planned_files_always_come(self):
+        names = [f"web/background_{name}.txt" for name in "abcd"]
+        pages = [reads({"path": name, "lines": 240}) for name in names]
+        stopped = self.start([*pages, reads("web/site.css"), DEADLINE, edits(FONT)], budgets={"context_bytes": 90000})
+        self.assert_deadline(stopped)
+        ready = self.go_on(stopped)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        after = self.model.contexts("implement")[-1]
+        left_out = after["implementation_recovery"]["not_repeated"]["reads"]
+        self.assertIn("web/site.css", delivered(after))
+        self.assertTrue(left_out)
+        self.assertEqual(sorted(set(delivered(after)) - {"web/site.css"} | set(left_out)), names)
+        self.assertFalse(set(delivered(after)) & set(left_out))
+        self.assertLessEqual(len(json.dumps(after["observations"])), 90000 // 4 + 2000)
+
+    def test_a_candidate_changed_by_hand_gets_none_of_the_earlier_reads(self):
+        stopped = self.start([edits(MARGIN, more=True) if step == "batch" else step for step in
+                              (reads("web/site.css"), "batch", reads("web/site.css"), DEADLINE, reads("web/site.css"), edits(FONT))])
+        self.assert_deadline(stopped)
+        path = Path(stopped["checkout"]) / "web" / "site.css"
+        path.write_text(path.read_text() + ".hand { color: green; }\n")
+        self.repo.git("add", "web/site.css", cwd=Path(stopped["checkout"]))
+        ready = self.engine.resume_blocked(stopped["id"])
+        dropped, = self.events(stopped, "resume_invalidated")
+        self.assertEqual((dropped["reason"], dropped["dropped"]), ("candidate_changed", ["deadline_recovery", "staged_edits"]))
+        self.assertNotIn("deadline_recovery", ready)
+        self.assertEqual(self.events(stopped, "deadline_reads_recovered"), [])
+        self.assertIn(".hand { color: green; }", self.model.contexts("review")[-1]["diff"])  # Reviewed as it now is.
+
+    def test_reads_of_an_earlier_base_are_dropped_when_the_candidate_is_carried(self):
+        block = {"verdict": "block", "summary": "Spacing is missing.",
+                 "findings": [{"path": "web/site.css", "issue": "The totals still have no spacing."}]}
+        resolved = dict(PASS, assessments=[{"id": "F1", "resolved": True, "evidence": "The totals have padding now."}])
+        stopped = self.start([reads("web/site.css"), edits(FONT), reads("web/site.css"), DEADLINE,
+                              reads("web/site.css"), edits(MARGIN)], review=[block, resolved], corrections=1)
+        self.assert_deadline(stopped)
+        (self.root / "app" / "web" / "notes.txt").write_text("Fictional notes, revised.\n")
+        self.repo.git("commit", "-am", "Revise the notes")
+        ready = self.engine.retry(stopped["id"], rebase=True)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        dropped, = self.events(ready, "deadline_reads_dropped")
+        self.assertEqual(dropped["reason"], "candidate_or_scope_changed")
+        self.assertEqual(self.events(ready, "deadline_reads_recovered"), [])
+        first = self.model.contexts("implement")[-2]
+        self.assertEqual((first["observations"], "implementation_recovery" in first), ([], False))
+
+    def test_a_moved_target_is_planned_and_read_again(self):
+        stopped = self.start([reads("web/site.css"), DEADLINE, reads("web/site.css"), edits(FONT)])
+        (self.root / "app" / "web" / "notes.txt").write_text("Fictional notes, revised.\n")
+        self.repo.git("commit", "-am", "Revise the notes")
+        self.assertEqual(self.engine.recovery_mode(stopped["id"]), "rebase")
+        ready = self.engine.retry(stopped["id"], rebase=True)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual(ready["base"], self.repo.head("main"))
+        self.assertEqual(len(self.model.contexts("plan")), 4)
+        self.assertNotIn("implementation_recovery", self.model.contexts("implement")[-1])
+
+
+class StagedBatches(Recovery):
+    """A batch that was staged before the deadline stays staged once: neither lost nor applied twice."""
+    BEFORE = (reads("web/site.css"), edits(MARGIN, more=True), reads("web/site.css"), DEADLINE)
+
+    def test_continue_shows_the_staged_batch_and_finishes_it(self):
+        stopped = self.start([*self.BEFORE, edits(FONT)])
+        self.assert_deadline(stopped)
+        self.assertEqual(self.engine.recovery_mode(stopped["id"]), "resume")
+        ready = self.go_on(stopped)
+        self.assertEqual((ready["status"], ready["id"]), ("ready", stopped["id"]), ready.get("error"))
+        after = self.model.contexts("implement")[-1]
+        self.assertIn("+.total { padding: 4px; }", after["candidate_diff"])
+        self.assertIn("padding: 4px", after["observations"][-1]["reads"][0]["text"])  # Read from the staged candidate.
+        self.assertEqual(self.candidate(ready), CSS.replace("14px", "16px") + ".total { padding: 4px; }\n")
+
+    def test_the_same_insertion_is_never_applied_twice(self):
+        stopped = self.start([*self.BEFORE, edits(MARGIN, FONT), edits(FONT)])
+        ready = self.go_on(stopped)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertIn("already staged", self.model.contexts("implement")[-1]["response_error"])
+        self.assertEqual(self.candidate(ready).count("padding: 4px"), 1)
+        self.assertNotIn("staged_edits", ready)
+
+
+class OtherStops(Recovery):
+    def test_each_cause_stops_under_its_own_category_and_only_a_deadline_is_recovered(self):
+        outside = dict(FONT, path="../outside.css")
+        cases = (
+            ("local deadline", [DEADLINE], "local_deadline", 1),
+            ("provider failure", [TemporaryFailure("unavailable")] * 2, "temporary_failure", 2),
+            ("malformed reply", ['{"summary": oops}'] * 2, "malformed_json", 2),
+            ("policy refusal", [edits(outside)], "policy", 1),
+        )
+        for name, steps, category, calls in cases:
+            with self.subTest(name):
+                stopped = self.start([reads("web/site.css"), *steps])
+                self.assertEqual(stopped["status"], "blocked")
+                self.assertEqual(len(self.model.contexts("implement")), 1 + calls)
+                if category == "policy":  # An edit outside the plan is refused before it is written, then the budget ends.
+                    self.assertEqual(stopped["feedback"]["category"], "policy")
+                    self.assertNotEqual(stopped["failure_category"], "local_deadline")
+                else:
+                    self.assertEqual(stopped["failure_category"], category, stopped["error"])
+                self.assertEqual("deadline_recovery" in stopped, name == "local deadline")
+
+    def test_a_review_deadline_repeats_the_review_and_not_the_edits(self):
+        stopped = self.start([reads("web/site.css"), edits(FONT)], review=[DEADLINE, PASS])
+        self.assert_deadline(stopped)
+        self.assertNotIn("deadline_recovery", stopped)
+        ready = self.go_on(stopped)
+        self.assertEqual((ready["status"], ready["id"]), ("ready", stopped["id"]), ready.get("error"))
+        self.assertEqual((len(self.model.contexts("implement")), len(self.model.contexts("review"))), (2, 2))
+        self.assertEqual(ready["attempts"][-1]["tree"], stopped["checkpoint"])
+
+
+class BoundedGrowth(Recovery):
+    def test_an_excerpt_read_again_is_sent_once(self):
+        self.start([reads({"path": "web/background_a.txt", "lines": 20}),
+                    reads({"path": "web/background_a.txt", "lines": 60}, "web/site.css"), edits(FONT)])
+        first, second = self.model.contexts("implement")[-1]["observations"]
+        self.assertEqual(first["reads"], [{"path": "web/background_a.txt", "start": 1, "total_lines": 240,
+                                           "repeated": "This excerpt is in a later observation."}])
+        self.assertEqual(second["reads"][0]["text"].count("Fictional background"), 60)
+
+    def test_files_dropped_for_space_are_named(self):
+        names = [f"web/background_{name}.txt" for name in "abc"]
+        self.start([*(reads({"path": name, "lines": 240}) for name in names), edits(FONT)], budgets={"context_bytes": 40000})
+        last = self.model.contexts("implement")[-1]
+        progress = last["inspection_progress"]
+        self.assertGreater(progress["omitted_observations"], 0)
+        self.assertEqual(sorted(progress["omitted_files"] + delivered(last)), names)
+        self.assertNotIn("omitted_files", self.model.contexts("implement")[0]["inspection_progress"])
 
 
 if __name__ == "__main__":

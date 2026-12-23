@@ -76,6 +76,32 @@ def _digest(value):
     return sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
 
 
+def _delivered(observations):
+    """The files whose text these observations hold."""
+    return {read["path"] for page in observations for read in page["reads"] if "text" in read}
+
+
+def _send_once(observations, latest):
+    """Replace each earlier excerpt that the latest observation contains in full. Nothing the model has is lost."""
+    windows = {}
+    for read in latest["reads"]:
+        if "text" in read:
+            windows.setdefault((read["path"], read["start"], read.get("column", 1)), []).append(read["text"])
+    for page in observations:
+        page["reads"] = [
+            {"path": read["path"], "start": read["start"], "total_lines": read["total_lines"],
+             "repeated": "This excerpt is in a later observation."}
+            if "text" in read and any(text.startswith(read["text"]) for text in windows.get(
+                (read["path"], read["start"], read.get("column", 1)), ())) else read
+            for read in page["reads"]]
+
+
+def _reapplicable(edits):
+    """The edits that would still apply after they were applied once: an insertion next to text it keeps."""
+    return {_digest([item["path"], item["old"], item["new"]]) for item in edits
+            if item["old"] and item["old"] in item["new"]}
+
+
 class Engine:
     def __init__(self, settings, model, runner=None, repository=GitRepo):
         self.cfg = settings
@@ -191,7 +217,7 @@ class Engine:
             raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
 
     def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None,
-             review_tree=None, correction_base=None, evidence_read=None, attachments=None, repair=None):
+             review_tree=None, correction_base=None, evidence_read=None, attachments=None, repair=None, carried=()):
         """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it.
         prompt replaces the role's own instructions: a contract analysis is asked for the contract's reply.
 
@@ -206,12 +232,17 @@ class Engine:
         correction it would otherwise get: one call that asks only for those fields, merged into the reply, which is
         then validated again in full. It is made only where that correction would be, within the same call budgets,
         once per request; a repair that does not give a valid reply ends the request.
+
+        carried is the observations a recovered request starts from, read again just now by the caller. A request
+        that meets the adapter's deadline raises LocalDeadline with .inspections: what it had inspected itself.
         """
         self.check_retry_time(record.state)
         if attachments and not accepts_png(self.model):
             raise Stop(screenshots.UNSUPPORTED, category="attachment")
         budgets = self.cfg.budgets
-        observations = []
+        observations = list(carried)
+        completed = {"reads": [], "searches": []}  # What was asked for and delivered, never its text.
+        dropped_files = set()  # Files whose excerpts were left out for space, until one is delivered again.
         dependency = None
         requests = set()
         advertised = set()
@@ -272,7 +303,7 @@ class Engine:
                     payload["response_error"] = error
                 if continuation:
                     payload["inspection_continuation"] = continuation
-                prior_omitted = omitted
+                prior_omitted, present = omitted, _delivered(observations)
                 while len(observations) > 1 and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
                     observations.pop(0)
                     omitted += 1
@@ -285,6 +316,9 @@ class Engine:
                         "The latest inspection page exceeded the context budget. Request fewer items or a smaller read window."
                     )
                 progress["omitted_observations"] = omitted
+                dropped_files = (dropped_files | present) - _delivered(observations)
+                if dropped_files:  # Named, so nothing the model relied on goes missing silently.
+                    progress["omitted_files"] = sorted(dropped_files)[:40]
                 if omitted != prior_omitted:
                     record.note("context_compacted", role=role, omitted_observations=omitted)
                 if len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
@@ -371,7 +405,9 @@ class Engine:
                             attempt=temporary_tries, cause=cause, **({"wait_seconds": retry_wait} if retry_wait else {}),
                             **timing)
                 if local_deadline:
-                    raise LocalDeadline(str(exc)) from exc
+                    stopped = LocalDeadline(str(exc))
+                    stopped.inspections = dict(completed, **{key: timing[key] for key in ("deadline_seconds",) if key in timing})
+                    raise stopped from exc
                 if not will_retry:
                     raise
                 temporary_left -= 1
@@ -566,6 +602,9 @@ class Engine:
                         if read["path"] == dependency["path"] and "error" in read:
                             return validate(contract.missing_dependency(dependency, read["error"]))
                 requests.add(key)
+                completed["reads"].extend(asked for asked, read in zip(inspection["reads"], observation["reads"]) if "text" in read)
+                completed["searches"].extend(inspection["queries"] + inspection["path_filters"])
+                _send_once(observations, observation)
                 observations.append(observation)
                 error = ""
                 invalid = 0
@@ -682,7 +721,8 @@ class Engine:
         return Stop(blocker["reason"] + ". " + blocker["action"], category="verification")
 
     @staticmethod
-    def _implementation(value, *, allow_replan=False):
+    def _implementation(value, *, allow_replan=False, staged=()):
+        """staged: digests of the insertions an earlier batch of this same candidate already made."""
         if "question" in value:
             object_keys(value, ("question",))
             return {"question": text(value["question"], "Product question")}
@@ -697,6 +737,11 @@ class Engine:
         text(value["summary"], "Implementation summary")
         if not isinstance(value["edits"], list):
             raise Stop("Implementation edits must be a list")
+        for item in value["edits"] if staged else ():
+            if (isinstance(item, dict) and all(isinstance(item.get(key), str) for key in ("path", "old", "new"))
+                    and _reapplicable([item]) & set(staged)):
+                raise Stop(f"This edit is already staged in the candidate: {item['path'][:400]}. It would be applied twice. "
+                           "Return only the edits that are not staged yet")
         return value
 
     @staticmethod
@@ -1966,6 +2011,7 @@ class Engine:
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests", "required_literal_cases", "required_tests",
+                "deadline_recovery", "staged_edits",  # Each names the exact tree it is for and is dropped on another.
             ) if field in state}
             # Recover older records too. Only adopt trees previously captured by candidate().
             for attempt in state["attempts"]:
@@ -2136,7 +2182,8 @@ class Engine:
             record.note("resumed", tree=tree, stopped=stopped, blocker=(state.get("blocker") or {}).get("code", ""),
                         candidate_changed=tree != previous, **({"baseline_rerun": unfinished} if unfinished else {}))
             if tree != previous:
-                dropped = sorted(field for field in self.CANDIDATE_GRANTS if state.pop(field, None) is not None)
+                dropped = sorted(field for field in (*self.CANDIDATE_GRANTS, "deadline_recovery", "staged_edits")
+                                 if state.pop(field, None) is not None)
                 state.update(checkpoint=tree, verify_checkpoint=bool(paths))
                 self._record_diff(record, repo, checkout)
                 record.note("resume_invalidated", reason="candidate_changed", previous=previous, tree=tree, dropped=dropped)
@@ -2394,7 +2441,7 @@ class Engine:
                     raise Stop(f"{check.name}: the configured runner reported pytest. Mandatory pytest coverage "
                                "comparison is unsupported.", category="verification")
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
-            _, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
+            staged_tree, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             explorer = self._explorer(repo, record, request, cwd=checkout)
             shared["blocking_findings"] = state.get("blocking_findings", [])
             allow_replan = not state.get("plan_revised")
@@ -2404,12 +2451,22 @@ class Engine:
                 reply = {"summary": state.pop("test_review_summary", "Repeat verification of the recorded candidate."),
                          "edits": []}
             else:
-                reply = self._ask("implement", {
+                carried, recovery = self._recover_reads(record, explorer, plan, staged_tree)
+                earlier = state.get("staged_edits") or {}
+                applied = earlier.get("edits", []) if earlier.get("tree") == staged_tree else []
+                implement = {
                     **shared, "check_contracts": check_catalog, "plan": plan, "repository": explorer.overview(),
                     "staged_paths": previous_paths, "feedback": state.get("feedback"),
-                    "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths and not partial else "",
-                    "replan_available": allow_replan,
-                }, explorer, record, lambda value: self._implementation(value, allow_replan=allow_replan), inspect=True)
+                    "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths and (recovery or not partial) else "",
+                    "replan_available": allow_replan, **({"implementation_recovery": recovery} if recovery else {}),
+                }
+                try:
+                    reply = self._ask("implement", implement, explorer, record, lambda value: self._implementation(
+                        value, allow_replan=allow_replan, staged=applied), inspect=True, carried=carried)
+                except LocalDeadline as exc:
+                    self._remember_reads(state, plan, staged_tree, exc.inspections)
+                    raise
+                (state.get("deadline_recovery") or {}).pop("reads", None)  # Used. The bounded-batch request stays.
             if "question" in reply:
                 return self._question(record, reply["question"])
             if "replan" in reply:
@@ -2418,7 +2475,8 @@ class Engine:
                     return self._question(record, plan["question"])
                 continue
             if not reply.get("more_edits"):
-                state.pop("clarified_correction", None)
+                for field in ("clarified_correction", "deadline_recovery", "staged_edits"):
+                    state.pop(field, None)
             attempt = {"number": len(state["attempts"]) + 1, "summary": reply["summary"]}
             state["attempts"].append(attempt)
             record.note("edit_start", attempt=attempt["number"], summary=reply["summary"])
@@ -2482,6 +2540,7 @@ class Engine:
                 state.setdefault("staged_summaries", []).append(reply["summary"])
                 state["verify_checkpoint"] = False
                 state["feedback"] = {"continue_edits": "Earlier batch staged. Finish the approved plan."}
+                state["staged_edits"] = {"tree": tree, "edits": sorted({*applied, *_reapplicable(reply["edits"])})}
                 self._record_diff(record, repo, checkout)
                 record.note("partial_edits", tree=tree, paths=paths)
                 continue
@@ -2989,6 +3048,69 @@ class Engine:
         failed = self._failed_checks(verified_attempt.get("checks", []))
         raise Stop("Correction limit reached. " + (f"The last checked candidate did not pass: {failed}. " if failed else "")
                    + "See the last verification or review in the run record.", category="budget")
+
+    def _reads_binding(self, state, plan, tree):
+        """What the files read for an implementation belong to: this plan, on this exact staged tree and read scope."""
+        return _digest([state["base"], tree, plan, state["request"], state["answers"], self.cfg.read,
+                        self.cfg.local_read, self.hidden_paths])
+
+    def _remember_reads(self, state, plan, tree, inspections):
+        """Keep which windows an implementation request had read when it met its deadline. Never their text."""
+        binding, earlier = self._reads_binding(state, plan, tree), state.get("deadline_recovery") or {}
+        same = earlier.get("binding") == binding
+        merged = {key: [] for key in ("reads", "searches")}
+        for source in ((earlier if same else {}), inspections):
+            for key, rows in merged.items():
+                rows.extend(row for row in source.get(key, ()) if row not in rows)
+        state["deadline_recovery"] = dict(
+            binding=binding, tree=tree, times=(earlier.get("times", 0) if same else 0) + 1, **merged,
+            **{key: inspections[key] for key in ("deadline_seconds",) if key in inspections})
+
+    def _recover_reads(self, record, explorer, plan, tree):
+        """(observations, context) for an implementation that met its deadline before, else ((), None).
+
+        The recorded windows are read again from the staged candidate as it is now, so no saved text is ever used.
+        They are used only for the same plan, tree and scope; on any other they are dropped, and that is recorded.
+        Every window of a planned file is read. The other files come newest first within a quarter of the context
+        budget. What is left out, and every search, is named to the model.
+        """
+        state = record.state
+        saved = state.get("deadline_recovery")
+        if not saved:
+            return (), None
+        if "reads" in saved and saved["binding"] != self._reads_binding(state, plan, tree):
+            del state["deadline_recovery"]
+            record.note("deadline_reads_dropped", reason="candidate_or_scope_changed", tree=tree, previous=saved["tree"])
+            return (), None
+        reads = saved.get("reads", [])
+
+        def pages(windows):  # At most two windows to a page, so none is cut shorter than when it was first read.
+            for index in range(0, len(windows), 2):
+                rows = windows[index:index + 2]
+                yield rows, explorer.inspect({}, {"reads": rows, "queries": [], "path_filters": [], "search_paths": [],
+                                                  "path_offset": 0})
+
+        planned = [page for _, page in pages([row for row in reads if row["path"] in plan["paths"]])]
+        others, room, kept = [], self.cfg.budgets.context_bytes // 4, []
+        for rows, page in pages([row for row in reversed(reads) if row["path"] not in plan["paths"]]):
+            room -= len(json.dumps(page, ensure_ascii=True))
+            if room < 0:
+                break
+            others.insert(0, page)
+            kept.extend(rows)
+        left_out = sorted({row["path"] for row in reads if row not in kept and row["path"] not in plan["paths"]})
+        if reads:
+            record.note("deadline_reads_recovered", tree=tree, pages=len(planned) + len(others), left_out=left_out)
+        context = {
+            "stopped_by": "local_deadline", "times": saved["times"],
+            **({"deadline_seconds": saved["deadline_seconds"]} if "deadline_seconds" in saved else {}),
+            "instructions": "An earlier implementation request for this plan was stopped at RockFlow's deadline before its "
+                            "reply arrived, so none of that reply was used. Any observations supplied at the start were "
+                            "read again from the staged candidate. Return a small, complete batch of edits now, with "
+                            '"more_edits":true while planned edits remain. candidate_diff shows what is already staged: '
+                            "do not repeat it. Inspect again only what you still need.",
+            "not_repeated": {"reads": left_out, "searches": saved.get("searches", [])[:40]}}
+        return [*others, *planned], context  # Under context pressure the oldest goes first: a planned file last.
 
     def _pinned_expectation(self, repo, base, examples):
         """The one protected assertion that pins another return for a requested call, when exactly one does.

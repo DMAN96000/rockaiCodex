@@ -175,14 +175,20 @@ def separate(message):
 
 
 def smaller_step(state):
-    """A suggestion after a model call timed out: ask a bounded first step as a separate request. "" otherwise.
+    """What to do after a model call timed out. "" otherwise.
 
-    Nothing is retried or planned for the operator. Continue would send the same request again.
+    An implementation goes on from what is recorded; any other call would be sent again as it was, so a bounded first
+    step as a separate request is suggested. Nothing is retried or planned for the operator.
     """
     if (state or {}).get("status") != "blocked" or not (
             state.get("failure_category") == "local_deadline"
             or state.get("failure_category") == "temporary_failure" and TIMED_OUT.search(str(state.get("error", "")))):
         return ""  # Only a model call that timed out: a Git or check timeout is not helped by a smaller question.
+    stopped = state.get("deadline_recovery") or {}
+    if "reads" in stopped:
+        return ("Continue keeps the plan, reads the files it had inspected again and asks for a smaller batch of edits. "
+                + ("The deadline stopped this more than once: " if stopped.get("times", 0) > 1 else "If it stops again, ")
+                + "raise the implementation deadline in the model connection first.")
     return ("Continuing would send the same request again, which may time out again. To make progress, start a separate, "
             "smaller first step with --new, for example: --new Which files implement this? Then ask about those files.")
 
