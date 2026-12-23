@@ -77,8 +77,43 @@ def _digest(value):
 
 
 def _delivered(observations):
-    """The files whose text these observations hold."""
-    return {read["path"] for page in observations for read in page["reads"] if "text" in read}
+    """The excerpts whose text these observations hold: {(path, start, column): (last line, length)}."""
+    held = {}
+    for page in observations:
+        for read in page["reads"]:
+            if "text" in read:
+                key = (read["path"], read["start"], read.get("column", 1))
+                size = (read["start"] + max(1, len(read["text"].splitlines())) - 1, len(read["text"]))
+                held[key] = max(size, held.get(key, size))
+    return held
+
+
+def _still_missing(dropped, held):
+    """The dropped excerpts that no held one contains."""
+    def contained(key, size):
+        path, start, column = key
+        return held.get(key, (0, -1))[1] >= size[1] or any(
+            other[0] == path and other[1] <= start and other[2] == 1 and end > size[0]
+            for other, (end, _) in held.items())  # Past its last line, so a line cut short never counts as whole.
+    return {key: size for key, size in dropped.items() if not contained(key, size)}
+
+
+def _name_omitted(progress, dropped, room):
+    """Name the excerpts left out for space, within the room that is left: naming them never displaces evidence."""
+    names, room = [], room - 90  # Kept for the two field names and the count.
+    if room < 0:
+        return  # omitted_observations still counts them.
+    rows = sorted((path, start, column, size[0]) for (path, start, column), size in dropped.items())
+    for path, start, column, end in rows:
+        name = f"{path}:{start}-{end}" + (f" from column {column}" if column > 1 else "")
+        room -= len(json.dumps(name)) + 2
+        if room < 0 or len(names) == 40:
+            break
+        names.append(name)
+    if names:
+        progress["omitted_reads"] = names
+    if len(names) < len(rows):
+        progress["omitted_reads_not_named"] = len(rows) - len(names)
 
 
 def _send_once(observations, latest):
@@ -242,7 +277,7 @@ class Engine:
         budgets = self.cfg.budgets
         observations = list(carried)
         completed = {"reads": [], "searches": []}  # What was asked for and delivered, never its text.
-        dropped_files = set()  # Files whose excerpts were left out for space, until one is delivered again.
+        dropped = {}  # Excerpts left out for space, until they are delivered again.
         dependency = None
         requests = set()
         advertised = set()
@@ -316,9 +351,9 @@ class Engine:
                         "The latest inspection page exceeded the context budget. Request fewer items or a smaller read window."
                     )
                 progress["omitted_observations"] = omitted
-                dropped_files = (dropped_files | present) - _delivered(observations)
-                if dropped_files:  # Named, so nothing the model relied on goes missing silently.
-                    progress["omitted_files"] = sorted(dropped_files)[:40]
+                dropped = _still_missing({**dropped, **present}, _delivered(observations))
+                if dropped:  # Named, so nothing the model relied on goes missing silently.
+                    _name_omitted(progress, dropped, budgets.context_bytes - len(json.dumps(payload, ensure_ascii=True)))
                 if omitted != prior_omitted:
                     record.note("context_compacted", role=role, omitted_observations=omitted)
                 if len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
@@ -2475,8 +2510,7 @@ class Engine:
                     return self._question(record, plan["question"])
                 continue
             if not reply.get("more_edits"):
-                for field in ("clarified_correction", "deadline_recovery", "staged_edits"):
-                    state.pop(field, None)
+                state.pop("clarified_correction", None)
             attempt = {"number": len(state["attempts"]) + 1, "summary": reply["summary"]}
             state["attempts"].append(attempt)
             record.note("edit_start", attempt=attempt["number"], summary=reply["summary"])
@@ -2511,6 +2545,9 @@ class Engine:
                 record.note("edits_rejected", error=str(exc), category=exc.category)
                 continue
             state.pop("rejected_edits", None)
+            if not reply.get("more_edits"):  # Only once applied: a refused batch leaves the staged one to protect.
+                for field in ("deadline_recovery", "staged_edits"):
+                    state.pop(field, None)
             tree, paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             attempt.update(tree=tree, paths=paths)
             failed_before = (state.get("failed_trees") or {}).get(tree)
@@ -3078,9 +3115,9 @@ class Engine:
         saved = state.get("deadline_recovery")
         if not saved:
             return (), None
-        if "reads" in saved and saved["binding"] != self._reads_binding(state, plan, tree):
+        if "reads" in saved and saved.get("binding") != self._reads_binding(state, plan, tree):
             del state["deadline_recovery"]
-            record.note("deadline_reads_dropped", reason="candidate_or_scope_changed", tree=tree, previous=saved["tree"])
+            record.note("deadline_reads_dropped", reason="candidate_or_scope_changed", tree=tree, previous=saved.get("tree"))
             return (), None
         reads = saved.get("reads", [])
 
@@ -3102,7 +3139,7 @@ class Engine:
         if reads:
             record.note("deadline_reads_recovered", tree=tree, pages=len(planned) + len(others), left_out=left_out)
         context = {
-            "stopped_by": "local_deadline", "times": saved["times"],
+            "stopped_by": "local_deadline", "times": saved.get("times", 1),
             **({"deadline_seconds": saved["deadline_seconds"]} if "deadline_seconds" in saved else {}),
             "instructions": "An earlier implementation request for this plan was stopped at RockFlow's deadline before its "
                             "reply arrived, so none of that reply was used. Any observations supplied at the start were "

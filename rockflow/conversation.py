@@ -193,6 +193,11 @@ def smaller_step(state):
             or state.get("failure_category") == "temporary_failure" and TIMED_OUT.search(str(state.get("error", "")))):
         return ""  # Only a model call that timed out: a Git or check timeout is not helped by a smaller question.
     stopped = state.get("deadline_recovery") or {}
+    if "reads" in stopped and "timeout" in (state.get("model_selection") or {}):
+        # A selected model's own timeout is recorded with the task and applies ahead of the connection's deadlines.
+        return ("Continue keeps the plan, reads the files it had inspected again and asks for a smaller batch of edits. "
+                "This task keeps its selected model's own deadline: if it stops again, give that model a longer timeout "
+                "and send the request again with --new.")
     if "reads" in stopped:
         return ("Continue keeps the plan, reads the files it had inspected again and asks for a smaller batch of edits. "
                 + ("The deadline stopped this more than once: " if stopped.get("times", 0) > 1 else "If it stops again, ")
@@ -210,6 +215,8 @@ def route(engine, record, assessment):
         # model to route. The reply is an ordinary clarification, held to the same rules as any other.
         if not any(answer.get("about") == "example" for answer in state["answers"]):
             return {"question": confirm_question(requested_checks.requested_examples(state["message"])), "about": "example"}
+        if any(contract.held(answer["answer"]) for answer in state["answers"] if answer.get("about") == "example"):
+            return {"action": "analysis"}  # A reply that holds the work is honored like a request that does.
         return {"action": "change", "target": engine.cfg.repo.name}
     if assessment and contract.is_contract(assessment):
         engine.completed_analysis(assessment)  # Its summary is read below only once its snapshot is checked.

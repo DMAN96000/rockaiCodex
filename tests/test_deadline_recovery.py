@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from rockflow import model as model_module
 from rockflow import subprocess_adapter
+from rockflow.conversation import smaller_step
 from rockflow.core import LocalRunner, Result, Settings, Stop, TemporaryFailure
 from rockflow.engine import Engine
 from rockflow.model import CodexModel, load_model
@@ -296,6 +297,17 @@ class ImplementationDeadline(Recovery):
         self.assertNotIn("implementation_recovery", self.model.contexts("implement")[-1])
 
 
+class Advice(unittest.TestCase):
+    def test_a_named_models_own_deadline_is_not_said_to_be_in_the_connection(self):
+        state = {"status": "blocked", "failure_category": "local_deadline", "deadline_recovery": {"reads": [], "times": 1}}
+        self.assertIn("in the model connection", smaller_step(state))
+        self.assertIn("in the model connection", smaller_step(dict(state, model_selection=dict(NAMED, mode="manual"))))
+        own = smaller_step(dict(state, model_selection=dict(NAMED, mode="manual", timeout=50)))
+        self.assertNotIn("in the model connection", own)
+        self.assertIn("--new", own)
+        self.assertIn("longer timeout", own)
+
+
 class StagedBatches(Recovery):
     """A batch that was staged before the deadline stays staged once: neither lost nor applied twice."""
     BEFORE = (reads("web/site.css"), edits(MARGIN, more=True), reads("web/site.css"), DEADLINE)
@@ -318,6 +330,20 @@ class StagedBatches(Recovery):
         self.assertIn("already staged", self.model.contexts("implement")[-1]["response_error"])
         self.assertEqual(self.candidate(ready).count("padding: 4px"), 1)
         self.assertNotIn("staged_edits", ready)
+
+    def test_a_refused_final_batch_does_not_open_the_way_for_a_second_insertion(self):
+        unmatched = edits(dict(FONT, old="not in the file"))
+        for stop in ((), (DEADLINE,)):
+            with self.subTest(deadline=bool(stop)):
+                state = self.start([reads("web/site.css"), edits(MARGIN, more=True), reads("web/site.css"), unmatched,
+                                    *stop, reads("web/site.css"), edits(MARGIN, FONT), edits(FONT)], corrections=1)
+                if stop:
+                    self.assert_deadline(state)
+                    state = self.go_on(state)
+                self.assertEqual(state["status"], "ready", state.get("error"))
+                self.assertIn("already staged", self.model.contexts("implement")[-1]["response_error"])
+                self.assertEqual(self.candidate(state).count("padding: 4px"), 1)
+                self.assertNotIn("staged_edits", state)
 
 
 class OtherStops(Recovery):
@@ -360,14 +386,41 @@ class BoundedGrowth(Recovery):
                                            "repeated": "This excerpt is in a later observation."}])
         self.assertEqual(second["reads"][0]["text"].count("Fictional background"), 60)
 
-    def test_files_dropped_for_space_are_named(self):
+    def test_excerpts_dropped_for_space_are_named(self):
         names = [f"web/background_{name}.txt" for name in "abc"]
         self.start([*(reads({"path": name, "lines": 240}) for name in names), edits(FONT)], budgets={"context_bytes": 40000})
         last = self.model.contexts("implement")[-1]
         progress = last["inspection_progress"]
         self.assertGreater(progress["omitted_observations"], 0)
-        self.assertEqual(sorted(progress["omitted_files"] + delivered(last)), names)
-        self.assertNotIn("omitted_files", self.model.contexts("implement")[0]["inspection_progress"])
+        self.assertEqual(sorted([row.split(":")[0] for row in progress["omitted_reads"]] + delivered(last)), names)
+        self.assertNotIn("omitted_reads", self.model.contexts("implement")[0]["inspection_progress"])
+
+    def test_one_dropped_part_of_a_file_is_named_until_it_is_read_again(self):
+        path = "web/background_a.txt"
+        first = {"path": path, "start": 1, "lines": 120}
+        self.start([reads(first), reads({"path": "web/background_b.txt", "lines": 240}),
+                    reads({"path": path, "start": 121, "lines": 119}), reads(dict(first, lines=130)), edits(FONT)],
+                   budgets={"context_bytes": 36000})
+        dropped, again = [context["inspection_progress"].get("omitted_reads", [])
+                          for context in self.model.contexts("implement")[-2:]]
+        self.assertEqual(dropped, [path + ":1-120"])
+        self.assertNotIn(path + ":1-120", again)  # A wider excerpt holds it.
+
+    def test_naming_dropped_excerpts_never_stops_a_request_that_fits(self):
+        folder = self.root / "app" / "web" / "components"
+        folder.mkdir()
+        names = [f"web/components/fictional_order_summary_component_with_a_long_name_{n:02d}.txt" for n in range(48)]
+        for name in names:
+            (self.root / "app" / name).write_text("x" * 400 + "\n")
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-m", "Add components")
+        shortened = False
+        for size in range(17000, 20000, 250):  # Across the sizes where the names alone would pass the limit.
+            state = self.start([*(reads(*names[n:n + 8]) for n in range(0, 48, 8)), edits(FONT)], budgets={"context_bytes": size})
+            self.assertEqual(state["status"], "ready", (size, state.get("error")))
+            shortened |= any("omitted_reads_not_named" in context["inspection_progress"]
+                             for context in self.model.contexts("implement"))
+        self.assertTrue(shortened)
 
 
 if __name__ == "__main__":

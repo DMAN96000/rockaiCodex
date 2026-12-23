@@ -703,7 +703,8 @@ The optional `budgets` object in the project JSON supports:
 | `temporary_retries` | 1 | 0–2 per role invocation, shared by temporary provider failures and Git timeouts during inspection. A model call stopped at RockFlow's own deadline is never retried |
 
 Older inspection observations are dropped first under context pressure, and
-the files left out are named to the model. An excerpt read again in full is
+the excerpts left out are named to the model as
+far as there is room, and always counted. An excerpt read again in full is
 sent once.
 The actual candidate diff is kept for review. Use narrower inspection pages
 or a smaller task if required evidence exceeds the configured context.

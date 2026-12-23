@@ -126,6 +126,16 @@ class ConfirmedExample(Pilot):
         code, text = self.call(pilot.main, "check", "exact", "--config", self.config)
         self.assertEqual(code, 1, text)  # A scenario that was not run is not reported as met.
 
+    def test_a_reply_that_holds_the_work_starts_no_change(self):
+        for index, reply in enumerate(("Do not implement yet.", "Stop, I changed my mind. Analysis only.")):
+            with self.subTest(reply):
+                self.ask(f"held{index}")
+                self.talk(f"held{index}", reply)
+                run = self.turn(f"held{index}")
+                self.assertEqual(run.get("kind"), "analysis", run.get("error"))
+                self.assertNotIn("implement", self.roles(run))
+                self.assertFalse(run.get("attempts"))
+
     def test_an_ordinary_request_is_still_routed_by_the_model(self):
         self.talk("plain", "--new", pilot.REQUEST)
         turn = self.turn("plain")

@@ -602,10 +602,10 @@ class WorkspaceScreenshotTests(unittest.TestCase):
     def test_nothing_is_kept_when_the_call_times_out(self):
         self.runner, self.log = screenshot_project.use_runner(self.ws, self.root, mode="timeout", timeout=1)
         state = self.ws.send(self.conversation, ASK, attachment=PNG)
-        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
+        self.assertEqual((state["status"], state["failure_category"]), ("blocked", "local_deadline"))
         timed_out = [call for call in screenshot_project.calls(self.log) if call["role"] == "analysis"]
-        self.assertTrue(timed_out)
-        for call in timed_out:  # Each try staged the image for the runner, and each one's directory is gone.
+        self.assertEqual(len(timed_out), 1)  # Its own deadline is not tried again.
+        for call in timed_out:  # The try staged the image for the runner, and its directory is gone.
             self.assertEqual(base64.b64decode(call["attachment_files"][0]["base64"]), PNG)
         self.assertEqual(list(Path(tempfile.gettempdir()).glob("rockflow-runner-*/attachment-*.png")), [])
         self.assert_nothing_kept()
