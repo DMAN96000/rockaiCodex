@@ -2,7 +2,8 @@
 
 prepare: make or reuse DIR/labels-pilot/nursery, take only "adapter" and "model_options" from an existing private
          config, and print the commands to run. Nothing else in DIR is touched and nothing is ever deleted.
-check:   read one scenario's record and say whether it shows what it should. Read-only.
+check:   read one scenario's record and say MET, NOT MET, or INCONCLUSIVE when the scenario was not exercised.
+         Read-only. Exit 0, 1 or 2.
 
 It calls no model itself. Requests, approvals and their checks go through the ordinary `rockflow talk` command.
 See TERMINAL_PILOT.md.
@@ -14,7 +15,8 @@ from pathlib import Path
 import shlex
 import sys
 
-from rockflow.conversation import Conversation, project
+from rockflow import requested_checks
+from rockflow.conversation import Conversation, confirm_question, project
 from rockflow.core import Stop, load, save
 from rockflow.engine import CODEX_ADAPTER, SUBPROCESS_ADAPTER
 from rockflow.git import GitRepo
@@ -102,6 +104,61 @@ def prepare(args):
     return 0
 
 
+def turn_record(directory):
+    """The conversation's own record of its current turn: what the operator typed, was asked and answered."""
+    return load(directory / load(directory / "current.json")["turn"] / "run.json")
+
+
+def not_exercised(scenario, turn, run, retries):
+    """Why this record says nothing about the scenario, or "" when it does."""
+    entries = turn.get("answers") or []
+    question = confirm_question([EXAMPLE])
+    if (turn.get("confirm_example") is not True or turn.get("message") != REQUEST
+            or not (entries and entries[0].get("about") == "example" or turn.get("question_about") == "example")):
+        return "It was not started with --new --confirm-example and the pilot's request."
+    if not entries:
+        return "The confirmation question has not been answered."
+    first = entries[0]
+    restated = requested_checks.answers_keep_examples({"request": REQUEST, "answers": entries})
+    if first.get("question") != question or not (
+            first["answer"].strip() == EXTRA_REPLY if scenario == "extra" else restated):
+        return "The recorded reply is not this scenario's reply."
+    if "attempts" not in run:
+        return "The change has not started."
+    if run["status"] == "needs_input" and run.get("test_review_tree"):
+        return "Waiting for your approval of the exact tree shown by talk."
+    if run["status"] in ("needs_input", "running", "interrupted"):
+        return "The run has not finished."
+    if scenario == "deadline" and not any(row.get("role") == "implement" for row in retries):
+        last = retries[-1].get("role") if retries else None
+        return ("No implementation call met a deadline" + (f"; the last failure was a {last} call." if last else "."))
+    if scenario == "exact" and run["status"] == "ready":
+        rows = (run["attempts"] or [{}])[-1].get("checks") or []
+        if not rows or any(row.get("tests_skipped") != 0 for row in rows):
+            return "Tests were skipped, or the checks do not say that none were."
+    return ""
+
+
+def outcome(scenario, turn, run, retries, calls):
+    """Whether an exercised scenario shows what it should."""
+    if run.get("answers") != turn["answers"] or run.get("request") != REQUEST:
+        return False  # The change was not made under the reply this turn recorded.
+    proof = run.get("proof_of_fix") or {}
+    if scenario == "exact":
+        # The engine's own rule for the proof at Accept: this run, tree, approval, review and the restated answers.
+        return (run["status"] == "ready" and proof.get("status") == "requested_examples_demonstrated"
+                and bool((proof.get("observation_binding") or {}).get("restated_answers"))
+                and requested_checks.binding_matches(run, proof) and calls["review"] > 0)
+    if scenario == "extra":
+        return (run["status"] == "blocked" and run.get("verification") == "unverified_fix"
+                and not (run.get("approved_test_tree") or run.get("test_review_tree")) and not calls["review"]
+                and (run.get("evidence_blocker") or {}).get("code") == "independent_observation_missing")
+    stopped = [row for row in retries if row.get("cause") == "timeout"]
+    return (run["status"] == "blocked" and run.get("failure_category") == "local_deadline" and bool(run.get("plan"))
+            and [(row.get("role"), row["outcome"], row.get("stopped_by")) for row in stopped]
+            == [("implement", "deadline", "local_deadline")] and retries[-1] is stopped[0])
+
+
 def check(args):
     config = args.config.resolve()
     directory = config.parent / "sessions" / args.scenario
@@ -114,7 +171,6 @@ def check(args):
         rows = map(json.loads, events.read_text(encoding="utf-8").splitlines())
         calls.update(row["role"] for row in rows if row["stage"] == "model_call")
     proof = (run.get("proof_of_fix") or {}).get("status", "none")
-    granted = bool(run.get("approved_test_tree") or run.get("test_review_tree"))
     retries = run.get("model_retries") or []
     kept = unchanged(engine.repository(engine.cfg.repo))
     print(f"Run: {run['id']}  status: {run['status']}  verification: {run.get('verification', 'none')}")
@@ -123,15 +179,13 @@ def check(args):
     print("Temporary failures: " + (", ".join(f"{row.get('role')} {row.get('cause', '')} {row['outcome']}".replace("  ", " ")
                                                for row in retries) or "none"))
     print(f"Fixture main branch and checkout unchanged: {'yes' if kept else 'NO'}")
-    met = {
-        "exact": run["status"] == "ready" and proof == "requested_examples_demonstrated" and calls["review"] > 0,
-        "extra": (run["status"] == "blocked" and run.get("verification") == "unverified_fix" and not granted
-                  and (run.get("evidence_blocker") or {}).get("code") == "independent_observation_missing"),
-        "deadline": bool(retries) and run.get("failure_category") == "local_deadline" and retries[-1]["outcome"] == "deadline"
-        and not any(row["outcome"] == "retried" and row.get("cause") == "timeout" for row in retries),
-    }[args.scenario] and kept
-    if not met and run.get("test_review_tree"):
-        print("Waiting for your approval of the exact tree shown by talk.")
+    turn = turn_record(directory)
+    why = not_exercised(args.scenario, turn, run, retries)
+    if why:
+        print(why)
+        print(f"{args.scenario}: INCONCLUSIVE")
+        return 2
+    met = kept and outcome(args.scenario, turn, run, retries, calls)
     print(f"{args.scenario}: " + ("MET" if met else "NOT MET"))
     return 0 if met else 1
 

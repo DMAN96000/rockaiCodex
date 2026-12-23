@@ -37,6 +37,12 @@ REPLIES = {
 }
 
 
+def private(options):
+    """A fictional private adapter: its implementation deadline is an option of its own that the engine cannot read."""
+    options = dict(options)
+    return subprocess_adapter.SubprocessModel(dict(options, role_timeouts={"implement": options.pop("call_seconds")}))
+
+
 class Pilot(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -136,6 +142,81 @@ class ConfirmedExample(Pilot):
                 self.assertNotIn("implement", self.roles(run))
                 self.assertFalse(run.get("attempts"))
 
+    def result(self, scenario):
+        code, text = self.call(pilot.main, "check", scenario, "--config", self.config)
+        return code, text.strip().splitlines()[-1], text
+
+    def assert_inconclusive(self, scenario, why):
+        code, last, text = self.result(scenario)
+        self.assertEqual((code, last), (2, f"{scenario}: INCONCLUSIVE"), text)
+        self.assertIn(why, text)
+
+    def reply_with(self, **replies):
+        (self.root / "runner.json").write_text(json.dumps({"mode": "scripted", "replies": dict(REPLIES, **replies)}))
+
+    def amend(self, run, change):
+        path = project(self.config).status_path(run["id"])
+        state = load(path)
+        change(state)
+        path.write_text(json.dumps(state))
+
+    def ready(self, scenario="exact"):
+        self.ask(scenario)
+        self.talk(scenario, pilot.EXACT_REPLY)
+        self.talk(scenario, approval(self.turn(scenario)))
+        run = self.turn(scenario)
+        self.assertEqual(self.result(scenario)[:2], (0, f"{scenario}: MET"))
+        return run
+
+    def test_an_ordinary_request_that_reached_ready_is_not_the_exact_scenario(self):
+        self.reply_with(intake={"action": "change", "target": self.repo.root.name})
+        self.talk("exact", "--new", pilot.REQUEST)
+        self.talk("exact", approval(self.turn("exact")))
+        run = self.turn("exact")
+        self.assertEqual((run["status"], run["answers"]), ("ready", []))
+        self.assertEqual(run["proof_of_fix"]["status"], "requested_examples_demonstrated")
+        self.assert_inconclusive("exact", "--confirm-example")
+
+    def test_a_question_the_model_asked_is_not_the_clarification_entry(self):
+        self.talk("exact", "--new", pilot.REQUEST)
+        self.reply_with(intake={"action": "change", "target": self.repo.root.name})
+        self.talk("exact", pilot.EXACT_REPLY)
+        self.talk("exact", approval(self.turn("exact")))
+        self.assertEqual(self.turn("exact")["status"], "ready")
+        self.assert_inconclusive("exact", "--confirm-example")
+
+    def test_each_scenario_needs_its_own_reply(self):
+        self.ask("extra")
+        self.assert_inconclusive("extra", "has not been answered")
+        self.talk("extra", pilot.EXACT_REPLY)
+        self.assert_inconclusive("extra", "not this scenario's reply")
+        self.ask("exact")
+        self.talk("exact", EXTRA)
+        self.assert_inconclusive("exact", "not this scenario's reply")
+
+    def test_a_result_whose_answer_is_not_bound_is_not_met(self):
+        run = self.ready()
+        bound = run["proof_of_fix"]["observation_binding"]["restated_answers"]
+        for value in (None, "0" * 64):
+            with self.subTest(value=value):
+                self.amend(run, lambda state: state["proof_of_fix"]["observation_binding"].update(restated_answers=value))
+                self.assertEqual(self.result("exact")[:2], (1, "exact: NOT MET"))
+        self.amend(run, lambda state: state["proof_of_fix"]["observation_binding"].update(restated_answers=bound))
+        self.assertEqual(self.result("exact")[0], 0)
+        self.amend(run, lambda state: state.update(answers=[]))  # Not the answer this turn recorded.
+        self.assertEqual(self.result("exact")[:2], (1, "exact: NOT MET"))
+
+    def test_skipped_tests_are_inconclusive(self):
+        run = self.ready()
+        for skipped in (1, None):  # None: the runner's output did not say.
+            self.amend(run, lambda state: state["attempts"][-1]["checks"][0].update(tests_skipped=skipped))
+            self.assert_inconclusive("exact", "skipped")
+
+    def test_waiting_for_the_approval_is_inconclusive(self):
+        self.ask("exact")
+        self.talk("exact", pilot.EXACT_REPLY)
+        self.assert_inconclusive("exact", "Waiting for your approval")
+
     def test_an_ordinary_request_is_still_routed_by_the_model(self):
         self.talk("plain", "--new", pilot.REQUEST)
         turn = self.turn("plain")
@@ -196,6 +277,56 @@ class Workspace(Pilot):
         self.assertEqual(json.dumps(pending["plan"]), json.dumps(stopped["plan"]))
         self.assertNotIn("plan", self.roles(pending))
         self.assertEqual(self.repo.head("main"), base)
+
+    def test_a_planning_deadline_is_not_the_implementation_scenario(self):
+        options = json.loads(self.adapter.read_text())
+        options["model_options"]["role_timeouts"] = {"plan": 1}
+        self.adapter.write_text(json.dumps(options))
+        self.prepare()
+
+        def stopped_at_one_second(argv, cwd, timeout, env, **kwargs):
+            return Result(None, "", "Timed out", tuple(argv))
+
+        with patch.object(subprocess_adapter, "capture", stopped_at_one_second):
+            self.ask("deadline")
+            self.talk("deadline", pilot.EXACT_REPLY)
+        run = self.turn("deadline")
+        self.assertEqual((run["failure_category"], run["model_retries"][-1]["role"]), ("local_deadline", "plan"))
+        code, text = self.call(pilot.main, "check", "deadline", "--config", self.config)
+        self.assertEqual(code, 2, text)
+        self.assertIn("deadline: INCONCLUSIVE", text)
+        self.assertIn("plan call", text)
+
+    def test_a_private_adapters_changed_deadline_ends_the_turn_and_new_or_the_old_value_goes_on(self):
+        source = json.loads(self.adapter.read_text())
+        source["adapter"] = "test_labels_pilot:private"
+        capture = subprocess_adapter.capture
+
+        def deadline(seconds):
+            source["model_options"]["call_seconds"] = seconds
+            self.adapter.write_text(json.dumps(source))
+            self.prepare()
+
+        def stopped_at_one_second(argv, cwd, timeout, env, **kwargs):
+            return Result(None, "", "Timed out", tuple(argv)) if timeout == 1 else capture(argv, cwd, timeout, env, **kwargs)
+
+        with patch.object(subprocess_adapter, "capture", stopped_at_one_second):
+            deadline(1)
+            self.ask("deadline")
+            self.talk("deadline", pilot.EXACT_REPLY)
+            self.assertEqual(self.call(pilot.main, "check", "deadline", "--config", self.config)[0], 0)
+            stopped = self.turn("deadline")
+            deadline(600)
+            code, text = self.talk("deadline", "continue")
+            self.assertEqual(code, 1, text)
+            self.assertIn("the model connection", text)
+            deadline(1)  # The value it was started with: the same turn can go on.
+            self.talk("deadline", "continue")
+            self.assertEqual(self.turn("deadline")["trigger"], {"retry_of": stopped["id"]})
+            deadline(600)
+            self.ask("deadline")  # A separate request, as --new starts one.
+            self.talk("deadline", pilot.EXACT_REPLY)
+        self.assertIn("test_review_tree", self.turn("deadline"))
 
     def test_a_stage_deadline_is_not_guessed_for_a_private_adapter(self):
         self.adapter.write_text(json.dumps({"adapter": "private.module:Factory", "model_options": {}}))
