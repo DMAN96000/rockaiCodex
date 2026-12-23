@@ -145,6 +145,10 @@ assessed ref advanced, use `python -m rockflow talk refresh` to repeat the
 question against the current source. Review that result before requesting a
 change again. An assessment with zero findings cannot seed an implementation.
 
+For a fix stated only as exact examples, `talk --new --confirm-example "Fix labels.tidy(\" Fern \") to return \"fern\"."`
+asks one fixed question before any model call: reply with exactly the shown assertions to keep them as the
+verification. Any other reply is a clarification that ends it. Approval, review and Accept are unchanged.
+
 Use `talk --new "objective"` for a separate request; in the dashboard, start the message with `--new`. It works
 after a turn that timed out or was interrupted too: that turn and its run records stay as they were, and nothing
 is retried for you. After a model timeout RockFlow suggests asking a smaller first step this way. When an

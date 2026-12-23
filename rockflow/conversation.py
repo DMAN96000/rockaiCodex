@@ -58,6 +58,14 @@ def changed(engine, state):
 ANALYSIS_ONLY = contract.HELD
 
 
+def confirm_question(examples):
+    """The one question of talk --confirm-example, written from the request's own examples and never by a model."""
+    lines = "\n".join(f"self.assertEqual({row['operation']}({row['input']!r}), {row['expected']!r})" for row in examples)
+    return ("Before this starts, confirm what it must be checked with. Reply with exactly the request's assertions and "
+            "nothing else to keep them as its verification:\n" + lines + "\nAny other reply is kept with the request as "
+            "your clarification, and these examples alone then no longer verify it.")
+
+
 def analysis_only(message):
     """The operator explicitly asked for an assessment and no changes; intake is not consulted."""
     return contract.held(message)
@@ -197,6 +205,12 @@ def route(engine, record, assessment):
     state = record.state
     if analysis_only(state["message"]) or screenshots.attached(state):
         return {"action": "analysis"}  # A request with a screenshot is read-only feedback, like an explicit hold.
+    if state.get("confirm_example"):
+        # The operator asked for this question and typed a change made only of exact calls: there is nothing for a
+        # model to route. The reply is an ordinary clarification, held to the same rules as any other.
+        if not any(answer.get("about") == "example" for answer in state["answers"]):
+            return {"question": confirm_question(requested_checks.requested_examples(state["message"])), "about": "example"}
+        return {"action": "change", "target": engine.cfg.repo.name}
     if assessment and contract.is_contract(assessment):
         engine.completed_analysis(assessment)  # Its summary is read below only once its snapshot is checked.
     choices = options(assessment["analysis"]) if assessment else []
@@ -340,7 +354,7 @@ class Conversation:
         return state
 
     def send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None,
-             scope_confirmation=None):
+             scope_confirmation=None, confirm_example=False):
         """Send one operator message. model applies only to a message that starts a new task.
 
         selection is the binding a button carries (rockflow.items.binding): the option exactly as it was shown.
@@ -350,9 +364,13 @@ class Conversation:
         attachment is one PNG screenshot, as bytes, for a new read-only request. It is checked, and the project's
         model connection must accept it, before anything is recorded; a message it cannot go with is refused whole
         and never sent without it. Only that one was attached is recorded (rockflow.attachments.marker).
+
+        confirm_example starts a separate request made only of exact examples with one fixed question, before any
+        model call: the operator restates the assertions, or clarifies the request, and the change then starts.
         """
         engine, state = self._send(message, config, fresh=fresh, model=model, selection=selection,
-                                   attachment=attachment, scope_confirmation=scope_confirmation)
+                                   attachment=attachment, scope_confirmation=scope_confirmation,
+                                   confirm_example=confirm_example)
         if message is not None and state.get("request") and "review_preset" not in state:
             remember(engine, state)
         return engine, state
@@ -368,9 +386,16 @@ class Conversation:
             return self._start_turn(config, project(config, model=True), message, None, model=model, review=preset)
 
     def _send(self, message, config=None, *, fresh=False, model=None, selection=None, attachment=None,
-              scope_confirmation=None):
+              scope_confirmation=None, confirm_example=False):
         if attachment is not None:
             check_screenshot(attachment, message, selection)
+        if confirm_example:
+            if selection is not None or attachment is not None or scope_confirmation is not None or not (
+                    requested_checks.requested_examples(message)):
+                raise Stop("--confirm-example needs a request made only of exact examples, such as: "
+                           'Fix labels.tidy(" Fern ") to return "fern".')
+            if self.pointer.exists() and not fresh:
+                raise Stop("Start it as a separate request: talk --new --confirm-example ...")
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if selection is not None and (fresh or message is None or not isinstance(selection, dict)
                                       or selection.get("origin") != "button"):
@@ -511,10 +536,10 @@ class Conversation:
                 raise contract.selection_stop("There is no answer in this conversation for that option to select from.")
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
             return self._start_turn(config, engine, message, source, candidate=candidate, model=model,
-                                    selection=selection, attachment=attachment)
+                                    selection=selection, attachment=attachment, confirm_example=confirm_example)
 
     def _start_turn(self, config, engine, message, source, analysis=None, candidate=None, model=None, selection=None,
-                    attachment=None, review=None):
+                    attachment=None, review=None, confirm_example=False):
         choice = model_choice(model)
         purposes = ("questions",) if review is not None else ("questions", "changes")
         for purpose in purposes if choice else ():
@@ -537,6 +562,8 @@ class Conversation:
             record.state["selection"] = dict(selection)
         if attachment is not None:  # That a screenshot came with it. The image itself is passed on, never saved.
             record.state["attachment"] = screenshots.marker()
+        if confirm_example:
+            record.state["confirm_example"] = True
         if review is not None:
             record.state["review_preset"] = review
             record.state["decision"] = {"action": "analysis"}

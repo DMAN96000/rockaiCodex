@@ -257,6 +257,8 @@ def main(argv=None):
     talk = commands.add_parser("talk", help="Give an objective, follow up, or show the current result")
     talk.add_argument("message", nargs="?")
     talk.add_argument("--new", action="store_true", help="Start an independent objective")
+    talk.add_argument("--confirm-example", action="store_true",
+                      help="For a request made only of exact examples: ask for its assertions first, then start the change")
     accept = commands.add_parser("accept", help="Preview the current candidate, or accept its full commit")
     accept.add_argument("--commit", help="Full reviewed commit to fast-forward into the configured checkout")
     demo = commands.add_parser("demo")
@@ -293,8 +295,9 @@ def main(argv=None):
             print(engine.accept(key, args.commit))
             return 0
         if args.command == "talk":
-            inspect_only = args.message == "show" and not args.new
-            engine, result = Conversation(args.session).send(None if inspect_only else args.message, args.config, fresh=args.new)
+            inspect_only = args.message == "show" and not args.new and not args.confirm_example
+            engine, result = Conversation(args.session).send(None if inspect_only else args.message, args.config, fresh=args.new,
+                                                              confirm_example=args.confirm_example)
             if inspect_only:
                 return inspect_turn(engine, result)
             return show_turn(engine, result)
