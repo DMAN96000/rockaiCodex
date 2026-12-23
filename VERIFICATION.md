@@ -49,8 +49,26 @@ The fixes themselves were not reviewed independently.
 
 The full suite was not run on a newer Python on this commit.
 
+### Second review of `661fa87`: three findings, reproduced and fixed
+
+Tested code commit `a26a313943f3abe7eea9de86263ff5d02bdb00ad`, from a clean export. Each finding was reproduced on
+`661fa87` first. The fixes themselves were not reviewed independently.
+
+| Finding | Commit | Fix |
+| --- | --- | --- |
+| P1: a batch staged before a stop and carried onto a moved base lost its guard, and a repeated insertion reached `ready` twice | `da40dbb` | The guard follows an exact carry (also a second move, an interrupted carry, a provider failure, a change elsewhere in the same file). The carried diff is shown. After a conflict an insertion may be made again unless the new base already contains it. Reads, approval, results and review are dropped as before. |
+| P1: the pilot's `check` reported MET for an ordinary request and for a planning deadline | `c5f96d6` | It requires the recorded question and the scenario's own reply, the engine's own binding rule with `restated_answers`, and exactly one implementation-stage typed deadline. Not exercised, unfinished or skipped is INCONCLUSIVE (exit 2). |
+| P2: continuing was suggested after a private adapter's deadline changed, which is refused | `c5f96d6`, `a26a313` | Procedure and product advice corrected. The recovery policy is unchanged. |
+
+Final test files on `661fa87`: `test_deadline_recovery` 8 failures in 31 tests, `test_labels_pilot` 9 in 17 (subtests
+counted). On `a26a313`, Python 3.9.25, Streamlit 1.50.0, Git 2.25.1, isolated `HOME`: 1281 tests, OK, 0 skipped. The
+demos, replay and smoke exit 2, 2, 2, 0 and 1, as before. The scripted walk of `TERMINAL_PILOT.md` gives `exact`,
+`extra` and `deadline` MET, and INCONCLUSIVE while the approval is pending.
+
 ### Limitations and live validation still needed
 
+- The duplicate guard recognises the same insertion (path, old and new text). The same lines inserted through other
+  surrounding text are left to the shown diff, the checks and the reviewer.
 - Planning and analysis deadlines have no read recovery. An identical inspection request is still refused, also when
   its excerpt was dropped for space: the model must ask for a different window.
 - A private adapter is protected from the repeat only when it reports `last_call["category"] = "timeout"`.
