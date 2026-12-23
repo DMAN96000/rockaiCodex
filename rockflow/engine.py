@@ -22,7 +22,7 @@ from .case_data import (added_literal_cases, automatic_tree, editable_literal, e
 from .named_proof import assertion_sites, registered_proof
 from .behavior_examples import SETUP_ACTION, STALE, assertion_evidence, require_recoverable_evidence
 from .setup_examples import registered_scope, uncovered_operations
-from .git import Explorer, GitRepo, edit
+from .git import Explorer, GitRepo, decode, edit, safe_file
 from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (assets_blocker, change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
@@ -135,6 +135,31 @@ def _reapplicable(edits):
     """The edits that would still apply after they were applied once: an insertion next to text it keeps."""
     return {_digest([item["path"], item["old"], item["new"]]) for item in edits
             if item["old"] and item["old"] in item["new"]}
+
+
+def _already_staged(state, tree, checkout):
+    """Whether one edit would repeat an insertion an earlier batch made, for the candidate staged as tree.
+
+    An insertion made in this candidate counts whatever later batches put next to it. One made in a candidate that
+    could not be carried onto a newer base counts only where that base already reads as it would after the edit: it
+    was not made here, and the implementer may still have to make it.
+    """
+    saved = state.get("staged_edits") or {}
+    made, elsewhere = (set(saved.get(key, ())) for key in ("edits", "not_carried"))
+    if saved.get("tree") != tree:
+        made = set()
+
+    def repeated(item):
+        found = _reapplicable([item])
+        if found & made:
+            return True
+        if not found & elsewhere:
+            return False
+        try:
+            return item["new"] in decode(safe_file(checkout, item["path"]).read_bytes())
+        except (Stop, OSError, UnicodeError):
+            return False  # Not a file this edit could apply to: edit() refuses it with its own reason.
+    return repeated
 
 
 class Engine:
@@ -756,8 +781,8 @@ class Engine:
         return Stop(blocker["reason"] + ". " + blocker["action"], category="verification")
 
     @staticmethod
-    def _implementation(value, *, allow_replan=False, staged=()):
-        """staged: digests of the insertions an earlier batch of this same candidate already made."""
+    def _implementation(value, *, allow_replan=False, staged=None):
+        """staged: whether an edit repeats an insertion an earlier batch already made (see _already_staged)."""
         if "question" in value:
             object_keys(value, ("question",))
             return {"question": text(value["question"], "Product question")}
@@ -772,9 +797,9 @@ class Engine:
         text(value["summary"], "Implementation summary")
         if not isinstance(value["edits"], list):
             raise Stop("Implementation edits must be a list")
-        for item in value["edits"] if staged else ():
+        for item in value["edits"] if staged else ():  # A malformed item is refused by edit(), with its own reason.
             if (isinstance(item, dict) and all(isinstance(item.get(key), str) for key in ("path", "old", "new"))
-                    and _reapplicable([item]) & set(staged)):
+                    and staged(item)):
                 raise Stop(f"This edit is already staged in the candidate: {item['path'][:400]}. It would be applied twice. "
                            "Return only the edits that are not staged yet")
         return value
@@ -1832,6 +1857,10 @@ class Engine:
                          earlier["base"], earlier["tree"])
         repo.candidate(checkout, state["branch"], state["base"], ())
         applied, tree, paths = False, None, []
+        if "reads" not in (state.get("deadline_recovery") or {}):
+            state.pop("deadline_recovery", None)  # With reads, _recover_reads drops it and says so: its binding is stale.
+        batch = state.pop("staged_edits", None) or {}
+        made = sorted({*batch.get("edits", ()), *batch.get("not_carried", ())})
         if patch:
             try:
                 # All or nothing: a patch that does not apply exactly leaves the index and the files untouched.
@@ -1847,6 +1876,11 @@ class Engine:
             if earlier.get("blocked"):
                 state["blocked_trees"] = [tree]
             earlier["carried"] = tree
+            if made and not earlier.get("changed_from"):
+                # The same insertions on the same lines, so they stay staged once.
+                state["staged_edits"] = {**batch, "tree": tree}
+            elif made:  # The operator changed the candidate, and may have taken one out again.
+                state["staged_edits"] = {"tree": tree, "edits": [], "not_carried": made}
             self._record_diff(record, repo, checkout)
             if earlier.get("changed_from"):
                 record.note("resume_invalidated", reason="candidate_changed", previous=earlier["changed_from"],
@@ -1854,9 +1888,13 @@ class Engine:
             record.note("candidate_carried", tree=tree, paths=paths, correction_owed=not earlier.get("verify", True))
         else:
             earlier["carried"] = ""
+            if made:
+                state["staged_edits"] = {"tree": "", "edits": [], "not_carried": made}
+            # No batch is staged on this base, so the implementer is not told that one is.
+            owed = {key: value for key, value in (state.get("feedback") or {}).items() if key != "continue_edits"}
             state["feedback"] = {"rebased": "The target branch moved since the earlier candidate was built, and its "
                                  "changes do not apply to the new base as they were. Make the planned change on this base.",
-                                 **({"earlier": state["feedback"]} if state.get("feedback") else {})}
+                                 **({"earlier": owed} if owed else {})}
             record.note("candidate_not_carried")
 
     @staticmethod
@@ -2487,17 +2525,17 @@ class Engine:
                          "edits": []}
             else:
                 carried, recovery = self._recover_reads(record, explorer, plan, staged_tree)
-                earlier = state.get("staged_edits") or {}
-                applied = earlier.get("edits", []) if earlier.get("tree") == staged_tree else []
+                # A carried candidate is new to this run: its first requests have seen none of it.
+                shown = recovery or not partial or (state.get("rebased_from") or {}).get("carried")
                 implement = {
                     **shared, "check_contracts": check_catalog, "plan": plan, "repository": explorer.overview(),
                     "staged_paths": previous_paths, "feedback": state.get("feedback"),
-                    "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths and (recovery or not partial) else "",
+                    "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths and shown else "",
                     "replan_available": allow_replan, **({"implementation_recovery": recovery} if recovery else {}),
                 }
                 try:
                     reply = self._ask("implement", implement, explorer, record, lambda value: self._implementation(
-                        value, allow_replan=allow_replan, staged=applied), inspect=True, carried=carried)
+                        value, allow_replan=allow_replan, staged=_already_staged(state, staged_tree, checkout)), inspect=True, carried=carried)
                 except LocalDeadline as exc:
                     self._remember_reads(state, plan, staged_tree, exc.inspections)
                     raise
@@ -2577,7 +2615,10 @@ class Engine:
                 state.setdefault("staged_summaries", []).append(reply["summary"])
                 state["verify_checkpoint"] = False
                 state["feedback"] = {"continue_edits": "Earlier batch staged. Finish the approved plan."}
-                state["staged_edits"] = {"tree": tree, "edits": sorted({*applied, *_reapplicable(reply["edits"])})}
+                earlier = state.get("staged_edits") or {}
+                made = earlier.get("edits", ()) if earlier.get("tree") == staged_tree else ()
+                state["staged_edits"] = {"tree": tree, "edits": sorted({*made, *_reapplicable(reply["edits"])}),
+                                         **({"not_carried": earlier["not_carried"]} if earlier.get("not_carried") else {})}
                 self._record_diff(record, repo, checkout)
                 record.note("partial_edits", tree=tree, paths=paths)
                 continue

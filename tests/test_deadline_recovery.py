@@ -13,7 +13,7 @@ from unittest.mock import patch
 from rockflow import model as model_module
 from rockflow import subprocess_adapter
 from rockflow.conversation import smaller_step
-from rockflow.core import LocalRunner, Result, Settings, Stop, TemporaryFailure
+from rockflow.core import LocalRunner, Record, Result, Settings, Stop, TemporaryFailure
 from rockflow.engine import Engine
 from rockflow.model import CodexModel, load_model
 from rockflow.subprocess_adapter import SubprocessModel
@@ -183,10 +183,18 @@ class Recovery(Project):
         return self.engine.change(REQUEST)
 
     def go_on(self, state):
-        """Continue, as the conversation does: in place when a candidate is staged, else a new run on the same base."""
-        if self.engine.recovery_mode(state["id"]) == "resume":
+        """Continue, as the conversation does: in place when a candidate is staged, else a new run, on the target as it
+        is now when that moved."""
+        mode = self.engine.recovery_mode(state["id"])
+        if mode == "resume":
             return self.engine.resume_blocked(state["id"])
-        return self.engine.retry(state["id"])
+        return self.engine.retry(state["id"], rebase=mode == "rebase")
+
+    def advance(self, path, text):
+        """Commit a change to one file on the base branch, as another author would while the run is stopped."""
+        (self.root / "app" / path).write_text(text)
+        self.repo.git("add", path)
+        self.repo.git("commit", "-m", "Advance " + path)
 
     def events(self, state, stage):
         path = self.engine.status_path(state["id"]).parent / "events.jsonl"
@@ -308,6 +316,9 @@ class Advice(unittest.TestCase):
         self.assertIn("longer timeout", own)
 
 
+LOOK = reads("web/site.css")
+
+
 class StagedBatches(Recovery):
     """A batch that was staged before the deadline stays staged once: neither lost nor applied twice."""
     BEFORE = (reads("web/site.css"), edits(MARGIN, more=True), reads("web/site.css"), DEADLINE)
@@ -344,6 +355,111 @@ class StagedBatches(Recovery):
                 self.assertIn("already staged", self.model.contexts("implement")[-1]["response_error"])
                 self.assertEqual(self.candidate(state).count("padding: 4px"), 1)
                 self.assertNotIn("staged_edits", state)
+
+
+class MovedBase(Recovery):
+    """The base branch advanced while an implementation with a staged batch was stopped at its deadline."""
+    BEFORE = StagedBatches.BEFORE
+    NOTES = ("web/notes.txt", "Fictional order notes, revised.\n")
+
+    def assert_once(self, ready, stopped):
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertNotEqual((ready["id"], ready["base"]), (stopped["id"], stopped["base"]))
+        self.assertEqual(self.candidate(ready).count("padding: 4px"), 1)
+        self.assertEqual(self.candidate(ready).count("font-size: 16px"), 1)
+        self.assertNotIn("staged_edits", ready)
+        self.assertEqual(self.repo.head("main"), ready["base"])  # Accept is still the operator's.
+
+    def after_the_stop(self):
+        """The implementation requests sent after the first deadline."""
+        return self.model.contexts("implement")[4:]
+
+    def test_a_carried_insertion_is_shown_and_never_applied_twice(self):
+        stopped = self.start([reads("web/notes.txt", "web/site.css"), *self.BEFORE[1:], LOOK, edits(MARGIN, FONT), edits(FONT)])
+        self.assert_deadline(stopped)
+        self.advance(*self.NOTES)
+        self.assertEqual(self.engine.recovery_mode(stopped["id"]), "rebase")
+        ready = self.go_on(stopped)
+        self.assert_once(ready, stopped)
+        first, _, last = self.after_the_stop()
+        for context in (first, last):
+            self.assertIn("+.total { padding: 4px; }", context["candidate_diff"])
+        self.assertIn("already staged", last["response_error"])
+        # Nothing read or approved on the earlier base is used on this one.
+        self.assertEqual(first["observations"], [])
+        self.assertNotIn("implementation_recovery", first)
+        self.assertEqual(len(self.events(ready, "deadline_reads_dropped")), 1)
+        self.assertEqual(self.events(ready, "deadline_reads_recovered"), [])
+        dropped, = self.events(ready, "resume_invalidated")
+        self.assertIn("approval", dropped["dropped"])
+        self.assertIn("review", dropped["dropped"])
+        self.assertEqual(self.repo.git("show", ready["commit"] + ":web/notes.txt").decode(), self.NOTES[1])
+        self.assertEqual(len(self.model.contexts("review")), 1)
+        self.assertIn("+.total { padding: 4px; }", json.dumps(self.model.contexts("review")[0]))
+
+    def test_it_holds_after_a_provider_failure_too(self):
+        failed = [TemporaryFailure("unavailable")] * 2
+        stopped = self.start([*self.BEFORE[:3], *failed, LOOK, edits(MARGIN, FONT), edits(FONT)])
+        self.assertEqual(stopped["failure_category"], "temporary_failure")
+        self.advance(*self.NOTES)
+        self.assert_once(self.go_on(stopped), stopped)
+
+    def test_it_holds_when_the_base_moves_again(self):
+        first = self.start([*self.BEFORE, LOOK, DEADLINE, LOOK, edits(MARGIN, FONT), edits(FONT)])
+        self.advance(*self.NOTES)
+        second = self.go_on(first)
+        self.assert_deadline(second)
+        self.advance("web/notes.txt", "Fictional order notes, revised again.\n")
+        self.assert_once(self.go_on(second), second)
+
+    def test_it_holds_when_the_carry_was_interrupted_after_it_was_recorded(self):
+        stopped = self.start([*self.BEFORE, LOOK, edits(MARGIN, FONT), edits(FONT)])
+        self.advance(*self.NOTES)
+        note = Record.note
+
+        def interrupted(record, stage, **detail):
+            note(record, stage, **detail)
+            if stage == "candidate_carried":
+                raise KeyboardInterrupt
+
+        with patch.object(Record, "note", interrupted):
+            halted = self.go_on(stopped)
+        self.assertEqual((halted["status"], halted.get("restoring")), ("interrupted", True))
+        self.assert_once(self.go_on(halted), stopped)
+
+    def test_a_change_elsewhere_in_the_same_file_keeps_the_guard(self):
+        rows = [f".row{n} {{ color: black; }}\n" for n in range(24)]
+        text = "".join([*rows[:12], *CSS.splitlines(True), *rows[12:]])
+        self.advance("web/site.css", text)
+        stopped = self.start([*self.BEFORE, LOOK, edits(MARGIN, FONT), edits(FONT)])
+        self.assert_deadline(stopped)
+        self.advance("web/site.css", text.replace(rows[0], ".row0 { color: gray; }\n"))
+        ready = self.go_on(stopped)
+        self.assert_once(ready, stopped)
+        self.assertIn(".row0 { color: gray; }", self.candidate(ready))
+
+    def test_a_batch_that_conflicts_is_not_carried_and_may_be_made_again(self):
+        stopped = self.start([*self.BEFORE, LOOK, edits(MARGIN, FONT)])
+        self.advance("web/site.css", CSS + ".footer { margin: 0; }\n")  # Next to the insertion: the patch does not apply.
+        ready = self.go_on(stopped)
+        self.assertEqual(len(self.events(ready, "candidate_not_carried")), 1)
+        self.assert_once(ready, stopped)
+        self.assertIn(".footer { margin: 0; }", self.candidate(ready))
+        context = self.after_the_stop()[0]
+        self.assertEqual(context["candidate_diff"], "")
+        self.assertNotIn("Earlier batch staged", json.dumps(context["feedback"]))  # It no longer is.
+        self.assertIn("do not apply to the new base", context["feedback"]["rebased"])
+
+    def test_a_conflict_with_the_same_insertion_on_the_new_base_does_not_double_it(self):
+        stopped = self.start([*self.BEFORE, LOOK, edits(MARGIN, more=True), edits(FONT, more=True), LOOK,
+                              edits(MARGIN), edits(dict(FONT, old="16px", new="16px; color: black"))])
+        self.advance(*self.NOTES)
+        self.advance("web/site.css", CSS + ".total { padding: 4px; }\n")  # Another author made the same insertion.
+        ready = self.go_on(stopped)
+        self.assertEqual(len(self.events(ready, "candidate_not_carried")), 1)
+        self.assert_once(ready, stopped)
+        errors = [context.get("response_error", "") for context in self.model.contexts("implement")]
+        self.assertEqual(sum("applied twice" in error for error in errors), 2)  # Also after a batch on the new base.
 
 
 class OtherStops(Recovery):

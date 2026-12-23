@@ -382,8 +382,9 @@ the adapter: the built-in ones accept an optional `role_timeouts` map
 ([Deadlines per stage](SUBPROCESS_RUNNER.md#deadlines-per-stage)), and a private
 one can offer the same with `rockflow.model.role_timeouts(options, default, low,
 high)`, applying the result by the `role` it is called with. The engine treats a
-private adapter's options as opaque, so changing one still ends the
-continuation of recorded work. See
+private adapter's options as opaque, so changing one, a deadline included, still
+ends the continuation of recorded work: start again with `--new`, or restore the
+option to continue. See
 [Temporary model failures](#temporary-model-failures).
 The subprocess adapter accepts an optional `analysis` model label and
 defaults it to the configured `plan` label for existing configurations.
@@ -1118,7 +1119,10 @@ saved is ever shown as source:
   `implementation_recovery.not_repeated`.
 - The request asks for a small batch with `more_edits`, and carries the diff
   of any batch already staged. A batch that repeats an insertion this
-  candidate already has is refused before it is written.
+  candidate already has is refused before it is written. That holds when the
+  candidate is carried onto a newer base, and its requests there show the
+  carried diff. When it cannot be carried, nothing is staged and an insertion
+  may be made again, unless the new base already contains it.
 - With another base, candidate, plan, request, answer or scope the record is
   dropped (`deadline_reads_dropped`, or `resume_invalidated`) and the
   implementer inspects again.
