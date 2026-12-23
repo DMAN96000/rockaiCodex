@@ -377,7 +377,13 @@ at once. `"category": "timeout"` means the adapter's own deadline, which it can
 name with `"deadline_seconds"`: that call is never retried, because the same
 request would meet the same deadline. A private adapter that raises
 `TemporaryFailure` for its own deadline without setting this category is still
-retried at once, because the engine does not read messages. See
+retried at once, because the engine does not read messages. Deadlines belong to
+the adapter: the built-in ones accept an optional `role_timeouts` map
+([Deadlines per stage](SUBPROCESS_RUNNER.md#deadlines-per-stage)), and a private
+one can offer the same with `rockflow.model.role_timeouts(options, default, low,
+high)`, applying the result by the `role` it is called with. The engine treats a
+private adapter's options as opaque, so changing one still ends the
+continuation of recorded work. See
 [Temporary model failures](#temporary-model-failures).
 The subprocess adapter accepts an optional `analysis` model label and
 defaults it to the configured `plan` label for existing configurations.

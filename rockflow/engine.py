@@ -33,6 +33,7 @@ from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REV
                     finish_reason, model_object, model_selection, response_shape, usage_counts)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
+CODEX_ADAPTER = "rockflow.model:CodexModel"
 # At most this much of the original's markup is read to see what its page shows when no UI probe is registered.
 PAGE_TEXT_BYTES = 1000000
 # Asked once when a change to existing code has no example file to record a case in. No literal call is required.
@@ -119,13 +120,20 @@ class Engine:
         # A private adapter can assign different semantics to the same key.
         if settings.adapter == SUBPROCESS_ADAPTER:
             policy["model_options"].pop("max_output_tokens", None)
-        self.recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
+        # What earlier builds recorded as recovery_policy. Their runs keep exactly the allowance they had.
+        self.earlier_recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
         # The project's stable identity: its repository and run storage. Editing its base branch, checks or
         # scope keeps it, so its notes stay with it. It grants nothing: continuing recorded work still
         # requires the execution policy above, unchanged.
         self.identity = _digest({"repo": str(settings.repo), "storage": str(settings.storage)})
         self.context = {key: _digest({name: policy.get(name) for name in names})[:16]
                         for key, names, _ in CONTEXT_GROUPS}
+        # Likewise the deadlines of the built-in adapters: how long a call may take, never what it is asked or how
+        # its result is checked. A longer one is the remedy for a run stopped at a deadline, so it must not strand it.
+        if settings.adapter in (SUBPROCESS_ADAPTER, CODEX_ADAPTER):
+            for option in ("timeout", "role_timeouts"):
+                policy["model_options"].pop(option, None)
+        self.recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
 
     @contextmanager
     def using_model(self, selection):
@@ -146,7 +154,7 @@ class Engine:
 
     def matches_policy(self, state):
         return (state.get("policy") == self.policy or
-                state.get("recovery_policy", state.get("policy")) == self.recovery_policy)
+                state.get("recovery_policy", state.get("policy")) in (self.recovery_policy, self.earlier_recovery_policy))
 
     def changed_settings(self, state):
         """Why a record cannot continue under the current settings, in plain words. Empty when it can.

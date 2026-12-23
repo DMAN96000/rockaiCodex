@@ -76,7 +76,8 @@ environment. The live template requires the hook explicitly.
 | --- | --- |
 | `request_argument`, `response_argument` | `--request`, `--response` |
 | `request_fields`, `response_fields` | Objects mapping supported field names to replacement field names |
-| `timeout` | 240 seconds |
+| `timeout` | 240 seconds, for every role without its own |
+| `role_timeouts` | Omitted by default. Optional map of role to seconds, 1 to 900: see [Deadlines per stage](#deadlines-per-stage). |
 | `max_output_tokens` | Omitted by default. Optional integer or per-role map. |
 | `api_types` | Omitted by default. The API types the runner accepts for a [named model](#named-models). |
 | `png_attachments` | `false`. Set to `true` only for a runner that reads a [PNG screenshot](#png-screenshot). |
@@ -100,6 +101,22 @@ includes its configured duration. A runner exit includes the process exit
 code. A provider failure can also include a reported HTTP status or a
 recognized provider error. When the runner exits without usable evidence of a
 cause, consult the approved runner's local logs.
+
+### Deadlines per stage
+
+`role_timeouts` gives a role its own deadline; every other role keeps `timeout`:
+
+```json
+{"timeout": 240, "role_timeouts": {"analysis": 300, "plan": 240, "implement": 600, "review": 300}}
+```
+
+The roles are `intake`, `analysis`, `plan`, `implement`, `review` and `weekly`.
+The Codex bridge accepts the same option. A [named model](#named-models)'s own
+timeout override still applies to every role of its task, ahead of both.
+Changing `timeout` or `role_timeouts` of either built-in adapter keeps stopped
+runs and conversations continuable, so a deadline can be raised and the same
+run continued. Keep any deadline of the runner or its provider client above
+the stage's, or its own stop is reported instead.
 
 ### Response contract
 
@@ -182,7 +199,7 @@ stays a separate, fresh call with the actual diff and check results.
 | `max_output_tokens` | The entry's output capacity override, for every role. Without one, the adapter's configured `max_output_tokens` applies as before, or the field is omitted. |
 | `prompt`, `main_file` | As for any call. `main_file` holds `{"role": ..., "context": ...}`; the role tells the runner which call this is. |
 
-The entry's timeout override replaces the adapter's `timeout` for that task's
+The entry's timeout override replaces the adapter's `timeout` and `role_timeouts` for that task's
 runner processes. Precedence, for a task that uses a named model: the entry's
 override, then the adapter's configured value, then the runner's own default.
 A task that uses the project's own models (Automatic without configured

@@ -17,7 +17,7 @@ from . import attachments as screenshots
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import Stop, TemporaryFailure, capture, number, object_keys, text
 from .model import (JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
-                    response_shape, usage_counts)
+                    response_shape, role_timeouts, usage_counts)
 from .troubleshooting import PROVIDER_CAUSES, RUNNER_FAILURES, TEMPORARY_STATES, TRANSIENT_STATUS, subprocess_failure
 
 
@@ -40,7 +40,7 @@ class SubprocessModel:
 
     def __init__(self, options):
         object_keys(options, ("interpreter", "runner", "models"), (
-            "config_path", "request_argument", "response_argument", "timeout", "max_output_tokens", "max_context_bytes",
+            "config_path", "request_argument", "response_argument", "timeout", "role_timeouts", "max_output_tokens", "max_context_bytes",
             "max_request_bytes", "max_response_bytes", "request_fields", "response_fields", "environment_provider",
             "api_types", PNG_ATTACHMENTS,
         ))
@@ -61,6 +61,7 @@ class SubprocessModel:
         if any(not label.isprintable() for label in self.models.values()):
             raise Stop("Model labels must contain only printable characters")
         self.timeout = number(options.get("timeout", 240), *TIMEOUT_RANGE, "Runner timeout")
+        self.timeouts = role_timeouts(options, self.timeout, *TIMEOUT_RANGE)
         limits = options.get("max_output_tokens", {})
         if isinstance(limits, dict):
             object_keys(limits, (), ROLES)
@@ -119,6 +120,7 @@ class SubprocessModel:
                                                        "Output capacity override"))
         if "timeout" in entry:
             bound.timeout = number(entry["timeout"], *TIMEOUT_RANGE, "Timeout override")
+            bound.timeouts = dict.fromkeys(ROLES, bound.timeout)
         bound.label = f"{entry['name']} via subprocess model runner"
         bound.call_count, bound.last_call = 0, None
         return bound
@@ -202,6 +204,7 @@ class SubprocessModel:
         self.call_count += 1
         started = time.monotonic()
         model = self.models.get(role)
+        timeout = self.timeouts.get(role, self.timeout)
         category = "process"
         exit_code = None
         metadata = {}
@@ -275,11 +278,11 @@ class SubprocessModel:
                 result = capture(
                     [str(self.interpreter), str(self.runner), self.request_argument, str(request),
                      self.response_argument, str(response)],
-                    directory, self.timeout, env,
+                    directory, timeout, env,
                 )
                 if result.error:
-                    metadata["deadline_seconds"] = self.timeout
-                    fail("timeout", f"Model runner timed out after {self.timeout} seconds")
+                    metadata["deadline_seconds"] = timeout
+                    fail("timeout", f"Model runner timed out after {timeout} seconds")
                 exit_code = result.code
                 category = "response"
                 try:

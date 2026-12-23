@@ -694,7 +694,7 @@ The optional `budgets` object in the project JSON supports:
 | `invalid_responses` | 2 | 1–5 consecutive invalid replies |
 | `calls_per_run` | 96 | 2–256 total model calls for the run |
 | `context_bytes` | 300,000 | 4,096–340,000 serialized payload bytes |
-| `temporary_retries` | 1 | 0–2 per role invocation, shared by model and inspection timeouts |
+| `temporary_retries` | 1 | 0–2 per role invocation, shared by temporary provider failures and Git timeouts during inspection. A model call stopped at RockFlow's own deadline is never retried |
 
 Older inspection observations are dropped first under context pressure.
 The actual candidate diff is kept for review. Use narrower inspection pages

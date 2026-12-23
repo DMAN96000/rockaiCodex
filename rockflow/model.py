@@ -263,6 +263,15 @@ def model_object(value, *, allow_fence=True, max_chars=200000):
     return json_object(value, max_chars=max_chars)
 
 
+def role_timeouts(options, default, low, high):
+    """The deadline of each role in seconds: options["role_timeouts"][role] where it is set, else default.
+
+    For any adapter that enforces its own deadline and wants one per stage. The engine never reads the option.
+    """
+    chosen = object_keys(options["role_timeouts"], (), ROLES) if "role_timeouts" in options else {}
+    return {role: number(chosen.get(role, default), low, high, f"Deadline for {role}") for role in ROLES}
+
+
 MODEL_ENTRY_FIELDS = ("name", "api_type", "deployment")
 # Optional one-time properties of a named model. Absent means the adapter's configured value applies, as before.
 MODEL_OPTION_FIELDS = ("max_output_tokens", "timeout")
@@ -527,19 +536,21 @@ class CodexModel:
     """Optional bridge for an installed, approved Codex CLI and its existing login."""
 
     def __init__(self, options):
-        if options.keys() - {"model", "timeout"}:
-            raise Stop("Codex bridge options are model and timeout")
+        if options.keys() - {"model", "timeout", "role_timeouts"}:
+            raise Stop("Codex bridge options are model, timeout and role_timeouts")
         self.executable = shutil.which("codex")
         if not self.executable:
             raise Stop("Install and authenticate the approved Codex CLI or supply a host SDK adapter")
         self.model = text(options["model"], "model", 120) if "model" in options else None
         self.timeout = number(options.get("timeout", 240), 1, 900, "Model timeout")
+        self.timeouts = role_timeouts(options, self.timeout, 1, 900)
         self.label = "Codex CLI" + (f" ({self.model})" if self.model else " (configured model)")
         self.last_call = None
 
     def complete(self, role, system, context):
         self.last_call = None  # Typed facts of this call only. The bridge reports them for a call it stopped.
         started = time.monotonic()
+        timeout = self.timeouts.get(role, self.timeout)
         with tempfile.TemporaryDirectory(prefix="rockflow-model-") as directory:
             directory = Path(directory)
             result_file = directory / "reply.json"
@@ -550,11 +561,11 @@ class CodexModel:
             if self.model:
                 argv.extend(["--model", self.model])
             prompt = system + "\n\nRole: " + role + "\nData (JSON):\n" + json.dumps(context, ensure_ascii=True)
-            result = capture([*argv, "-"], directory, self.timeout, None, input_text=prompt)
+            result = capture([*argv, "-"], directory, timeout, None, input_text=prompt)
             if result.error:
                 # The only error capture reports: RockFlow stopped the CLI at this bridge's own deadline.
                 self.last_call = {"role": role if role in ROLES else "unknown", "category": "timeout",
-                                  "deadline_seconds": self.timeout, "elapsed_seconds": round(time.monotonic() - started, 3)}
+                                  "deadline_seconds": timeout, "elapsed_seconds": round(time.monotonic() - started, 3)}
                 raise TemporaryFailure(result.error)
             if result.code or not result_file.is_file():
                 details = result.output.splitlines()
