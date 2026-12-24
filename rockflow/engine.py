@@ -1492,7 +1492,9 @@ class Engine:
         baseline = set()
         if any(check.protect_baseline_tests for check in self.checks.values()):
             baseline = {path for path in entries if test_module(path) or path.startswith("tests/")}
-        assets = {path for check in self.checks.values() if measures_inventory(check)
+        # Only where project tests are declared: elsewhere such an option keeps the path it had.
+        assets = {path for check in self.checks.values() if measures_inventory(check) and any(
+                      other.project_tests for other in self.checks.values())
                   for path in changed_baseline_assets(check, entries, entries)}
         protected = tuple(path for check in self.checks.values() for path in check.protected_paths)
         inspected = set(explorer.read_paths) | set(evidence.get("candidate_patch_paths", ()))
@@ -1948,8 +1950,10 @@ class Engine:
                 and not protected_expectations.binding_matches(state, proof, self.identity, self.context["checks"])):
             raise Stop("The approved protected expectation does not match this project, base, candidate and checks. "
                        "Run a fresh request.", category="outdated_proof")
-        if ((proof.get("test_evolution") or proof.get("status") == evolution.STATUS
-             or (state.get("evolved_tests") and state.get("candidate_tree"))) and not self._evolution_current(state, proof)):
+        touched = self._touched_project_tests(state)
+        if ((touched or proof.get("test_evolution") or proof.get("status") == evolution.STATUS
+             or (state.get("evolved_tests") and state.get("candidate_tree")))
+                and not self._evolution_current(state, proof, touched)):
             raise Stop("The evidence for the changed project tests does not match this project, run, base, candidate, "
                        "checks and review. Run a fresh request.", category="outdated_proof")
         if proof.get("status") == "requested_examples_demonstrated" and not requested_checks.binding_matches(state, proof):
@@ -1964,22 +1968,29 @@ class Engine:
                 or (proof.get("example_policy") == "operator-example-v1" and proof.get("fail_to_pass"))):
             raise Stop(STALE, category="outdated_proof")
 
-    def _evolution_current(self, state, proof):
+    def _evolution_current(self, state, proof, paths):
         """Whether the recorded evidence for changed project tests is still what the same Git trees say."""
         record = proof.get("test_evolution")
-        paths = state.get("evolved_tests")
-        if not isinstance(record, dict) or not paths or not state.get("candidate_tree"):
+        if not isinstance(record, dict) or not paths or state.get("evolved_tests") != paths:
             return False
         repo = self.repository(self.cfg.repo)
         base, tree = state["base"], state["candidate_tree"]
         try:
-            if not set(paths) <= evolution.eligible(repo, base, self.cfg, self.hidden_paths):
-                return False
             found = evolution.plan(repo, base, tree, paths, repo.names("diff", "--name-only", "--no-renames", "-z", base, tree),
-                                   wording=self._evolution_wording(state))
+                                   wording=self._evolution_wording(state),
+                                   preserving=evolution.preserving(self._evolution_wording(state)))
         except (evolution.Refused, KeyError):
             return False
-        return evolution.binding_matches(state, record, self.identity, self.context["checks"], found.inventory())
+        return evolution.binding_matches(state, record, self.identity, self.context["checks"], found.inventory(),
+                                         self._evolution_wording(state))
+
+    def _touched_project_tests(self, state):
+        """Asked of Git, not of the record: the existing tests the owner declared that this candidate changes."""
+        if not state.get("candidate_tree") or not any(check.project_tests for check in self.checks.values()):
+            return []
+        repo, base, tree = self.repository(self.cfg.repo), state["base"], state["candidate_tree"]
+        changed = repo.names("diff", "--name-only", "--no-renames", "-z", base, tree)
+        return sorted(evolution.eligible(repo, base, self.cfg, self.hidden_paths).intersection(changed))
 
     @staticmethod
     def _evolution_wording(state):
@@ -3365,7 +3376,8 @@ class Engine:
                 evolution.observed(evolved, check, name, code, sites, row, shown)
         proof["test_evolution"] = evolution.evidence(evolved, dict(
             project=self.identity, run=state["id"], base=base, tree=tree, checks=self.context["checks"],
-            check_names=sorted(state.get("approved_check_names") or [])), runs, tests)
+            check_names=sorted(state.get("approved_check_names") or []),
+            request=evolution.digest(self._evolution_wording(state))), runs, tests)
         return ""
 
     def _original_suite(self, repo, record, selected, baseline):

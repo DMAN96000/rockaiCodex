@@ -726,9 +726,9 @@ refused and needs a replan. A weekly repair opens nothing.
 | --- | --- |
 | Revised expectation | Same assertion method, same tested expression, another literal; in `assertIn`, a text at least as long. `assertTrue`/`assertFalse` may flip unless the operand is a comparison or `and`/`or`, and `assertNotIn` to `assertIn` and `assertIsNotNone` to `assertIsNone` may flip. At most six in one test, none in a loop. |
 | Stronger assertion | `assertTrue`, `assertIn` or `assertIsNotNone` replaced by `assertEqual` on the same expression. The original assertion must still hold on the candidate. |
-| Added assertion or test | Calls the program and asserts: no patching, conditional or skip, and nothing added inside a `with` block other than `self.subTest`. |
+| Added assertion or test | An assertion goes at the end of an existing test. A new test may also prepare local names, loop over a written-out list and use `self.subTest`. Any other statement is refused, imports and patching included. A call can still change the program's own state; the reviewer judges that. |
 | Rename | The body stays, or differs only by the changes above. |
-| Retirement | The request names the function, class or constant to remove, the program no longer defines it, and the test uses nothing else of the program. |
+| Retirement | The request names the function, class or constant to remove ("Remove the label function"), the program no longer defines it, and the test uses nothing else of the program. |
 
 Anything else is refused before a check runs: a weaker or removed assertion, another input, a skip or decorator, setup,
 imports, helpers, a duplicate name, or a module that is removed. A test that asserts from a table or in a loop, or
@@ -744,7 +744,7 @@ suite runs beyond the usual two, fewer when trees are identical.
 
 **What decides.** The reviewer returns one finding per changed test (relevance, retained coverage, whether a wrong
 implementation still fails) and any "no" blocks. There is no second approval; the ordinary Accept is still required.
-The record is bound to the project, run, base, candidate tree, check configuration, selected checks and that review,
+The record is bound to the project, request, run, base, candidate tree, check configuration, selected checks and that review,
 and is compared with a fresh reading of the Git trees when the run finishes, when it is revised, and at Accept.
 
 ### Approving an edit to a protected test expectation

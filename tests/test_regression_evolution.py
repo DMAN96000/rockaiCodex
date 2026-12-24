@@ -138,7 +138,7 @@ class Garden(unittest.TestCase):
         if self.project_tests:
             check["project_tests"] = list(self.project_tests)
         self.config = self.root / "garden.json"
-        save(self.config, {"repo": "garden", "storage": "runs", "base": "main", "read": ["*"], "write": ["*.py", "tests/*"],
+        save(self.config, {"repo": "garden", "storage": "runs", "base": "main", "read": ["*"], "write": ["*.py", "*.md", "tests/*"],
                            "corrections": self.corrections, "adapter": "workflow_apps:AppModel",
                            "checks": self.checks(check)})
         self.ws = Workspace(self.root / "home")
@@ -312,6 +312,20 @@ class StrengthAndNames(Garden):
             "an empty test": (KEEP, KEEP + "\n    def test_new(self):\n        self.assertTrue(True)\n", "asserts nothing"),
             "a test that patches the program": (KEEP, KEEP + "\n    def test_a(self):\n        notes.tidy = str\n"
                                                 '        self.assertEqual(notes.tidy("a"), "a")\n', "test_a"),
+            "a yield, so the test never runs": (KEEP, KEEP.replace('"moss")\n', '"moss")\n        self.assertIsNone((yield))\n', 1), "statement"),
+            "a comparison that compares nothing": (
+                FERN, "        self.assertIsNone(self.addTypeEqualityFunc(str, lambda a, b, msg=None: None))\n" + FERN, "statement"),
+            "the same at the end": (
+                FERN, FERN + "        self.assertIsNone(self.addTypeEqualityFunc(str, lambda a, b, msg=None: None))\n", "statement"),
+            "an assertion before the original's": (FERN, "        self.assertIsNone(notes.PLANTS.clear())\n" + FERN, "end of the test"),
+            "a name bound in an added block": (
+                FERN, FERN + "        with self.assertRaises(ZeroDivisionError):\n            result = 1\n            1 / 0\n", "statement"),
+            "a new test that is never awaited": (
+                KEEP, KEEP + '\n    async def test_a(self):\n        self.assertEqual(notes.tidy("a"), "WRONG")\n', "never awaits"),
+            "a new test that yields": (KEEP, KEEP + '\n    def test_a(self):\n        self.assertEqual(notes.tidy("a"), (yield))\n', "yield"),
+            "a new test that imports a patch": (
+                KEEP, KEEP + "\n    def test_a(self):\n        from unittest import mock\n        with mock.patch.object(notes, 'label'):\n"
+                "            self.assertEqual(notes.tidy('a'), 'a')\n", "import"),
             "an annotation run on import": ("def test_tidy(self):", "def test_tidy(self) -> setattr(notes, 'label', str.title):",
                                             "annotations"),
             "an added test that patches through a copy": (
@@ -394,9 +408,20 @@ class Retirement(Garden):
         self.again()
         self.unrun(self.send(CODE, self.DROP, request=self.REMOVE), "Notes.test_label is removed")
 
+    def test_a_removal_may_update_the_documentation_and_the_exports(self):
+        listed = '__all__ = ["tidy", "label"]\n\n\n'
+        self.commit(SOURCE, listed + BEFORE)
+        self.commit("README.md", "tidy and label\n")
+        run = self.ready(self.GONE, dict(path=SOURCE, old=listed, new=listed.replace(', "label"', "")), self.DROP,
+                         dict(path="README.md", old="tidy and label", new="tidy"), request=self.REMOVE)
+        self.assertEqual(run["proof_of_fix"]["test_evolution"]["kind"], "retirement")
+
     def test_the_request_must_name_what_is_removed(self):
         both = AFTER.replace(self.GONE["old"], "")
         for request in ("tidy joins the words of a plant name with a hyphen and drops outer spaces.",
+                        "tidy joins the words with a hyphen and removes the label from the text.",
+                        "Remove spaces in tidy (join with a hyphen) so that label can print it.",
+                        "Remove the old label handling: no, tidy joins the words with a hyphen.",
                         "tidy joins words with a hyphen. Do not remove label.", "Remove the outer spaces but keep label."):
             with self.subTest(request):
                 self.again()
@@ -512,6 +537,8 @@ class AnotherCheckProtectsIt(Protected):
         "a command": dict(name="named", kind="behavioral", argv=[sys.executable, "-m", "unittest", "tests.test_notes"]),
         "discovery from a positional directory": dict(name="twice", kind="behavioral", argv=[sys.executable, "-m", "unittest", "discover", "tests"]),
         "unittest without arguments": dict(name="twice", kind="behavioral", visibility="hidden", argv=[sys.executable, "-m", "unittest"]),
+        "unittest filtered by name": dict(name="twice", kind="behavioral", argv=[sys.executable, "-m", "unittest", "-k", "tidy"]),
+        "another runner that leaves a file out": dict(name="twice", kind="static", argv=[sys.executable, "-m", "pytest", "--ignore=tests/test_slow.py"]),
         "another runner": dict(name="twice", kind="static", argv=[sys.executable, "-m", "pytest", "tests"]),
         "a second discovery": dict(name="twice", kind="behavioral", argv=[sys.executable, "-m", "unittest", "discover", "-s", "tests"]),
     }
@@ -597,6 +624,10 @@ class Binding(Garden):
             "another approved tree": lambda s: s.update(approved_test_tree="0" * 40),
             "another recorded result": lambda s: tests(s)["runs"][-1].update(exit=9),
             "another inventory": lambda s: tests(s).update(tests=[]),
+            "another request": lambda s: s.update(request="Refactor tidy without changing behavior."),
+            "a record without any trace of the test": lambda s: (s.update(evolved_tests=[]), s["proof_of_fix"].pop("test_evolution"),
+                                                                 s["proof_of_fix"].update(status="observed_pair")),
+            "a marker that is not a list": lambda s: s.update(evolved_tests=7),
             "no review of the test": lambda s: s["attempts"][-1]["review"].pop("test_findings"),
         }
         for name, change in changes.items():
@@ -644,6 +675,34 @@ class TargetSelection(Garden):
 class Inventory(unittest.TestCase):
     """Reading one test method against another, without a project."""
 
+    def test_what_a_request_asks_to_remove(self):
+        for request, asked in {
+                "Remove the label function.": True, "Please remove label.": True, "Drop `label`": True, "Delete notes.label() and slug.": True,
+                "Remove slug and the label function because nothing uses them.": True, "Remove these functions:\n- slug\n- label\n": True,
+                "The label function should be removed.": True, "It removes the function label.": True, "Remove slug, label and tidy": True,
+                "Remove slug while label stays.": False, "Remove slug because label replaces it.": False, "Remove slug but keep label.": False,
+                "Do not remove label.": False, "Remove the label.": False, "removes label from the text": False,
+                "Remove the outer spaces that label prints.": False, "Remove labels.": False}.items():
+            with self.subTest(request):
+                self.assertEqual(evolution._asked_to_remove(request, "label"), asked)
+
+    def test_a_mixin_of_a_mixin_is_run_by_its_test_case_only(self):
+        module = evolution.read_module(b"class A:\n    def test_a(self): pass\nclass B(A): pass\nclass C(B, unittest.TestCase): pass\n")
+        self.assertEqual(evolution._inherited(module, ("A", "test_a")), ["C"])
+
+    def test_many_renames_are_read_quickly(self):
+        import time
+        body = "".join(f"        self.assertEqual(f({n}), {n})\n" for n in range(20))
+        def module(prefix, last=""):
+            return evolution.read_module(("class A(unittest.TestCase):\n" + "".join(
+                f"    def test_{prefix}_{n}(self):\n        f({n})\n{body}{last}" for n in range(60))).encode())
+        started = time.monotonic()
+        rows = evolution._module_rows("tests/test_a.py", module("old"), module("new"), "", evolution._Removed(set(), {}))
+        self.assertEqual({row["change"] for row in rows}, {"renamed"})
+        with self.assertRaisesRegex(evolution.Refused, "too many"):
+            evolution._module_rows("tests/test_a.py", module("old"), module("new", "        g()\n"), "", evolution._Removed(set(), {}))
+        self.assertLess(time.monotonic() - started, 20)
+
     def changes(self, before, after):
         import ast
         old, new = (ast.parse("def test_a(self):\n" + body).body[0] for body in (before, after))
@@ -658,9 +717,12 @@ class Inventory(unittest.TestCase):
                 ("self.assertTrue(f(1))", "self.assertFalse(f(1))", ["revised"], False),
                 ("self.assertIn('a', f(1))", "self.assertEqual(f(1), 'cab')", ["strengthened"], False),
                 ("self.assertNotIn('a', f(1))", "self.assertIn('a', f(1))", ["revised"], False),
-                ("with self.subTest(1):\n  self.assertTrue(f(1))", "with self.subTest(1):\n  self.assertTrue(f(1))\n  self.assertTrue(g(1))", ["added"], False),
+                ("with self.subTest(1):\n  self.assertTrue(f(1))", "with self.subTest(1):\n  self.assertTrue(f(1))\n  self.assertTrue(g(1))", None, True),
                 ("with quiet():\n  self.assertTrue(f(1))", "with quiet():\n  self.assertTrue(g(1))\n  self.assertTrue(f(1))", None, True),
                 ("self.assertTrue(f(1) == 2)", "self.assertFalse(f(1) == 2)", None, True),
+                ("self.assertFalse(not (f(1) == 2))", "self.assertTrue(not (f(1) == 2))", None, True),
+                ("self.assertTrue(f(1))", "self.assertTrue(f(1))\n with self.assertRaises(ValueError):\n  f(2)", ["added"], False),
+                ("self.assertTrue(f(1))", "self.assertTrue(g(1))\n self.assertTrue(f(1))", None, True),
                 ("self.assertIn('red fern', f(1))", "self.assertNotIn('red fern', f(1))", None, True),
                 ("self.assertIn('red fern', f(1))", "self.assertIn('-', f(1))", None, True),
                 ("self.assertIsInstance(f(1), float)", "self.assertEqual(f(1), 2)", None, True),

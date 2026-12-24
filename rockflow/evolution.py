@@ -21,6 +21,7 @@ from hashlib import sha256
 import json
 from pathlib import PurePosixPath
 import re
+import unittest
 
 from .core import Stop, matches, object_keys, scoped, text
 from .verification import (_BLOCK, _MISSING, _PRESERVE, _discovery, _test_id, assertion_values, bounded_parse, changed_baseline_assets,
@@ -38,7 +39,7 @@ PLAN_INSTRUCTIONS = (
     "test, fixture, helper, probe and check stays read-only.")
 EDIT_INSTRUCTIONS = (
     "In these existing test modules change only test methods. To revise an expectation, keep the assertion method and the "
-    "tested expression and change only the literal expected value. You may add an assertion, replace a weaker assertion "
+    "tested expression and change only the literal expected value. You may add assertions at the end of the test, replace a weaker assertion "
     "with assertEqual on the same expression, rename a test without changing its body, or add test methods to an existing "
     "class. Do not change inputs, setup, imports, helpers, decorators or other statements; do not skip, weaken or remove "
     "a test. Put a new input in a new test method. Remove a test only when the request names the feature to remove and "
@@ -59,9 +60,15 @@ _EQUALITY = {"assertEqual", "assertEquals", "assertListEqual", "assertDictEqual"
              "assertSequenceEqual", "assertMultiLineEqual", "assertCountEqual", "assertAlmostEqual"}
 _OPPOSITE = {"assertTrue": "assertFalse", "assertFalse": "assertTrue", "assertNotIn": "assertIn",
              "assertIsNotNone": "assertIsNone"}
-_UNSAFE_NAMES = {"setattr", "delattr", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "exit", "quit",
-                 "getattr", "object", "super", "breakpoint", "SkipTest", "expectedFailure"}
-_UNSAFE_ATTRIBUTES = {"SkipTest", "expectedFailure", "exit", "modules", "start"}
+# What added test code may be made of. Anything not listed is refused: a line that yields, binds, imports, patches or
+# branches can make an assertion beside it pass, or never run, whatever the program does.
+_PLAIN = (ast.Constant, ast.Name, ast.Attribute, ast.Call, ast.keyword, ast.Starred, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare,
+          ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Subscript, ast.Slice, ast.JoinedStr, ast.FormattedValue, ast.ListComp,
+          ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.comprehension, ast.Lambda, ast.arguments, ast.arg, ast.Await,
+          ast.expr_context, ast.operator, ast.unaryop, ast.cmpop, ast.boolop)
+_UNSAFE_NAMES = {"setattr", "delattr", "getattr", "exec", "eval", "compile", "globals", "locals", "vars", "exit", "quit", "object",
+                 "super", "breakpoint", "input", "expectedFailure", "sys", "builtins", "importlib"}
+_UNSAFE_ATTRIBUTES = {"expectedFailure", "exit", "modules", "start"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
@@ -81,8 +88,8 @@ def _runs_everything(check):
         return any(re.search(r"\b(?:unittest|pytest|tox|nox)\b", arg) for arg in argv)
     rest = argv[runners[0] + 1:]
     if PurePosixPath(argv[runners[0]]).name == "unittest":
-        return "discover" in rest or all(arg.startswith("-") for arg in rest)
-    return not any(".py" in arg for arg in rest)
+        return "discover" in rest or all(arg.startswith("-") or before == "-k" for before, arg in zip(["", *rest], rest))
+    return not any(".py" in arg and not arg.startswith("-") for arg in rest)
 
 
 def _depends(check, path):
@@ -252,6 +259,12 @@ def _same(left, right):
     return [_dump(node) for node in left] == [_dump(node) for node in right]
 
 
+def _operand(node):
+    while isinstance(node, ast.UnaryOp):
+        node = node.operand
+    return [node]
+
+
 def _compare(old, new):
     """"revised" or "strengthened" when one assertion replaces another without losing what it tests, else None."""
     a, b = _assertion(old), _assertion(new)
@@ -275,7 +288,7 @@ def _compare(old, new):
         return None
     if (_OPPOSITE.get(name) == other and _same(before, after) and not all(_literal(n) for n in before)
             # The opposite of a comparison says only what the value is not.
-            and not isinstance(before[0], (ast.Compare, ast.BoolOp))):
+            and not any(isinstance(part, (ast.Compare, ast.BoolOp)) for part in _operand(before[0]))):
         return "revised"
     if other == "assertEqual" and name not in _EQUALITY and len(after) == 2:
         fixed = [node for node in after if _literal(node)]
@@ -320,37 +333,80 @@ def _asserts_something(statement):
 
 
 def _unsafe(node):
-    """What added test code does beyond calling the program and asserting, or empty."""
-    bound = [(n.id, part) for part in ast.walk(node) if isinstance(part, ast.Assign) for t in part.targets for n in ast.walk(t)
-             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
-    local = {name for name, part in bound if all(
-        isinstance(other.value, (ast.Dict, ast.List)) and _literal(other.value) for same, other in bound if same == name)}
-    # The test case itself is only asked to assert: handed on or read by another name, it can skip or stop the test.
-    asked = {id(part.value) for part in ast.walk(node) if isinstance(part, ast.Attribute) and isinstance(part.value, ast.Name)}
+    """What an added expression does beyond calling the program and reading results, or empty."""
+    called = {id(part.func) for part in ast.walk(node) if isinstance(part, ast.Call)}
+    asked = {id(part.value) for part in ast.walk(node) if isinstance(part, ast.Attribute)}
     for part in ast.walk(node):
-        if isinstance(part, (ast.Global, ast.Nonlocal, ast.Delete, ast.Return, ast.Try, ast.Raise, ast.If, ast.While,
-                             ast.IfExp, ast.ClassDef, ast.NamedExpr)) or (isinstance(part, _FUNCTIONS) and part is not node):
+        if not isinstance(part, _PLAIN):
             return "uses " + type(part).__name__.lower()
-        if isinstance(part, (ast.Attribute, ast.Subscript)) and isinstance(part.ctx, ast.Store):
-            if not (isinstance(part, ast.Subscript) and isinstance(part.value, ast.Name) and part.value.id in local):
-                return "assigns to something other than a dict or list it wrote out itself"
-        if isinstance(part, ast.Name) and (part.id in _UNSAFE_NAMES or part.id.startswith(("skip", "__"))
-                                           or (part.id == "self" and id(part) not in asked)):
-            return "uses " + part.id
-        if isinstance(part, ast.Attribute) and (part.attr in _UNSAFE_ATTRIBUTES or part.attr.startswith(("skip", "_"))):
-            return "uses " + part.attr
+        name = part.id if isinstance(part, ast.Name) else part.attr if isinstance(part, ast.Attribute) else ""
+        if (name in _UNSAFE_NAMES or name.startswith(("_", "skip", "Skip", "patch"))
+                or (isinstance(part, ast.Attribute) and name in _UNSAFE_ATTRIBUTES)):
+            return "uses " + name
+        if isinstance(part, ast.Name) and part.id == "self" and id(part) not in asked:
+            return "hands the test case on"
+        if isinstance(part, ast.Attribute) and isinstance(part.value, ast.Name) and part.value.id == "self" and not (
+                (part.attr.startswith("assert") and id(part) in called) or not hasattr(unittest.TestCase, part.attr)):
+            return "uses self." + part.attr
     return ""
+
+
+def _unsafe_statement(statement, nested=False):
+    """Why this added statement is more than an assertion about the program, or empty.
+
+    nested: it stands in a test method of its own, where it may also prepare a value, loop over written-out cases or
+    group them in self.subTest.
+    """
+    if _raises(statement):
+        if len(statement.body) != 1 or not isinstance(statement.body[0], ast.Expr) or _assertion(statement.body[0]):
+            return "expects an exception from more than one call"
+        if statement.items[0].optional_vars and not nested:
+            return "binds a name"
+        return _unsafe(statement.items[0].context_expr) or _unsafe(statement.body[0].value)
+    if _assertion(statement):
+        return _unsafe(statement.value if isinstance(statement, ast.Expr) else statement.test) or (
+            _unsafe(statement.msg) if isinstance(statement, ast.Assert) and statement.msg else "")
+    if not nested:
+        return "is not an assertion"
+    if isinstance(statement, ast.Expr):
+        return _unsafe(statement.value)
+    if isinstance(statement, ast.Assign):
+        if not all(isinstance(target, ast.Name) and target.id != "self" for target in statement.targets):
+            return "assigns to something other than a local name"
+        return _unsafe(statement.value)
+    if isinstance(statement, ast.With) and _subtest(statement) and not statement.items[0].optional_vars:
+        call = statement.items[0].context_expr
+        return next(filter(None, [*map(_unsafe, call.args), *(_unsafe(k.value) for k in call.keywords),
+                                  *(_unsafe_statement(s, True) for s in statement.body)]), "")
+    if isinstance(statement, ast.For) and not statement.orelse:
+        if not (isinstance(statement.iter, (ast.List, ast.Tuple)) and statement.iter.elts):
+            return "loops over something other than a written-out list"
+        return next(filter(None, [_unsafe(statement.iter), _unsafe(statement.target),
+                                  *(_unsafe_statement(s, True) for s in statement.body)]), "")
+    return "uses " + type(statement).__name__.lower()
 
 
 _KEPT, _REVISED, _ADDED, _LOST, _OTHER = 0, 1, 1, 50, 100
 
 
-def _align(old, new, functions, loop=False):
+def _align(old, new, functions, loop=False, nested=False):
     """(cost, units, problems) of the cheapest way to read the new statements as the old ones, in order."""
-    best = {}
+    was, now = [_dump(node) for node in old], [_dump(node) for node in new]
+    first = 0
+    while first < min(len(old), len(new)) and was[first] == now[first]:
+        first += 1
+    last = 0
+    while last < min(len(old), len(new)) - first and was[-1 - last] == now[-1 - last]:
+        last += 1
+    end = len(new) - last
+    old, was, new, now = old[first:len(old) - last], was[first:len(was) - last], new[first:end], now[first:end]
+    if len(old) * len(new) > 2500:
+        return _OTHER, [], ["changes too many statements at once to compare"]
+    best, unsafe = {}, [None if nested else _unsafe_statement(statement) for statement in new]
 
-    def match(a, b):
-        if _dump(a) == _dump(b):
+    def match(i, j):
+        a, b = old[i], new[j]
+        if was[i] == now[j]:
             return _KEPT, [], []
         kind = _compare(a, b)
         if kind:
@@ -364,14 +420,9 @@ def _align(old, new, functions, loop=False):
         if type(a) is type(b) and isinstance(a, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor)) and not getattr(a, "orelse", None) \
                 and not getattr(b, "orelse", None):
             headers = [[_dump(node) for name, value in ast.iter_fields(part) if name not in ("body", "orelse", "type_comment")
-                        for node in (value if isinstance(value, list) else [value])] for part in (a, b)]
+                        for node in (value if isinstance(value, list) else [value]) if node is not None] for part in (a, b)]
             if headers[0] == headers[1] and not _raises(a):
-                block = isinstance(a, (ast.With, ast.AsyncWith))
-                cost, units, problems = _align(a.body, b.body, functions, loop or not block)
-                if block and any(unit.kind == "added" for unit in units) and not _subtest(a):
-                    # Whatever the block catches, the added line could stop what came after it unseen.
-                    problems = problems + [f"adds an assertion inside the block on line {b.lineno}"]
-                return cost, units, problems
+                return _align(a.body, b.body, functions, loop or not isinstance(a, (ast.With, ast.AsyncWith)), True)
         return None
 
     def solve(i, j):
@@ -381,16 +432,17 @@ def _align(old, new, functions, loop=False):
         if i == len(old) and j == len(new):
             options.append((0, [], []))
         if i < len(old) and j < len(new):
-            step = match(old[i], new[j])
+            step = match(i, j)
             if step:
                 options.append((step, solve(i + 1, j + 1)))
         if j < len(new):
             statement = new[j]
-            unsafe = _unsafe(statement)
-            if (_assertion(statement) or _raises(statement)) and not unsafe:
+            # Last in the method, it can change nothing that an assertion of the original reads.
+            if unsafe[j] == "" and i == len(old) and not last:
                 step = (_ADDED, [Unit("added", None, statement, None, statement)], [])
             else:
-                step = (_OTHER, [], [f"adds or changes a statement on line {statement.lineno} that is not an assertion"])
+                step = (_OTHER, [], [f"adds or changes a statement on line {statement.lineno} that is not an assertion at the "
+                                     "end of the test"])
             options.append((step, solve(i, j + 1)))
         if i < len(old):
             asserts = _assertion(old[i]) or _raises(old[i])
@@ -401,8 +453,6 @@ def _align(old, new, functions, loop=False):
         best[(i, j)] = min(joined, key=lambda option: option[0])
         return best[(i, j)]
 
-    if len(old) > 200 or len(new) > 200:
-        return _OTHER, [], ["is too long to compare"]
     return solve(0, 0)
 
 
@@ -437,10 +487,13 @@ def _inherited(module, key):
             if name not in found and (name, method) not in module.methods and found.intersection(bases):
                 found.add(name)
                 grew = True
-    if len(found) > 1 and [_dump(b) for node in module.tree.body if isinstance(node, ast.ClassDef) and node.name == owner
-                           for b in node.bases] in ([], [_dump(ast.Name(id="object", ctx=ast.Load()))]):
-        found.discard(owner)  # A plain mixin is collected only through the test cases that use it.
-    return sorted(found)
+    bases = {node.name: [getattr(base, "id", "") for base in node.bases] for node in module.tree.body if isinstance(node, ast.ClassDef)}
+
+    def plain(name, seen=()):
+        return name == "object" or (name in bases and name not in seen and all(plain(b, (*seen, name)) for b in bases[name]))
+
+    # A plain mixin is collected only through the test cases that use it.
+    return sorted(name for name in found if not plain(name)) or [owner]
 
 
 def _segment(module, node):
@@ -461,6 +514,14 @@ def _removed_names(repo, base, tree, paths, entries, now):
                 found.update(alias.asname or alias.name for alias in node.names)
         return found
 
+    def exported(statement):
+        """The names __all__ lists, or None for another statement."""
+        if (isinstance(statement, ast.Assign) and [getattr(t, "id", "") for t in statement.targets] == ["__all__"]
+                and isinstance(statement.value, (ast.List, ast.Tuple)) and all(
+                    isinstance(item, ast.Constant) and isinstance(item.value, str) for item in statement.value.elts)):
+            return {item.value for item in statement.value.elts}
+        return None
+
     def subset(old, new):
         rest = iter(old)
         for statement in new:
@@ -470,6 +531,8 @@ def _removed_names(repo, base, tree, paths, entries, now):
                         and candidate.name == statement.name and _same(candidate.bases, statement.bases)
                         and _same(candidate.decorator_list, statement.decorator_list) and subset(candidate.body, statement.body)):
                     break
+                if exported(candidate) is not None and exported(statement) is not None and exported(statement) <= exported(candidate):
+                    break
             else:
                 return False
         return True
@@ -477,6 +540,8 @@ def _removed_names(repo, base, tree, paths, entries, now):
     before, after, only = set(), set(), True
     for path in paths:
         if test_module(path) or "tests" in PurePosixPath(path).parts[:-1]:
+            continue
+        if path.endswith((".md", ".rst")):
             continue
         only = only and path.endswith(".py") and path in entries
         if not path.endswith(".py"):
@@ -547,14 +612,33 @@ def _only_uses(module, function, removed):
     return used if asserts else set()
 
 
+_KIND = r"(?:function|class|constant|method|helper|feature|command|api)s?"
+
+
 def _asked_to_remove(wording, name):
-    """Whether one clause of the request asks to remove this name."""
-    words = r"(?<!\w)" + r"[_\s]".join(re.escape(part) for part in name.split("_")) + r"(?!\w)"
-    for clause in re.split(r"[.;:!?](?=\s|$)|\n|\b(?:but|except|instead|keep\w*|leav\w*|retain\w*|preserv\w*)\b", wording, flags=re.I):
-        clause = re.sub(r"(?:\b(?:not|never|without|avoid\w*)|n['\u2019]t)\b[^,]*", " ", clause, flags=re.I)
-        if _RETIRE.search(clause) and re.search(words, clause, re.I):
+    """Whether the request asks to remove exactly this name: as the object of the verb, or "<name> should be removed".
+
+    A word that is also a name needs a sign that the code is meant, unless it stands alone after the verb: "Remove
+    label", "Remove the label function", "Drop `label`", but not "removes the label from the text".
+    """
+    def named(value, group):
+        words = r"[_\s]".join(re.escape(part) for part in value.split("_"))
+        return (rf"(?P<{group}m>`(?:\w+\.)*{words}(?:\(\))?`(?:\s+{_KIND})?|(?:\w+\.)+{words}\b(?:\(\))?(?:\s+{_KIND})?"
+                rf"|\b{words}\(\)|{_KIND}\s+{words}\b|\b{words}\s+{_KIND}\b)|(?P<{group}b>\b{words}\b)")
+
+    text = re.sub(r"\n\s*[-*]\s+", ", ", re.sub(r":\s*\n\s*[-*]\s+", " ", wording))
+    text = re.sub(r"(?:\b(?:not|never|without|avoid\w*)|n['\u2019]t)\b[^.;,\n]*", " ", text, flags=re.I)
+    other = r"`?(?:\w+\.)*\w+(?:\(\))?`?(?:\s+" + _KIND + r")?"
+    fill = r"(?P<the>(?:(?:the|a|an|its|our|this|these|both|old|unused|obsolete|following|" + _KIND + r")\s+)*)"
+    after = r"(?=\s*(?:[.;:,!?)]|$|\n|and\b|because\b|since\b|from\s+`?[\w./]+`?\s*(?:[.;,!?]|$)))"
+    asked = re.compile(rf"(?P<verb>{_RETIRE.pattern})\s+{fill}(?:{other}\s*(?:,\s*and|,|and)\s+(?:the\s+)?){{0,8}}?(?:{named(name, 'x')}){after}",
+                       re.I)
+    for found in asked.finditer(text):
+        plain = found["verb"].lower() in ("remove", "retire", "delete", "drop", "discontinue")
+        if found["xm"] or re.search(_KIND, found["the"], re.I) or (plain and not found["the"].strip()):
             return True
-    return False
+    passive = re.compile(rf"(?:{named(name, 'x')})\s+(?:should|must|can|will|is|are)\s+(?:to\s+)?(?:be\s+)?(?:remov|retir|delet|dropp)ed\b", re.I)
+    return bool(passive.search(text))
 
 
 def _module_rows(path, old, new, wording, removed):
@@ -575,10 +659,16 @@ def _module_rows(path, old, new, wording, removed):
             if units:
                 kinds = {unit.kind for unit in units}
                 row("behavior_change" if "revised" in kinds else "strengthened", key, key, units)
-    readings = {}
+    readings, bodies = {}, {key: [_dump(node) for node in _body(module.methods[key])]
+                            for module, keys in ((old, gone), (new, arrived)) for key in keys}
+    same = {key for key in gone if any(key[0] == other[0] and bodies[key] == bodies[other] for other in arrived)}
+    matched = {other for other in arrived if any(key[0] == other[0] and bodies[key] == bodies[other] for key in gone)}
+    if (len(gone) - len(same)) * (len(arrived) - len(matched)) > 100:
+        raise Refused("renames and changes too many tests at once to match them. Rename them without changing their bodies")
     for key in gone:
         for other in arrived:
-            if key[0] == other[0]:
+            # A test kept under another name is that one: it is not also read as a revision of its neighbours.
+            if key[0] == other[0] and (bodies[key] == bodies[other] if key in same or other in matched else True):
                 units, wrong = _changes(old.methods[key], new.methods[other])
                 if not wrong:
                     readings.setdefault(key, []).append((bool(units), other, units))
@@ -608,7 +698,11 @@ def _module_rows(path, old, new, wording, removed):
         if key in taken:
             continue
         function, name = new.methods[key], ".".join(key)
-        unsafe = _unsafe(function)
+        cases = [getattr(base, "attr", getattr(base, "id", "")) for node in new.tree.body
+                 if isinstance(node, ast.ClassDef) and node.name == key[0] for base in node.bases]
+        unsafe = next(filter(None, (_unsafe_statement(statement, True) for statement in _body(function))), "")
+        if isinstance(function, ast.AsyncFunctionDef) and "IsolatedAsyncioTestCase" not in cases:
+            unsafe = "is async in a class that never awaits it"
         if unsafe or function.decorator_list or _signature(function) != _signature(ast.parse("def f(self): pass").body[0]):
             problems.append(f"{name} {unsafe or 'is decorated, annotated or takes parameters'}. A test added to an existing module "
                             "only calls the program and asserts")
@@ -893,9 +987,6 @@ def observed(plan_, check, tests, code, sites, result, record):
 
 # The record: bound to what it was measured on.
 
-BINDING = ("project", "run", "base", "tree", "checks", "check_names")
-
-
 def evidence(plan_, binding, runs, tests):
     return dict(version=VERSION, status="demonstrated", kind=plan_.kind, paths=plan_.paths, binding=binding,
                 inventory=plan_.inventory(), tests=tests, runs=runs, only_removes=plan_.only_removes)
@@ -932,7 +1023,7 @@ def review_problems(findings, tests):
     return problems
 
 
-def binding_matches(state, record, project, checks, inventory):
+def binding_matches(state, record, project, checks, inventory, wording):
     """True only while the record still describes this project, run, base, candidate, checks, tests and review.
 
     inventory: the digest of the same reading of the same Git trees, made now.
@@ -941,7 +1032,8 @@ def binding_matches(state, record, project, checks, inventory):
         return False
     tree, review = state.get("candidate_tree"), ((state.get("attempts") or [{}])[-1] or {}).get("review") or {}
     names = sorted(state.get("approved_check_names") or [])
-    current = dict(project=project, run=state.get("id"), base=state.get("base"), tree=tree, checks=checks, check_names=names)
+    current = dict(project=project, run=state.get("id"), base=state.get("base"), tree=tree, checks=checks, check_names=names,
+                   request=digest(wording))
     return (bool(tree) and tree == state.get("approved_test_tree") and record.get("binding") == current
             and record.get("inventory") == inventory and record.get("digest") == digest(
                 {key: value for key, value in record.items() if key != "digest"})
@@ -956,7 +1048,7 @@ def describe(entry):
     text = f"{name} {words}"
     if entry.get("was"):
         text += " (was " + entry["was"].split("::")[-1] + ")"
-    revised = [a for a in entry.get("assertions", ()) if a["kind"] == "revised"]
-    if revised:
-        text += ": " + "; ".join(f"{a['old'][:200]} becomes {a['new'][:200]}" for a in revised[:3])
+    shown = [f"{a['old'][:200]} becomes {a['new'][:200]}" if a["old"] else f"adds {a['new'][:200]}" for a in entry.get("assertions", ())]
+    if shown:
+        text += ": " + "; ".join(shown[:6]) + (f"; and {len(shown) - 6} more" if len(shown) > 6 else "")
     return text
