@@ -2,7 +2,8 @@
 
 - **Branch:** `review/rockflow-regression-evolution-dec24`, from `6077be4748df4e63b3ec7446bceb4a359df22765`.
 - **Tested code commit:** `d261ddd8d554acbb8e2430a39678c3dc5c2064cf`. Later commits on this branch change only this file and `VERIFICATION.md`.
-- **Status: ready for independent review.** Not merged, not deployed. Scripted models and fictional projects only.
+- **Status: NOT READY.** `d261ddd` was refused by independent review (issue 1). Fixes are in `d92d601`; its full test
+  run is in progress. Everything below still describes `d261ddd`. Not merged, not deployed.
 
 ## Tests on the tested commit
 
