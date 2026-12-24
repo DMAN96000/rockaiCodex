@@ -337,15 +337,19 @@ def _asserts_something(statement):
             and not (len(found[1]) == 2 and _dump(found[1][0]) == _dump(found[1][1])))
 
 
-def _helpers(module):
-    """The names this module gives to a library that can replace a test's or the program's functions."""
-    found = set()
-    for node in ast.walk(module.tree):
+def _helpers(module, function=None):
+    """The names this module gives to a library that can replace a test's or the program's functions.
+
+    What one test function assigns counts for that function only.
+    """
+    found = set(_helpers(module)) if function else set()
+    own = {id(node) for outer in ast.walk(module.tree) if isinstance(outer, _FUNCTIONS) for node in ast.walk(outer)}
+    for node in ast.walk(function or module.tree):
         if isinstance(node, ast.Import):
             found.update(alias.asname or alias.name.split(".")[0] for alias in node.names if alias.name.split(".")[0] in _HELPERS)
         elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _HELPERS:
             found.update(alias.asname or alias.name for alias in node.names)
-        elif isinstance(node, ast.Assign) and any(isinstance(part, ast.Name) and part.id in found for part in ast.walk(node.value)):
+        elif isinstance(node, ast.Assign) and (function or id(node) not in own) and any(isinstance(part, ast.Name) and part.id in found for part in ast.walk(node.value)):
             found.update(target.id for target in node.targets if isinstance(target, ast.Name))
     return frozenset(found)
 
@@ -673,25 +677,30 @@ def _asked_to_remove(wording, name):
     return bool(passive.search(text))
 
 
-_LIFECYCLE = {"setUpModule", "tearDownModule", "load_tests"}
+_LIFECYCLE = {"setUpModule", "tearDownModule", "load_tests", "addModuleCleanup", "doModuleCleanups", "enterModuleContext"}
 
 
-def _unkept_fixtures(old, new, key):
-    """The class or module whose setup and teardown no test would run any more once this one is retired, or None.
+def _fixtures(module):
+    """The classes whose tests run setup, teardown or inherited code, and whether the module itself has any.
 
-    They can assert too, and nothing reports that they stopped. Another undecorated test of the same class keeps them.
+    Anything not plainly free of it counts: a base from elsewhere, a star import, a statement that touches a class.
     """
-    classes = {node.name: node for node in old.tree.body if isinstance(node, ast.ClassDef)}
+    classes = {node.name: node for node in module.tree.body if isinstance(node, ast.ClassDef)}
     known = {"unittest.TestCase", "unittest.IsolatedAsyncioTestCase"}
-    imports = {alias.asname or alias.name: f"{node.module}.{alias.name}" for node in old.tree.body
+    imports = {alias.asname or alias.name: f"{node.module}.{alias.name}" for node in module.tree.body
                if isinstance(node, ast.ImportFrom) and not node.level for alias in node.names}
 
-    def runs(module, name):
-        return any(not function.decorator_list and name in _inherited(module, own) for own, function in module.methods.items())
+    def mentions(tree):
+        for node in ast.walk(tree):
+            for field in ("id", "attr", "name", "asname", "value"):
+                if isinstance(getattr(node, field, None), str):
+                    yield getattr(node, field)
 
-    def fixtures(name, seen=()):
+    touched = {name for node in module.tree.body if not isinstance(node, (*_FUNCTIONS, ast.ClassDef)) for name in mentions(node)}
+
+    def has(name, seen=()):
         node = classes[name]
-        if node.decorator_list or node.keywords or name in seen:
+        if node.decorator_list or node.keywords or name in seen or name in touched:
             return True
         for item in node.body:
             if not (isinstance(item, _FUNCTIONS) and item.name.startswith("test")) and not (
@@ -702,24 +711,39 @@ def _unkept_fixtures(old, new, key):
             text = base.id if isinstance(base, ast.Name) else (
                 f"{base.value.id}.{base.attr}" if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name) else "")
             if text in classes:
-                if fixtures(text, (*seen, name)):
+                if has(text, (*seen, name)):
                     return True
             elif text != "object" and imports.get(text, text) not in known:
                 return True
         return False
 
+    return {name for name in classes if has(name)}, bool({*_LIFECYCLE, "*"}.intersection(mentions(module.tree)))
+
+
+def _unkept_fixtures(old, new, key):
+    """The class or module whose setup and teardown no test is left to run once this one is retired, or None.
+
+    They can assert too, and nothing reports that they stopped. This refuses what the source already shows, before
+    anything runs; original_problem decides from the tests that really ran.
+    """
+    classes, module = _fixtures(old)
+
+    def runs(name):
+        return any(not function.decorator_list and name in _inherited(new, own) for own, function in new.methods.items())
+
     for name in _inherited(old, key):
-        if not runs(new, name) and fixtures(name):
+        if name in classes and not runs(name):
             return name
-    module = any(isinstance(node, _FUNCTIONS) and node.name in _LIFECYCLE for node in old.tree.body)
-    return "the module" if module and not any(runs(new, name) for name in classes) else None
+    names = [node.name for node in old.tree.body if isinstance(node, ast.ClassDef)]
+    return "the module" if module and not any(runs(name) for name in names) else None
 
 
 def _module_rows(path, old, new, wording, removed):
     """What changed between two versions of one test module, or Refused with the first problem."""
     if old.frame != new.frame:
         raise Refused("changes code outside its test methods (imports, helpers, class setup or whether a test is collected)")
-    rows, problems, helpers = [], [], _helpers(new)
+    rows, problems = [], []
+    helpers = {key: _helpers(new, function) for key, function in new.methods.items()}
 
     def row(change, key, was=None, units=(), **details):
         rows.append(dict(path=path, change=change, key=key, was=was, units=list(units), **details))
@@ -728,7 +752,7 @@ def _module_rows(path, old, new, wording, removed):
     arrived = [key for key in new.methods if key not in old.methods]
     for key in old.methods:
         if key in new.methods:
-            units, wrong = _changes(old.methods[key], new.methods[key], helpers)
+            units, wrong = _changes(old.methods[key], new.methods[key], helpers[key])
             problems += [f"{'.'.join(key)} {text}" for text in wrong]
             if units:
                 kinds = {unit.kind for unit in units}
@@ -743,7 +767,7 @@ def _module_rows(path, old, new, wording, removed):
         for other in arrived:
             # A test kept under another name is that one: it is not also read as a revision of its neighbours.
             if key[0] == other[0] and (bodies[key] == bodies[other] if key in same or other in matched else True):
-                units, wrong = _changes(old.methods[key], new.methods[other], helpers)
+                units, wrong = _changes(old.methods[key], new.methods[other], helpers[other])
                 if not wrong:
                     readings.setdefault(key, []).append((bool(units), other, units))
     taken = set()
@@ -778,7 +802,7 @@ def _module_rows(path, old, new, wording, removed):
         function, name = new.methods[key], ".".join(key)
         cases = [getattr(base, "attr", getattr(base, "id", "")) for node in new.tree.body
                  if isinstance(node, ast.ClassDef) and node.name == key[0] for base in node.bases]
-        unsafe = next(filter(None, (_unsafe_statement(statement, helpers, True) for statement in _body(function))), "")
+        unsafe = next(filter(None, (_unsafe_statement(statement, helpers[key], True) for statement in _body(function))), "")
         if isinstance(function, ast.AsyncFunctionDef) and "IsolatedAsyncioTestCase" not in cases:
             unsafe = "is async in a class that never awaits it"
         if unsafe or function.decorator_list or _signature(function) != _signature(ast.parse("def f(self): pass").body[0]):
@@ -1014,15 +1038,16 @@ def reconciled(plan_, check):
 
 
 def original_problem(plan_, check, original, candidate):
+    ran = {name.rpartition(".")[0] for name, seen in candidate["unittest_outcomes"].items() if seen["status"] == "ok"}
     for row in plan_.rows:
         if row["change"] == "retired":
-            for name in _names(plan_, check, row, False):
-                # Tests that were skipped do not run the setup they share with the retired one.
-                ran = [other for other, seen in candidate["unittest_outcomes"].items()
-                       if other.rpartition(".")[0] == name.rpartition(".")[0] and seen["status"] == "ok"]
-                had = [other for other in original["unittest_outcomes"] if other.rpartition(".")[0] == name.rpartition(".")[0]]
-                if len(had) > 1 and not ran:
-                    return f"{name} is the last test of its class that runs. Its setup and teardown would stop with it"
+            classes, module = _fixtures(plan_.modules[row["path"]][0])
+            for owner in {name.rpartition(".")[0] for name in _names(plan_, check, row, False)}:
+                place, _, cls = owner.rpartition(".")
+                # Only a test that ran and passed is known to have run the setup it shares with the retired one.
+                if (cls in classes and owner not in ran) or (module and not any(name.rpartition(".")[0] == place for name in ran)):
+                    return (f"{'.'.join(row['key'])} is the last test that runs the setup, teardown or inherited code of "
+                            f"{owner if cls in classes and owner not in ran else place}, which would stop with it")
     outcomes, claimed = original.get("unittest_outcomes") or {}, set()
     for row in plan_.rows:
         if row["change"] == "added" or (row["was"] and row["was"] != row["key"]):

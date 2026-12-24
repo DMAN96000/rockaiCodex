@@ -313,6 +313,17 @@ class StrengthAndNames(Garden):
                 self.again()
                 self.held(self.finish(self.REFACTORED, revised("def test_a", first), revised("def test_b", "def test_x"), request=self.SAME), "test_x")
 
+    def test_a_name_used_inside_one_test_is_free_in_the_others(self):
+        self.commit(NOTES, TESTS.replace("import notes\n", "import functools\nimport notes\n") + (
+            "\n    def test_most(self):\n        result = functools.reduce(max, [1, 2])\n        self.assertEqual(result, 2)\n"))
+        self.ready(CODE, VALUE, revised("    def test_most", "    def test_more(self):\n        result = notes.tidy('A B')\n"
+                                        "        self.assertEqual(result, 'a-b')\n\n    def test_most"))
+
+    def test_a_helper_held_in_a_name_of_the_test_is_recognized(self):
+        self.commit(NOTES, TESTS.replace("import notes\n", "import notes\nfrom unittest import mock\n").replace(
+            FERN, '        patcher = mock.patch.object(notes, "slug", str)\n' + FERN))
+        self.unrun(self.send(CODE, revised(FERN, HYPHEN + "        self.assertIsNotNone(patcher.new)\n")), "statement")
+
     def test_helpers_are_recognized_under_the_name_they_were_imported_as(self):
         self.commit(NOTES, TESTS.replace("import notes\n", "import notes\nfrom unittest import mock as m\nfrom functools import update_wrapper as copy\nother = m\n"))
         for line in ('self.assertIsNone(other.patch.object(notes, "slug", str)(lambda: None)())',
@@ -525,6 +536,35 @@ class RetiredFixtures(Garden):
         module = ("import unittest\nimport notes\n\n\ndef setUpModule():\n    assert notes.slug('A B') == 'a_b'\n\n\n"
                   + self.TAIL.lstrip() + self.ONLY)
         self.unrun(self.retire(module), "LabelOnly.test_label_only", "setup")
+
+    def test_module_fixtures_count_however_they_are_bound(self):
+        self.commit("tests/support.py", "import notes\n\n\ndef setUpModule():\n    assert notes.slug('A B') == 'a_b'\n")
+        only = self.TAIL.lstrip() + self.ONLY
+        for name, head in {
+                "imported": "import unittest\nimport notes\nfrom support import setUpModule\n\n\n",
+                "imported under a star": "import unittest\nimport notes\nfrom support import *\n\n\n",
+                "assigned": "import unittest\nimport notes\nimport support\n\nsetUpModule = support.setUpModule\n\n\n",
+                "a cleanup": "import unittest\nimport notes\n\n\ndef check():\n    assert notes.slug('A B') == 'a_b'\n\n\n"
+                             "unittest.addModuleCleanup(check)\n\n\n"}.items():
+            with self.subTest(name):
+                self.unrun(self.retire(head + only), "LabelOnly.test_label_only", "setup")
+
+    def test_fixtures_given_to_a_class_from_outside_count(self):
+        module = TESTS + self.TAIL + self.ONLY + "\n\ndef check(self):\n    assert notes.slug('A B') == 'a_b'\n\n\nLabelOnly.setUp = check\n"
+        self.unrun(self.retire(module), "LabelOnly.test_label_only", "setup")
+
+    def test_only_a_test_that_really_runs_keeps_the_fixtures(self):
+        slug = "    def test_slug(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"
+        for name, module in {
+                "disabled in the subclass": TESTS + self.TAIL + self.ONLY + "\n" + slug
+                + "\n\nclass Child(LabelOnly):\n" + self.SETUP + "    test_slug = None\n",
+                "in a class that is never collected": "import unittest\nimport notes\n\n\ndef setUpModule():\n"
+                "    assert notes.slug('A B') == 'a_b'\n" + self.TAIL + self.ONLY + "\n\nclass Never:\n" + slug}.items():
+            with self.subTest(name):
+                run = self.retire(module)
+                if run["status"] == "needs_input":
+                    run = self.ws.send(self.chat, approval(run))
+                self.held(run, "setup")
 
     def test_it_is_retired_when_another_test_keeps_the_fixtures_running(self):
         tests = TESTS + "\n\nclass More(unittest.TestCase):\n" + self.SETUP + self.ONLY + "\n    def test_slug(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"

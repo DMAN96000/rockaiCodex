@@ -728,7 +728,7 @@ refused and needs a replan. A weekly repair opens nothing.
 | Stronger assertion | `assertTrue`, `assertIn` or `assertIsNotNone` replaced by `assertEqual` on the same expression. The original assertion must still hold on the candidate. |
 | Added assertion or test | An assertion goes at the end of an existing test. A new test may also set local names, loop over a written-out list and use `self.subTest`. Any other statement is refused, and so are imports, patching and libraries that can replace a function (`unittest`, `mock`, `functools`, `sys` and similar), whatever name they were imported as. A call can still change state through the program itself; the reviewer judges that. |
 | Rename | The body stays, or differs only by the changes above. The new name hides no test the original runs. |
-| Retirement | The request names the function, class or constant to remove ("Remove the label function"), the program no longer defines it, and the test uses nothing else of the program. The last test of a class or module that has setup, teardown or inherited code stays: that code would stop running. |
+| Retirement | The request names the function, class or constant to remove ("Remove the label function"), the program no longer defines it, and the test uses nothing else of the program. The last test that runs a class's or module's setup, teardown or inherited code stays, judged by the tests that ran and passed: that code would stop unseen. Setup that asserts something for one test name only is not recognized. |
 
 Anything else is refused before a check runs: a weaker or removed assertion, another input, a skip or decorator, setup,
 imports, helpers, a duplicate name, or a module that is removed. A test that asserts from a table or in a loop, or
@@ -737,7 +737,10 @@ retired, and a new test cannot bring a new import, because imports may not chang
 
 **What is run.** After the ordinary approval of the exact tree, whole suites on isolated trees: original tests on the
 original code, revised on the candidate, revised on the original, original on the candidate. The revised suite includes
-new test modules, and each check accounts for the tests it collects. The engine also composes
+new test modules, and each check accounts for the tests it collects. A new module that needs new code may fail to load on
+the original; that is recognized for modules directly in the discovery folder. With `-t`, in a package, or when its class
+or module setup needs the new code, the change stops as unverified, and so does one that defines its tests conditionally
+or needs a new helper or data file. The engine also composes
 modules from the original's text with one revised assertion at a time, and with all of them and nothing the candidate
 added or strengthened, so a first failure cannot hide a second one. Every collected identity must have the expected outcome, and every
 expected failure must be at its revised assertion. With `n` the most revisions in one test, that is up to `2n + 3`
