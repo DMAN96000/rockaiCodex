@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -324,8 +325,16 @@ class StrengthAndNames(Garden):
             FERN, '        patcher = mock.patch.object(notes, "slug", str)\n' + FERN))
         self.unrun(self.send(CODE, revised(FERN, HYPHEN + "        self.assertIsNotNone(patcher.new)\n")), "statement")
 
+    def test_a_large_module_is_compared_quickly(self):
+        many = "".join(f"\n    def test_{n}(self):\n        value = notes.tidy('A{n}')\n        self.assertEqual(value, 'a{n}')\n"
+                       for n in range(300))
+        old, new = (evolution.read_module((TESTS + many + tail).encode()) for tail in ("", "\n    def test_x(self):\n        self.assertEqual(notes.tidy('B'), 'b')\n"))
+        started = time.monotonic()
+        self.assertEqual([row["change"] for row in evolution._module_rows(NOTES, old, new, "", {})], ["added"])
+        self.assertLess(time.monotonic() - started, 3)
+
     def test_helpers_are_recognized_under_the_name_they_were_imported_as(self):
-        self.commit(NOTES, TESTS.replace("import notes\n", "import notes\nfrom unittest import mock as m\nfrom functools import update_wrapper as copy\nother = m\n"))
+        self.commit(NOTES, TESTS.replace("import notes\n", "import notes\nfrom unittest import mock as m\nfrom functools import update_wrapper as copy\nother, spare = m, 1\n"))
         for line in ('self.assertIsNone(other.patch.object(notes, "slug", str)(lambda: None)())',
                      "self.assertIsNotNone(notes.wraps(str)(Notes))", "self.assertIsNotNone(Notes.mro()[1])",
                      'self.assertIsNone(m.patch.object(notes, "slug", str)(lambda: None)())', "self.assertIsNotNone(copy(notes, str))",
@@ -550,8 +559,11 @@ class RetiredFixtures(Garden):
                 self.unrun(self.retire(head + only), "LabelOnly.test_label_only", "setup")
 
     def test_fixtures_given_to_a_class_from_outside_count(self):
-        module = TESTS + self.TAIL + self.ONLY + "\n\ndef check(self):\n    assert notes.slug('A B') == 'a_b'\n\n\nLabelOnly.setUp = check\n"
-        self.unrun(self.retire(module), "LabelOnly.test_label_only", "setup")
+        check = "\n\ndef check(self):\n    assert notes.slug('A B') == 'a_b'\n\n\n"
+        for name, given in (("a statement", "LabelOnly.setUp = check\n"),
+                            ("a function", "def arm():\n    LabelOnly.setUp = check\n\n\narm()\n")):
+            with self.subTest(name):
+                self.unrun(self.retire(TESTS + self.TAIL + self.ONLY + check + given), "LabelOnly.test_label_only", "setup")
 
     def test_only_a_test_that_really_runs_keeps_the_fixtures(self):
         slug = "    def test_slug(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"

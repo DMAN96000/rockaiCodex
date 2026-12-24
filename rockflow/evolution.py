@@ -337,20 +337,22 @@ def _asserts_something(statement):
             and not (len(found[1]) == 2 and _dump(found[1][0]) == _dump(found[1][1])))
 
 
-def _helpers(module, function=None):
+def _helpers(tree, known=None):
     """The names this module gives to a library that can replace a test's or the program's functions.
 
-    What one test function assigns counts for that function only.
+    What a function assigns counts for that function only: pass it as tree, with the module's own names as known.
     """
-    found = set(_helpers(module)) if function else set()
-    own = {id(node) for outer in ast.walk(module.tree) if isinstance(outer, _FUNCTIONS) for node in ast.walk(outer)}
-    for node in ast.walk(function or module.tree):
+    found, local = set(known or ()), set()
+    if known is None:
+        local = {id(node) for outer in ast.walk(tree) if isinstance(outer, _FUNCTIONS) for node in ast.walk(outer)}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found.update(alias.asname or alias.name.split(".")[0] for alias in node.names if alias.name.split(".")[0] in _HELPERS)
         elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _HELPERS:
             found.update(alias.asname or alias.name for alias in node.names)
-        elif isinstance(node, ast.Assign) and (function or id(node) not in own) and any(isinstance(part, ast.Name) and part.id in found for part in ast.walk(node.value)):
-            found.update(target.id for target in node.targets if isinstance(target, ast.Name))
+        elif isinstance(node, ast.Assign) and id(node) not in local and any(isinstance(part, ast.Name) and part.id in found for part in ast.walk(node.value)):
+            found.update(part.id for target in node.targets for part in ast.walk(target)
+                         if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store))
     return frozenset(found)
 
 
@@ -696,7 +698,7 @@ def _fixtures(module):
                 if isinstance(getattr(node, field, None), str):
                     yield getattr(node, field)
 
-    touched = {name for node in module.tree.body if not isinstance(node, (*_FUNCTIONS, ast.ClassDef)) for name in mentions(node)}
+    touched = {name for node in module.tree.body if not isinstance(node, ast.ClassDef) for name in mentions(node)}
 
     def has(name, seen=()):
         node = classes[name]
@@ -743,7 +745,8 @@ def _module_rows(path, old, new, wording, removed):
     if old.frame != new.frame:
         raise Refused("changes code outside its test methods (imports, helpers, class setup or whether a test is collected)")
     rows, problems = [], []
-    helpers = {key: _helpers(new, function) for key, function in new.methods.items()}
+    shared = _helpers(new.tree)
+    helpers = {key: _helpers(function, shared) for key, function in new.methods.items()}
 
     def row(change, key, was=None, units=(), **details):
         rows.append(dict(path=path, change=change, key=key, was=was, units=list(units), **details))
