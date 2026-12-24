@@ -314,8 +314,10 @@ class StrengthAndNames(Garden):
                 self.held(self.finish(self.REFACTORED, revised("def test_a", first), revised("def test_b", "def test_x"), request=self.SAME), "test_x")
 
     def test_helpers_are_recognized_under_the_name_they_were_imported_as(self):
-        self.commit(NOTES, TESTS.replace("import notes\n", "import notes\nfrom unittest import mock as m\nfrom functools import update_wrapper as copy\n"))
-        for line in ('self.assertIsNone(m.patch.object(notes, "slug", str)(lambda: None)())', "self.assertIsNotNone(copy(notes, str))",
+        self.commit(NOTES, TESTS.replace("import notes\n", "import notes\nfrom unittest import mock as m\nfrom functools import update_wrapper as copy\nother = m\n"))
+        for line in ('self.assertIsNone(other.patch.object(notes, "slug", str)(lambda: None)())',
+                     "self.assertIsNotNone(notes.wraps(str)(Notes))", "self.assertIsNotNone(Notes.mro()[1])",
+                     'self.assertIsNone(m.patch.object(notes, "slug", str)(lambda: None)())', "self.assertIsNotNone(copy(notes, str))",
                      "self.assertIsNotNone(notes.functools.update_wrapper(notes, str))"):
             with self.subTest(line):
                 self.again()
@@ -726,6 +728,7 @@ class Inventory(unittest.TestCase):
                 "If we delete label(), what breaks? Keep it.": False, "Remove the label function's trailing space.": False,
                 "Remove the label function call from tidy.": False,
                 "Can you remove the label function?": True, "Could you please remove label()?": True, "Remove the label function, ok?": True,
+                "Nothing uses it any more. Can you remove the label function?": True, "Hi! Could you remove label()?": True,
                 "Remove slug while label stays.": False, "Remove slug because label replaces it.": False, "Remove slug but keep label.": False,
                 "Do not remove label.": False, "Remove the label.": False, "removes label from the text": False,
                 "Remove the outer spaces that label prints.": False, "Remove labels.": False}.items():

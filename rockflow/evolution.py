@@ -71,7 +71,7 @@ _UNSAFE_NAMES = _SKIPS | {"setattr", "delattr", "getattr", "exec", "eval", "comp
                           "super", "breakpoint", "patch"}
 # Libraries that can put something in the place of a function for the rest of the suite, or end or skip it.
 _HELPERS = {"unittest", "mock", "functools", "sys", "builtins", "importlib", "operator", "ctypes", "gc", "inspect", "atexit", "signal"}
-_UNSAFE_ATTRIBUTES = _SKIPS | (_HELPERS - {"operator", "signal"}) | {"modules", "start", "update_wrapper"}
+_UNSAFE_ATTRIBUTES = _SKIPS | (_HELPERS - {"operator", "signal"}) | {"modules", "start", "update_wrapper", "wraps", "mro"}
 # What a named tuple offers, although it starts with an underscore.
 _PUBLIC = {"_asdict", "_replace", "_fields"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -345,6 +345,8 @@ def _helpers(module):
             found.update(alias.asname or alias.name.split(".")[0] for alias in node.names if alias.name.split(".")[0] in _HELPERS)
         elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _HELPERS:
             found.update(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, ast.Assign) and any(isinstance(part, ast.Name) and part.id in found for part in ast.walk(node.value)):
+            found.update(target.id for target in node.targets if isinstance(target, ast.Name))
     return frozenset(found)
 
 
@@ -656,7 +658,7 @@ def _asked_to_remove(wording, name):
     wording = "\n".join(" ".join(line.split()) for line in wording.splitlines() if line.strip())
     text = re.sub(r"\n\s*[-*]\s+", ", ", re.sub(r":\s*\n\s*[-*]\s+", " ", wording))
     text = re.sub(r"(?:\b(?:not|never|without|avoid\w*|if|whether|rather\s+than|instead\s+of)|n['\u2019]t)\b[^.;,\n]*"
-                  r"|(?:^|(?<=[.;!?\n]))\s*(?!(?:please\s+)?(?:can|could|would|will)\s+you\b)[^.;!?\n]*\?", " ",
+                  r"|(?:^|(?<=[.;!?\n]))(?!\s*(?:please\s+)?(?:can|could|would|will)\s+you\b)[^.;!?\n]*\?", " ",
                   re.sub(r",\s*(?:ok|okay|please|right)\s*\?", ".", text, flags=re.I), flags=re.I)
     other = r"`?(?:\w+\.)*\w+(?:\(\))?`?(?:\s+" + _KIND + r")?"
     fill = r"(?P<the>(?:(?:the|a|an|its|our|this|these|both|old|unused|obsolete|deprecated|legacy|dead|redundant|existing|entire|whole|following|" + _KIND + r")\s+)*)"
