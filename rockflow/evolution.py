@@ -68,8 +68,10 @@ _PLAIN = (ast.Constant, ast.Name, ast.Attribute, ast.Call, ast.keyword, ast.Star
           ast.expr_context, ast.operator, ast.unaryop, ast.cmpop, ast.boolop)
 _SKIPS = {"skip", "skipIf", "skipUnless", "skipTest", "SkipTest", "expectedFailure"}
 _UNSAFE_NAMES = _SKIPS | {"setattr", "delattr", "getattr", "exec", "eval", "compile", "globals", "locals", "vars", "exit", "quit",
-                          "super", "breakpoint", "sys", "builtins", "importlib", "mock", "patch"}
-_UNSAFE_ATTRIBUTES = _SKIPS | {"modules", "start", "mock"}
+                          "super", "breakpoint", "patch"}
+# Libraries that can put something in the place of a function for the rest of the suite, or end or skip it.
+_HELPERS = {"unittest", "mock", "functools", "sys", "builtins", "importlib", "operator", "ctypes", "gc", "inspect", "atexit", "signal"}
+_UNSAFE_ATTRIBUTES = _SKIPS | (_HELPERS - {"operator", "signal"}) | {"modules", "start", "update_wrapper"}
 # What a named tuple offers, although it starts with an underscore.
 _PUBLIC = {"_asdict", "_replace", "_fields"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -335,8 +337,22 @@ def _asserts_something(statement):
             and not (len(found[1]) == 2 and _dump(found[1][0]) == _dump(found[1][1])))
 
 
-def _unsafe(node):
-    """What an added expression does beyond calling the program and reading results, or empty."""
+def _helpers(module):
+    """The names this module gives to a library that can replace a test's or the program's functions."""
+    found = set()
+    for node in ast.walk(module.tree):
+        if isinstance(node, ast.Import):
+            found.update(alias.asname or alias.name.split(".")[0] for alias in node.names if alias.name.split(".")[0] in _HELPERS)
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] in _HELPERS:
+            found.update(alias.asname or alias.name for alias in node.names)
+    return frozenset(found)
+
+
+def _unsafe(node, helpers):
+    """What an added expression does beyond calling the program and reading results, or empty.
+
+    helpers: the module's own names for what _HELPERS lists (see _helpers).
+    """
     called = {id(part.func) for part in ast.walk(node) if isinstance(part, ast.Call)}
     asked = {id(part.value) for part in ast.walk(node) if isinstance(part, ast.Attribute)}
     for part in ast.walk(node):
@@ -346,7 +362,7 @@ def _unsafe(node):
             return "stores into something other than a local name"
         name = part.id if isinstance(part, ast.Name) else part.attr if isinstance(part, ast.Attribute) else ""
         if ((name.startswith("_") and name not in _PUBLIC)
-                or name in (_UNSAFE_ATTRIBUTES if isinstance(part, ast.Attribute) else _UNSAFE_NAMES)):
+                or name in (_UNSAFE_ATTRIBUTES if isinstance(part, ast.Attribute) else _UNSAFE_NAMES | helpers)):
             return "uses " + name
         if isinstance(part, ast.Name) and part.id == "self" and id(part) not in asked:
             return "hands the test case on"
@@ -356,7 +372,7 @@ def _unsafe(node):
     return ""
 
 
-def _unsafe_statement(statement, nested=False):
+def _unsafe_statement(statement, helpers, nested=False):
     """Why this added statement is more than an assertion about the program, or empty.
 
     nested: it stands in a test method of its own, where it may also prepare a value, loop over written-out cases or
@@ -367,35 +383,35 @@ def _unsafe_statement(statement, nested=False):
             return "expects an exception from more than one call"
         if statement.items[0].optional_vars and not nested:
             return "binds a name"
-        return _unsafe(statement.items[0].context_expr) or _unsafe(statement.body[0].value)
+        return _unsafe(statement.items[0].context_expr, helpers) or _unsafe(statement.body[0].value, helpers)
     if _assertion(statement):
-        return _unsafe(statement.value if isinstance(statement, ast.Expr) else statement.test) or (
-            _unsafe(statement.msg) if isinstance(statement, ast.Assert) and statement.msg else "")
+        return _unsafe(statement.value if isinstance(statement, ast.Expr) else statement.test, helpers) or (
+            _unsafe(statement.msg, helpers) if isinstance(statement, ast.Assert) and statement.msg else "")
     if not nested:
         return "is not an assertion"
     if isinstance(statement, ast.Expr):
-        return _unsafe(statement.value)
+        return _unsafe(statement.value, helpers)
     if isinstance(statement, ast.Assign):
         names = [name for target in statement.targets for name in (target.elts if isinstance(target, ast.Tuple) else [target])]
         if not all(isinstance(name, ast.Name) and name.id != "self" for name in names):
             return "stores into something other than a local name"
-        return _unsafe(statement.value)
+        return _unsafe(statement.value, helpers)
     if isinstance(statement, ast.With) and _subtest(statement) and not statement.items[0].optional_vars:
         call = statement.items[0].context_expr
-        return next(filter(None, [*map(_unsafe, call.args), *(_unsafe(k.value) for k in call.keywords),
-                                  *(_unsafe_statement(s, True) for s in statement.body)]), "")
+        return next(filter(None, [*(_unsafe(a, helpers) for a in call.args), *(_unsafe(k.value, helpers) for k in call.keywords),
+                                  *(_unsafe_statement(s, helpers, True) for s in statement.body)]), "")
     if isinstance(statement, ast.For) and not statement.orelse:
         if not (isinstance(statement.iter, (ast.List, ast.Tuple)) and statement.iter.elts):
             return "loops over something other than a written-out list"
-        return next(filter(None, [_unsafe(statement.iter), _unsafe(statement.target),
-                                  *(_unsafe_statement(s, True) for s in statement.body)]), "")
+        return next(filter(None, [_unsafe(statement.iter, helpers), _unsafe(statement.target, helpers),
+                                  *(_unsafe_statement(s, helpers, True) for s in statement.body)]), "")
     return "uses " + type(statement).__name__.lower()
 
 
 _KEPT, _REVISED, _ADDED, _LOST, _OTHER = 0, 1, 1, 100, 100
 
 
-def _align(old, new, functions, loop=False, nested=False):
+def _align(old, new, functions, helpers, loop=False, nested=False):
     """(cost, units, problems) of the cheapest way to read the new statements as the old ones, in order."""
     was, now = [_dump(node) for node in old], [_dump(node) for node in new]
     first = 0
@@ -409,7 +425,7 @@ def _align(old, new, functions, loop=False, nested=False):
     old, was, new, now = old[first:len(old) - last], was[first:len(was) - last], new[first:end], now[first:end]
     if len(old) * len(new) > 2500:
         return _OTHER, [], ["changes too many statements at once to compare"]
-    best, unsafe = {}, [None if nested else _unsafe_statement(statement) for statement in new]
+    best, unsafe = {}, [None if nested else _unsafe_statement(statement, helpers) for statement in new]
 
     def match(i, j):
         a, b = old[i], new[j]
@@ -429,7 +445,7 @@ def _align(old, new, functions, loop=False, nested=False):
             headers = [[_dump(node) for name, value in ast.iter_fields(part) if name not in ("body", "orelse", "type_comment")
                         for node in (value if isinstance(value, list) else [value]) if node is not None] for part in (a, b)]
             if headers[0] == headers[1] and not _raises(a):
-                return _align(a.body, b.body, functions, loop or not isinstance(a, (ast.With, ast.AsyncWith)), True)
+                return _align(a.body, b.body, functions, helpers, loop or not isinstance(a, (ast.With, ast.AsyncWith)), True)
         return None
 
     def solve(i, j):
@@ -469,13 +485,13 @@ def _signature(function):
             [_dump(node) for node in getattr(function, "type_params", ())]]
 
 
-def _changes(old, new):
+def _changes(old, new, helpers=frozenset()):
     """(units, problems) between two versions of one test method, its name aside."""
     if type(old) is not type(new) or not _same(old.decorator_list, new.decorator_list):
         return [], ["changes a decorator, which can skip the test"]
     if _signature(old) != _signature(new):
         return [], ["changes the test's parameters or annotations"]
-    _, units, problems = _align(_body(old), _body(new), (old, new))
+    _, units, problems = _align(_body(old), _body(new), (old, new), helpers)
     revised = [unit for unit in units if unit.kind == "revised"]
     if len(revised) > MAX_REVISIONS:
         problems = problems + [f"revises more than {MAX_REVISIONS} assertions in one test"]
@@ -637,9 +653,11 @@ def _asked_to_remove(wording, name):
 
     if not _RETIRE.search(wording):
         return False
+    wording = "\n".join(" ".join(line.split()) for line in wording.splitlines() if line.strip())
     text = re.sub(r"\n\s*[-*]\s+", ", ", re.sub(r":\s*\n\s*[-*]\s+", " ", wording))
     text = re.sub(r"(?:\b(?:not|never|without|avoid\w*|if|whether|rather\s+than|instead\s+of)|n['\u2019]t)\b[^.;,\n]*"
-                  r"|[^.;!?\n]*\?", " ", text, flags=re.I)
+                  r"|(?:^|(?<=[.;!?\n]))\s*(?!(?:please\s+)?(?:can|could|would|will)\s+you\b)[^.;!?\n]*\?", " ",
+                  re.sub(r",\s*(?:ok|okay|please|right)\s*\?", ".", text, flags=re.I), flags=re.I)
     other = r"`?(?:\w+\.)*\w+(?:\(\))?`?(?:\s+" + _KIND + r")?"
     fill = r"(?P<the>(?:(?:the|a|an|its|our|this|these|both|old|unused|obsolete|deprecated|legacy|dead|redundant|existing|entire|whole|following|" + _KIND + r")\s+)*)"
     after = r"(?=\s*(?:[.;:,!?)]|$|\n|and\b|because\b|since\b|from\s+`?[\w./]+`?\s*(?:[.;,!?]|$)))"
@@ -657,7 +675,7 @@ def _module_rows(path, old, new, wording, removed):
     """What changed between two versions of one test module, or Refused with the first problem."""
     if old.frame != new.frame:
         raise Refused("changes code outside its test methods (imports, helpers, class setup or whether a test is collected)")
-    rows, problems = [], []
+    rows, problems, helpers = [], [], _helpers(new)
 
     def row(change, key, was=None, units=(), **details):
         rows.append(dict(path=path, change=change, key=key, was=was, units=list(units), **details))
@@ -666,7 +684,7 @@ def _module_rows(path, old, new, wording, removed):
     arrived = [key for key in new.methods if key not in old.methods]
     for key in old.methods:
         if key in new.methods:
-            units, wrong = _changes(old.methods[key], new.methods[key])
+            units, wrong = _changes(old.methods[key], new.methods[key], helpers)
             problems += [f"{'.'.join(key)} {text}" for text in wrong]
             if units:
                 kinds = {unit.kind for unit in units}
@@ -681,7 +699,7 @@ def _module_rows(path, old, new, wording, removed):
         for other in arrived:
             # A test kept under another name is that one: it is not also read as a revision of its neighbours.
             if key[0] == other[0] and (bodies[key] == bodies[other] if key in same or other in matched else True):
-                units, wrong = _changes(old.methods[key], new.methods[other])
+                units, wrong = _changes(old.methods[key], new.methods[other], helpers)
                 if not wrong:
                     readings.setdefault(key, []).append((bool(units), other, units))
     taken = set()
@@ -712,7 +730,7 @@ def _module_rows(path, old, new, wording, removed):
         function, name = new.methods[key], ".".join(key)
         cases = [getattr(base, "attr", getattr(base, "id", "")) for node in new.tree.body
                  if isinstance(node, ast.ClassDef) and node.name == key[0] for base in node.bases]
-        unsafe = next(filter(None, (_unsafe_statement(statement, True) for statement in _body(function))), "")
+        unsafe = next(filter(None, (_unsafe_statement(statement, helpers, True) for statement in _body(function))), "")
         if isinstance(function, ast.AsyncFunctionDef) and "IsolatedAsyncioTestCase" not in cases:
             unsafe = "is async in a class that never awaits it"
         if unsafe or function.decorator_list or _signature(function) != _signature(ast.parse("def f(self): pass").body[0]):
@@ -917,8 +935,13 @@ def reconciled(plan_, check):
 
 
 def original_problem(plan_, check, original):
-    outcomes = original.get("unittest_outcomes") or {}
+    outcomes, claimed = original.get("unittest_outcomes") or {}, set()
     for row in plan_.rows:
+        if row["change"] == "added" or (row["was"] and row["was"] != row["key"]):
+            mine = set(_names(plan_, check, row, True))
+            if mine & claimed:
+                return f"{sorted(mine & claimed)[0]} would be two tests of which only one runs"
+            claimed |= mine
         if row["was"] and row["was"] != row["key"]:
             old, new = _names(plan_, check, row, False), _names(plan_, check, row, True)
             taken = sorted(set(new) & set(outcomes))

@@ -726,7 +726,7 @@ refused and needs a replan. A weekly repair opens nothing.
 | --- | --- |
 | Revised expectation | Same assertion method, same tested expression, another literal; in `assertIn`, a text at least as long. `assertTrue`/`assertFalse` may flip unless the operand is a comparison or `and`/`or`, and `assertNotIn` to `assertIn` and `assertIsNotNone` to `assertIsNone` may flip. At most six in one test, none in a loop. |
 | Stronger assertion | `assertTrue`, `assertIn` or `assertIsNotNone` replaced by `assertEqual` on the same expression. The original assertion must still hold on the candidate. |
-| Added assertion or test | An assertion goes at the end of an existing test. A new test may also set local names, loop over a written-out list and use `self.subTest`. Any other statement is refused, imports and patching included. A call can still change the program's own state; the reviewer judges that. |
+| Added assertion or test | An assertion goes at the end of an existing test. A new test may also set local names, loop over a written-out list and use `self.subTest`. Any other statement is refused, and so are imports, patching and libraries that can replace a function (`unittest`, `mock`, `functools`, `sys` and similar), whatever name they were imported as. A call can still change state through the program itself; the reviewer judges that. |
 | Rename | The body stays, or differs only by the changes above. The new name hides no test the original runs. |
 | Retirement | The request names the function, class or constant to remove ("Remove the label function"), the program no longer defines it, and the test uses nothing else of the program. |
 

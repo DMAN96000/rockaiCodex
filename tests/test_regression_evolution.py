@@ -302,6 +302,25 @@ class StrengthAndNames(Garden):
                 self.again()
                 self.held(self.finish(self.REFACTORED, revised(old, new), request=self.SAME), "test_a")
 
+    def test_two_tests_may_not_become_one_through_sibling_mixins(self):
+        base = ("import unittest\nimport notes\n\n\nclass M1:\n    def test_a(self):\n        self.assertEqual(notes.tidy('A'), 'a')\n\n\n"
+                "class M2:\n    def test_b(self):\n        self.assertEqual(notes.tidy('FERN'), 'fern')\n\n\n"
+                "class Notes(M1, M2, unittest.TestCase):\n    pass\n")
+        self.commit(NOTES, base)
+        extra = "def test_x(self):\n        self.assertEqual(notes.tidy('B'), 'b')\n\n    def test_a"
+        for first in ("def test_x", extra):
+            with self.subTest(first):
+                self.again()
+                self.held(self.finish(self.REFACTORED, revised("def test_a", first), revised("def test_b", "def test_x"), request=self.SAME), "test_x")
+
+    def test_helpers_are_recognized_under_the_name_they_were_imported_as(self):
+        self.commit(NOTES, TESTS.replace("import notes\n", "import notes\nfrom unittest import mock as m\nfrom functools import update_wrapper as copy\n"))
+        for line in ('self.assertIsNone(m.patch.object(notes, "slug", str)(lambda: None)())', "self.assertIsNotNone(copy(notes, str))",
+                     "self.assertIsNotNone(notes.functools.update_wrapper(notes, str))"):
+            with self.subTest(line):
+                self.again()
+                self.unrun(self.send(CODE, revised(FERN, HYPHEN + "        " + line + "\n")), "statement")
+
     def test_a_refactor_may_not_revise_an_expected_value(self):
         self.unrun(self.send(CODE, VALUE, request=self.SAME), "behavior-preserving")
 
@@ -329,6 +348,9 @@ class StrengthAndNames(Garden):
             "a new test that binds one in a loop": (
                 KEEP, KEEP + "\n    def test_zz(self):\n        for unittest.TestCase.assertEqual in [lambda *a: None]:\n"
                 '            self.assertEqual(notes.tidy("A B"), "a-b")\n', "store"),
+            "an assertion method replaced by a call": (
+                FERN, FERN + '        self.assertIsNotNone(unittest.case.functools.update_wrapper(unittest.TestCase, type("F", (), '
+                '{"assertEqual": lambda *a: None}), assigned=("assertEqual",), updated=()))\n', "uses update_wrapper"),
             "a yield, so the test never runs": (KEEP, KEEP.replace('"moss")\n', '"moss")\n        self.assertIsNone((yield))\n', 1), "statement"),
             "a comparison that compares nothing": (
                 FERN, "        self.assertIsNone(self.addTypeEqualityFunc(str, lambda a, b, msg=None: None))\n" + FERN, "statement"),
@@ -703,6 +725,7 @@ class Inventory(unittest.TestCase):
                 "Rather than removing label(), fix it.": False, "Should we remove label()?": False,
                 "If we delete label(), what breaks? Keep it.": False, "Remove the label function's trailing space.": False,
                 "Remove the label function call from tidy.": False,
+                "Can you remove the label function?": True, "Could you please remove label()?": True, "Remove the label function, ok?": True,
                 "Remove slug while label stays.": False, "Remove slug because label replaces it.": False, "Remove slug but keep label.": False,
                 "Do not remove label.": False, "Remove the label.": False, "removes label from the text": False,
                 "Remove the outer spaces that label prints.": False, "Remove labels.": False}.items():
