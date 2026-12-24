@@ -689,8 +689,19 @@ def _fixtures(module):
     """
     classes = {node.name: node for node in module.tree.body if isinstance(node, ast.ClassDef)}
     known = {"unittest.TestCase", "unittest.IsolatedAsyncioTestCase"}
-    imports = {alias.asname or alias.name: f"{node.module}.{alias.name}" for node in module.tree.body
-               if isinstance(node, ast.ImportFrom) and not node.level for alias in node.names}
+    imports, stored = {}, {node.id for node in ast.walk(module.tree) if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)}
+    for node in ast.walk(module.tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                name = alias.name if isinstance(node, ast.Import) else "." * node.level + f"{node.module or ''}.{alias.name}"
+                bound = alias.asname or alias.name.split(".")[0]
+                imports.setdefault(bound, set()).add(name if alias.asname or isinstance(node, ast.ImportFrom) else bound)
+
+    def standard(text):
+        """Whether this base is unittest's own: bound only by importing it, and mentioned by no other statement."""
+        root, _, member = text.partition(".")
+        return (imports.get(root) == ({"unittest"} if member else {f"unittest.{root}"}) and f"unittest.{member or root}" in known
+                and root not in stored and (member or root) not in used)
 
     def mentions(tree):
         for node in ast.walk(tree):
@@ -699,6 +710,9 @@ def _fixtures(module):
                     yield getattr(node, field)
 
     touched = {name for node in module.tree.body if not isinstance(node, ast.ClassDef) for name in mentions(node)}
+    used = {name for node in module.tree.body if not isinstance(node, (ast.ClassDef, ast.Import, ast.ImportFrom))
+            for name in mentions(node)}
+    starred = any("*" in name for names in imports.values() for name in names)
 
     def has(name, seen=()):
         node = classes[name]
@@ -715,11 +729,11 @@ def _fixtures(module):
             if text in classes:
                 if has(text, (*seen, name)):
                     return True
-            elif text != "object" and imports.get(text, text) not in known:
+            elif text != "object" and not standard(text):
                 return True
         return False
 
-    return {name for name in classes if has(name)}, bool({*_LIFECYCLE, "*"}.intersection(mentions(module.tree)))
+    return {name for name in classes if has(name)}, starred or bool(_LIFECYCLE.intersection(mentions(module.tree)))
 
 
 def _shared_fixtures(module, key):
@@ -732,8 +746,11 @@ def _shared_fixtures(module, key):
 
 
 def _reads_test_name(module):
-    """Whether this module asks which test is running."""
-    return any(getattr(node, "attr", None) == "_testMethodName" or getattr(node, "value", None) == "_testMethodName"
+    """Whether this module asks which test is running, or hands the test to something that could."""
+    plain = {id(node.value) for node in ast.walk(module.tree) if isinstance(node, ast.Attribute)}
+    plain.update(id(part) for node in ast.walk(module.tree) if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "super"
+                 for part in node.args)
+    return any((isinstance(node, ast.Name) and node.id == "self" and id(node) not in plain) or getattr(node, "attr", None) == "_testMethodName" or getattr(node, "value", None) == "_testMethodName"
                or (isinstance(node, ast.Attribute) and node.attr == "id" and getattr(node.value, "id", None) == "self")
                for node in ast.walk(module.tree))
 

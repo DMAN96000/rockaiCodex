@@ -565,6 +565,23 @@ class RetiredFixtures(Garden):
             with self.subTest(name):
                 self.unrun(self.retire(TESTS + self.TAIL + self.ONLY + check + given), "LabelOnly.test_label_only", "setup")
 
+    def test_a_replaced_standard_base_is_not_taken_for_the_standard_one(self):
+        self.commit("tests/support.py", "import types\nimport unittest as standard\n\n\nclass Case(standard.TestCase):\n    def setUp(self):\n"
+                    "        import notes\n        assert notes.slug('A B') == 'a_b'\n\n\nunittest = types.SimpleNamespace(TestCase=Case)\n")
+        given = "\n\ndef check(self):\n    assert notes.slug('A B') == 'a_b'\n\n\nunittest.TestCase.setUp = check\n"
+        for name, module in {
+                "another unittest": "from support import unittest\nimport notes\n\n\n" + self.TAIL.lstrip() + self.ONLY,
+                "another TestCase": "from unittest import TestCase\nimport notes\nimport support\n\nTestCase = support.Case\n"
+                + self.TAIL.replace("unittest.TestCase", "TestCase") + self.ONLY,
+                "setup given to it": TESTS + self.TAIL + self.ONLY + given}.items():
+            with self.subTest(name):
+                self.unrun(self.retire(module), "LabelOnly.test_label_only", "setup")
+
+    def test_a_star_in_a_text_is_not_a_star_import(self):
+        keep = "\n    def test_keep(self):\n        self.assertNotEqual(notes.slug('A'), '*')\n"
+        run = self.retire(TESTS + self.TAIL + self.ONLY + keep, self.ONLY + "\n")
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+
     def test_another_test_of_the_class_does_not_settle_it(self):
         keep = "\n    def test_keep(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"
         by_name = self.SETUP.replace("        self.assertEqual", '        if self._testMethodName == "test_label_only":\n            self.assertEqual')
@@ -586,7 +603,7 @@ class RetiredFixtures(Garden):
         self.assertEqual(run["status"], "ready", run.get("error"))
 
     def test_a_test_is_not_renamed_where_setup_reads_the_name(self):
-        for read in ('self._testMethodName == "test_label_only"', 'self.id().endswith("test_label_only")',
+        for read in ('"only" in str(self)', '"only" in f"{self}"', 'self._testMethodName == "test_label_only"', 'self.id().endswith("test_label_only")',
                      'getattr(self, "_testMethodName") == "test_label_only"'):
             with self.subTest(read):
                 self.again()
