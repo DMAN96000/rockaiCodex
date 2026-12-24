@@ -193,6 +193,8 @@ class Check:
     case_test_class: str = ""
     literal_choices: tuple = ()
     ui_probe: bool = False
+    # Existing test modules the project owner lets a candidate change, under the rules of rockflow.evolution.
+    project_tests: tuple[str, ...] = ()
 
     def contract(self, forced=()):
         visibility = self.visibility or ("visible" if self.protected_paths else "contract-only")
@@ -211,6 +213,8 @@ class Check:
             contract["argv"] = list(self.argv)
         if self.ui_probe:
             contract["ui_probe"] = True
+        if self.project_tests:
+            contract["project_tests"] = list(self.project_tests)
         return contract
 
     @classmethod
@@ -218,7 +222,7 @@ class Check:
         object_keys(
             raw, ("name", "argv", "kind"),
             ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths",
-             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class", "literal_choices", "ui_probe"),
+             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class", "literal_choices", "ui_probe", "project_tests"),
         )
         name = text(raw["name"], "Check name", 80)
         raw_argv = raw["argv"]
@@ -262,6 +266,11 @@ class Check:
                                                   or not raw.get("protected_paths"))):
             raise Stop(f"{name}: a ui_probe check must be a behavioral baseline check that protects its own files "
                        "(protected_paths), and not a regression case harness.")
+        project_tests = strings(raw.get("project_tests", []), "project_tests")
+        if project_tests and (kind != "behavioral" or not always or visibility != "visible" or not raw.get("baseline")
+                              or probe or argv[1:4] != ("-m", "unittest", "discover")):
+            raise Stop(f"{name}: project_tests needs a mandatory, visible, baseline check that runs unittest discovery "
+                       "(python -m unittest discover), because a changed test is shown by running it on both versions.")
         if always and "exclusive_group" in raw:
             raise Stop("Exclusive groups apply only to optional acceptance checks")
         if paths or line:
@@ -277,7 +286,7 @@ class Check:
             raw.get("baseline", False),
             text(raw["failure_report"], "Failure reporting", 1000) if "failure_report" in raw else "",
             raw.get("protect_baseline_tests", False), cases, case_class, tuple((p, tuple(v)) for p, v in sorted(choices.items())),
-            probe,
+            probe, project_tests,
         )
 
 

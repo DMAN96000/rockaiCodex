@@ -3,6 +3,7 @@ import json
 import re
 
 from .core import Stop, matches, pytest_command, scoped
+from .evolution import describe
 from .setup_examples import scope_text
 from .verification import discovery_root, measures_inventory
 
@@ -193,6 +194,14 @@ def evidence_statement(plan):
                      f'{json.dumps(edit["old"])} becomes {json.dumps(edit["new"])}. The original suite must pass on the '
                      "original revision, and the revised assertion must fail there for that value and pass on this candidate.")
         tests = [name for name in tests if name != edit["label"]]
+    evolved = (plan.get("test_evolution") or {}).get("tests") or []
+    if evolved:
+        lines.append("The candidate changes existing project tests: " + ". ".join(describe(row) for row in evolved[:8])
+                     + (". And more" if len(evolved) > 8 else "") + ". RockFlow runs the original and the revised tests "
+                     "on the original code and on this candidate, with each revised assertion also on its own. Approval "
+                     "covers those runs. The independent review assesses every changed test.")
+        named = {row["test"] for row in evolved}
+        tests = [name for name in tests if name not in named]
     if tests:
         lines.append("The candidate adds or changes " + ("this test" if len(tests) == 1 else "these tests") + ": "
                      + ", ".join(name.split("::")[-1] for name in tests[:8]) + ("." if len(tests) <= 8 else ", and more."))

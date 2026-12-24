@@ -33,6 +33,9 @@ def add_register(commands, prog="rockflow"):
     checks.add_argument("--checks-from", type=Path, metavar="PATH",
                         help="Reuse checks from a trusted project configuration. Not with --suite")
     checks.add_argument("--suite", choices=("unittest", "pytest"), help="Generate a check for this runner. Not with --checks-from")
+    cmd.add_argument("--project-test", action="append", metavar="PATTERN", help=(
+        "Existing test module, or pattern, that a change may revise under RockFlow's proof rules (repeatable). "
+        "Only with the generated unittest check; every other existing test stays read-only"))
     cmd.add_argument("--python", type=Path, metavar="PATH", help=(
         "Project test interpreter, including its venv path. With --checks-from it only replaces {python} in the reused checks"))
     cmd.add_argument("--local-read", action="append", help="Exact local read-only reference file (repeatable)")
@@ -211,6 +214,10 @@ def build(args):
         checks = _with_interpreter(args.checks, interpreter)
     elif args.suite or python_files:
         checks.append(regression_check(interpreter, args.suite or ("pytest" if pytest else "unittest"), files, tests))
+    if getattr(args, "project_test", None):
+        if args.checks_from or len(checks) != 1:
+            raise Stop("--project-test applies to the generated check. In a --checks-from file, set project_tests on the check")
+        checks[0]["project_tests"] = args.project_test
     model = load(args.model_config)
     raw = dict(repo=str(repo.root), base=base, storage=str(output.with_name(output.name + ".runs")),
                read=args.read or ["*"], write=args.write or ["*"], checks=checks,

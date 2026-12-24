@@ -16,6 +16,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/continuity.py` | What a follow-up analysis points at in an earlier one, and the bounded copy it carries |
 | `rockflow/guidance.py` | Specialist guidance for one analysis: the registry with revisions, the order in which a text is chosen, the composed suffix and its limits |
 | `rockflow/verification.py` | Fail-before/pass-after proof on isolated base and candidate trees; the operator's explicit characterization requests, the words that offer a reproduction (the conversation asks; only the reply `reproduce only` starts one), and what a reproduction run observed |
+| `rockflow/evolution.py` | Existing tests the project owner declared as its own (`project_tests`): which files open, what may change in them, the isolated runs that show it, and the binding checked again at Accept |
 | `rockflow/git.py` | Task worktrees, scoped reads and edits, check exports, and ref CAS |
 | `rockflow/model.py`, `rockflow/subprocess_adapter.py` | Model roles and the host-neutral runner adapter |
 | `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |

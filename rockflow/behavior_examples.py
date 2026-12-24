@@ -13,7 +13,28 @@ def require_recoverable_evidence(state):
         raise Stop(blocker["missing"], category="verification")
 
 
+def evolved_evidence(proof):
+    """Whether the changed tests themselves carry the comparison: every revised test failed on the original and passed
+    on the candidate in the paired runs as well, or the candidate only removes what the request retires."""
+    record = proof.get("test_evolution") or {}
+    if record.get("status") != "demonstrated" or proof.get("incomplete") or proof.get("not_discovered"):
+        return False
+    revised = {row["test"] for row in record["tests"] if row["change"] == "behavior_change"}
+    if revised:
+        return revised <= set(proof["fail_to_pass"])
+    return record["kind"] == "retirement" and record["only_removes"]
+
+
 def assertion_evidence(proof, required):
+    if evolved_evidence(proof):
+        proof.update(status="evolution_demonstrated", reason_code="regression_evolution", request_coverage="independent_review",
+                     reason="The original and the revised project tests ran on the original code and on the candidate. " + (
+                         "Each revised assertion fails on the original and passes on the candidate, each original one does "
+                         "the reverse, and no other test changed outcome."
+                         if proof["test_evolution"]["kind"] == "behavior_change" else
+                         "The removed tests fail on the candidate only for the feature the request removes, and no other "
+                         "test changed outcome."))
+        return
     if not proof["fail_to_pass"]:
         return
     proof.update(status="observed_pair", reason_code="observed_pair", request_coverage="unverified",

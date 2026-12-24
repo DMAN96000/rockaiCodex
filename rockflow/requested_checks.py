@@ -373,19 +373,20 @@ def _direct_methods(module, allowed_modules):
             for key, (operation, assertion) in _direct_assertions(module, allowed_modules).items()}
 
 
-def observation_plan(repo, base, tree, paths, cases, examples, cfg, hidden, *, expectation=None):
+def observation_plan(repo, base, tree, paths, cases, examples, cfg, hidden, *, expectation=None, evolved=()):
     """Read exact Git blobs. No discovery, import, or project execution happens here.
 
     expectation is the one protected assertion whose expected literal the candidate changes, already checked by
-    rockflow.protected_expectations to be exactly that edit. No other existing test may change.
+    rockflow.protected_expectations to be exactly that edit. evolved are existing project tests whose edits
+    rockflow.evolution accepted. No other existing test may change.
     """
     modules = {row["operation"].rpartition(".")[0] for row in examples}
     targets = {m.replace(".", "/") + ".py" for m in modules}
     existing = repo.entries(base)
     new_tests = {p for p in paths if p not in existing and test_module(p)}
-    if set(paths) - targets - new_tests - ({expectation["path"]} if expectation else set()):
+    if set(paths) - targets - new_tests - ({expectation["path"]} if expectation else set()) - set(evolved):
         return {}, "The candidate also changes other source or verification assets outside the requested calls."
-    tests = {path for path, _, _ in cases.values() if path in new_tests or (path in existing and path not in paths)}
+    tests = {path for path, _, _ in cases.values() if path in new_tests or (path in existing and path not in paths) or path in evolved}
     if any(not scoped(p, cfg.read) or p in cfg.local_read or matches(p, hidden) for p in targets | tests):
         return {}, "The project does not permit reading every source and assertion needed for these examples."
 

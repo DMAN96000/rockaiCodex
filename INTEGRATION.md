@@ -697,6 +697,53 @@ code and show the reason. Records written before the code existed have none.
 Five additions to how a candidate is verified and how a stopped run goes on.
 They preserve existing project configuration and the runner protocol.
 
+### Letting a change revise the project's own tests
+
+A generated check protects every existing test, and that does not change. The project owner can name the test modules
+that belong to the project's behavior rather than to independent verification, on the check that runs them:
+
+```json
+{"name": "regression", "argv": ["{python}", "-m", "unittest", "discover", "-v", "-b", "-s", "tests"],
+ "kind": "behavioral", "baseline": true, "visibility": "visible", "protect_baseline_tests": true,
+ "protected_paths": ["tests/test_notes.py", "tests/test_tags.py"], "project_tests": ["tests/test_notes.py"]}
+```
+
+`register --project-test PATTERN` (repeatable) writes the same field. It needs a mandatory, visible, baseline check
+that runs `python -m unittest discover`. Changing it is a change to the checks: finish or abandon waiting runs first.
+
+**What it opens.** A tracked, regular test module that this check discovers, inside the read and write scope. It stays
+closed when another check protects it, discovers it without declaring it, hides it, names it in its command or uses it
+as a probe or example harness; when it is a local reference input; or when other tracked Python code imports it.
+Fixtures, helpers, example files, probes and commands never open, whatever the pattern. Planning, option targets,
+edits and the staged candidate use the same answer (`rockflow.evolution.eligible`). An edit outside the plan is
+refused and needs a replan. A weekly repair opens nothing.
+
+**What may change there.** Test methods only:
+
+| Change | Rule |
+| --- | --- |
+| Revised expectation | Same assertion method, same tested expression, another literal. `assertTrue`/`assertFalse`, `assertIn`/`assertNotIn` and `assertIsNotNone` to `assertIsNone` may also flip. At most six in one test, none in a loop. |
+| Stronger assertion | `assertTrue`, `assertIn`, `assertIsInstance` or `assertIsNotNone` replaced by `assertEqual` on the same expression. |
+| Added assertion or test | Calls the program and asserts. It assigns only to what it created. |
+| Rename | The body stays, or differs only by the changes above. |
+| Retirement | The request asks for the removal, the program no longer defines the name, and every assertion of the test uses it. |
+
+Anything else is refused before a check runs: a weaker or removed assertion, another input, a skip or decorator, setup,
+imports, helpers, a duplicate name, or a module that is removed. A test that asserts from a table or in a loop, or
+whose value becomes an exception, cannot be revised yet; add a test method, or change it in the project's own review.
+
+**What is run.** After the ordinary approval of the exact tree, whole suites on isolated trees: original tests on the
+original code, revised on the candidate, revised on the original, original on the candidate. The engine also composes
+modules from the original's text with one revised assertion at a time, and with all of them and nothing the candidate
+added, so a first failure cannot hide a second one. Every collected identity must have the expected outcome, and every
+expected failure must be at its revised assertion. With `n` the most revisions in one test, that is up to `2n + 3`
+suite runs beyond the usual two, fewer when trees are identical.
+
+**What decides.** The reviewer returns one finding per changed test (relevance, retained coverage, whether a wrong
+implementation still fails) and any "no" blocks. There is no second approval; the ordinary Accept is still required.
+The record is bound to the project, run, base, candidate tree, check configuration, selected checks and that review,
+and is compared with a fresh reading of the Git trees when the run finishes, when it is revised, and at Accept.
+
 ### Approving an edit to a protected test expectation
 
 When a direct request names a new expected value for a behavior that a

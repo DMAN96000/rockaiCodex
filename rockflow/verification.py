@@ -271,16 +271,17 @@ def compare_protected_failures(proof, check, names, before, after):
                  reason="The same protected assertions failed on the original revision and passed on the candidate.")
 
 
-def inventory_problem(before, after, not_automated=()):
+def inventory_problem(before, after, not_automated=(), reconciled=()):
     """not_automated: new tests declared as UI observations that could not run here. Reported as skipped, never
-    as passed, they go to a manual check under its own status instead of failing the inventory."""
+    as passed, they go to a manual check under its own status instead of failing the inventory.
+    reconciled: tests renamed or retired by accepted edits, whose own evidence is required separately (evolution)."""
     for side, row in (("original", before), ("candidate", after)):
         if not row.get("inventory_complete"):
             return f"The {side} check did not report a complete inventory of unittest identities. " + row.get("inventory_diagnostic", "")
     previous = before["unittest_outcomes"]
     current = after["unittest_outcomes"]
-    lost = sorted(name for name, case in previous.items() if name not in current or (
-        current[name]["status"] != case["status"] and current[name]["status"] != "ok"))
+    lost = sorted(name for name, case in previous.items() if (name not in current and name not in reconciled) or (
+        name in current and current[name]["status"] != case["status"] and current[name]["status"] != "ok"))
     if lost:
         return "Previously collected tests are missing or no longer pass: " + ", ".join(lost[:12])
     new_skips = sorted(name for name in current.keys() - previous.keys()

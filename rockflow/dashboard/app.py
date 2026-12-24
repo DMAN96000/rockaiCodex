@@ -1019,11 +1019,18 @@ def main():
             st.caption(md(location))
             st.code(values + "\n" + "\n".join(V.expectation_evidence(proof)), language=None, wrap_lines=True)
 
+    def evolved_tests(proof):
+        lines = V.test_evolution(proof)
+        if lines:
+            label("Changed project tests")
+            st.code("\n".join(lines), language=None, wrap_lines=True)
+
     def detail_proof(run):
         proof = run["proof_of_fix"]
         title, tone, sentence = V.proof_copy(run)
         st.markdown(f":{tone}[●] **{title}**  \n{md(sentence)}")
         expectation_evidence(proof)
+        evolved_tests(proof)
         requested_observations(proof)
         ui_evidence(run, proof)
         if proof.get("fail_to_pass"):
@@ -1098,6 +1105,7 @@ def main():
                                 + ([f"**Proof** :{copy[1]}[●] {md(copy[0])}. {md(copy[2])}"] if copy else [])))
         proof = run.get("proof_of_fix") or {}
         expectation_evidence(proof)
+        evolved_tests(proof)
         requested_observations(proof)
         ui_evidence(run, proof)
         for row in proof.get("registered_comparisons", []):

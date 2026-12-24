@@ -1,0 +1,620 @@
+"""Existing project tests that change with the behavior they assert, in a disposable fictional project.
+
+garden/notes.py has tidy(" Red Fern ") -> "red fern" and slug(). The project owner lists tests/test_notes.py in the
+check's project_tests. The request makes tidy join its words with "-": the revised test expects "red-fern", which the
+original does not return, and the lowercase, trim and empty-input checks stay as they are.
+
+Model replies are scripted. Git, the project's unittest runs on the local runner, approvals and acceptance are real
+and stay inside the temporary directory.
+"""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from example.dashboard.fixture import MODELS
+from rockflow import evolution
+from rockflow.core import Settings, Stop, load, save
+from rockflow.engine import Engine
+from rockflow.git import GitRepo
+from rockflow.onboarding import regression_check
+from rockflow.workspace import Workspace
+from test_verification_workflow import approval
+
+
+REQUEST = "tidy joins the words of a plant name with a hyphen."
+SOURCE, NOTES, TAGS, SUPPORT, ADDED = "notes.py", "tests/test_notes.py", "tests/test_tags.py", "tests/support.py", "tests/test_more.py"
+BEFORE = '''def tidy(text):
+    return text.strip().lower()
+
+
+def label(text):
+    return text.title()
+
+
+def slug(text):
+    return text.lower().replace(" ", "_")
+'''
+AFTER = BEFORE.replace("text.strip().lower()", 'text.strip().lower().replace(" ", "-")')
+FERN = '        self.assertEqual(notes.tidy(" Red Fern "), "red fern")\n'
+HYPHEN = FERN.replace('"red fern"', '"red-fern"')
+HEAD = "import unittest\nimport notes\n\n\nclass Notes(unittest.TestCase):\n"
+KEEP = '''    def test_lowercase(self):
+        self.assertEqual(notes.tidy("MOSS"), "moss")
+
+    def test_trim(self):
+        self.assertEqual(notes.tidy("  moss "), "moss")
+
+    def test_empty(self):
+        self.assertEqual(notes.tidy(""), "")
+'''
+TIDY = "    def test_tidy(self):\n" + FERN
+TESTS = HEAD + TIDY + "\n" + KEEP
+TAG_TESTS = ("import unittest\nimport notes\n\n\nclass Tags(unittest.TestCase):\n    def test_slug(self):\n"
+             '        self.assertEqual(notes.slug("Red Moss"), "red_moss")\n')
+CODE = dict(path=SOURCE, old=BEFORE, new=AFTER)
+VALUE = dict(path=NOTES, old=FERN, new=HYPHEN)
+LABEL = NOTES + "::Notes.test_tidy"
+
+
+def revised(old, new):
+    return dict(path=NOTES, old=old, new=new)
+
+
+def findings(rows, **changes):
+    return [dict(dict(test=row["test"], change=row["change"], relevant=True, coverage_retained=True, rejects_incorrect=True,
+                      incorrect_implementation="tidy that leaves the space in place for " + row["test"],
+                      evidence="The diff and the recorded runs show what " + row["test"] + " asserts."), **changes)
+            for row in rows]
+
+
+class Model:
+    label = "scripted plant names"
+
+    def __init__(self, rounds, verdict="pass", judge=findings, plan=None):
+        self.rounds, self.verdict, self.judge, self.planned = rounds, verdict, judge, plan
+        self.implement_calls, self.plan_calls, self.contexts, self.reviewed, self.feedback = 0, 0, {}, [], []
+
+    def for_model(self, entry):
+        return self
+
+    def complete(self, role, system, ctx):
+        if role == "intake":
+            return {"action": "change", "target": "garden"}
+        if role in ("plan", "implement") and not ctx["observations"]:
+            return {"inspect": {"reads": [SOURCE, NOTES]}}
+        self.contexts[role] = ctx
+        if role == "plan":
+            self.plan_calls += 1
+            paths = sorted({e["path"] for edits in self.rounds for e in edits if isinstance(e, dict)})
+            if self.planned and self.plan_calls == 1:
+                paths = self.planned
+            return dict(summary="Join words with a hyphen", steps=["Change tidy and what its test expects."], paths=paths, checks=[])
+        if role == "implement":
+            edits = self.rounds[min(self.implement_calls, len(self.rounds) - 1)]
+            self.implement_calls += 1
+            self.feedback.append(ctx.get("feedback"))
+            if edits == ["replan"]:
+                return {"replan": NOTES + " asserts the value this request changes"}
+            return dict(summary="Join words with a hyphen", edits=[dict(e) for e in edits])
+        if role == "review":
+            self.reviewed.append(ctx)
+            reply = dict(verdict="pass", findings=[], summary="The change matches the request.")
+            if self.verdict == "block":
+                reply = dict(verdict="block", summary="Needs work.", findings=[dict(path=SOURCE, issue="Tabs are not joined.")])
+            rows = (ctx.get("test_evolution") or {}).get("tests")
+            if rows and self.judge:
+                reply["test_findings"] = self.judge(rows)
+            return reply
+        raise AssertionError(role)
+
+
+class Garden(unittest.TestCase):
+    corrections = 0
+    tests, source = TESTS, BEFORE
+    project_tests = [NOTES]
+    extra_files = {}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        project = self.root / "garden"
+        files = {SOURCE: self.source, NOTES: self.tests, TAGS: TAG_TESTS, SUPPORT: "PLANTS = ('fern',)\n",
+                 "tests/data.json": "[]\n", **self.extra_files}
+        for name, content in files.items():
+            (project / name).parent.mkdir(parents=True, exist_ok=True)
+            (project / name).write_text(content)
+        self.repo = GitRepo(project)
+        self.repo.init("main")
+        self.repo.git("config", "user.name", "Fictional garden author")
+        self.repo.git("config", "user.email", "garden@example.invalid")
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-m", "Tidy fictional plant names")
+        self.base = self.repo.head("main")
+        check = regression_check(sys.executable, "unittest", sorted(files), [NOTES, TAGS])
+        if self.project_tests:
+            check["project_tests"] = list(self.project_tests)
+        self.config = self.root / "garden.json"
+        save(self.config, {"repo": "garden", "storage": "runs", "base": "main", "read": ["*"], "write": ["*.py", "tests/*"],
+                           "corrections": self.corrections, "adapter": "workflow_apps:AppModel",
+                           "checks": self.checks(check)})
+        self.ws = Workspace(self.root / "home")
+        save(self.ws.home / "projects.json", {"projects": [dict(id="garden", name="garden", config=str(self.config))]})
+        save(self.ws.home / "models.json", MODELS)
+        self.chat = self.ws.create_conversation("garden")["id"]
+
+    def checks(self, check):
+        return [check]
+
+    def send(self, *edits, request=REQUEST, rounds=None, **options):
+        self.model = Model(rounds or [list(edits)], **options)
+        patcher = patch("rockflow.conversation.load_model", return_value=self.model)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return self.ws.send(self.chat, request)
+
+    def finish(self, *edits, **options):
+        run = self.send(*edits, **options)
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+        self.assertNotIn("protected_expectation_review", run)
+        return self.ws.send(self.chat, approval(run))
+
+    def ready(self, *edits, **options):
+        run = self.finish(*edits, **options)
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertTrue(self.ws.acceptance("garden", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+        return run
+
+    def held(self, run, *shown):
+        self.assertEqual(run["status"], "blocked", run.get("question") or run["status"])
+        for text in shown:
+            self.assertIn(text, run["error"])
+        self.assertFalse(self.ws.acceptance("garden", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+        return run
+
+    def unrun(self, run, *shown):
+        """Refused from the staged trees: no check ran on it and nobody was asked to approve one."""
+        self.held(run, *shown)
+        self.assertFalse(any("checks" in attempt for attempt in run["attempts"]))
+        self.assertEqual(self.model.reviewed, [])
+        self.assertNotIn("test_review_tree", run)
+        return run
+
+    def again(self):
+        self.chat = self.ws.create_conversation("garden")["id"]
+
+
+class BehaviorChange(Garden):
+    def test_the_revised_value_is_proven_on_all_four_combinations_and_accepted(self):
+        run = self.ready(CODE, VALUE)
+        proof, record = run["proof_of_fix"], run["proof_of_fix"]["test_evolution"]
+        self.assertEqual((proof["status"], record["status"], record["kind"]),
+                         (evolution.STATUS, "demonstrated", "behavior_change"))
+        combinations = {(r["tests"], r["code"]): r for r in record["runs"]}
+        self.assertEqual({key: combinations[key]["exit"] for key in (("original", "original"), ("revised", "candidate"),
+                          ("revised", "original"), ("original", "candidate"))},
+                         {("original", "original"): 0, ("revised", "candidate"): 0, ("revised", "original"): 1, ("original", "candidate"): 1})
+        self.assertEqual({r["tests_run"] for r in combinations.values()}, {5})
+        row, = record["tests"]
+        self.assertEqual((row["test"], row["change"]), (LABEL, "behavior_change"))
+        self.assertIn('"red fern"', row["assertions"][0]["old"])
+        self.assertIn('"red-fern"', row["assertions"][0]["new"])
+        self.assertEqual((row["assertions"][0]["original_returned"], row["assertions"][0]["candidate_returned"]),
+                         ("'red fern'", "'red-fern'"))
+        self.assertEqual({k: record["binding"][k] for k in ("run", "base", "tree", "check_names")},
+                         dict(run=run["id"], base=self.base, tree=run["candidate_tree"], check_names=["regression"]))
+        # An ordinary Accept, bound to the preview, is what moves the branch.
+        acceptance = self.ws.acceptance("garden", run["id"], include_diff=True)
+        self.ws.accept("garden", run["id"], run["commit"], preview_id=acceptance["preview_id"])
+        self.assertEqual(self.repo.head("main"), run["commit"])
+        self.assertEqual((self.repo.root / NOTES).read_text(), TESTS.replace(FERN, HYPHEN))
+
+    def test_the_models_are_told_what_may_change_and_what_is_enforced(self):
+        self.ready(CODE, VALUE)
+        for role in ("plan", "implement"):
+            self.assertEqual(self.model.contexts[role]["test_evolution"]["paths"], [NOTES])
+        self.assertEqual([r["test"] for r in self.model.reviewed[0]["test_evolution"]["tests"]], [LABEL])
+
+    def test_the_operator_is_told_which_existing_test_changes_before_approval(self):
+        run = self.send(CODE, VALUE)
+        self.assertIn("test_tidy", run["question"])
+        self.assertIn('"red-fern"', run["question"])
+        self.assertIn("Run reviewed tests", run["question"])
+
+    def test_an_added_test_in_the_same_module_is_collected_and_run(self):
+        extra = KEEP + '\n    def test_three_words(self):\n        self.assertEqual(notes.tidy("Tall Red Fern"), "tall-red-fern")\n'
+        run = self.ready(CODE, VALUE, revised(KEEP, extra))
+        rows = {r["test"]: r["change"] for r in run["proof_of_fix"]["test_evolution"]["tests"]}
+        self.assertEqual(rows, {LABEL: "behavior_change", NOTES + "::Notes.test_three_words": "added"})
+        self.assertEqual(run["attempts"][-1]["checks"][0]["unittest_outcomes"]["test_notes.Notes.test_three_words"]["status"], "ok")
+
+    def test_a_requested_literal_call_needs_no_second_approval(self):
+        run = self.ready(CODE, VALUE, request='notes.tidy(" Red Fern ") should return "red-fern".')
+        self.assertEqual(run["proof_of_fix"]["status"], "requested_examples_demonstrated")
+        self.assertEqual(run["proof_of_fix"]["test_evolution"]["kind"], "behavior_change")
+        self.assertNotIn("approved_expectation", run)
+
+    def test_an_expected_value_held_in_a_variable(self):
+        old = '        expected = "red fern"\n        self.assertEqual(notes.tidy(" Red Fern "), expected)\n'
+        new = old.replace("red fern", "red-fern")
+        self.commit(NOTES, TESTS.replace(FERN, old))
+        run = self.ready(CODE, revised(old, new))
+        self.assertEqual(run["proof_of_fix"]["status"], evolution.STATUS)
+
+    def commit(self, path, content):
+        (self.repo.root / path).write_text(content)
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-m", "Another fictional original")
+        self.base = self.repo.head("main")
+
+
+class StrengthAndNames(BehaviorChange):
+    """Changes that keep the behavior, and changes that take evidence away."""
+    test_the_revised_value_is_proven_on_all_four_combinations_and_accepted = None
+    test_the_models_are_told_what_may_change_and_what_is_enforced = None
+    test_the_operator_is_told_which_existing_test_changes_before_approval = None
+    test_an_added_test_in_the_same_module_is_collected_and_run = None
+    test_a_requested_literal_call_needs_no_second_approval = None
+    test_an_expected_value_held_in_a_variable = None
+    SAME = "Refactor tidy without changing behavior."
+    REFACTORED = dict(path=SOURCE, old="    return text.strip().lower()", new="    trimmed = text.strip()\n    return trimmed.lower()")
+
+    def test_a_stronger_assertion_and_a_rename_are_a_refactor(self):
+        weak = TIDY.replace(FERN, '        self.assertTrue(notes.tidy(" Red Fern "))\n')
+        self.commit(NOTES, HEAD + weak + "\n" + KEEP)
+        run = self.ready(self.REFACTORED, revised(weak, TIDY), revised("def test_trim", "def test_outer_spaces"), request=self.SAME)
+        record = run["proof_of_fix"]["test_evolution"]
+        self.assertEqual(record["kind"], "refactor")
+        self.assertEqual({r["test"].rsplit(".")[-1]: r["change"] for r in record["tests"]},
+                         {"test_tidy": "strengthened", "test_outer_spaces": "renamed"})
+        self.assertNotEqual(run["proof_of_fix"]["status"], evolution.STATUS)
+
+    def test_a_refactor_may_not_revise_an_expected_value(self):
+        self.unrun(self.send(CODE, VALUE, request=self.SAME), "behavior-preserving")
+
+    def test_weaker_skipped_removed_and_unrelated_edits_are_refused_before_anything_runs(self):
+        cases = {
+            "a weaker assertion": (FERN, '        self.assertTrue(notes.tidy(" Red Fern "))\n', "removes or weakens"),
+            "not equal": (FERN, FERN.replace("assertEqual", "assertNotEqual"), "removes or weakens"),
+            "another input": (FERN, '        self.assertEqual(notes.tidy("Red-Fern"), "red-fern")\n', "removes or weakens"),
+            "a skip": (TIDY, '    @unittest.skip("later")\n' + TIDY, "decorator"),
+            "a skip in the body": (FERN, '        self.skipTest("later")\n' + FERN, "statement"),
+            "a removed test": (TIDY + "\n", "", "Notes.test_tidy is removed"),
+            "a test that is no longer collected": ("def test_trim", "def check_trim", "outside its test methods"),
+            "an early return": (FERN, "        return\n" + HYPHEN, "statement"),
+            "a removed assertion": (FERN, "        pass\n", "removes or weakens"),
+            "a harness edit": ("import notes\n", "import notes\nnotes.tidy = lambda text: 'red-fern'\n", "outside its test methods"),
+            "setUp": (TIDY, "    def setUp(self):\n        pass\n\n" + TIDY, "outside its test methods"),
+            "a computed value": (FERN, FERN.replace('"red fern"', 'notes.tidy(" Red Fern ")'), "removes or weakens"),
+            "an empty test": (KEEP, KEEP + "\n    def test_new(self):\n        self.assertTrue(True)\n", "asserts nothing"),
+            "a test that patches the program": (KEEP, KEEP + "\n    def test_a(self):\n        notes.tidy = str\n"
+                                                '        self.assertEqual(notes.tidy("a"), "a")\n', "test_a"),
+            "only a comment": (FERN, FERN.rstrip("\n") + "  # plants\n", "changes no test"),
+            "a test defined twice": (KEEP, KEEP + '\n    def test_trim(self):\n        self.assertEqual(notes.tidy("a"), "a")\n', "twice"),
+        }
+        for name, (old, new, shown) in cases.items():
+            with self.subTest(name):
+                self.again()
+                self.unrun(self.send(CODE, revised(old, new)), shown, NOTES)
+
+    def test_a_revised_value_the_original_already_returns_is_refused(self):
+        """The code did not change what the test observes, so the edit demonstrates nothing."""
+        contains = '        self.assertIn("red fern", notes.tidy(" Red Fern "))\n'
+        self.commit(NOTES, TESTS.replace(FERN, contains))
+        run = self.finish(CODE, revised(contains, contains.replace("red fern", "red")))
+        self.held(run, "test_tidy", "did not fail on the original code")
+
+    def test_tests_alone_may_be_strengthened_but_not_revised(self):
+        weak = TIDY.replace(FERN, '        self.assertTrue(notes.tidy(" Red Fern "))\n')
+        self.commit(NOTES, HEAD + weak + "\n" + KEEP)
+        request = "Tests only: check the exact tidy result."
+        run = self.ready(revised(weak, TIDY), request=request)
+        self.assertNotEqual(run["proof_of_fix"]["status"], evolution.STATUS)
+        self.again()
+        run = self.finish(revised('tidy(""), ""', 'tidy(""), "-"'), request=request)
+        self.held(run, "test_empty")
+
+    def test_a_correction_can_replace_a_refused_test_edit(self):
+        config = load(self.config)
+        config["corrections"] = 1
+        save(self.config, config)
+        weak = '        self.assertTrue(notes.tidy(" Red Fern "))\n'
+        run = self.ready(rounds=[[CODE, revised(FERN, weak)], [revised(weak, HYPHEN)]])
+        self.assertIn("removes or weakens", json.dumps(self.model.feedback[1]["test_evolution"]))
+        self.assertEqual(run["proof_of_fix"]["status"], evolution.STATUS)
+
+
+class Retirement(Garden):
+    tests = TESTS + '\n    def test_label(self):\n        self.assertEqual(notes.label("fern"), "Fern")\n'
+    LABEL_TEST = '\n    def test_label(self):\n        self.assertEqual(notes.label("fern"), "Fern")\n'
+    GONE = dict(path=SOURCE, old="def label(text):\n    return text.title()\n\n\n", new="")
+    DROP = revised(LABEL_TEST, "")
+    REMOVE = "Remove the label function."
+
+    def test_a_removed_feature_retires_its_test_with_evidence(self):
+        run = self.ready(self.GONE, self.DROP, request=self.REMOVE)
+        record = run["proof_of_fix"]["test_evolution"]
+        self.assertEqual((run["proof_of_fix"]["status"], record["kind"]), (evolution.STATUS, "retirement"))
+        row, = record["tests"]
+        self.assertEqual((row["test"], row["change"], row["removed_names"]), (NOTES + "::Notes.test_label", "retired", ["label"]))
+
+    def test_a_test_is_not_retired_without_the_request_or_the_removal(self):
+        self.unrun(self.send(self.GONE, self.DROP), "Notes.test_label is removed")
+        self.again()
+        self.unrun(self.send(CODE, self.DROP, request=self.REMOVE), "Notes.test_label is removed")
+
+    def test_a_feature_that_only_moved_is_not_retired(self):
+        moved = dict(path="labels.py", old="", new="def label(text):\n    return text.title()\n")
+        self.unrun(self.send(self.GONE, moved, self.DROP, request=self.REMOVE), "Notes.test_label is removed")
+
+    def test_a_retirement_does_not_cover_another_change_to_the_code(self):
+        both = BEFORE.replace(self.GONE["old"], "").replace('replace(" ", "_")', 'replace(" ", "_").strip("_")')
+        self.held(self.finish(dict(path=SOURCE, old=BEFORE, new=both), self.DROP, request=self.REMOVE), "nverified")
+
+
+class Unrelated(Garden):
+    """Failures the revised expectation does not explain, including those a first expected failure would hide."""
+    MASKED = TESTS.replace(FERN, FERN + '        self.assertEqual(notes.label("red fern"), "Red Fern")\n')
+
+    def test_another_test_that_breaks_is_not_covered(self):
+        broken = AFTER.replace('.replace(" ", "_")', '.replace(" ", "+")')
+        self.held(self.finish(dict(path=SOURCE, old=BEFORE, new=broken), VALUE), "test_slug")
+
+    def test_a_second_revised_assertion_is_proven_on_its_own(self):
+        """assertIn("Red", ...) passes on both versions. It sits behind the first, expected failure on the original."""
+        second = '        self.assertIn("Red Fern", notes.label("red fern"))\n'
+        (self.repo.root / NOTES).write_text(TESTS.replace(FERN, FERN + second))
+        self.repo.git("commit", "-am", "Two assertions in one test")
+        self.base = self.repo.head("main")
+        run = self.finish(CODE, revised(FERN + second, HYPHEN + second.replace('"Red Fern"', '"Red"')))
+        self.held(run, "test_tidy", "did not fail on the original code")
+
+    def test_a_revised_value_read_in_a_loop_is_refused(self):
+        loop = ('        expected = "red fern"\n        for text in (" Red Fern ", "RED FERN"):\n'
+                "            self.assertEqual(notes.tidy(text), expected)\n")
+        (self.repo.root / NOTES).write_text(TESTS.replace(FERN, loop))
+        self.repo.git("commit", "-am", "Assert in a loop")
+        self.base = self.repo.head("main")
+        self.unrun(self.send(CODE, revised('expected = "red fern"', 'expected = "red-fern"')), "test_tidy")
+
+    def test_two_revised_assertions_that_both_change_are_each_shown(self):
+        second = '        self.assertEqual(notes.tidy("Tall Moss"), "tall moss")\n'
+        (self.repo.root / NOTES).write_text(TESTS.replace(FERN, FERN + second))
+        self.repo.git("commit", "-am", "Two assertions in one test")
+        self.base = self.repo.head("main")
+        run = self.ready(CODE, revised(FERN + second, HYPHEN + second.replace("tall moss", "tall-moss")))
+        row, = run["proof_of_fix"]["test_evolution"]["tests"]
+        self.assertEqual([a["candidate_returned"] for a in row["assertions"]], ["'red-fern'", "'tall-moss'"])
+
+    def test_a_test_added_beside_it_cannot_make_an_original_assertion_pass(self):
+        """The added module replaces label() on import, so the candidate's own suite is green. The original tests, run
+        on the candidate without it, are not."""
+        broken = AFTER.replace("text.title()", "text.upper()")
+        rider = ("import unittest\nimport notes\n\nnotes.label = lambda text: text.title()\n\n\nclass More(unittest.TestCase):\n"
+                 '    def test_two(self):\n        self.assertEqual(notes.tidy("a b"), "a-b")\n')
+        (self.repo.root / NOTES).write_text(self.MASKED)
+        self.repo.git("commit", "-am", "Assert the label too")
+        self.base = self.repo.head("main")
+        run = self.finish(dict(path=SOURCE, old=BEFORE, new=broken), VALUE, dict(path="tests/test_a.py", old="", new=rider))
+        self.held(run, "test_tidy")
+
+
+class Protected(Garden):
+    """What stays closed whatever the owner declared, refused while planning."""
+
+    def refused(self, run, shown="protected by check"):
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "policy"), run.get("error"))
+        self.assertIn(shown, run["error"])
+        self.assertEqual(self.model.implement_calls, 0)
+
+    def test_tests_that_are_not_declared_helpers_and_fixtures(self):
+        for path, old, new in ((TAGS, "red_moss", "red-moss"), (SUPPORT, "'fern',", "'fern', 'ivy'"), ("tests/data.json", "[]", "[1]")):
+            with self.subTest(path):
+                self.again()
+                self.refused(self.send(CODE, VALUE, dict(path=path, old=old, new=new)))
+
+
+class DeclaredTooWidely(Protected):
+    """A pattern over the whole directory opens test modules only."""
+    project_tests = ["tests/*"]
+    extra_files = {"tests/test_shared.py": "import unittest\nPLANT = 'fern'\n\n\nclass Shared(unittest.TestCase):\n    def test_plant(self):\n"
+                                           "        self.assertEqual(PLANT, 'fern')\n",
+                   "tests/test_user.py": "import unittest\nfrom test_shared import PLANT\n\n\nclass User(unittest.TestCase):\n"
+                                         "    def test_it(self):\n        self.assertEqual(PLANT, 'fern')\n"}
+
+    def test_tests_that_are_not_declared_helpers_and_fixtures(self):
+        for path, old, new in ((SUPPORT, "'fern',", "'fern', 'ivy'"), ("tests/data.json", "[]", "[1]"),
+                               ("tests/test_shared.py", "(PLANT, 'fern')", "(PLANT, 'ivy')")):
+            with self.subTest(path):
+                self.again()
+                self.refused(self.send(CODE, VALUE, dict(path=path, old=old, new=new)))
+
+
+class AnotherCheckProtectsIt(Protected):
+    """A second check that protects the file, hides it, probes with it or names it in its command keeps it closed."""
+    OTHERS = {
+        "a hidden check": dict(name="hidden", kind="behavioral", visibility="hidden", argv=[sys.executable, "-c", "pass"], protected_paths=[NOTES]),
+        "a hard protection": dict(name="other", kind="static", argv=[sys.executable, "-c", "pass"], protected_paths=["tests/test_notes.py"]),
+        "a probe": dict(name="probe", kind="behavioral", baseline=True, ui_probe=True, argv=[sys.executable, "-c", "pass"], protected_paths=[NOTES]),
+        "a command": dict(name="named", kind="behavioral", argv=[sys.executable, "-m", "unittest", "tests.test_notes"]),
+        "a second discovery": dict(name="twice", kind="behavioral", argv=[sys.executable, "-m", "unittest", "discover", "-s", "tests"]),
+    }
+
+    def test_tests_that_are_not_declared_helpers_and_fixtures(self):
+        original = load(self.config)
+        for name, other in self.OTHERS.items():
+            with self.subTest(name):
+                save(self.config, dict(original, checks=[*original["checks"], other]))
+                self.again()
+                self.refused(self.send(CODE, VALUE))
+
+    def test_a_local_reference_input_stays_read_only(self):
+        save(self.config, dict(load(self.config), local_read=[NOTES]))
+        self.again()
+        self.refused(self.send(CODE, VALUE), "")
+
+
+class NotDeclared(Protected):
+    """The check register generates declares nothing: its refusal and wording are the same as before."""
+    project_tests = []
+
+    def test_tests_that_are_not_declared_helpers_and_fixtures(self):
+        self.refused(self.send(CODE, VALUE), "Existing regression files are protected by check policy")
+
+
+class Replan(Garden):
+    corrections = 2
+
+    def test_an_edit_outside_the_plan_is_refused_until_it_is_planned(self):
+        run = self.send(rounds=[[CODE, VALUE], ["replan"], [CODE, VALUE]], plan=[SOURCE])
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+        self.assertIn("replan", self.model.feedback[1]["edit_error"])
+        self.assertEqual((self.model.plan_calls, list(run["plan"]["paths"])), (2, [SOURCE, NOTES]))
+
+
+class IndependentReview(Garden):
+    def test_a_blocking_review_or_a_failed_test_finding_blocks(self):
+        self.held(self.finish(CODE, VALUE, verdict="block"))
+        for field in ("relevant", "coverage_retained", "rejects_incorrect"):
+            with self.subTest(field):
+                self.again()
+                run = self.held(self.finish(CODE, VALUE, judge=lambda rows, f=field: findings(rows, **{f: False})))
+                self.assertEqual(run["attempts"][-1]["review"]["verdict"], "block")
+
+    def test_a_generic_pass_without_each_test_is_not_a_review(self):
+        for judge in (None, lambda rows: [], lambda rows: findings(rows, evidence="ok"), lambda rows: findings(rows, test="another")):
+            with self.subTest(judge=judge):
+                self.again()
+                self.held(self.finish(CODE, VALUE, judge=judge))
+
+
+class Binding(Garden):
+    def test_stale_or_missing_evidence_is_refused_at_accept(self):
+        run = self.ready(CODE, VALUE)
+        path = Path(self.ws.view(self.chat)["turns"][-1]["run_directory"]) / "run.json"
+        saved = load(path)
+
+        def tests(state):
+            return state["proof_of_fix"]["test_evolution"]
+
+        changes = {
+            "no record": lambda s: s["proof_of_fix"].pop("test_evolution"),
+            "another run": lambda s: tests(s)["binding"].update(run="another"),
+            "another base": lambda s: tests(s)["binding"].update(base="0" * 40),
+            "another tree": lambda s: tests(s)["binding"].update(tree="0" * 40),
+            "another project": lambda s: tests(s)["binding"].update(project="another"),
+            "another check configuration": lambda s: tests(s)["binding"].update(checks="another"),
+            "another selected check": lambda s: s.update(approved_check_names=["regression", "lint"]),
+            "another approved tree": lambda s: s.update(approved_test_tree="0" * 40),
+            "another recorded result": lambda s: tests(s)["runs"][-1].update(exit=9),
+            "another inventory": lambda s: tests(s).update(tests=[]),
+            "no review of the test": lambda s: s["attempts"][-1]["review"].pop("test_findings"),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                state = json.loads(json.dumps(saved))
+                change(state)
+                save(path, state)
+                report = self.ws.acceptance("garden", run["id"])
+                self.assertEqual((report["eligible"], report["state"]), (False, "outdated_proof"), report)
+        save(path, saved)
+        self.assertTrue(self.ws.acceptance("garden", run["id"])["eligible"])
+
+    def test_a_changed_check_configuration_ends_the_evidence(self):
+        run = self.ready(CODE, VALUE)
+        config = load(self.config)
+        config["checks"][0]["project_tests"] = ["tests/test_*.py"]
+        save(self.config, config)
+        try:
+            self.assertFalse(self.ws.acceptance("garden", run["id"])["eligible"])
+        except Stop:
+            pass
+
+    def test_an_approval_covers_one_tree(self):
+        run = self.send(CODE, VALUE)
+        checkout = Path(run["checkout"])
+        (checkout / NOTES).write_text(TESTS.replace(FERN, HYPHEN.replace("red-fern", "red")))
+        self.repo.git("add", NOTES, cwd=checkout)
+        with self.assertRaises(Stop):
+            self.ws.send(self.chat, approval(run))
+        self.assertEqual(self.model.reviewed, [])
+
+
+class TargetSelection(Garden):
+    def test_an_option_may_target_exactly_what_a_plan_may(self):
+        from rockflow import items
+        engine = Engine(Settings.parse(load(self.config), self.config.parent), None)
+
+        class Explorer:
+            read_paths = {NOTES, TAGS, SUPPORT}
+        scope = engine._target_scope(self.repo, self.base, Explorer, {})
+        problems = {path: items.target_problems(dict(path=path, operation="modify"), scope) for path in Explorer.read_paths}
+        self.assertEqual(problems, {NOTES: [], TAGS: ["target_protected"], SUPPORT: ["target_protected"]})
+
+
+class Inventory(unittest.TestCase):
+    """Reading one test method against another, without a project."""
+
+    def changes(self, before, after):
+        import ast
+        old, new = (ast.parse("def test_a(self):\n" + body).body[0] for body in (before, after))
+        units, problems = evolution._changes(old, new)
+        return [unit.kind for unit in units], bool(problems)
+
+    def test_what_counts_as_revised_stronger_and_weaker(self):
+        for before, after, kinds, refused in (
+                ("self.assertEqual(f(1), 2)", "self.assertEqual(f(1), 3)", ["revised"], False),
+                ("self.assertEqual([1], f(1))", "self.assertEqual([2], f(1))", ["revised"], False),
+                ("assert f(1) == 2", "assert f(1) == 3", ["revised"], False),
+                ("self.assertTrue(f(1))", "self.assertFalse(f(1))", ["revised"], False),
+                ("self.assertIn('a', f(1))", "self.assertEqual(f(1), 'cab')", ["strengthened"], False),
+                ("self.assertTrue(f(1))", "self.assertEqual(f(1), 0)", None, True),
+                ("self.assertEqual(f(1), 2)", "self.assertEqual(f(2), 2)", None, True),
+                ("self.assertEqual(f(1), 2)", "self.assertEqual(f(1), g(1))", None, True),
+                ("self.assertEqual(f(1), 2)", "self.assertGreater(f(1), 0)", None, True),
+                ("self.assertLess(f(1), 2)", "self.assertLess(f(1), 9)", None, True),
+                ("self.assertEqual(f(1), 2)", "self.assertEqual(f(1), 2)\n self.assertIsNone(g())", ["added"], False),
+                ("self.assertEqual(f(1), 2)", "self.assertEqual(f(1), 2)\n self.assertIsNone(setattr(m, 'f', g))", None, True),
+                ("x = 1\n self.assertEqual(f(x), 2)", "x = 5\n self.assertEqual(f(x), 2)", None, True)):
+            with self.subTest(after=after):
+                found, problem = self.changes(" " + before, " " + after)
+                self.assertEqual(problem, refused)
+                if not refused:
+                    self.assertEqual(found, kinds)
+
+
+class Compatibility(Garden):
+    def test_a_project_that_declares_nothing_keeps_its_recorded_policy(self):
+        from dataclasses import asdict
+        from hashlib import sha256
+        raw = load(self.config)
+        raw["checks"][0].pop("project_tests")
+        settings = Settings.parse(raw, self.config.parent)
+        policy = asdict(settings)
+        policy.pop("local_read"), policy.pop("budgets")
+        for check in policy["checks"]:  # The schema before project_tests, by the names it hashed.
+            for field in ("applies_when", "purpose", "failure_report", "exclusive_group", "regression_cases", "case_test_class",
+                          "literal_choices", "ui_probe", "project_tests"):
+                if not check[field]:
+                    del check[field]
+        self.assertEqual(Engine(settings, None).policy, sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest())
+
+
+class Registration(unittest.TestCase):
+    def test_only_a_mandatory_visible_unittest_discovery_can_declare_project_tests(self):
+        from rockflow.core import Check
+        check = dict(regression_check("python", "unittest", [NOTES], [NOTES]), project_tests=[NOTES])
+        self.assertEqual(Check.parse(check).project_tests, (NOTES,))
+        for change in (dict(always=False), dict(visibility="hidden"), dict(baseline=False), dict(argv=["python", "-m", "pytest"]),
+                       dict(kind="static"), dict(project_tests="tests")):
+            with self.subTest(change=change), self.assertRaises(Stop):
+                Check.parse({**check, **change})
+
+
+if __name__ == "__main__":
+    unittest.main()

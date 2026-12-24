@@ -9,6 +9,7 @@ import re
 from rockflow import actions
 from rockflow import attachments as screenshots
 from rockflow.case_data import displayed_proof, evidence_statement
+from rockflow.evolution import describe
 from rockflow import guidance as specialist
 from rockflow import items as contract
 from rockflow.continuity import EXPERIMENT, describe as describe_follow_up
@@ -148,6 +149,8 @@ def proof_copy(run):
         return "Behavior changed", "orange", proof["reason"] + " The request asked to keep behavior the same."
     if status == "requested_examples_demonstrated":
         return "Requested examples observed", "blue", proof["reason"]
+    if status == "evolution_demonstrated":
+        return "Changed tests verified on both versions", "blue", proof["reason"]
     if status == "assertion_demonstrated":
         return "Named assertion demonstrated", "blue", proof["reason"]
     if status == "ui_behavior_demonstrated":
@@ -192,7 +195,7 @@ def caveats(run):
     out = []
     copy = proof_copy(run)
     proof = (run or {}).get("proof_of_fix") or {}
-    if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "requested_examples_demonstrated",
+    if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "requested_examples_demonstrated", "evolution_demonstrated",
                                              "ui_behavior_demonstrated", "not_applicable"):
         out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
     listed = (run or {}).get("manual_preview") or {}
@@ -632,6 +635,16 @@ def expectation_evidence(proof):
                      f"{revised['candidate_returned']!r}")
     else:
         lines.append("Revised assertion: not observed on both revisions")
+    return lines
+
+
+def test_evolution(proof):
+    """One line for each existing test the candidate changes, with what each version returned. Empty when none."""
+    lines = []
+    for row in ((proof or {}).get("test_evolution") or {}).get("tests", []):
+        lines.append(describe(row))
+        lines += [f"  original returned {a['original_returned']}, candidate returned {a['candidate_returned']}"
+                  for a in row.get("assertions", ()) if "original_returned" in a and "candidate_returned" in a]
     return lines
 
 

@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import actions, continuity, protected_expectations, requested_checks, reviews, ui_observations, ui_requests
+from . import actions, continuity, evolution, protected_expectations, requested_checks, reviews, ui_observations, ui_requests
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -173,6 +173,8 @@ class Engine:
         self.verification_assets = set()  # Existing files unittest discovery depends on, per run advanced.
         self.tests_only = False
         self.expectation_paths = set()  # Protected tests whose one pinned expectation a request contradicts, per run advanced.
+        self.project_tests = frozenset()  # Existing tests a candidate may change (rockflow.evolution), per run advanced.
+        self.derived_trees = {}  # The trees each accepted candidate's test changes are judged on, by (base, tree).
         self.selected_targets = None  # The targets of the item a candidate implements, set for each run advanced.
         self.reproduction_base = None  # The original's files when the run advanced is a reproduction, else None.
         self.checks = {check.name: check for check in settings.checks}
@@ -190,7 +192,7 @@ class Engine:
             for field, default in (("purpose", ""), ("applies_when", ""), ("visibility", ""),
                                    ("regression_cases", ""), ("case_test_class", ""), ("literal_choices", ()), ("exclusive_group", ""),
                                    ("baseline", False), ("failure_report", ""), ("protect_baseline_tests", False),
-                                   ("ui_probe", False)):
+                                   ("ui_probe", False), ("project_tests", ())):
                 if check[field] == default:
                     del check[field]
         # The built-in runner's api_types only declares which API types its runner accepts for a named model
@@ -749,10 +751,13 @@ class Engine:
             raise Stop("Tests-only request: source edits are outside the configured turn scope", category="policy")
         # A protected test that pins the value a request explicitly changes may be planned. What is staged there is
         # then held to that one expected literal, and to the operator's approval of it, before anything runs.
-        guarded = set(paths) - self.expectation_paths
+        # A project test the owner declared may be planned too. What is staged there is held to rockflow.evolution.
+        guarded = set(paths) - self.expectation_paths - self.project_tests
         if self.baseline_tests.intersection(guarded):
             raise Stop("Existing regression files are protected by check policy. Reconcile changed expectations in the "
-                       "project’s own review workflow, then start from the accepted revision.", category="policy")
+                       "project’s own review workflow, then start from the accepted revision. A test the project owner "
+                       "lists in the check's project_tests setting can be revised with the change it belongs to, unless "
+                       "another check protects or uses it.", category="policy")
         if set(paths).intersection(self.cfg.local_read):
             raise Stop("Local reference inputs are read-only", category="policy")
         for check in self.checks.values():
@@ -760,7 +765,7 @@ class Engine:
                 raise Stop(f"The plan touches files protected by check {check.name}", category="policy")
 
     def _planned_assets(self, paths):
-        return sorted(self.verification_assets.intersection(set(paths) - self.expectation_paths))
+        return sorted(self.verification_assets.intersection(set(paths) - self.expectation_paths - self.project_tests))
 
     def _refuse_asset_edits(self, edits):
         """Refuse, before anything is written, an edit the staged candidate's check would refuse once it is staged. A
@@ -805,9 +810,9 @@ class Engine:
         return value
 
     @staticmethod
-    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None):
+    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None, evolved=()):
         optional = ((("assessments",) if prior else ()) + (("test_assessments",) if obligations else ())
-                    + (("selection",) if subject else ()))
+                    + (("selection",) if subject else ()) + (("test_findings",) if evolved else ()))
         object_keys(value, ("verdict", "summary", "findings"), optional)
         text(value["summary"], "Review summary")
         verdict, findings = value["verdict"], value["findings"]
@@ -823,6 +828,11 @@ class Engine:
             # A candidate for a selected option passes only when the review shows that option, and no other, in the
             # actual diff and checks. The engine checks the account; a gap in it blocks whatever the verdict said.
             problems = contract.review_problems(value, subject)
+            if problems:
+                value["verdict"], verdict = "block", "block"
+                value["findings"] = findings = (findings + problems)[:12]
+        if evolved:
+            problems = evolution.review_problems(value.get("test_findings"), evolved)
             if problems:
                 value["verdict"], verdict = "block", "block"
                 value["findings"] = findings = (findings + problems)[:12]
@@ -876,6 +886,9 @@ class Engine:
         if not approved or check.name not in state.get("approved_check_names", []):
             return False
         if tree == approved:
+            return True
+        if tree in self.derived_trees.get((base, approved), ()):
+            # Composed by the engine from the pinned base and the approved candidate alone, to judge its test changes.
             return True
         # The explicit review also covered the named test blobs over this pinned base.
         return bool(reviewed_paths and tree == repo.overlay_tests(base, approved, reviewed_paths, record.directory))
@@ -1479,10 +1492,13 @@ class Engine:
         baseline = set()
         if any(check.protect_baseline_tests for check in self.checks.values()):
             baseline = {path for path in entries if test_module(path) or path.startswith("tests/")}
+        assets = {path for check in self.checks.values() if measures_inventory(check)
+                  for path in changed_baseline_assets(check, entries, entries)}
         protected = tuple(path for check in self.checks.values() for path in check.protected_paths)
         inspected = set(explorer.read_paths) | set(evidence.get("candidate_patch_paths", ()))
         return contract.Scope(entries, self.cfg.read, self.cfg.write, self.hidden_paths, set(self.cfg.local_read),
-                              protected, baseline, inspected)
+                              protected, baseline, inspected,
+                              evolution.eligible(repo, tree, self.cfg, self.hidden_paths), assets)
 
     def status_path(self, key):
         return self._run_directory(key) / "run.json"
@@ -1932,6 +1948,10 @@ class Engine:
                 and not protected_expectations.binding_matches(state, proof, self.identity, self.context["checks"])):
             raise Stop("The approved protected expectation does not match this project, base, candidate and checks. "
                        "Run a fresh request.", category="outdated_proof")
+        if ((proof.get("test_evolution") or proof.get("status") == evolution.STATUS
+             or (state.get("evolved_tests") and state.get("candidate_tree"))) and not self._evolution_current(state, proof)):
+            raise Stop("The evidence for the changed project tests does not match this project, run, base, candidate, "
+                       "checks and review. Run a fresh request.", category="outdated_proof")
         if proof.get("status") == "requested_examples_demonstrated" and not requested_checks.binding_matches(state, proof):
             raise Stop("The observed examples do not match this request and approved revision. Run a fresh comparison.",
                        category="outdated_proof")
@@ -1943,6 +1963,29 @@ class Engine:
                 or proof.get("requires_example") or state.get("example_review")
                 or (proof.get("example_policy") == "operator-example-v1" and proof.get("fail_to_pass"))):
             raise Stop(STALE, category="outdated_proof")
+
+    def _evolution_current(self, state, proof):
+        """Whether the recorded evidence for changed project tests is still what the same Git trees say."""
+        record = proof.get("test_evolution")
+        paths = state.get("evolved_tests")
+        if not isinstance(record, dict) or not paths or not state.get("candidate_tree"):
+            return False
+        repo = self.repository(self.cfg.repo)
+        base, tree = state["base"], state["candidate_tree"]
+        try:
+            if not set(paths) <= evolution.eligible(repo, base, self.cfg, self.hidden_paths):
+                return False
+            found = evolution.plan(repo, base, tree, paths, repo.names("diff", "--name-only", "--no-renames", "-z", base, tree),
+                                   wording=self._evolution_wording(state))
+        except (evolution.Refused, KeyError):
+            return False
+        return evolution.binding_matches(state, record, self.identity, self.context["checks"], found.inventory())
+
+    @staticmethod
+    def _evolution_wording(state):
+        """The words that can ask for a feature's removal: the operator's request, or the option they selected."""
+        selected = ((state.get("trigger") or {}).get("prior_analysis") or {}).get("selected_recommendation", "")
+        return state["request"] + " " + selected
 
     def _resume(self, directory, state, answer):
         record = Record(directory, state)
@@ -2405,6 +2448,10 @@ class Engine:
                 self.baseline_tests = {p for p in entries if test_module(p) or p.startswith("tests/")}
             self.verification_assets = {p for c in measuring for p in changed_baseline_assets(c, entries, entries)}
         trigger = state.get("trigger") or {}
+        # A weekly repair's request is written by a model: it opens no existing test, whatever the owner declared.
+        self.project_tests = frozenset() if reproducing or state["forced_checks"] else evolution.eligible(
+            repo, state["base"], self.cfg, self.hidden_paths)
+        self.derived_trees = {}
         # The item a candidate implements is the copy it saved, checked again on every resume and retry: never the
         # latest answer. Its targets bound every plan and replan.
         self.selected_targets = contract.check_selected(trigger.get("prior_analysis"))
@@ -2440,6 +2487,9 @@ class Engine:
                     "Include that file in the plan and change only that expected string literal to the requested value. "
                     "RockFlow shows that exact edit to the operator for approval before anything runs. Do not add, "
                     "remove, skip or otherwise change anything else in a protected test.")
+        if self.project_tests:
+            shared["test_evolution"] = {"paths": sorted(self.project_tests)[:200],
+                                        "instructions": evolution.PLAN_INSTRUCTIONS + " " + evolution.EDIT_INSTRUCTIONS}
         # A model sees the check catalog and work policy, never arbitrary shell execution.
         check_catalog = [check.contract(state["forced_checks"]) for check in self.checks.values()]
         shared.update(target_base=state["base"], target_project=str(self.cfg.repo))
@@ -2574,6 +2624,12 @@ class Engine:
                     # Asked for the one edit a protected test needs and answered with edits that cannot apply: the
                     # decision goes to the operator, with that edit, instead of around the loop again.
                     raise self._expectation_not_staged(state, pinned)
+                unplanned = self.project_tests.intersection(
+                    e["path"] for e in reply["edits"] if isinstance(e, dict) and isinstance(e.get("path"), str)) - set(plan["paths"])
+                if unplanned and allow_replan:
+                    exc = Stop(str(exc) + ". Nothing was written. Request a replan that includes "
+                               + ", ".join(sorted(unplanned)) + " if the request changes what that test asserts",
+                               category=exc.category)
                 refusal = _digest((reply["edits"], str(exc)))
                 if state.get("rejected_edits") == refusal:
                     # The first refusal was explained and may be fixable. The same edits again will be refused again.
@@ -2718,6 +2774,30 @@ class Engine:
                     record.note("verification_incomplete", reason="protected_expectation_not_staged", **edit_needed)
                     continue
                 raise self._expectation_not_staged(state, pinned)
+            evolved, state["evolved_tests"] = None, sorted(self.project_tests.intersection(paths))
+            if state["evolved_tests"]:
+                wanted = self._evolution_wording(state)
+                try:
+                    evolved = evolution.plan(repo, state["base"], tree, state["evolved_tests"], paths, wording=wanted,
+                                             preserving=evolution.preserving(wanted))
+                except evolution.Refused as exc:
+                    problem = str(exc)
+                    if self._may_correct(state) and not state.get("requested_test_correction"):
+                        state.update(verify_checkpoint=False, requested_test_correction=True, feedback={"test_evolution": dict(
+                            problem=problem, instruction=evolution.EDIT_INSTRUCTIONS)})
+                        if attempt["edited"]:
+                            state.setdefault("staged_summaries", []).append(reply["summary"])
+                        record.note("verification_incomplete", reason="unsupported_test_change", problem=problem)
+                        continue
+                    raise self._blocked(
+                        state, "protected_edit", "unsupported_test_change", paths=state["evolved_tests"],
+                        reason="This candidate changes an existing project test in a way that cannot be verified: " + problem,
+                        action="Continue asks the implementer to correct the test change; or abandon this candidate, or "
+                               "restate the request.",
+                        feedback={"test_evolution": dict(problem=problem, instruction=evolution.EDIT_INSTRUCTIONS)})
+                if evolved.kind != "refactor":
+                    # A revised or retired expectation is a claim about both versions, whatever the wording suggested.
+                    needs_comparison, intent = True, "fix" if intent in (None, "refactor") else intent
             for check in selected:
                 if measures_inventory(check):
                     original = baseline[check.name]
@@ -2726,7 +2806,7 @@ class Engine:
                                    (original["error"] or original.get("inventory_diagnostic", "Check verbose discovery.")),
                                    category="verification")
                     assets = [path for path in changed_baseline_assets(check, base_files, paths)
-                              if not (expectation and path == expectation["path"])]
+                              if not (expectation and path == expectation["path"]) and path not in state["evolved_tests"]]
                     if assets:
                         raise self._assets_changed(state, assets, ", ".join(assets[:12]))
                 if check.ui_probe and any(matches(path, check.protected_paths) for path in paths):
@@ -2743,7 +2823,7 @@ class Engine:
                                    baseline[c.name].get("literal_outcomes", {}).values() for c in selected)
             eligible_examples = any(additions.get(c.regression_cases) and measures_inventory(c) for c in selected)
             has_evidence_plan = eligible_examples or retained_failure or any(prior_assertions.values()) or any(
-                comparable_module(path, selected) for path, _, _ in cases.values()) or probed
+                comparable_module(path, selected) for path, _, _ in cases.values()) or probed or bool(evolved and evolved.rows)
             needs_approval = selected and not all(self._check_permitted(repo, record, tree, c) for c in selected)
             # A request worded as a feature that changes existing source is asked once for an example too. It keeps
             # its own evidence rule: without one it goes on, and says so before anything is approved.
@@ -2795,7 +2875,7 @@ class Engine:
                                         comparison_cases[f"{path}::{cls}.{method}"] = (path, cls, method)
                     observation, observation_gap = requested_checks.observation_plan(
                         repo, state["base"], tree, paths, comparison_cases, examples, self.cfg, self.hidden_paths,
-                        expectation=expectation)
+                        expectation=expectation, evolved=state["evolved_tests"])
                     if observation:
                         observation.update(checks=supported, examples=examples)
                         grant = dict(version=1, base=state["base"], tree=tree, examples=examples, checks=sorted(supported))
@@ -2803,6 +2883,10 @@ class Engine:
                             needs_approval = True
                 else:
                     observation_gap = "The configured runner does not measure direct calls in mandatory visible unittest discovery."
+            assessed = evolved.inventory() if evolved else None
+            if evolved and not needs_approval and ((state.get("evidence_plan") or {}).get("test_evolution") or {}).get(
+                    "inventory") != assessed:
+                needs_approval = True  # What was shown for approval described other test changes.
             decision = None
             if expectation:
                 decision = protected_expectations.grant(state["id"], self.identity, state["base"], tree, self.context["checks"],
@@ -2859,6 +2943,10 @@ class Engine:
                     if probed and ui_requests.resolved(requirement) and state["evidence_plan"]["status"] == "none":
                         state["evidence_plan"].update(status="assembled", ui_probe_compares=True)
                         state["evidence_plan"].pop("setup", None)
+                if evolved:
+                    state["evidence_plan"].update(status="assembled", test_evolution=dict(
+                        inventory=assessed, kind=evolved.kind, tests=evolved.tests()))
+                    state["evidence_plan"].pop("setup", None)
                 if ui_declared:
                     state["evidence_plan"]["ui_observations"] = [
                         {field: row[field] for field in ("module", "test", "control", "action", "fixture", "original")
@@ -2897,7 +2985,9 @@ class Engine:
                     result["baseline_inventory_tree"] = baseline[check.name]["tree"]
                     result["baseline_identity_count"] = len(baseline[check.name].get("unittest_outcomes", {}))
                     result["error"] = inventory_problem(baseline[check.name], result,
-                                                        ui_observations.skipped(ui_declared, check, result))
+                                                        ui_observations.skipped(ui_declared, check, result),
+                                                        evolution.reconciled(evolved, check) if evolved and any(
+                                                            discovered_module(check, p) for p in evolved.paths) else ())
                 if check.name in state["forced_checks"] and result["observed_failure_line"]:
                     result["failure_marker_present"] = True
                     record.note("defect_marker_present", name=check.name, marker=check.failure_line)
@@ -2928,7 +3018,7 @@ class Engine:
             missing = [label for label in missing_required_cases(required, results, selected) if label not in not_automated]
             planned_modules = {path for path in plan["paths"] if test_module(path) and (path in paths or path not in base_files)}
             identified_modules = {path for path, _, _ in cases.values()}
-            missing.extend(sorted(planned_modules - identified_modules))
+            missing.extend(sorted(planned_modules - identified_modules - set(state["evolved_tests"])))
             missing.extend(path for path in paths if path not in base_files and "tests" in Path(path).parts[:-1]
                            and path.endswith(".py") and Path(path).name != "__init__.py"
                            and path not in identified_modules and path not in missing)
@@ -2977,6 +3067,15 @@ class Engine:
                 paths=paths, existing_behavior=needs_comparison)
             if characterizes_now:
                 characterized(proof)
+            if evolved and evolved.rows:
+                problem = self._evolve(repo, record, tree, evolved, selected, baseline, results, proof)
+                if problem:
+                    attempt["test_evolution_problem"] = problem
+                    state.update(verify_checkpoint=False, feedback={"test_evolution": dict(
+                        problem=problem, instruction=evolution.EDIT_INSTRUCTIONS)})
+                    state.setdefault("failed_trees", {})[tree] = "The changed project tests were not verified: " + problem[:1000]
+                    record.note("verification_failed", names=state["evolved_tests"], problem=problem)
+                    continue
             if bindings:
                 registered_proof(repo, state, tree, paths, selected, bindings, proof,
                                  request + " " + recommendation, self.cfg, self.hidden_paths)
@@ -3011,7 +3110,8 @@ class Engine:
                                               expectation["check"], expectation["identity"])
             attempt["proof"] = proof
             demonstrated = proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated",
-                                                "requested_examples_demonstrated", ui_observations.DEMONSTRATED)
+                                                "requested_examples_demonstrated", ui_observations.DEMONSTRATED,
+                                                evolution.STATUS)
             # Automation could not make the declared UI observation. The mandatory checks and the independent review
             # still decide whether there is a candidate at all; it then carries a manual checklist, never a proof.
             manual = proof["status"] == ui_observations.MANUAL and not proof.get("incomplete")
@@ -3065,9 +3165,13 @@ class Engine:
                     decision["edit"], note="The operator approved this one edit to a protected test for this exact "
                     "candidate. Review the implementation and that nothing else in protected tests changed.")}
                    if expectation else {}),
+                **({"test_evolution": dict(kind=evolved.kind, tests=proof["test_evolution"]["tests"],
+                                           runs=proof["test_evolution"]["runs"], instructions=evolution.REVIEW_INSTRUCTIONS)}
+                   if proof.get("test_evolution") else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
-                state.get("intentional_tests", {}).get(tree, []), subject),
+                state.get("intentional_tests", {}).get(tree, []), subject,
+                (proof.get("test_evolution") or {}).get("tests", ())),
                 suffix=REVISION_REVIEW if subject and stacked_on else "",
                 review_tree=tree, correction_base=blocked[-1] if blocked else None)
             attempt["review"] = review
@@ -3095,6 +3199,8 @@ class Engine:
                 raise Stop(("Fix unverified. " if needs_comparison else "Change unverified. ") + proof["reason"],
                            category="verification")
             record.note("reviewed", **review)
+            if proof.get("test_evolution"):
+                evolution.seal(proof["test_evolution"], review)
             if repo.candidate(checkout, state["branch"], state["base"], plan["paths"]) != (tree, paths):
                 raise Stop("The task tree changed after verification")
             repo.git("diff", "--cached", "--check", cwd=checkout)
@@ -3119,6 +3225,9 @@ class Engine:
         if verified_attempt.get("missing_required_tests"):
             raise Stop("Required tests did not produce passing evidence: " +
                        ", ".join(verified_attempt["missing_required_tests"][:12]), category="verification")
+        if verified_attempt.get("test_evolution_problem"):
+            raise Stop("The changed project tests were not verified. " + verified_attempt["test_evolution_problem"],
+                       category="verification")
         for row in verified_attempt.get("checks", []):
             if row.get("error"):
                 detail = row["error"] if self.checks[row["name"]].visibility != "hidden" else "Evidence unavailable."
@@ -3202,6 +3311,7 @@ class Engine:
 
         def eligible(path):
             return (scoped(path, self.cfg.read) and scoped(path, self.cfg.write) and path not in self.cfg.local_read
+                    and path not in self.project_tests  # Changed without a decision of its own (rockflow.evolution).
                     and not matches(path, self.hidden_paths) and any(discovered_module(c, path) for c in supported))
 
         # Read through a repository without the run record: hundreds of blob reads are not events of this run.
@@ -3210,6 +3320,52 @@ class Engine:
             return None
         check = next(c for c in supported if discovered_module(c, rows[0]["path"]))
         return dict(rows[0], check=check.name, identity=f"{discovered_module(check, rows[0]['path'])}.{rows[0]['test']}")
+
+    def _evolve(self, repo, record, tree, evolved, selected, baseline, results, proof):
+        """Run the original and the revised tests on both versions, record what each run showed, and say what does not
+        hold. Whole suites only: every collected identity is accounted for in every run (rockflow.evolution)."""
+        state = record.state
+        base = state["base"]
+        try:
+            composed = evolved.compose(record.directory)
+        except evolution.Refused as exc:
+            return str(exc)
+        self.derived_trees[(base, tree)] = {row[2] for row in composed}
+        tests, runs = evolved.tests(), []
+        shown = {"tests": tests}
+        for check, candidate in zip(selected, results):
+            if not (measures_inventory(check) and any(discovered_module(check, path) for path in evolved.paths)):
+                continue
+            original = baseline[check.name]
+            problem = evolution.original_problem(evolved, check, original)
+            if problem:
+                return problem + ", so a change to it cannot be verified"
+            done = {base: original, tree: candidate}
+
+            def keep(name, code, row):
+                runs.append(dict(check=check.name, tests=name, code=code, tree=row["tree"], exit=row["code"],
+                                 tests_run=row["tests_run"]))
+
+            keep("original", "original", original)
+            keep("revised", "candidate", candidate)
+            for name, code, composed_tree, sites in composed:
+                if composed_tree not in done:
+                    done[composed_tree] = self._run_check(repo, record, composed_tree, check)
+                row = done[composed_tree]
+                if self._did_not_complete(row):
+                    # No result is not a failing result, and nothing for the implementer to correct.
+                    raise Stop(f"{check.name}: the {name} tests did not complete on the {code} code, so the changed "
+                               "project tests could not be verified yet. " + (row.get("error") or "")[:300]
+                               + " The candidate is kept as staged.", category="verification")
+                keep(name, code, row)
+                problem = evolution.judge(evolved, check, name, code, sites, row, original, candidate)
+                if problem:
+                    return problem
+                evolution.observed(evolved, check, name, code, sites, row, shown)
+        proof["test_evolution"] = evolution.evidence(evolved, dict(
+            project=self.identity, run=state["id"], base=base, tree=tree, checks=self.context["checks"],
+            check_names=sorted(state.get("approved_check_names") or [])), runs, tests)
+        return ""
 
     def _original_suite(self, repo, record, selected, baseline):
         """Each selected check's result on the original revision. One the baseline never measured is run there once."""
@@ -3484,7 +3640,7 @@ class Engine:
         if proof.get("incomplete"):
             return False
         return proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated",
-                                   "requested_examples_demonstrated", "observed_pair")
+                                   "requested_examples_demonstrated", "observed_pair", evolution.STATUS)
 
     @staticmethod
     def _evidence_blocker(state, setup):

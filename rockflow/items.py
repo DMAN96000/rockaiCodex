@@ -391,7 +391,9 @@ def repaired(value, fields, reply):
 
 # What a target is checked against: the analysed tree ({path: git mode}), the configured scopes and protections,
 # and the paths actually read during the analysis.
-Scope = namedtuple("Scope", "entries read write excluded local_read protected baseline_tests inspected")
+# project_tests: the existing test modules rockflow.evolution opens; assets: files a unittest discovery depends on.
+Scope = namedtuple("Scope", "entries read write excluded local_read protected baseline_tests inspected project_tests assets",
+                   defaults=((), ()))
 
 
 def target_problems(target, scope):
@@ -408,7 +410,8 @@ def target_problems(target, scope):
         problems.append("target_excluded")
     if path in scope.local_read:
         problems.append("target_local_input")
-    if matches(path, scope.protected) or path in scope.baseline_tests:
+    if path not in scope.project_tests and (
+            matches(path, scope.protected) or path in scope.baseline_tests or path in scope.assets):
         problems.append("target_protected")
     if operation == "modify":
         mode = scope.entries.get(path)

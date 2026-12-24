@@ -716,7 +716,10 @@ suite, or a missing summary from a direct `unittest` command. Other trusted
 behavioral check commands provide configured exit-status evidence, with an
 unknown test count unless a recognized summary is present. Protect baseline
 regressions with `protected_paths`. Review the relevance of new assertions
-against the request and actual code diff.
+against the request and actual code diff. To let a change revise an existing test
+whose expectation it changes, name that test in the check's `project_tests`
+(`register --project-test PATTERN`); see
+[INTEGRATION.md](INTEGRATION.md#letting-a-change-revise-the-projects-own-tests).
 
 Run the portable subprocess smoke test with `./offline_smoke.sh --check` and
 `./offline_smoke.sh`. The smoke test prints the generated CLI config location

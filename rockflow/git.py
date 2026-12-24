@@ -181,6 +181,19 @@ class GitRepo:
             self.git("update-index", "-z", "--index-info", data=blobs, env=env)
             return self.output("write-tree", env=env)
 
+    def compose_tree(self, tree, contents, removed, directory):
+        """A disposable tree: tree with the given file contents, and without the removed files. Moves no ref."""
+        with tempfile.TemporaryDirectory(prefix="proof-", dir=directory) as temp:
+            env = {"GIT_INDEX_FILE": str(Path(temp) / "index")}
+            self.git("read-tree", tree, env=env)
+            rows = [f"0 {'0' * len(tree)}\t{path}" for path in removed]
+            for path, content in contents.items():
+                blob = self.git("hash-object", "-w", "--stdin", data=content).decode().strip()
+                rows.append(f"100644 {blob}\t{path}")
+            if rows:
+                self.git("update-index", "-z", "--index-info", data=("\0".join(rows) + "\0").encode(), env=env)
+            return self.output("write-tree", env=env)
+
     @contextmanager
     def snapshot(self, tree, directory):
         """Export a fixed tree using a private index and an ordinary checkout."""
