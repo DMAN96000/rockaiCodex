@@ -611,16 +611,16 @@ class Import(Release):
 
         def check(home, host, wanted, script=None):
             checked.append((wanted["commit"], script.read_bytes().endswith(b"# Another launcher.\n")))
-            if wanted["commit"] == self.first and checked[-1][1]:
+            if wanted["commit"] == self.first:
                 raise Stop("It did not start")
             return dict(process=[0, ""])
 
         with self.assertRaisesRegex(Stop, "does not start the release in use, so nothing was changed"):
             self.install(commit, check=check)
-        self.assertEqual(checked, [(commit, True), (self.first, True), (self.first, False)])
+        self.assertEqual(checked, [(commit, True), (self.first, True)])
         self.assertEqual(self.everything(), before)
 
-    def test_an_import_repairs_a_release_that_no_longer_starts(self):
+    def test_an_import_repairs_a_damaged_release_and_keeps_one_whose_dashboard_home_moved(self):
         for damage in ("files", "dashboard home"):
             with self.subTest(damage=damage):
                 self.setUp()
@@ -639,7 +639,10 @@ class Import(Release):
                     return self.check(home, host, wanted, script)
 
                 release.install(self.home, self.source, commit, self.tree(commit), dash, check=check)
-                self.assertIsNone(launcher.read(self.home)["previous"])
+                state = launcher.read(self.home)
+                self.assertEqual((state["previous"] or {}).get("commit"), None if damage == "files" else self.first)
+                self.assertEqual((state.get("previous_host") or {}).get("dashboard_home"),
+                                 None if damage == "files" else str(dash))
                 self.assertEqual(self.start(), f"dashboard 2\n{commit}\n")
 
     def test_importing_the_same_commit_with_other_settings_keeps_the_way_back(self):

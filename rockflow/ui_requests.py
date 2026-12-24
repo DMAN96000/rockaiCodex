@@ -111,15 +111,20 @@ _REST = r"(?:(?:everything|anything|all) else|(?:the|all) rest|(?:all |the |all 
 _SAID_ANYWAY = re.compile(r"(?:(?:keep|leave|preserve|retain|do not (?:change|move|remove|touch)|don't (?:change|move|remove|touch)) "
                           + _REST + _STAYS + r"|" + _REST + r" (?:stays?|remains?|must stay|should stay)" + _STAYS
                           + r"|nothing(?: else)? (?:should|must|may|is to) (?:be )?(?:removed|changed?|moved?|disappear)"
-                          r"|(?:change|move|remove) nothing else|(?:do not|don't|never) (?:change|move|remove) (?:anything|any)(?: else)?|without (?:removing|changing|moving) (?:anything|any)(?: else)?)", re.I)
+                          r"|(?:change|move|remove) nothing else|(?:do not|don't|never) (?:change|move|remove) (?:anything|any)(?: else)?|without (?:removing|changing|moving) (?:anything|any)(?: else)?"
+                          r"|(?:many )?thanks|thank you|please|no other changes|nothing else changes"
+                          r"|(?:add|update|run) (?:a |the |its )?tests?(?: for (?:it|them|this))?)", re.I)
 # "Make sure Export still works", "Archive stays where it is": the thing named is kept.
 _STILL = re.compile(r"(?:(?:make sure|ensure)(?: that)? )?(.+?) (?:(?:must |should )?(?:still|continues? to|keeps?) "
                     r"(?:works?|working|do(?:es|ing)? the same)|(?:must |should )?(?:stays?|remains?)" + _STAYS + r")", re.I)
-# Why something is asked, or how it came about. It asks for nothing.
-_REASON = re.compile(r"(?:because|since)\b(?!.*\b(?:should|must|needs?|has to|have to)\b).*|(?:it|this|they|that|we|i|the .+?|\w+) "
-                     r"(?:was|were|had|used to)\b(?!.*\b(?:should|must|needs?|supposed|meant)\b).*|(?:it|this|the .+?|\w+) (?:is|are|looks?|gets?) "
-                     r"(?:(?:currently|now|often|very|so|really) )*(?:(?:too )?(?:hard|difficult) to \w+|(?:easily |often )?"
-                     r"(?:overlooked|missed|lost)|too (?:low|far (?:down|away)))(?: \w+){0,3}", re.I)
+# Why something is asked, or how it came about, in one plain statement that asks for nothing.
+_REASON = re.compile(r"(?!.*(?:[,;:]|\b(?:so|and|but|or|should|must|needs?|have to|has to|supposed|meant|asked|told|wanted|hop(?:ed|ing)|could|would|to be|remove|"
+                     r"delete|drop|hide|move|make|change|rename|replace|add|put|take|get rid)\b))"
+                     r"(?:(?:because|since) .+|(?:it|this|they|that|we|i|the .+?|\w+) (?:was|were|had|used to) .+|"
+                     r"(?:it|this|the .+?|\w+) (?:is|are|looks?|gets?) (?:(?:currently|now|often|very|really) )*"
+                     r"(?:(?:too )?(?:hard|difficult) to \w+|overlooked|missed|lost|too (?:low|far (?:down|away))))", re.I)
+_NOTHING_GOES = re.compile(r"nothing (?:should|must|may|is to) (?:be removed|disappear)|(?:do not|don't|never) remove (?:anything|any)|"
+                           r"without removing (?:anything|any)", re.I)
 _RESULT = re.compile(r"(?:pressing|clicking|tapping|selecting|operating) |what it (?:does|did)\b|no (?:functional|behaviou?r)|"
                      r"(?:it|they) (?:must |should |will )?(?:still|keeps?|does|do|works?|behaves?|acts?)\b|(?:keep|leave|preserve|retain) "
                      r"(?:what it does|(?:its |the |their )?(?:\w+ ){0,3}(?:actions?|results?|behaviou?r|output))\b", re.I)
@@ -128,7 +133,7 @@ _LAYOUT_LEAD = re.compile(r"^\W*(?:(?:please|ui|layout|page|header|dashboard|sma
 _FILLERS = {_word for _word in ("button link control toggle shortcut item standalone existing current both also two three "
                                 "four five all").split()}
 # The words that place the listed controls, in the clause that names their place.
-_PLACING = _FILLERS | set("please kindly can you could would add move put place bring shift relocate get have show display should must "
+_PLACING = _FILLERS | set("please kindly can you could would just now let want directly right immediately add move put place bring shift relocate get have show display should must "
                           "need be to go sit up down over onto and so are is".split())
 _TEXT_ROLES = {"title", "heading", "text", "caption", "table", "image", "status", "label", "paragraph"}
 _NOT_MEANT = re.compile(r"\s*(?:[,;(]\s*|\bbut\s+)(?:not|without|never)\b.*$", re.I)
@@ -447,7 +452,7 @@ def _clauses(parsed, place, elements, roles):
         if _leftover(" ".join(head - {_stem(word) for word in _PLACING}), named):
             unread.append(sentence.strip(" .;!"))
     for clause in clauses:
-        clause = re.sub(r"^(?:and|but|then|also|please)\s+", "", clause.strip(" ,;.!"), flags=re.I)
+        clause = re.sub(r"^(?:and|but|then|also|please)\s+", "", clause.strip(" ,;.!?"), flags=re.I)
         if not clause or any(rule.fullmatch(clause) for rule in (_SAID_ANYWAY, _REASON)):
             continue
         said, still = _ALSO.match(clause), _STILL.fullmatch(clause)
@@ -491,7 +496,7 @@ def _named_elements(item, elements, roles, exact=False):
 
 def _arrangement(parsed, elements, roles, place, answers, earlier=None):
     """An arrangement of several controls, or None when the request is about one control."""
-    names = _split(parsed["subject"], elements)
+    names = _split(parsed["subject"], elements) or [parsed["subject"]]
     gone, kept, unmatched = [], [], []
     also, unread = _clauses(parsed, place, elements, roles)
     for verb, item in also:
@@ -506,8 +511,17 @@ def _arrangement(parsed, elements, roles, place, answers, earlier=None):
         for row in found:
             if row not in (gone if verb == "remove" else kept):
                 (gone if verb == "remove" else kept).append(row)
-    if place["relation"] != "same row" and len(names) < 2 and not (gone or kept or unread or unmatched):
-        return None  # One control, and nothing else is said.
+    if place["relation"] != "same row" and len(names) < 2:
+        # Of a request about one control, what is said about something else on the page counts: checked, or it stops.
+        its = [place["anchor"]] + _named_elements(names[0], elements, roles, exact=True)
+        others = [row for row in elements if row["id"] not in [one["id"] for one in its]]
+        names_other = [_tokens(row["label"]) for row in others if row["label"]] + [
+            _tokens(row["region"]) for row in others if row["region"] not in [one["region"] for one in its]]
+        unread = [clause for clause in unread if any(
+            name and name <= _tokens(clause) and not name <= _tokens(place["phrase"]) for name in names_other)]
+        unmatched = []
+        if not (gone or kept or unread):
+            return None
     controls = []
     for name in names:
         found = _choose(_named_elements(name, elements, roles, exact=True), name, answers, elements, earlier)
@@ -520,6 +534,9 @@ def _arrangement(parsed, elements, roles, place, answers, earlier=None):
     if place["anchor"]["id"] in [row["id"] for row in controls]:
         return {"question": f"Where should {json.dumps(parsed['subject'])} go? The request places it relative to itself."}
     clash = [row for row in gone if row in controls or row in kept or row["id"] == place["anchor"]["id"]]
+    if gone and any(_NOTHING_GOES.search(sentence) and not re.search(r"\belse\b", sentence, re.I)
+                    for sentence in _sentences(parsed["text"])):
+        clash = gone
     if clash:
         return {"question": f"Should {_named(clash[0])} stay or go? The request says both."}
     arranged = dict(kind="arrange", subject=parsed["subject"], controls=[_brief(row) for row in controls], place=place,

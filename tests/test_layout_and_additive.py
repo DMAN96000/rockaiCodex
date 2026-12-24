@@ -927,6 +927,30 @@ class OneControlAndMore(Board):
                                        [edit(TWO, EXPORT_UP)])
                 self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
 
+    def test_everyday_wordings_of_one_move_are_not_stopped(self):
+        report = dict(elements=[dict(id=name, role="button", label=name.title(), region="main")
+                                for name in ("tasks", "export", "print")])
+        for request in ("Move Export above Tasks, please.", "Can you move Export above Tasks?", "Just move Export above Tasks.",
+                        "Let's move Export directly above Tasks.", "I want Export moved above Tasks. Thanks!") + tuple(
+                "Move Print above Export. " + more for more in (
+                    "Add a test for it.", "Run the tests.", "No other changes.", "Users keep missing it.", "Update the docs.")):
+            with self.subTest(request=request):
+                report["elements"].sort(key=lambda row: ("tasks", "export", "print").index(row["id"]))
+                found = ui_requests.resolve(ui_requests.parse(request), report)
+                self.assertEqual((found or {}).get("kind"), "move", found)
+
+    def test_a_pronoun_without_a_control_asks(self):
+        report = dict(elements=[dict(id=name, role="button", label=name.title(), region="main") for name in ("tasks", "export")])
+        found = ui_requests.resolve(ui_requests.parse("The Export button is at the bottom. Move it above Tasks. Remove Export."), report)
+        self.assertIn("question", found)
+        found = ui_requests.resolve(ui_requests.parse("The Export button is at the bottom. Move it above Tasks."), report)
+        self.assertIn("question", found)
+
+    def test_the_words_of_the_place_name_nothing_else(self):
+        """The page has a heading "Tasks" beside the task table."""
+        run = self.run_request("I want Export above the task table.", [edit(TWO, EXPORT_UP)])
+        self.assertTrue(self.ws.acceptance("board", run["id"])["eligible"], run.get("error"))
+
     def test_a_reason_stops_nothing(self):
         run = self.run_request("Move Export above the task table. It was moved below the Print button last week.",
                                [edit(TWO, EXPORT_UP)])
@@ -934,7 +958,8 @@ class OneControlAndMore(Board):
 
     def test_a_part_about_another_control_is_not_dropped(self):
         for part in ("Hide the Print button.", "Remove everything except Print.", "Take out the Print button.",
-                     "Remove the search box.", "Make Print red.", "Print is no longer needed.", "Add a Help button."):
+                     "Make Print red.", "Print is no longer needed.", "Because nobody uses Print, remove it.", "I had hoped Print could go.",
+                     "Print was a mistake, so remove it.", "Since nobody uses it, remove the Print button."):
             with self.subTest(part=part):
                 run = self.run_request("Move Export above the task table. " + part, [edit(TWO, EXPORT_UP)])
                 self.assertEqual((run["status"], (run.get("blocker") or {}).get("code")), ("blocked", "ui_request_unread"),

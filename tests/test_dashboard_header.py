@@ -139,7 +139,8 @@ class Verdict(unittest.TestCase):
                         "The standalone project shortcuts should go away.", "Take the project shortcuts off the header.",
                         "Show a search box.", "Make the header sticky.", "Keep the chat title in red.",
                         "Keep the chat title and hide Run panel.", "Remove the Settings icon.", "Keep the chat title but not Run panel.",
-                        "The Run panel toggle is no longer needed."):
+                        "The Run panel toggle is no longer needed.", "Because nobody uses Run panel, remove it.",
+                        "It was blue, make it red.", "We were asked to remove the Run panel toggle."):
             with self.subTest(request=request):
                 self.assert_unverified(REQUEST + " " + request, "is not a part of a request that RockFlow can check")
         self.assert_unverified(REQUEST + " Remove the weather panel.", '"remove the weather panel" names nothing')
@@ -160,9 +161,9 @@ class Verdict(unittest.TestCase):
     def test_ordinary_wordings_of_what_is_checked_anyway_are_read(self):
         for request in ("Leave the rest as is.", "Keep the rest unchanged.", "Keep all other controls unchanged.",
                         "Keep the other buttons where they are.", "Leave everything else as it is.", "Change nothing else.",
-                        "Make sure Settings still works.", "Settings must still do the same.", "Nothing should be removed.",
+                        "Make sure Settings still works.", "Settings must still do the same.", "Thanks!", "No other changes.", "Add a test for it.",
                         "The chat title stays where it is.", "Do not remove the Run panel toggle.", "Preserve the chat title.",
-                        "Do not remove anything.", "Leave the chat title alone.", "Keep the chat title where it is now.",
+                        "Do not remove anything else.", "Leave the chat title alone.", "Keep the chat title where it is now.",
                         "Clicking them must do the same as before.", "The Settings button is hard to find.",
                         "They were on one row last week."):
             with self.subTest(request=request):
@@ -174,6 +175,12 @@ class Verdict(unittest.TestCase):
                     REQUEST.replace("RockFlow title", "RockFlow title" + tail)), self.original)
                 self.assertEqual(ui_requests.unchecked(requirement), "")
         self.assertEqual([row["id"] for row in requirement["removed"]], ["shortcut-reading-room"])
+
+    def test_a_removal_with_nothing_should_be_removed_asks(self):
+        for more in ("Nothing should be removed.", "Do not remove anything."):
+            with self.subTest(more=more):
+                found = ui_requests.resolve(ui_requests.parse(REQUEST + " " + more), self.original)
+                self.assertIn("stay or go", found["question"])
 
     def test_one_named_shortcut_is_not_all_of_them(self):
         found = ui_requests.resolve(ui_requests.parse(

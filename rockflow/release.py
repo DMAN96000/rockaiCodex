@@ -439,17 +439,23 @@ def _install(home, source, release, ref, ws, python_path, notebook, check):
         script = directory / "rockflow" / "launcher.py"
         receipt = check(home, host, release, script) if check else None
         installed, record = home / (launcher.NAME + ".py"), home / "release.json"
-        used, usable = read(home) if record.exists() else None, True
-        if used and check and baseline(used) != release and installed.read_bytes() != script.read_bytes():
-            # The release in use is what a failed start goes back to, and the new launcher has to start it then.
+        used, way_back, in_use = read(home) if record.exists() else None, True, None
+        if used:
             in_use = used.get("previous_host") if used["status"] == "starting" and used.get("previous") else None
             in_use = in_use or used["host"]
-            problem = _refused(check, home, in_use, baseline(used), script)
-            if problem and _refused(check, home, in_use, baseline(used), installed):
-                usable = False  # It does not start with its own launcher either: nothing to go back to is lost.
-            elif problem:
+            if not (Path(in_use["dashboard_home"]) / "projects.json").exists():
+                in_use = host  # Its dashboard home moved: going back means its program with the new settings.
+            try:
+                intact(home, baseline(used))
+            except LaunchError:
+                way_back = False  # Its files are damaged. There is nothing to go back to.
+        if used and way_back and check and baseline(used) != release and installed.read_bytes() != script.read_bytes():
+            # The release in use is what a failed start goes back to, and the new launcher has to start it then.
+            try:
+                check(home, in_use, baseline(used), script)
+            except Stop as exc:
                 raise Stop("The new launcher does not start the release in use, so nothing was changed. Import into a "
-                           f"new --home instead, which leaves this one as it is. {problem}")
+                           f"new --home instead, which leaves this one as it is. {exc}") from exc
 
         from .dashboard.theme import write_config
         write_config(home)
@@ -464,11 +470,12 @@ def _install(home, source, release, ref, ws, python_path, notebook, check):
                 if state.get("previous"):  # It ran with the settings this import replaces, unless an import said so.
                     state.setdefault("previous_host", state["host"])
             else:
-                if used and not (state["status"] == "starting" and state.get("previous")):
-                    state["previous_host"] = state["host"]
-                state.update(previous=baseline(state) if used and usable else None, current=release)
+                state.update(previous=baseline(state) if used and way_back else None, current=release)
+                state["previous_host"] = in_use
             if not state["previous"]:
                 state.pop("previous_host", None)
+                if not way_back:
+                    print(f"Release {_short(baseline(used)['commit'])} was damaged and is not kept as the way back.")
             state.update(host=host, status="starting", attempt=None, target=None, reason="", checked=receipt)
             launcher.event(state, "imported", release)
             # One write switches the release and its host settings. The launcher follows: until then the one in place
@@ -489,15 +496,6 @@ def _install(home, source, release, ref, ws, python_path, notebook, check):
                 record.unlink()  # Not installed. The daily notebook is written last, so it is as it was.
                 raise
     return state
-
-
-def _refused(check, home, host, release, script):
-    """Why this launcher does not start this release, or ""."""
-    try:
-        check(home, host, release, script)
-    except Exception as exc:  # Its dashboard home or files may be gone, too.
-        return " ".join(str(exc).split()) or type(exc).__name__
-    return ""
 
 
 def _write_notebooks(books):

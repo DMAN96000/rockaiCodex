@@ -46,8 +46,8 @@ dashboard, not another one that happens to be on the terminal.
 The import stops, and installs nothing, for a dirty checkout, another commit or tree, an adapter it cannot find, a
 notebook it cannot read, or a release that does not start. Repeating it is safe, and the way on after an interruption.
 Importing over an installed release keeps that release as the way back, with its own host settings. A new launcher that
-could not start it is refused: then import into a new release home. An installed release that no longer starts at all is
-replaced and not kept. To undo an import, put the saved notebook back: everything it used is unchanged.
+could not start it is refused: then import into a new release home. An installed release whose files are
+damaged is replaced and not kept, and the import says so. To undo an import, put the saved notebook back: everything it used is unchanged.
 
 ## What Accept does
 

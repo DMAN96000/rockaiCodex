@@ -5,9 +5,10 @@
 Register it as the project's one "ui_probe" check (see SELF_UPDATE.md). It starts the dashboard beside it on the
 fictional example projects, with the conversations of tests/fixtures/dashboard_header.json, opens it in Chromium and
 prints one ROCKFLOW_UI_PROBE line. It reads no source text. Controls are found by the label a person sees and count
-only where the mouse reaches them and their words show in the drawn page. One that is hidden, covered or outside the page
-is not listed, and one that can be pressed but not read is listed as "unseen", not as the control. A row is measured from the boxes the browser draws. It needs Playwright for Python and a Chromium: Playwright's own, or one
-on PATH. Without them it says so and reports nothing; there is no second way to look at the page.
+only where the mouse reaches them and their words show in the drawn page. One that is hidden, covered or outside the
+page is not listed, and one that can be pressed but not read is listed as "unseen", not as the control. A row is
+measured from the boxes the browser draws. It needs Playwright for Python and a Chromium: Playwright's own, or one on
+PATH. Without them it says so and reports nothing; there is no second way to look at the page.
 """
 import argparse
 import atexit
