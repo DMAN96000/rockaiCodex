@@ -66,9 +66,12 @@ _PLAIN = (ast.Constant, ast.Name, ast.Attribute, ast.Call, ast.keyword, ast.Star
           ast.List, ast.Tuple, ast.Dict, ast.Set, ast.Subscript, ast.Slice, ast.JoinedStr, ast.FormattedValue, ast.ListComp,
           ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.comprehension, ast.Lambda, ast.arguments, ast.arg, ast.Await,
           ast.expr_context, ast.operator, ast.unaryop, ast.cmpop, ast.boolop)
-_UNSAFE_NAMES = {"setattr", "delattr", "getattr", "exec", "eval", "compile", "globals", "locals", "vars", "exit", "quit", "object",
-                 "super", "breakpoint", "input", "expectedFailure", "sys", "builtins", "importlib"}
-_UNSAFE_ATTRIBUTES = {"expectedFailure", "exit", "modules", "start"}
+_SKIPS = {"skip", "skipIf", "skipUnless", "skipTest", "SkipTest", "expectedFailure"}
+_UNSAFE_NAMES = _SKIPS | {"setattr", "delattr", "getattr", "exec", "eval", "compile", "globals", "locals", "vars", "exit", "quit",
+                          "super", "breakpoint", "sys", "builtins", "importlib", "mock", "patch"}
+_UNSAFE_ATTRIBUTES = _SKIPS | {"modules", "start", "mock"}
+# What a named tuple offers, although it starts with an underscore.
+_PUBLIC = {"_asdict", "_replace", "_fields"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
@@ -339,9 +342,11 @@ def _unsafe(node):
     for part in ast.walk(node):
         if not isinstance(part, _PLAIN):
             return "uses " + type(part).__name__.lower()
+        if isinstance(part, (ast.Attribute, ast.Subscript)) and not isinstance(part.ctx, ast.Load):
+            return "stores into something other than a local name"
         name = part.id if isinstance(part, ast.Name) else part.attr if isinstance(part, ast.Attribute) else ""
-        if (name in _UNSAFE_NAMES or name.startswith(("_", "skip", "Skip", "patch"))
-                or (isinstance(part, ast.Attribute) and name in _UNSAFE_ATTRIBUTES)):
+        if ((name.startswith("_") and name not in _PUBLIC)
+                or name in (_UNSAFE_ATTRIBUTES if isinstance(part, ast.Attribute) else _UNSAFE_NAMES)):
             return "uses " + name
         if isinstance(part, ast.Name) and part.id == "self" and id(part) not in asked:
             return "hands the test case on"
@@ -371,8 +376,9 @@ def _unsafe_statement(statement, nested=False):
     if isinstance(statement, ast.Expr):
         return _unsafe(statement.value)
     if isinstance(statement, ast.Assign):
-        if not all(isinstance(target, ast.Name) and target.id != "self" for target in statement.targets):
-            return "assigns to something other than a local name"
+        names = [name for target in statement.targets for name in (target.elts if isinstance(target, ast.Tuple) else [target])]
+        if not all(isinstance(name, ast.Name) and name.id != "self" for name in names):
+            return "stores into something other than a local name"
         return _unsafe(statement.value)
     if isinstance(statement, ast.With) and _subtest(statement) and not statement.items[0].optional_vars:
         call = statement.items[0].context_expr
@@ -386,7 +392,7 @@ def _unsafe_statement(statement, nested=False):
     return "uses " + type(statement).__name__.lower()
 
 
-_KEPT, _REVISED, _ADDED, _LOST, _OTHER = 0, 1, 1, 50, 100
+_KEPT, _REVISED, _ADDED, _LOST, _OTHER = 0, 1, 1, 100, 100
 
 
 def _align(old, new, functions, loop=False, nested=False):
@@ -396,7 +402,8 @@ def _align(old, new, functions, loop=False, nested=False):
     while first < min(len(old), len(new)) and was[first] == now[first]:
         first += 1
     last = 0
-    while last < min(len(old), len(new)) - first and was[-1 - last] == now[-1 - last]:
+    # Only to keep a long test comparable: a repeated last statement may as well be the added one.
+    while (len(old) - first - last) * (len(new) - first - last) > 2500 and last < min(len(old), len(new)) - first and was[-1 - last] == now[-1 - last]:
         last += 1
     end = len(new) - last
     old, was, new, now = old[first:len(old) - last], was[first:len(was) - last], new[first:end], now[first:end]
@@ -442,7 +449,7 @@ def _align(old, new, functions, loop=False, nested=False):
                 step = (_ADDED, [Unit("added", None, statement, None, statement)], [])
             else:
                 step = (_OTHER, [], [f"adds or changes a statement on line {statement.lineno} that is not an assertion at the "
-                                     "end of the test"])
+                                     "end of the test" + (f" ({unsafe[j]})" if unsafe[j] else "")])
             options.append((step, solve(i, j + 1)))
         if i < len(old):
             asserts = _assertion(old[i]) or _raises(old[i])
@@ -623,21 +630,26 @@ def _asked_to_remove(wording, name):
     """
     def named(value, group):
         words = r"[_\s]".join(re.escape(part) for part in value.split("_"))
-        return (rf"(?P<{group}m>`(?:\w+\.)*{words}(?:\(\))?`(?:\s+{_KIND})?|(?:\w+\.)+{words}\b(?:\(\))?(?:\s+{_KIND})?"
-                rf"|\b{words}\(\)|{_KIND}\s+{words}\b|\b{words}\s+{_KIND}\b)|(?P<{group}b>\b{words}\b)")
+        # Not "the label function's space" or "the label function call": those name something of it.
+        end = r"(?!['\u2019\w])(?!\s+(?:calls?|arguments?|parameters?|names?|docstrings?|comments?|tests?|output|results?)\b)"
+        return (rf"(?P<{group}m>(?:`(?:\w+\.)*{words}(?:\(\))?`(?:\s+{_KIND}\b)?|(?:\w+\.)+{words}\b(?:\(\))?(?:\s+{_KIND}\b)?"
+                rf"|\b{words}\(\)(?:\s+{_KIND}\b)?|{_KIND}\s+{words}\b|\b{words}\s+{_KIND}\b){end})|(?P<{group}b>\b{words}\b{{after}})")
 
+    if not _RETIRE.search(wording):
+        return False
     text = re.sub(r"\n\s*[-*]\s+", ", ", re.sub(r":\s*\n\s*[-*]\s+", " ", wording))
-    text = re.sub(r"(?:\b(?:not|never|without|avoid\w*)|n['\u2019]t)\b[^.;,\n]*", " ", text, flags=re.I)
+    text = re.sub(r"(?:\b(?:not|never|without|avoid\w*|if|whether|rather\s+than|instead\s+of)|n['\u2019]t)\b[^.;,\n]*"
+                  r"|[^.;!?\n]*\?", " ", text, flags=re.I)
     other = r"`?(?:\w+\.)*\w+(?:\(\))?`?(?:\s+" + _KIND + r")?"
-    fill = r"(?P<the>(?:(?:the|a|an|its|our|this|these|both|old|unused|obsolete|following|" + _KIND + r")\s+)*)"
+    fill = r"(?P<the>(?:(?:the|a|an|its|our|this|these|both|old|unused|obsolete|deprecated|legacy|dead|redundant|existing|entire|whole|following|" + _KIND + r")\s+)*)"
     after = r"(?=\s*(?:[.;:,!?)]|$|\n|and\b|because\b|since\b|from\s+`?[\w./]+`?\s*(?:[.;,!?]|$)))"
-    asked = re.compile(rf"(?P<verb>{_RETIRE.pattern})\s+{fill}(?:{other}\s*(?:,\s*and|,|and)\s+(?:the\s+)?){{0,8}}?(?:{named(name, 'x')}){after}",
+    asked = re.compile(rf"(?P<verb>{_RETIRE.pattern})\s+{fill}(?:{other}\s*(?:,\s*and|,|and)\s+(?:the\s+)?){{0,8}}?(?:{named(name, 'x').replace('{after}', after)})",
                        re.I)
     for found in asked.finditer(text):
         plain = found["verb"].lower() in ("remove", "retire", "delete", "drop", "discontinue")
         if found["xm"] or re.search(_KIND, found["the"], re.I) or (plain and not found["the"].strip()):
             return True
-    passive = re.compile(rf"(?:{named(name, 'x')})\s+(?:should|must|can|will|is|are)\s+(?:to\s+)?(?:be\s+)?(?:remov|retir|delet|dropp)ed\b", re.I)
+    passive = re.compile(rf"(?:{named(name, 'x').replace('{after}', '')})\s+(?:should|must|can|will|is|are)\s+(?:to\s+)?(?:be\s+)?(?:remov|retir|delet|dropp)ed\b", re.I)
     return bool(passive.search(text))
 
 
@@ -907,6 +919,12 @@ def reconciled(plan_, check):
 def original_problem(plan_, check, original):
     outcomes = original.get("unittest_outcomes") or {}
     for row in plan_.rows:
+        if row["was"] and row["was"] != row["key"]:
+            old, new = _names(plan_, check, row, False), _names(plan_, check, row, True)
+            taken = sorted(set(new) & set(outcomes))
+            if taken or [name.rpartition(".")[0] for name in old] != [name.rpartition(".")[0] for name in new]:
+                return (f"{'.'.join(row['was'])} renamed to {row['key'][1]} would hide another test the original runs, "
+                        "in this class or one that shares it" + (": " + ", ".join(taken) if taken else ""))
         for name in _names(plan_, check, row, False):
             if outcomes.get(name, {}).get("status") != "ok":
                 return f"{name} does not pass on the original code ({outcomes.get(name, {}).get('status', 'not collected')})"

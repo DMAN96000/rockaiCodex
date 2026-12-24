@@ -292,6 +292,16 @@ class StrengthAndNames(Garden):
                          {"test_tidy": "strengthened", "test_outer_spaces": "renamed"})
         self.assertNotEqual(run["proof_of_fix"]["status"], evolution.STATUS)
 
+    def test_a_rename_may_not_hide_an_inherited_test(self):
+        base = ("import unittest\nimport notes\n\n\nclass Base(unittest.TestCase):\n    plant = 'MOSS'\n\n    def test_a(self):\n"
+                "        self.assertEqual(notes.tidy(self.plant), self.plant.lower())\n\n\nclass Notes(Base):\n    plant = 'FERN'\n\n"
+                "    def test_b(self):\n        self.assertEqual(notes.slug('a'), 'a')\n")
+        self.commit(NOTES, base)
+        for old, new in (("def test_b", "def test_a"), ("def test_a", "def test_b")):
+            with self.subTest(old):
+                self.again()
+                self.held(self.finish(self.REFACTORED, revised(old, new), request=self.SAME), "test_a")
+
     def test_a_refactor_may_not_revise_an_expected_value(self):
         self.unrun(self.send(CODE, VALUE, request=self.SAME), "behavior-preserving")
 
@@ -312,6 +322,13 @@ class StrengthAndNames(Garden):
             "an empty test": (KEEP, KEEP + "\n    def test_new(self):\n        self.assertTrue(True)\n", "asserts nothing"),
             "a test that patches the program": (KEEP, KEEP + "\n    def test_a(self):\n        notes.tidy = str\n"
                                                 '        self.assertEqual(notes.tidy("a"), "a")\n', "test_a"),
+            "a program name bound by a comprehension": (
+                FERN, FERN + '        self.assertEqual([0 for notes.slug in [lambda t: "red_moss"]], [0])\n', "store"),
+            "an assertion method bound by a comprehension": (
+                FERN, FERN + "        self.assertEqual([0 for unittest.TestCase.assertEqual in [lambda *a: None]], [0])\n", "store"),
+            "a new test that binds one in a loop": (
+                KEEP, KEEP + "\n    def test_zz(self):\n        for unittest.TestCase.assertEqual in [lambda *a: None]:\n"
+                '            self.assertEqual(notes.tidy("A B"), "a-b")\n', "store"),
             "a yield, so the test never runs": (KEEP, KEEP.replace('"moss")\n', '"moss")\n        self.assertIsNone((yield))\n', 1), "statement"),
             "a comparison that compares nothing": (
                 FERN, "        self.assertIsNone(self.addTypeEqualityFunc(str, lambda a, b, msg=None: None))\n" + FERN, "statement"),
@@ -680,6 +697,12 @@ class Inventory(unittest.TestCase):
                 "Remove the label function.": True, "Please remove label.": True, "Drop `label`": True, "Delete notes.label() and slug.": True,
                 "Remove slug and the label function because nothing uses them.": True, "Remove these functions:\n- slug\n- label\n": True,
                 "The label function should be removed.": True, "It removes the function label.": True, "Remove slug, label and tidy": True,
+                "Remove the label() function.": True, "Remove the label() function and its test.": True,
+                "Remove the label function from the notes module.": True, "Remove the label function in notes.py.": True,
+                "Remove the deprecated label function.": True, "Remove notes.label entirely.": True, "Delete the label function completely.": True,
+                "Rather than removing label(), fix it.": False, "Should we remove label()?": False,
+                "If we delete label(), what breaks? Keep it.": False, "Remove the label function's trailing space.": False,
+                "Remove the label function call from tidy.": False,
                 "Remove slug while label stays.": False, "Remove slug because label replaces it.": False, "Remove slug but keep label.": False,
                 "Do not remove label.": False, "Remove the label.": False, "removes label from the text": False,
                 "Remove the outer spaces that label prints.": False, "Remove labels.": False}.items():
@@ -718,6 +741,10 @@ class Inventory(unittest.TestCase):
                 ("self.assertIn('a', f(1))", "self.assertEqual(f(1), 'cab')", ["strengthened"], False),
                 ("self.assertNotIn('a', f(1))", "self.assertIn('a', f(1))", ["revised"], False),
                 ("with self.subTest(1):\n  self.assertTrue(f(1))", "with self.subTest(1):\n  self.assertTrue(f(1))\n  self.assertTrue(g(1))", None, True),
+                ("self.assertTrue(f(1))\n self.assertEqual(f(1), 2)", "self.assertFalse(f(1))\n self.assertEqual(f(1), 2)\n self.assertEqual(f(1), 2)",
+                 ["revised", "added"], False),
+                ("self.assertTrue(f(1))", "self.assertTrue(f(1))\n self.assertEqual(f(2).skipped, [])\n self.assertTrue(client.patch('/a').input)\n "
+                 "self.assertEqual(f(3)._asdict(), {})", ["added"] * 3, False),
                 ("with quiet():\n  self.assertTrue(f(1))", "with quiet():\n  self.assertTrue(g(1))\n  self.assertTrue(f(1))", None, True),
                 ("self.assertTrue(f(1) == 2)", "self.assertFalse(f(1) == 2)", None, True),
                 ("self.assertFalse(not (f(1) == 2))", "self.assertTrue(not (f(1) == 2))", None, True),
