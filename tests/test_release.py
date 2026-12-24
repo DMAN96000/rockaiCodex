@@ -23,6 +23,7 @@ from unittest.mock import patch
 from example.dashboard import fixture, scripted
 from rockflow import launcher, release
 from rockflow.core import Stop, load, save
+from rockflow.dashboard import startup
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, TaskRunner, Workspace
 
@@ -114,23 +115,21 @@ class Release(unittest.TestCase):
         """A startup check in a new process, without Streamlit."""
         self.checks.append(wanted["commit"])
         folder = Path(tempfile.mkdtemp(dir=self.root))
-        save(folder / "check.json", dict(home=str(home), release=wanted, host=host, receipt=str(folder / "receipt.json")))
-        self.start(launcher=script or home / "rockflow_launcher.py",
-                   **{launcher.CHECK: str(folder / "check.json")})
-        receipt = json.loads((folder / "receipt.json").read_text())
+        startup.rehearsal(folder, home, host, wanted, script or home / "rockflow_launcher.py")
+        self.start(folder)
+        receipt = startup.reported(folder)
+        if receipt is None:
+            raise Stop("The new release's page did not finish")
         if "error" in receipt:
             raise Stop(receipt["error"])
         self.assertEqual({key: receipt[key] for key in ("commit", "tree")}, wanted)
         return receipt
 
-    def start(self, launcher=None, **environment):
+    def start(self, folder=None, **environment):
         """Open the dashboard in a new process, as the host does. Its output, or what it said when it ended."""
         script = self.root / "driver.py"
         script.write_text(DRIVER)
-        folder = self.home
-        if launcher:  # A release holds the launcher as rockflow/launcher.py.
-            folder = Path(tempfile.mkdtemp(dir=self.root))
-            shutil.copyfile(launcher, folder / "rockflow_launcher.py")
+        folder = folder or self.home
         env = {key: value for key, value in os.environ.items() if not key.startswith("ROCKFLOW_") and key != "PYTHONPATH"}
         done = subprocess.run([sys.executable, str(script), str(folder)], env=dict(env, **environment), cwd=environment.get("PYTHONPATH") or self.root,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
@@ -310,6 +309,14 @@ class Refused(Release):
         self.publish(second)
         self.assertEqual(launcher.read(self.home), before)
 
+    def test_the_running_release_stays_deployed_while_the_next_waits_for_the_restart(self):
+        self.deployed()
+        state = launcher.read(self.home)
+        state["loaded"]["process"] = launcher.process()  # Its dashboard still runs.
+        launcher.write(self.home, state)
+        self.publish(self.update(2))
+        self.assertEqual(release.describe(self.home, self.first)["label"], "Deployed")
+
     def test_an_unexpected_error_ends_the_publication(self):
         self.deployed()
         commit = self.update(2)
@@ -481,6 +488,14 @@ release.publish(sys.argv[3], dict(id="rockflow", repo=sys.argv[4], config=pathli
         state["loaded"]["process"] = [launcher.process()[0], "another start"]
         self.assertIsNone(release.live(state))
 
+    def test_a_started_release_whose_report_cannot_be_saved_still_opens(self):
+        self.deployed()
+        driver = self.root / "full.py"
+        driver.write_text(DRIVER.replace("for _ in", "def full(*_): raise OSError('No space left on device')\nlauncher.write = full\nfor _ in"))
+        done = subprocess.run([sys.executable, str(driver), str(self.home)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True)
+        self.assertEqual(done.stdout, f"dashboard one\n{self.first}\n")
+
     def test_an_acceptance_that_names_itself_or_nothing_as_its_start_stops_at_once(self):
         self.deployed()
         for number, previous in enumerate((None, "", "main", "commit"), 2):
@@ -604,6 +619,18 @@ class Import(Release):
             self.install(commit, check=check)
         self.assertEqual(checked, [(commit, True), (self.first, True)])
         self.assertEqual(self.everything(), before)
+
+    def test_an_import_of_a_launcher_that_cannot_choose_a_release_is_refused(self):
+        self.deployed()
+        path = self.source / "rockflow/launcher.py"
+        path.write_text(path.read_text().replace("def _choose(home):\n", "def _choose(home):\n    undefined_name\n"))
+        commit = self.app(APP.replace("one", "2"), "A launcher that does not start")
+        self.repo.git("reset", "--hard", commit)
+        before = self.everything()
+        with self.assertRaisesRegex(Stop, "did not finish"):
+            self.install(commit)
+        self.assertEqual(self.everything(), before)
+        self.assertEqual(self.start(), f"dashboard one\n{self.first}\n")
 
     def test_an_import_killed_at_any_write_leaves_a_release_that_starts(self):
         """Whatever was written, the next start is one whole release with the host settings it was imported with."""

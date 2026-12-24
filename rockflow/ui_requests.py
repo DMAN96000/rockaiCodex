@@ -105,12 +105,25 @@ _SUBJECT_END = re.compile(r"\s+\b(?:should|must|needs? to|has to|is|are|will|so|
 _ALSO = re.compile(r"^\s*(?:please\s+)?(?:also\s+|then\s+|and\s+)?(keep|leave|preserve|retain|remove|delete|drop|get rid of|"
                    r"(?:do not|don't|never)\s+(?:remove|delete|drop|hide|move|touch|change))\s+(.+)$", re.I)
 _GOES = {"remove", "delete", "drop", "get rid of"}
-_THE_REST = re.compile(r"^(?:everything|anything|all|the rest)(?:\s+else)?$", re.I)
-_ALL_BUT = re.compile(r"\b(?:everything|anything|nothing|except|apart from|other than|besides|all but)\b", re.I)
-# Words of a clause that changes what a page shows. Such a clause is read, or the request is not verified.
-_LAYOUT_VERB = re.compile(r"\b(?:hid(?:e|es|ing|den)|remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|drop(?:s|ped)?|mov(?:e|es|ed|ing)|"
-                          r"plac(?:e|es|ed|ing)|puts?|renam(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|swap(?:s|ped)?|adds?|added|"
-                          r"get rid of|disappears?|gone)\b", re.I)
+# Clauses that say again what is checked of every arrangement: the rest stays as it is, and nothing else goes.
+_STAYS = r"(?:\s+(?:as (?:it is|they are|is|before)|unchanged|in place|where (?:it is|they are)|alone|the same|untouched))?"
+_REST = r"(?:(?:everything|anything|all) else|(?:the|all) rest|(?:all |the |all the )?others?(?: \w+)?)"
+_SAID_ANYWAY = re.compile(r"(?:(?:keep|leave|preserve|retain|do not (?:change|move|remove|touch)|don't (?:change|move|remove|touch)) "
+                          + _REST + _STAYS + r"|" + _REST + r" (?:stays?|remains?|must stay|should stay)" + _STAYS
+                          + r"|nothing(?: else)? (?:should|must|may|is to) (?:be )?(?:removed|changed?|moved?|disappear)"
+                          r"|(?:change|move|remove) nothing else|without (?:removing|changing|moving) (?:anything|any)(?: else)?)", re.I)
+# "Make sure Export still works", "Archive stays where it is": the thing named is kept.
+_STILL = re.compile(r"(?:(?:make sure|ensure)(?: that)? )?(.+?) (?:(?:must |should )?(?:still|continues? to|keeps?) "
+                    r"(?:works?|working|do(?:es|ing)? the same)|(?:must |should )?(?:stays?|remains?)" + _STAYS + r")", re.I)
+# What else a listed name may hold beside the words the page shows for it.
+_FILLERS = {_word for _word in ("button link control toggle menu icon title heading label field shortcut item standalone existing "
+                                "current both also two three four five all").split()}
+# The words that place the listed controls, in the clause that names their place.
+_PLACING = _FILLERS | set("please kindly can you could would move put place bring shift relocate get have show display should must "
+                          "need be to go sit up down over onto and so are is".split())
+# Words of a clause that changes what a page shows, for a request about one control.
+_LAYOUT_VERB = re.compile(r"\b(?:hid(?:e|es|ing|den)|remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|drop(?:s|ped)?|eliminat(?:e|es|ed|ing)|"
+                          r"mov(?:e|es|ed|ing)|plac(?:e|es|ed|ing)|puts?|renam(?:e|es|ed|ing)|get rid of|disappears?|gone)\b", re.I)
 _TEXT_ROLES = {"title", "heading", "text", "caption", "table", "image", "status", "label", "paragraph"}
 _NOT_MEANT = re.compile(r"\s*(?:[,;(]\s*|\bbut\s+)(?:not|without|never)\b.*$", re.I)
 _AS_IS = re.compile(r"\s+(?:as (?:it is|they are|is)|unchanged|in place|where (?:it is|they are))$", re.I)
@@ -281,17 +294,6 @@ def _items(phrase):
     return [item for item in (_AS_IS.sub("", part).strip(" .;") for part in _LISTED.split(phrase)) if _tokens(item)][:20]
 
 
-def _also(text):
-    """[(verb, phrase)] of the sentences that say what stays ("keep") or goes ("remove")."""
-    found = []
-    for sentence in _sentences(text):
-        said = _ALSO.match(sentence)
-        if said:
-            verb = "remove" if said.group(1).casefold() in _GOES else "keep"
-            found.append((verb, _NOT_MEANT.sub("", said.group(2)).strip(" .;!")))
-    return found[:40]
-
-
 def parse(text):
     """What the request says about a page's controls, before anything is resolved: the placed phrase, its place,
     a stated earlier place, a replaced phrase, and whether it changes what operating the control displays. None when
@@ -332,7 +334,6 @@ def parse(text):
                          named=parts[0])
     if not found or not found["subject"]:
         return None
-    found["also"] = _also(text)
     changed = not keeps_behavior(text) and bool(_CHANGED_RESULT.search(text))
     quoted = _QUOTED.findall(text) if changed else []
     found.update(moves=moves_control(text), result="changed" if changed else "same", quoted=quoted[:3],
@@ -415,29 +416,49 @@ def _split(phrase, elements):
     return [re.sub(r"label(\d+)held", lambda held: labels[int(held.group(1))], item) for item in _items(phrase)]
 
 
-def _unread(parsed, place, elements, roles):
-    """The clauses of an arrangement that say something about the page and that nothing here reads."""
-    found = []
+def _leftover(phrase, rows):
+    """The words of a phrase that the page's own words for these elements, and words that add nothing, do not cover."""
+    own = _FILLERS.union(*(_tokens(" ".join((row["label"], row["id"].replace("_", " ").replace("-", " "), row["region"], row["role"])))
+                           for row in rows))
+    return _tokens(phrase) - own
 
-    def says(clause):
-        words = _tokens(clause) - {_stem(role) for role in roles}
-        return bool(_LAYOUT_VERB.search(clause) or words and any(_matches(clause, row, roles) for row in elements))
 
+def _clauses(parsed, place, elements, roles):
+    """([("keep" or "remove", name)], [clause that is not read]) of an arrangement. Every clause beside the one that
+    places the controls is read as a whole, or it is listed: what is not read is never taken for checked."""
+    also, unread, clauses = [], [], []
     for sentence in _sentences(parsed["text"]):
-        if sentence == parsed["sentence"]:
-            relation = _RELATION.search(sentence)
-            rest = sentence[relation.end():].strip() if relation else ""
-            anchor = place["phrase"]
-            clauses = [rest[len(anchor):] if rest.casefold().startswith(anchor.casefold()) else rest]
-            if parsed["earlier"]:
-                clauses = [_INSTEAD.split(clauses[0], maxsplit=1)[0]]
-        elif _ALSO.match(sentence):
-            said = _ALSO.match(sentence).group(2).strip(" .;!")
-            clauses = [sentence] if _ALL_BUT.search(said) and not _THE_REST.match(_AS_IS.sub("", said)) else []
+        if sentence != parsed["sentence"]:
+            clauses.append(sentence)
+            continue
+        relation = _RELATION.search(sentence)
+        rest, anchor = sentence[relation.end():].strip(), place["phrase"]
+        if parsed["earlier"]:
+            rest = _INSTEAD.split(rest, maxsplit=1)[0]
+        clauses.append(rest[len(anchor):] if rest.casefold().startswith(anchor.casefold()) else rest)
+        head = _tokens(_COURTESY.sub("", sentence[:relation.start()]))
+        named = [row for name in _split(parsed["subject"], elements) for row in _named_elements(name, elements, roles, exact=True)]
+        if _leftover(" ".join(head - {_stem(word) for word in _PLACING}), named):
+            unread.append(sentence.strip(" .;!"))
+    for clause in clauses:
+        clause = re.sub(r"^(?:and|but|then|also|please)\s+", "", clause.strip(" ,;.!"), flags=re.I)
+        if not clause or _SAID_ANYWAY.fullmatch(clause):
+            continue
+        said, still = _ALSO.match(clause), _STILL.fullmatch(clause)
+        if said:
+            verb = "remove" if said.group(1).casefold() in _GOES else "keep"
+            items = _split(said.group(2), elements)
         else:
-            clauses = [sentence]
-        found += [clause.strip(" ,;.!") for clause in clauses if says(clause)]
-    return found
+            verb, items = "keep", _split(still.group(1), elements) if still else []
+        if not items:
+            unread.append(clause)
+        for item in items:
+            rows = _named_elements(item, elements, roles)
+            if rows and _leftover(item, rows):
+                unread.append(clause)
+                break
+            also.append((verb, item))
+    return also[:40], unread
 
 
 def _named_elements(item, elements, roles, exact=False):
@@ -457,8 +478,8 @@ def _arrangement(parsed, elements, roles, place, answers):
     """An arrangement of several controls, or None when the request is about one control."""
     names = _split(parsed["subject"], elements)
     gone, kept, unmatched = [], [], []
-    for verb, item in [(verb, item) for verb, phrase in parsed.get("also", ()) if not _ALL_BUT.search(phrase)
-                       for item in _split(phrase, elements)]:
+    also, unread = _clauses(parsed, place, elements, roles)
+    for verb, item in also:
         found = _named_elements(item, elements, roles)
         if not found:
             unmatched.append(f"{verb} {item}")
@@ -470,8 +491,12 @@ def _arrangement(parsed, elements, roles, place, answers):
         for row in found:
             if row not in (gone if verb == "remove" else kept):
                 (gone if verb == "remove" else kept).append(row)
-    if place["relation"] != "same row" and len(names) < 2 and not gone:
-        return None
+    if place["relation"] != "same row" and len(names) < 2:
+        # One control keeps the rules for one control, unless the request also says what stays or goes.
+        unread = [clause for clause in unread if clause != parsed["sentence"].strip(" .;!")
+                  and _LAYOUT_VERB.search(clause) and any(_tokens(row["label"]) <= _tokens(clause) for row in elements if row["label"])]
+        if parsed["earlier"] or not (gone or kept or unread):
+            return None
     controls = []
     for name in names:
         found = _choose(_named_elements(name, elements, roles, exact=True), name, answers, elements)
@@ -488,7 +513,8 @@ def _arrangement(parsed, elements, roles, place, answers):
         return {"question": f"Should {_named(clash[0])} stay or go? The request says both."}
     arranged = dict(kind="arrange", subject=parsed["subject"], controls=[_brief(row) for row in controls], place=place,
                     kept=[_brief(row) for row in kept if row not in controls], removed=[_brief(row) for row in gone],
-                    unmatched=unmatched, unread=_unread(parsed, place, elements, roles), result=parsed["result"], quoted=parsed["quoted"], words=parsed["sentence"])
+                    unmatched=unmatched, unread=unread, result=parsed["result"], quoted=parsed["quoted"],
+                    words=parsed["sentence"])
     there = [holds(elements, row["id"], place) for row in controls]
     if None in there:
         arranged["unresolved"] = "it reports no row for " + _named(controls[there.index(None)]) + " or what it goes next to"
@@ -1344,7 +1370,8 @@ def _arranged(req, original, candidate, ids):
                 open_.append(f"the probe did not operate {_named(control)}, so whether it still does the same is unverified.")
                 missing.add("action")
             continue  # Text such as a title: it is there, and there is nothing to operate.
-        status, said = _outcome(req, _named(control), control["id"], control["id"], original, candidate)
+        asked = dict(req, result="same") if control in req["kept"] else req
+        status, said = _outcome(asked, _named(control), control["id"], control["id"], original, candidate)
         if status == CONTRADICTED:
             wrong.append(said)
         elif status == UNVERIFIED:
@@ -1360,13 +1387,15 @@ def _arranged(req, original, candidate, ids):
     before = {row["id"]: row for row in original["elements"]}
     wrong += [f"{_named(row)} is new on the candidate page, and the request does not ask for it."
               for row in candidate["elements"] if row["id"] not in before]
-    # A shared row is reached by moving the controls, not what they are placed next to.
-    anchor, moving = place["anchor"]["id"], {row["id"] for row in req["controls"]}
-    shifted = [row for name, row in before.items() if name in ids and name != anchor and name not in moving
-               and _order(before, anchor, name) != _order(ids, anchor, name)]
-    if place["relation"] == "same row" and shifted:
-        wrong.append(f"{_named(place['anchor'])} and {_named(shifted[0])} are placed differently to each other on the "
-                     "candidate page, and the request moves neither.")
+    # What the request does not move, the place itself included, keeps its order and its rows.
+    moving = {row["id"] for row in req["controls"]}
+    fixed = [name for name in before if name in ids and name not in moving]
+    order = {name: at for at, name in enumerate(ids)}
+    shifted = next(((one, other) for at, one in enumerate(fixed) for other in fixed[at + 1:]
+                    if order[one] > order[other] or _order(before, one, other) != _order(ids, one, other)), None)
+    if shifted:
+        wrong.append(f"{_named(before[shifted[0]])} and {_named(before[shifted[1]])} are placed differently to each other "
+                     "on the candidate page, and the request moves neither.")
     if unchecked(req):
         open_.append(unchecked(req))
         missing.add("control")

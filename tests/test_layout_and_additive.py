@@ -916,6 +916,24 @@ class PartNobodyReads(Board):
                 self.assertEqual(run["attempts"], [])
 
 
+class OneControlAndMore(Board):
+    """A request about one control that also says what another one does. The other part is checked or stops it."""
+    app = TWO
+
+    def test_a_part_about_another_control_is_not_dropped(self):
+        for part in ("Hide the Print button.", "Remove everything except Print."):
+            with self.subTest(part=part):
+                run = self.run_request("Move Export above the task table. " + part, [edit(TWO, EXPORT_UP)])
+                self.assertEqual((run["status"], (run.get("blocker") or {}).get("code")), ("blocked", "ui_request_unread"),
+                                 run.get("error"))
+
+    def test_a_kept_control_that_is_gone_is_never_accepted(self):
+        run = self.run_request("Move Export above the task table. Keep the Print button.",
+                               [edit(TWO, EXPORT_UP.replace('<button name="print">Print</button>', ""))])
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assertIn("is gone from the candidate page, and the request keeps it", run["error"])
+
+
 class NotAboutAPage(Board):
     """A request about code or text, in a project without a probe, is not told to register a UI check."""
     probe = False

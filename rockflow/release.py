@@ -42,7 +42,7 @@ LABELS = {"accepted": "Accepted, not deployed", "publishing": "Accepted, being p
 def installed():
     """The release home this process was started from by the launcher, or None."""
     value = os.environ.get(launcher.HOME_VARIABLE)
-    return Path(value) if value and not os.environ.get(launcher.CHECK) else None
+    return Path(value) if value else None
 
 
 def running():
@@ -265,6 +265,9 @@ def describe(home, commit):
             return found("unconfirmed", "No running dashboard process has reported that it loaded this commit.")
         return found("deployed", f"The running dashboard process loaded exactly this commit ({loaded['time']}).")
     repo = GitRepo(state["host"]["repo"])
+    if commit == baseline(state)["commit"]:  # The next one waits for the restart.
+        runs = live(dict(state, current=baseline(state)))
+        return found("deployed" if runs else "unconfirmed", f"The next start of the dashboard loads {_short(current['commit'])}.")
     if _contained(repo, commit, baseline(state)["commit"]):
         return found("included", f"Release {kept} contains it.")
     if state.get("status") == "starting" and _contained(repo, commit, current["commit"]):

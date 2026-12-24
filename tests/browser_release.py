@@ -91,9 +91,18 @@ class HeaderCandidates(unittest.TestCase):
         self.addCleanup(style.write_text, text, encoding="utf-8")
         for rule in ("display: none !important", "visibility: hidden !important", "opacity: 0 !important",
                      "position: fixed !important; left: -400px !important", "transform: translateY(120px) !important",
-                     "pointer-events: none !important"):
+                     "pointer-events: none !important", "filter: opacity(0) !important",
+                     "transform: scale(0.05) !important"):
             with self.subTest(rule=rule):
                 style.write_text(text + "\n.st-key-open-settings { " + rule + "; }\n", encoding="utf-8")
+                status, reason = self.verdict()
+                self.assertNotEqual(status, ui_requests.VERIFIED, reason)
+        for rule in (".st-key-open-settings button, .st-key-open-settings button * { color: transparent !important; "
+                     "background: transparent !important; border-color: transparent !important; }",
+                     ".st-key-topnav { position: relative; } .st-key-topnav::after { content: ''; position: absolute; "
+                     "inset: 0; background: #efe9e1; z-index: 9; pointer-events: none; }"):
+            with self.subTest(rule=rule):
+                style.write_text(text + "\n" + rule + "\n", encoding="utf-8")
                 status, reason = self.verdict()
                 self.assertNotEqual(status, ui_requests.VERIFIED, reason)
 

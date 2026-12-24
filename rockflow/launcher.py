@@ -30,7 +30,6 @@ import uuid
 
 NAME = "rockflow_launcher"
 HOME = Path(__file__).resolve().parent
-CHECK = "ROCKFLOW_RELEASE_CHECK"  # Set only for a startup check: the path of its specification.
 HOME_VARIABLE, DASHBOARD_VARIABLE = "ROCKFLOW_RELEASE_HOME", "ROCKFLOW_DASHBOARD_HOME"
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 KEPT_EVENTS = 50
@@ -237,14 +236,8 @@ def _forget(paths):
 
 def _select():
     global _active
-    specification = os.environ.get(CHECK)
-    if specification:
-        spec = json.loads(Path(specification).read_text(encoding="utf-8"))
-        home, release = Path(spec["home"]), identity(spec["release"])
-        host, directory, starting = spec["host"], intact(home, release), True
-    else:
-        spec, home = None, HOME
-        release, directory, starting, host = _choose(home)
+    home = HOME
+    release, directory, starting, host = _choose(home)
     foreign = getattr(sys.modules.get("rockflow"), "__file__", None)
     if foreign:
         raise LaunchError(f"rockflow was already imported from {foreign} before the launcher ran. The entry point must "
@@ -254,7 +247,7 @@ def _select():
     sys.dont_write_bytecode = True  # Release directories stay exactly as published, in child processes too.
     os.environ.update({"PYTHONDONTWRITEBYTECODE": "1", DASHBOARD_VARIABLE: str(host["dashboard_home"]),
                        HOME_VARIABLE: str(home)})
-    _active = dict(release, home=home, directory=directory, paths=paths, confirmed=False, starting=starting, check=spec)
+    _active = dict(release, home=home, directory=directory, paths=paths, confirmed=False, starting=starting)
     return _active
 
 
@@ -279,9 +272,7 @@ def _receipt(active):
 def _confirm(active):
     """Record what this process really runs. Returns whether that changed what the page should say."""
     receipt, news = _receipt(active), False
-    if active["check"]:
-        write(Path(active["check"]["receipt"]).parent, receipt, Path(active["check"]["receipt"]).name)
-    else:
+    try:
         with state_lock(active["home"]):
             state = read(active["home"])
             if (state.get("current") or {}).get("commit") == active["commit"]:
@@ -291,6 +282,10 @@ def _confirm(active):
                     event(state, "deployed", active, process=receipt["process"][0])
                 write(active["home"], state)
                 news = True
+    except (LaunchError, OSError):
+        if active["starting"]:
+            raise
+        # A release that already started stays usable when its report cannot be saved, for example on a full disk.
     active.update(confirmed=True, receipt=receipt)
     return news
 
@@ -315,10 +310,6 @@ def main():
         if active["confirmed"] or not active["starting"] or _flow(exc) or not isinstance(exc, Exception):
             raise  # A release that already started is not taken back for an error of one page.
         reason = f"It did not start: {type(exc).__name__}: {exc}"
-        if active["check"]:
-            receipt = Path(active["check"]["receipt"])
-            write(receipt.parent, {"error": reason[:2000]}, receipt.name)
-            raise
         with _guard:
             _give_up(active, reason)
         import streamlit

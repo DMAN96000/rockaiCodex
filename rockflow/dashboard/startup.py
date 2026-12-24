@@ -7,7 +7,6 @@ Streamlit runs a page only for a session. The new process then writes a receipt:
 imports. Nothing is taken from this process or from the directory name.
 """
 import asyncio
-import json
 import os
 from pathlib import Path
 import shutil
@@ -38,6 +37,20 @@ def _registry_copy(source, target):
         item["config"] = str(path if path.is_absolute() else (source / path).resolve())
     save(target / "projects.json", projects)
     return [item["id"] for item in projects["projects"]]
+
+
+def rehearsal(folder, home, host, release, script):
+    """A release home of its own in folder, with the same release files: the launcher goes the whole way there that it
+    goes in the real one, from choosing the release to recording what it loaded."""
+    shutil.copyfile(script, folder / (launcher.NAME + ".py"))
+    (folder / "releases").symlink_to(home / "releases", target_is_directory=True)
+    launcher.write(folder, dict(version=1, history=[], host=host, current=launcher.identity(release), status="starting"))
+
+
+def reported(folder):
+    """What the process recorded there: its receipt, {"error": why it did not start}, or None so far."""
+    state = launcher.read(folder)
+    return state.get("loaded") or ({"error": state["reason"]} if state.get("reason") else None)
 
 
 async def _open_page(port, finished, deadline):
@@ -84,19 +97,16 @@ def startup_check(home, host, release, *, script=None, timeout=TIMEOUT):
     with tempfile.TemporaryDirectory(prefix=".check-", dir=home) as temporary:
         folder = Path(temporary)
         projects = _registry_copy(Path(host["dashboard_home"]), folder / "dashboard")
-        source, script = script or home / (launcher.NAME + ".py"), folder / (launcher.NAME + ".py")
-        shutil.copyfile(source, script)
-        receipt, output = folder / "receipt.json", folder / "output.txt"
-        save(folder / "check.json", dict(home=str(home), release=release, receipt=str(receipt),
-                                         host=dict(host, dashboard_home=str(folder / "dashboard"))))
+        rehearsal(folder, home, dict(host, dashboard_home=str(folder / "dashboard")), release,
+                  script or home / (launcher.NAME + ".py"))
+        output = folder / "output.txt"
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        argv = [sys.executable, "-m", "streamlit", "run", str(script), "--server.port", str(port),
+        argv = [sys.executable, "-m", "streamlit", "run", str(folder / (launcher.NAME + ".py")), "--server.port", str(port),
                 "--server.address", "127.0.0.1", "--server.baseUrlPath", "", "--server.headless", "true",
                 "--server.fileWatcherType", "none", "--browser.gatherUsageStats", "false"]
-        env = dict(os.environ, **{launcher.CHECK: str(folder / "check.json")})
-        env.pop(launcher.HOME_VARIABLE, None)
+        env = {key: value for key, value in os.environ.items() if key != launcher.HOME_VARIABLE}
 
         def said():
             text = output.read_text(encoding="utf-8", errors="replace").strip()
@@ -120,12 +130,12 @@ def startup_check(home, host, release, *, script=None, timeout=TIMEOUT):
                     raise Stop("The new release's dashboard did not become ready." + said())
                 time.sleep(0.1)
             try:
-                shown = asyncio.run(_open_page(port, receipt.exists, deadline))
+                shown = asyncio.run(_open_page(port, lambda: reported(folder), deadline))
             except Exception as exc:  # Whatever the socket raises, the release was not shown to start.
                 raise Stop(f"The new release's page could not be opened: {type(exc).__name__}: {exc}." + said()) from exc
-            if not receipt.exists():
+            result = reported(folder)
+            if not result:
                 raise Stop("The new release's page did not finish." + said())
-            result = json.loads(receipt.read_text(encoding="utf-8"))
         finally:
             if server.poll() is None:
                 if os.name == "posix":

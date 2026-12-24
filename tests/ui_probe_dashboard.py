@@ -5,13 +5,15 @@
 Register it as the project's one "ui_probe" check (see SELF_UPDATE.md). It starts the dashboard beside it on the
 fictional example projects, with the conversations of tests/fixtures/dashboard_header.json, opens it in Chromium and
 prints one ROCKFLOW_UI_PROBE line. It reads no source text. Controls are found by the label a person sees and count
-only where the mouse reaches them, so one that is hidden, covered, transparent or outside the page is not listed. A row
+only where the mouse reaches them and the drawn page shows something of them, so one that is hidden, covered,
+transparent, tiny or outside the page is not listed. A row
 is measured from the boxes the browser draws. It needs Playwright for Python and a Chromium: Playwright's own, or one
 on PATH. Without them it says so and reports nothing; there is no second way to look at the page.
 """
 import argparse
 import atexit
 import html
+import io
 import json
 import os
 from pathlib import Path
@@ -129,10 +131,10 @@ class Browser:
         texts = ["RockFlow", "New chat"] + list(self.fixture["chats"])
         return self.page.evaluate("""(texts) => {
             """ + WORDS + """
-            const found = [];
-            for (const node of document.querySelectorAll('button, a[href], [role="tab"], [role="radio"], [data-testid="stHtml"] *')) {
-                const box = node.getBoundingClientRect(), button = node.matches('button, a[href], [role="tab"], [role="radio"]');
-                if (!box.width || !box.height) continue;
+            const found = [], PRESSED = 'button, a[href], select, input, textarea, [role="tab"], [role="radio"], [role="combobox"]';
+            for (const node of document.querySelectorAll(PRESSED + ', [data-testid="stHtml"] *')) {
+                const box = node.getBoundingClientRect(), button = node.matches(PRESSED);
+                if (box.width < 6 || box.height < 6) continue;
                 const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
                 if (!hit || !node.contains(hit) && !hit.contains(node)) continue;  // Covered or outside the page.
                 let opacity = 1;
@@ -141,14 +143,19 @@ class Browser:
                 if (node.closest('[data-testid="stPopoverBody"]')) continue;
                 const text = words(node) || (button ? node.getAttribute('aria-label') || node.title || 'unnamed' : '');
                 if (button || texts.includes(text) && !node.children.length)
-                    found.push({kind: button ? 'button' : 'text', text, x: box.x, y: box.y + box.height / 2});
+                    found.push({kind: button ? 'button' : 'text', text, x: box.x, y: box.y + box.height / 2,
+                                box: [box.left, box.top, box.right, box.bottom].map(Math.round)});
             }
             return found;
         }""", texts)
 
     def shown(self):
+        from PIL import Image  # Streamlit needs it, so it is there.
         rows, listed = [], []
+        picture = Image.open(io.BytesIO(self.page.screenshot(caret="hide"))).convert("RGB")
         for item in sorted(self.boxes(), key=lambda item: item["y"]):
+            if max(high - low for low, high in picture.crop(item["box"]).getextrema()) < 40:
+                continue  # One color: nothing of it can be seen.
             if not rows or item["y"] - rows[-1][0]["y"] > 12:
                 rows.append([])
             rows[-1].append(item)

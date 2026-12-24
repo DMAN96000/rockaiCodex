@@ -134,26 +134,52 @@ class Verdict(unittest.TestCase):
 
     def test_a_part_that_is_not_read_or_names_nothing_is_never_verified(self):
         """The page is the requested one in everything else. Each of these says something the candidate did not do."""
-        lead = "Move All projects, Settings, History, Chats and New Chat onto the same row as the RockFlow title"
-        for request, part in ((REQUEST + " Remove the weather panel.", "remove the weather panel"),
-                              (REQUEST + " Hide the Settings button.", "Hide the Settings button"),
-                              (REQUEST + " The Run panel button should be removed.", "The Run panel button should be removed"),
-                              (REQUEST + " Move Run panel above Chats.", "Move Run panel above Chats"),
-                              (REQUEST + " Remove everything except the Run panel toggle.",
-                               "Remove everything except the Run panel toggle"),
-                              (lead + " and remove the reading-room shortcut.", "and remove the reading-room shortcut")):
-            with self.subTest(part=part):
-                self.requirement = dict(ui_requests.resolve(ui_requests.parse(request), self.original), probe="ui-probe")
-                if request.startswith(REQUEST):
-                    status, reason, unverified = self.verdict()
-                    self.assertEqual((status, unverified), (ui_requests.UNVERIFIED, ["control"]), reason)
-                    self.assertIn(json.dumps(part), reason)
-                else:
-                    self.assertEqual(self.requirement["unread"], [part])
-        for request in (" Do not remove the Run panel toggle.", " Leave everything else as it is.", " Preserve the chat title."):
+        for request in ("Hide the Settings button.", "The Run panel button should be removed.", "Move Run panel above Chats.",
+                        "Remove everything except the Run panel toggle.", "Eliminate the standalone project shortcuts.",
+                        "The standalone project shortcuts should go away.", "Take the project shortcuts off the header.",
+                        "Show a search box.", "Make the header sticky.", "Keep the chat title in red.",
+                        "Keep the chat title and hide Run panel."):
             with self.subTest(request=request):
-                requirement = ui_requests.resolve(ui_requests.parse(REQUEST + request), self.original)
+                self.assert_unverified(REQUEST + " " + request, "is not a part of a request that RockFlow can check")
+        self.assert_unverified(REQUEST + " Remove the weather panel.", '"remove the weather panel" names nothing')
+        for tail in (", on the far right", ", to the left of it", ", in red"):
+            with self.subTest(tail=tail):
+                self.assert_unverified(REQUEST.replace("RockFlow title", "RockFlow title" + tail), "can check")
+        for head in ("Hide Run panel and move Settings", "Rename History and move Settings"):
+            with self.subTest(head=head):
+                asked = ui_requests.resolve(ui_requests.parse(head + " onto the same row as the RockFlow title."), self.original)
+                self.assertTrue("question" in asked or ui_requests.unchecked(asked), asked)
+
+    def assert_unverified(self, request, said):
+        self.requirement = dict(ui_requests.resolve(ui_requests.parse(request), self.original), probe="ui-probe")
+        status, reason, unverified = self.verdict()
+        self.assertEqual((status, unverified), (ui_requests.UNVERIFIED, ["control"]), reason)
+        self.assertIn(said, reason)
+
+    def test_ordinary_wordings_of_what_is_checked_anyway_are_read(self):
+        for request in ("Leave the rest as is.", "Keep the rest unchanged.", "Keep all other controls unchanged.",
+                        "Keep the other buttons where they are.", "Leave everything else as it is.", "Change nothing else.",
+                        "Make sure Settings still works.", "Settings must still do the same.", "Nothing should be removed.",
+                        "The chat title stays where it is.", "Do not remove the Run panel toggle.", "Preserve the chat title."):
+            with self.subTest(request=request):
+                requirement = ui_requests.resolve(ui_requests.parse(REQUEST + " " + request), self.original)
                 self.assertEqual(ui_requests.unchecked(requirement), "")
+        for tail in (", and keep the Run panel toggle", " without removing anything else", " and remove the reading-room shortcut"):
+            with self.subTest(tail=tail):
+                requirement = ui_requests.resolve(ui_requests.parse(
+                    REQUEST.replace("RockFlow title", "RockFlow title" + tail)), self.original)
+                self.assertEqual(ui_requests.unchecked(requirement), "")
+        self.assertEqual([row["id"] for row in requirement["removed"]], ["shortcut-reading-room"])
+
+    def test_what_the_request_does_not_move_stays_where_it_is(self):
+        for change in (lambda: self.find("run-panel-toggle").update(row=4),
+                       lambda: self.candidate["elements"].append(self.candidate["elements"].pop(
+                           self.candidate["elements"].index(self.find("chat-title"))))):
+            self.setUp()
+            change()
+            status, reason, _ = self.verdict()
+            self.assertEqual(status, ui_requests.CONTRADICTED, reason)
+            self.assertIn("are placed differently to each other", reason)
 
     def test_a_kept_control_the_probe_did_not_operate_is_not_verified(self):
         for report in (self.original, self.candidate):
