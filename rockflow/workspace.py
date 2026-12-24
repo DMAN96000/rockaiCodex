@@ -27,7 +27,7 @@ import re
 import threading
 import time
 
-from . import attachments as screenshots, ui_observations
+from . import attachments as screenshots, release, ui_observations
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
                            separate, smaller_step)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
@@ -204,6 +204,11 @@ def acceptance_detail(event, eligibility):
     return f"{branch} {presence} {event['commit'][:12]}"
 
 
+def has_candidate(run):
+    """Whether a run ever made something to look at. One that stopped before its first edit has no candidate."""
+    return bool(run and (run.get("attempts") or run.get("candidate_tree") or run.get("commit") or run.get("rebased_from")))
+
+
 def task_status(view, *, live=False, eligibility=None):
     """One plain-English status for a task, derived only from its records.
 
@@ -346,6 +351,10 @@ class TaskRunner:
             if self._thread and self._thread.is_alive():
                 raise Stop(self.BUSY, category="busy")
             yield
+
+    def busy_testing(self):
+        """Whether a model test runs. Only meaningful inside exclusive(), which keeps new work from starting."""
+        return bool(self._testing)
 
     @contextmanager
     def testing(self):
@@ -733,7 +742,35 @@ class Workspace:
         for entry in self.conversations(project_id):
             if run_key in entry.get("runs", []):
                 self.refresh_index(entry["id"])
-        return message
+        outcome = self.publish(project_id, commit)
+        return message + (f"\n{outcome['label']}. {outcome['detail']}" if outcome else "")
+
+    # ---------------------------------------------------------------- the installed release of RockFlow itself
+    def deployment(self, project_id, commit):
+        """What became of an accepted commit in the installed RockFlow: {"key", "label", "detail"}. None for every
+        other project, and where the dashboard does not run from an installed release."""
+        home = release.installed()
+        try:
+            if home and release.is_source(home, self.project(project_id)):
+                return release.describe(home, commit)
+        except (Stop, release.LaunchError, OSError, ValueError, KeyError) as exc:
+            return dict(key="deployment_failed", label=release.LABELS["deployment_failed"],
+                        detail=f"The release record is unavailable: {exc}")
+        return None
+
+    def publish(self, project_id, commit):
+        """Publish an accepted commit of RockFlow's own source repository. Accept was the decision; a failure here
+        never undoes it and never raises: it is recorded, and the deployed release stays."""
+        found = self.deployment(project_id, commit)
+        if found and found["key"] in ("accepted", "deployment_failed"):
+            try:
+                release.publish(release.installed(), self.project(project_id), commit)
+            except (Stop, release.LaunchError, OSError, ValueError, KeyError) as exc:
+                found = self.deployment(project_id, commit)
+                if found["key"] != "deployment_failed":  # Refused before anything was recorded.
+                    return dict(found, detail=f"{exc} {found['detail']}")
+            return self.deployment(project_id, commit)
+        return found
 
     # ---------------------------------------------------------------- evidence
     def diff(self, project_id, run_key):

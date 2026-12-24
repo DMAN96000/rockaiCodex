@@ -61,7 +61,7 @@ class Session:
 
     def project(self, name):
         self.human(f"select project {name}")
-        self.button(key=f"project-tab-{name}").click().run()
+        self.button(key=f"all-project-{name}").click().run()
         self.repo = GitRepo(self.root / name)
         self.base = self.repo.head("main")
         self.show()

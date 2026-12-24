@@ -2343,8 +2343,10 @@ class Engine:
                 state.pop(field, None)
             return record.finish(
                 "abandoned", stopped=state["status"], withdrawn=dropped, failure_category="abandoned",
-                error="You abandoned this candidate. Nothing was written to the target branch. Its record and "
-                      "checkout are kept to read. Send the request again, or a revised one, to start over.")
+                error=("You abandoned this candidate. Nothing was written to the target branch. Its record and "
+                       "checkout are kept to read. " if state["attempts"] or state.get("rebased_from") else
+                       "You closed this request before anything was changed. Its record is kept to read. ")
+                + "Send the request again, or a revised one, to start over.")
 
     @staticmethod
     def _remember_findings(state, attempt):
@@ -2406,7 +2408,7 @@ class Engine:
                 "answer first."), continuable=typed, head=head)
 
     def _preflight(self, state):
-        """Stop before any model call when no candidate of this pass could be checked.
+        """Stop before planning when no candidate of this pass could be checked.
 
         Each condition is fixed by the project's configuration, never by what a model writes: a mandatory check
         runs pytest, or the program of a mandatory check does not exist on this host. The stop names what to
@@ -2432,9 +2434,10 @@ class Engine:
 
     @staticmethod
     def _early(state, category, code, *, reason, action, continuable=True, **details):
-        """A stop found before any model call: why, and what the operator can correct. Nothing was staged or run."""
+        """A stop found before planning: why, and what the operator can correct. No candidate was made. A model may
+        already have been asked where the request belongs, so nothing is said about model calls."""
         state["blocker"] = dict(kind=category, code=code, reason=reason, action=action, continuable=continuable, **details)
-        return Stop(reason + ". RockFlow stopped before any model call. " + action, category=category)
+        return Stop(reason + ". RockFlow stopped before planning, and nothing was changed. " + action, category=category)
 
     def _advance(self, record, repo):
         state = record.state
@@ -2504,7 +2507,7 @@ class Engine:
         # A model sees the check catalog and work policy, never arbitrary shell execution.
         check_catalog = [check.contract(state["forced_checks"]) for check in self.checks.values()]
         shared.update(target_base=state["base"], target_project=str(self.cfg.repo))
-        # What the request asks of a page's controls, resolved against the original page before any model call, so a
+        # What the request asks of a page's controls, resolved against the original page before planning, so a
         # request that does not single out one control is asked about first.
         requirement = None if reproducing else self._ui_requirement(record, repo, state, trigger)
         if reproducing:
@@ -2518,6 +2521,13 @@ class Engine:
                 "for Accept.")}
         if requirement and "question" in requirement:
             return self._question(record, requirement["question"])
+        if (requirement and requirement.get("probe") is None and not requirement.get("code")
+                and requirement["kind"] in ("move", "replace") and not state.get("plan") and not state["attempts"]):
+            # Whatever were built, nothing could show the requested control, so it could never be accepted.
+            raise self._early(state, "verification", "ui_probe_missing", continuable=False, reason=(
+                f"This request {'replaces' if requirement['kind'] == 'replace' else 'moves'} "
+                f"{json.dumps(requirement['subject'])} on a page, and this project has no registered UI check that can "
+                "observe the original page"), action=ui_requests.CORRECT["probe"])
         probe_name = (requirement or {}).get("probe")
         # The probe runs on the candidate only when it resolved the request on the original. One that failed there
         # cannot verify anything on the candidate, and its failure there is not the candidate's to correct.
@@ -2758,7 +2768,7 @@ class Engine:
                     changes_existing = True
             # The request says something stays as it is: a declared UI check must then show it kept. A control the
             # request moves or replaces is shown by the project's UI probe instead (see ui_requests).
-            probed = bool(probe_name) and requirement["kind"] in ("move", "replace")
+            probed = bool(probe_name) and requirement["kind"] in ("move", "replace", "arrange")
             keep = keeps_behavior(wording) and not probed
             if state.get("approved_test_tree") == tree and (state.get("evidence_plan") or {}).get("required"):
                 # The comparison requirement presented for approval dominates later category inference.

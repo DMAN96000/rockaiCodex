@@ -6,7 +6,7 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_accept import DashboardBrowserTestCase
+from browser_accept import DashboardBrowserTestCase, choose_project
 import continuing_answer as example
 from example.dashboard import fixture
 from rockflow.workspace import Workspace
@@ -34,7 +34,7 @@ class ContinuingAnswerBrowserTest(DashboardBrowserTestCase):
                         page = browser.new_page(viewport={"width": width, "height": 920})
                         page.set_default_timeout(10000)
                         page.goto(url)
-                        page.locator(".st-key-project-tab-reading-room button").click()
+                        choose_project(page, "reading-room")
                         panel = page.locator(".st-key-drawer")
                         idle = page.locator('[data-testid="stApp"][data-test-script-state="notRunning"]')
 

@@ -9,7 +9,7 @@ import sys
 
 import streamlit as st
 
-from rockflow import configure as C
+from rockflow import configure as C, release
 from rockflow.core import Stop
 from rockflow.dashboard import theme
 from rockflow.dashboard.view import md, plural
@@ -549,3 +549,8 @@ def render(ws, projects, project, back):
             models_section(ws, project, busy)
         else:
             st.caption("Register a project first: models run through a project's model connection.")
+        loaded = release.running()
+        if loaded:
+            st.caption(f"This page runs release `{loaded['commit'][:12]}`. " + (
+                "RockFlow can restart itself here after an accepted update." if release.command_line() else
+                "This host does not let RockFlow restart itself: restart the dashboard after an accepted update."))

@@ -1,5 +1,7 @@
 # Piloting regression verification in a detached dashboard copy
 
+To install or update RockFlow itself, use [SELF_UPDATE.md](SELF_UPDATE.md). This page covers only the earlier pilot.
+
 ## Named assertions with an active registration
 
 The full configured unittest check still collects its registered examples. A narrowed comparison runs the reviewed test module on the pinned original source and the exact candidate. An existing protected owner assertion can also supply evidence when its original failure becomes a pass, even when the suite has registered examples. Approval to execute a candidate and acceptance into the project remain separate.

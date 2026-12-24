@@ -380,7 +380,7 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.assertEqual([e.value for e in self.at.exception], [])
 
     def open(self, app):
-        self.click(key=f"project-tab-{app['id']}", wait=False)
+        self.click(key=f"all-project-{app['id']}", wait=False)
         self.repo = GitRepo(self.root / app["id"])
         self.base = self.repo.head("main")
 

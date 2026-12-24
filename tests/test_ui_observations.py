@@ -872,7 +872,7 @@ class Dashboard(OrchardProject):
 
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
             at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
-            at.button(key="project-tab-orchard").click().run()
+            at.button(key="all-project-orchard").click().run()
             at.chat_input(key="composer").set_value(request).run()
             self.assertTrue(RUNNER.wait(60))
             at.run()

@@ -1,0 +1,475 @@
+"""One installed RockFlow, updated by accepted changes to its own repository.
+
+    python -m rockflow.release import --home DIR --repo DIR --commit SHA --tree TREE --dashboard-home DIR
+    python -m rockflow.release status --home DIR
+    python -m rockflow.release rollback --home DIR
+
+A release is the complete tree of one commit, exported from the source repository and never changed afterwards. Accept
+is the only decision: once a candidate of the source repository is accepted, publish() checks that the way from the
+deployed commit to the accepted one consists of recorded acceptances and nothing else, exports the accepted tree,
+starts it once in a fresh process of the same dashboard runtime, and only then switches release.json to it. The
+running process keeps the release it loaded. rockflow.launcher decides what the next process loads, and puts the
+previous release back when the new one does not start.
+
+Host settings, project registrations, adapters, conversations and run records live outside the releases and are not
+touched here, except for a registration the import is explicitly asked to add.
+"""
+import argparse
+from contextlib import contextmanager
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import threading
+import time
+
+from . import launcher
+from .core import Settings, Stop, load, lock
+from .git import GitRepo
+from .launcher import LaunchError, identity, intact, now, process, read, state_lock, tree_id, write
+
+MAX_CHAIN = 200
+# What the operator reads for each state of an accepted commit.
+LABELS = {"accepted": "Accepted, not deployed", "publishing": "Accepted, being published",
+          "starting": "Published, waiting for a restart", "deployed": "Deployed",
+          "replaced": "Deployed, since replaced", "deployment_failed": "Accepted, deployment failed"}
+
+
+def installed():
+    """The release home this process was started from by the launcher, or None."""
+    value = os.environ.get(launcher.HOME_VARIABLE)
+    return Path(value) if value and not os.environ.get(launcher.CHECK) else None
+
+
+def running():
+    """The release this process loaded, or None when it was not started by the installed launcher."""
+    active = getattr(sys.modules.get(launcher.NAME), "running", lambda: None)()
+    return identity(active) if active else None
+
+
+def _short(commit):
+    return commit[:12]
+
+
+# ------------------------------------------------------------------ what may be published
+def _candidates(storage):
+    """{commit: run record} of every ready candidate in a project's storage, its setup runs included. A commit whose
+    acceptance is recorded in one of several records of it is found with that one."""
+    found = {}
+    for path in sorted(Path(storage).glob("runs/*/run.json")) + sorted(Path(storage).glob("setup/*/runs/*/run.json")):
+        try:
+            state = load(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(state, dict) and state.get("status") == "ready" and state.get("commit"):
+            if state["commit"] not in found or _accepted(state):
+                found[state["commit"]] = state
+    return found
+
+
+def _accepted(state):
+    acceptance = (state or {}).get("acceptance")
+    good = isinstance(acceptance, dict) and acceptance.get("status") == "accepted" and acceptance.get("commit") == state["commit"]
+    return acceptance if good else None
+
+
+def transitions(repo, storage, ref, deployed, commit):
+    """The commits accepted one after the other from the deployed commit to this one, oldest first.
+
+    Each acceptance moved the target branch from the commit it recorded to the accepted one. In between are only that
+    candidate and, for a revision, the earlier candidates it was built on, which the operator saw in the same diff:
+    each a reviewed commit with the tree and the one parent its record names. Any other commit breaks the chain.
+    """
+    candidates, chain, at, seen = _candidates(storage), [], commit, 0
+    while at != deployed:
+        acceptance = _accepted(candidates.get(at))
+        if not acceptance:
+            raise Stop(f"Commit {_short(at)} is not an accepted candidate, so nothing after the deployed release "
+                       f"{_short(deployed)} was published. Every commit between the two needs its own acceptance"
+                       if at != commit else f"Commit {_short(at)} has no recorded acceptance")
+        if acceptance.get("branch") != ref:
+            raise Stop(f"Commit {_short(at)} was accepted into {acceptance.get('branch')}, not {ref}")
+        chain.append(at)
+        while at != acceptance.get("previous"):
+            state, seen = candidates.get(at), seen + 1
+            if seen > MAX_CHAIN:
+                raise Stop(f"More than {MAX_CHAIN} changes separate the deployed release from {_short(commit)}")
+            if at == deployed or state is None or repo.output("rev-list", "--parents", "-n", "1", at).split()[1:] != [state.get("base")]:
+                raise Stop(f"Commit {_short(at)} is not a reviewed candidate built on the commit before it")
+            if repo.output("rev-parse", "--verify", at + "^{tree}") != state.get("candidate_tree"):
+                raise Stop(f"Commit {_short(at)} does not have the tree that was reviewed")
+            at = state["base"]
+    return chain[::-1]
+
+
+# ------------------------------------------------------------------ staging
+def stage(home, repo, release):
+    """Export the exact tree to releases/COMMIT, complete and verified before it gets that name."""
+    release, releases = identity(release), Path(home) / "releases"
+    if repo.output("rev-parse", "--verify", release["commit"] + "^{tree}") != release["tree"]:
+        raise Stop(f"Commit {_short(release['commit'])} does not have tree {_short(release['tree'])}")
+    target = releases / release["commit"]
+    if target.exists():
+        try:
+            return intact(home, release)
+        except LaunchError:
+            state = read(home) if (Path(home) / "release.json").exists() else {}
+            if release["commit"] in [(state.get(name) or {}).get("commit") for name in ("current", "previous")]:
+                raise
+            shutil.rmtree(target)  # A damaged export that nothing runs from.
+    releases.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".staging-", dir=releases) as temporary:
+        export = Path(temporary) / "release"
+        export.mkdir()
+        env = {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
+        repo.git("read-tree", "--no-sparse-checkout", release["tree"], env=env)
+        repo.git("checkout-index", "--all", "--prefix=" + export.as_posix() + "/", env=env)
+        for path in export.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                path.chmod(0o555 if path.stat().st_mode & 0o100 else 0o444)
+        if tree_id(export, len(release["tree"])) != release["tree"]:
+            raise Stop("The exported files differ from the accepted tree, so the release was not staged")
+        os.rename(export, target)
+    return target
+
+
+# ------------------------------------------------------------------ publishing
+@contextmanager
+def _publishing(home):
+    try:
+        with lock(Path(home) / "publish.lock"):
+            yield
+    except Stop as exc:
+        if str(exc).startswith("Already active in"):
+            raise Stop("Another release is being published. Try again when it has finished.") from exc
+        raise
+
+
+def baseline(state):
+    """The release that is deployed: the last one a process confirmed, not one that is still starting."""
+    if state.get("status") == "starting" and state.get("previous"):
+        return identity(state["previous"])
+    return identity(state.get("current"))
+
+
+def is_source(home, entry):
+    """Whether a registered project is the source repository of the installed release."""
+    host = read(home, "host.json")
+    return bool(entry.get("repo")) and Path(entry["repo"]).resolve() == Path(host["repo"]).resolve()
+
+
+def _check(home, host, release):
+    from .dashboard.startup import startup_check
+    return startup_check(home, host, release)
+
+
+def publish(home, entry, commit, *, check=None):
+    """Publish an accepted commit of the source repository. Returns the recorded release state.
+
+    Nothing here asks for another approval, and nothing before the final switch changes what the next start loads.
+    A failure is recorded with its reason and leaves the deployed release current.
+    """
+    home, check = Path(home), check or _check
+    with _publishing(home):
+        host = read(home, "host.json")
+        repo = GitRepo(host["repo"])
+        release = {"commit": commit, "tree": repo.output("rev-parse", "--verify", commit + "^{tree}")}
+        with state_lock(home):
+            state = read(home)
+            if state.get("current") == release:
+                return state  # Published already.
+            deployed = baseline(state)
+            state["publishing"] = dict(release, process=process())
+            write(home, state)
+        try:
+            loaded = running()
+            if loaded and loaded != deployed:
+                raise Stop(f"This page runs release {_short(loaded['commit'])}, but {_short(deployed['commit'])} is "
+                           "deployed. Reopen the dashboard, then publish again")
+            settings = Settings.parse(load(entry["config"]), Path(entry["config"]).parent)
+            ref = settings.base if settings.base.startswith("refs/heads/") else "refs/heads/" + settings.base
+            if not is_source(home, dict(repo=settings.repo)) or ref != host["ref"]:
+                raise Stop("This project is not the source repository of the installed release")
+            chain = transitions(repo, settings.storage, ref, deployed["commit"], commit)
+            intact(home, deployed)  # There must be something to go back to.
+            stage(home, repo, release)
+            receipt = check(home, host, release)
+            with state_lock(home):
+                state = read(home)
+                if baseline(state) != deployed:
+                    raise Stop("Another release was deployed meanwhile. Publish again")
+                state.update(current=release, previous=deployed, status="starting", attempt=None, target=release,
+                             reason="", checked=receipt)
+                state.pop("publishing", None)
+                launcher.event(state, "published", release, previous=deployed["commit"], accepted=chain)
+                launcher.install(home, intact(home, release))  # The one the check just started it with.
+                write(home, state)
+                return state
+        except (Stop, LaunchError, OSError, ValueError, KeyError) as exc:
+            reason = " ".join(str(exc).split()) or type(exc).__name__
+            with state_lock(home):
+                state = read(home)
+                state.pop("publishing", None)
+                if state.get("status") != "starting":
+                    state["status"] = "deployment_failed"
+                state.update(target=release, reason=reason[:2000])
+                launcher.event(state, "deployment_failed", release, reason=reason[:500])
+                write(home, state)
+            raise Stop(reason, category="deployment") from exc
+
+
+def describe(home, commit):
+    """{"key", "label", "detail"} for an accepted commit of the source repository, from the release record alone."""
+    state = read(home)
+    current, events = state.get("current") or {}, state.get("history") or []
+    mine = [row for row in events if row.get("commit") == commit]
+    publishing = state.get("publishing") or {}
+    kept = _short(baseline(state)["commit"])
+
+    def found(key, detail=""):
+        return dict(key=key, label=LABELS[key], detail=detail)
+
+    if publishing.get("commit") == commit:
+        if process(publishing["process"][0]) == publishing["process"]:
+            return found("publishing", f"Release {kept} keeps running meanwhile.")
+        return found("deployment_failed", f"Publishing was interrupted. Release {kept} is still the deployed one.")
+    if current.get("commit") == commit:
+        if state.get("status") == "starting":
+            return found("starting", f"The next start of the dashboard loads it. Until then this page runs {kept}.")
+        loaded = state.get("loaded") or {}
+        return found("deployed", f"A new dashboard process loaded exactly this commit ({loaded.get('time', '')}).")
+    failed = next((row for row in reversed(mine) if row["event"] in ("deployment_failed", "deployed", "published")), None)
+    if failed and failed["event"] == "deployment_failed":
+        return found("deployment_failed", f"{failed.get('reason', '').rstrip('.')}. Release {kept} is still the deployed one.")
+    # Accepted while an earlier publication was still open, and deployed as part of the next one.
+    later = {row["commit"] for row in events if commit in row.get("accepted", ())}
+    if failed and failed["event"] == "deployed" or any(
+            row["event"] == "deployed" and row["commit"] in later for row in events):
+        return found("replaced", f"Release {kept} is the deployed one now.")
+    return found("accepted", f"Release {kept} is the deployed one.")
+
+
+# ------------------------------------------------------------------ the running process
+def command_line():
+    """The command that started this process, or None when it is not a Streamlit server that can be started again."""
+    try:
+        argv = [os.fsdecode(part) for part in Path("/proc/self/cmdline").read_bytes().split(b"\0")[:-1]]
+    except OSError:
+        argv = list(getattr(sys, "orig_argv", ()))
+    served = any(Path(part).name in ("streamlit", "streamlit.exe") and "run" in argv[at + 1:]
+                 for at, part in enumerate(argv))
+    return argv if served and sys.executable else None
+
+
+def restart(runner, *, delay=3, replace=os.execv, wait=time.sleep):
+    """Replace this server process with a new one, in place, once no task runs. The page reconnects by itself.
+
+    Returns whether that is possible here. Where it is not, the host has to restart its dashboard process: the
+    release is already switched, so any new start loads it.
+    """
+    argv = command_line()
+    if argv is None:
+        return False
+
+    def work():
+        wait(delay)  # The page shows the outcome of Accept first.
+        while True:
+            try:
+                with runner.exclusive():  # No task or settings write may be cut off, and none may start now.
+                    if not runner.busy_testing():
+                        sys.stdout.flush()
+                        sys.stderr.flush()
+                        replace(sys.executable, argv)
+                        return
+            except Stop:
+                pass
+            wait(1)
+
+    threading.Thread(target=work, name="rockflow-restart", daemon=True).start()
+    return True
+
+
+# ------------------------------------------------------------------ import
+def _adapter_problems(ws, paths):
+    problems = []
+    for entry in ws.projects():
+        if entry["error"]:
+            problems.append(f"{entry['id']}: {entry['error']}")
+            continue
+        reference = Settings.parse(load(entry["config"]), entry["config"].parent).adapter
+        module = reference.partition(":")[0]
+        top = module.split(".")[0]
+        if not reference or any((Path(path) / (top + ".py")).is_file() or (Path(path) / top).is_dir() for path in paths):
+            continue
+        try:
+            known = importlib.util.find_spec(top)
+        except (ImportError, ValueError):
+            known = None
+        if known is None:
+            problems.append(f"{entry['id']}: its adapter {module} is in none of the release and --python-path directories")
+    return problems
+
+
+def _register(ws, config, name):
+    from .configure import write_json
+    config = Path(config).expanduser().resolve()
+    Settings.parse(load(config), config.parent)
+    path = ws.home / "projects.json"
+    data = load(path) if path.exists() else {"projects": []}
+    write_json(ws.home, path, {"projects": data["projects"] + [{"id": name, "name": name, "config": str(config)}]})
+
+
+def _entry_notebook(path):
+    """Point a notebook at the launcher, keeping its metadata, after saving the original beside it."""
+    from .dashboard.notebook import notebook_text
+    notebook = json.loads(notebook_text())
+    if path.exists():
+        existing = json.loads(path.read_text(encoding="utf-8"))
+        saved = path.with_name(path.name + ".before-import")
+        if not saved.exists():
+            shutil.copy2(path, saved)
+        notebook["metadata"] = existing.get("metadata", notebook["metadata"])
+    return notebook
+
+
+def install(home, repo, commit, tree, dashboard_home, *, python_path=(), notebook=None, register=None,
+            project="rockflow", check=None):
+    """Install one reviewed commit as the running release. Host files are read, and never moved or rewritten.
+
+    check: how to try the release before it becomes current. None uses the dashboard runtime of this interpreter
+    when it has Streamlit; otherwise the first opening of the dashboard is the check, and the state says "starting".
+    """
+    from .workspace import Workspace
+    home, dashboard_home = Path(home).expanduser().resolve(), Path(dashboard_home).expanduser().resolve()
+    release = identity({"commit": commit, "tree": tree})
+    source = GitRepo(Path(repo).expanduser().resolve())
+    ref = source.output("symbolic-ref", "-q", "HEAD", ok=(0, 1))
+    if not ref or source.head(ref) != commit:
+        raise Stop(f"Check out the source branch at exactly {commit} first. It is at {source.head('HEAD')}")
+    if source.git("status", "--porcelain", "--untracked-files=all"):
+        raise Stop("The source checkout has uncommitted or untracked files. Keep them elsewhere first")
+    if home == source.root or source.root in home.parents:
+        raise Stop("Use a release home outside the source repository")
+    if not (dashboard_home / "projects.json").exists() and not register:
+        raise Stop(f"{dashboard_home} has no projects.json. Name the dashboard home that is in use now")
+    ws = Workspace(dashboard_home)
+    if register and not any(is_repo(entry, source) for entry in ws.projects()):
+        _register(ws, register, project)
+    entry = next((entry for entry in ws.projects() if is_repo(entry, source)), None)
+    if entry is None:
+        raise Stop(f"No registered project uses {source.root}. Add --register with that project's configuration file")
+    if "refs/heads/" + entry["base"].replace("refs/heads/", "", 1) != ref:
+        raise Stop(f"Project {entry['id']} targets {entry['base']}, but the checkout is on {ref}")
+    paths = [str(Path(path).expanduser().resolve()) for path in python_path]
+    host = dict(version=1, repo=str(source.root), ref=ref, dashboard_home=str(dashboard_home), python_path=paths)
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _publishing(home):
+        directory = stage(home, source, release)
+        problems = _adapter_problems(ws, [str(directory)] + paths)
+        if problems:
+            raise Stop("These registered projects would not work from the release: " + "; ".join(problems))
+        if check is None and importlib.util.find_spec("streamlit"):
+            check = _check
+        receipt = check(home, host, release) if check else None
+        with state_lock(home):
+            state = read(home) if (home / "release.json").exists() else {"version": 1, "history": []}
+            before = state.get("current")
+            if before != release:
+                state.update(previous=baseline(state) if before else None, current=release)
+            state.update(status="starting", attempt=None, target=None, reason="", checked=receipt)
+            launcher.event(state, "imported", release)
+            launcher.install(home, directory)
+            write(home, host, "host.json")
+            write(home, state)
+        from .dashboard.theme import write_config
+        write_config(home)
+        for path in [home / "rockflow_dashboard.ipynb"] + ([Path(notebook).expanduser().resolve()] if notebook else []):
+            book = _entry_notebook(path)
+            book["cells"][0]["source"] = entry_source(home).splitlines(keepends=True)
+            write(path.parent, book, path.name)
+    return state
+
+
+def is_repo(entry, source):
+    return bool(entry["repo"]) and Path(entry["repo"]).resolve() == source.root
+
+
+def entry_source(home):
+    """The notebook cell: it finds the launcher by its absolute path, whatever directory the host starts in."""
+    return ("import sys\n\n"
+            f"if {str(home)!r} not in sys.path:\n"
+            f"    sys.path.insert(0, {str(home)!r})\n"
+            f"from {launcher.NAME} import main\n\n"
+            "main()")
+
+
+def rollback(home):
+    """The operator's way back from a release that starts but should not stay: the next start loads the previous one."""
+    with _publishing(home), state_lock(home):
+        state = read(home)
+        if not state.get("previous"):
+            raise Stop("There is no previous release to go back to")
+        previous, current = identity(state["previous"]), identity(state["current"])
+        launcher.install(home, intact(home, previous))
+        state.update(current=previous, previous=current, status="starting", attempt=None, target=None, reason="")
+        launcher.event(state, "rolled_back", previous, replaced=current["commit"])
+        write(home, state)
+        return state
+
+
+def report(home):
+    state, host = read(home), read(home, "host.json")
+    lines = [f"Release home     {Path(home).resolve()}", f"Source           {host['repo']} ({host['ref']})",
+             f"Dashboard home   {host['dashboard_home']}",
+             f"Current          {state['current']['commit']}  tree {state['current']['tree']}",
+             f"Previous         {(state.get('previous') or {}).get('commit', 'none')}", f"Status           {state['status']}"]
+    if state.get("reason"):
+        lines.append(f"Reason           {state['reason']}")
+    loaded = state.get("loaded")
+    if loaded:
+        lines.append(f"Loaded           {loaded['commit']} by process {loaded['process'][0]} at {loaded['time']} "
+                     f"(Python {loaded['python']}, Streamlit {loaded['streamlit']})")
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="python -m rockflow.release", description=__doc__.split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    add = commands.add_parser("import", help="Install one reviewed commit as the running release")
+    add.add_argument("--home", required=True, help="Release home: a directory of its own, outside the repository")
+    add.add_argument("--repo", required=True, help="The one source checkout, clean and at exactly --commit")
+    add.add_argument("--commit", required=True, help="Full reviewed commit")
+    add.add_argument("--tree", required=True, help="Full tree of that commit")
+    add.add_argument("--dashboard-home", required=True, help="The dashboard home in use now (projects.json). It is kept")
+    add.add_argument("--python-path", action="append", default=[], metavar="DIR",
+                     help="Directory that holds host adapters named by project configurations. Repeatable")
+    add.add_argument("--notebook", help="Existing notebook to point at the launcher. The original is saved beside it")
+    add.add_argument("--register", metavar="CONFIG",
+                     help="Add the source repository's project configuration when it is not registered yet")
+    for name, text in (("status", "Show which release is current and which one a process loaded"),
+                       ("rollback", "Make the previous release current for the next start")):
+        commands.add_parser(name, help=text).add_argument("--home", required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "import":
+            state = install(args.home, args.repo, args.commit, args.tree, args.dashboard_home,
+                            python_path=args.python_path, notebook=args.notebook, register=args.register)
+            print("Startup check: " + (f"passed in Python {state['checked']['python']} with Streamlit "
+                                       f"{state['checked']['streamlit']}" if state["checked"] else
+                                       "not run, because this Python has no Streamlit. Opening the dashboard is the check"))
+        elif args.command == "rollback":
+            rollback(args.home)
+        print(report(args.home))
+        if args.command != "status":
+            print("Restart the dashboard. The status is 'deployed' once a new process has loaded this commit.")
+    except (Stop, LaunchError, OSError, ValueError, KeyError) as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -329,6 +329,11 @@ support it, or describe the change you want directly. A change you describe
 directly then starts on its own: an assessment made only of assumptions is
 not attached to it as prior analysis.
 
+### Let RockFlow update itself
+
+[SELF_UPDATE.md](SELF_UPDATE.md) installs RockFlow as one release that an accepted change to its own repository
+replaces, with one launcher and one import command.
+
 ### Other ways to start the dashboard
 
 The module launcher (`python -m rockflow.dashboard`) passes the theme as

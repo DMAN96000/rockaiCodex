@@ -94,7 +94,7 @@ class Prerequisites(Base):
         self.assertEqual(state["blocker"]["code"], "check_program_missing")
         self.assertIn(self.config.checks[0].name, state["error"])
         self.assertIn(program, state["error"])
-        self.assertIn("before any model call", state["error"])
+        self.assertIn("RockFlow stopped before planning, and nothing was changed.", state["error"])
         # Nothing to inspect was staged, and Continue would stop the same way at no model cost.
         self.assertNotIn("checkpoint", state)
 

@@ -1,0 +1,12 @@
+{
+  "name": "ui-probe",
+  "kind": "behavioral",
+  "argv": ["{python}", "tests/ui_probe_dashboard.py"],
+  "always": false,
+  "baseline": true,
+  "ui_probe": true,
+  "visibility": "visible",
+  "protected_paths": ["tests/ui_probe_dashboard.py", "tests/fixtures/dashboard_header.json"],
+  "purpose": "List the dashboard header's controls with their row, and what operating each one shows.",
+  "applies_when": "A request places, moves, replaces or removes a control of the dashboard."
+}

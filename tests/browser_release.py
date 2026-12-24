@@ -1,0 +1,298 @@
+"""RockFlow updates itself: the whole way in a real browser, and what wrong headers get. Run it on its own.
+
+    python -m unittest tests/browser_release.py        (Streamlit, Playwright and Chromium installed)
+
+The repository is this checkout's files in a disposable clone, imported with the documented command and opened through
+the installed launcher. The header request goes through the chat, the registered checks and probe, the review and the
+one Accept. Nothing is typed in a terminal afterwards: the same server process has to come back running the accepted
+commit. The model is scripted (example/self_update); everything else is real. Set ROCKFLOW_SCREENSHOTS to a directory
+to keep pictures of each step.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from urllib.request import ProxyHandler, build_opener
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+from example.dashboard import fixture  # noqa: E402
+from example.self_update.model import HEADER, NOTE, NOTE_PATH  # noqa: E402
+from rockflow import launcher, release, ui_requests  # noqa: E402
+from rockflow.core import load, save  # noqa: E402
+from rockflow.git import GitRepo  # noqa: E402
+from rockflow.workspace import Workspace  # noqa: E402
+
+UPDATE = ROOT / "example" / "self_update"
+PROBE = "tests/ui_probe_dashboard.py"
+CHROMIUM = shutil.which("chromium") or "/opt/pw-browsers/chromium"
+TESTS = "test_dashboard_header.py"
+MOVED = ["all-projects", "settings", "history", "chats", "new-chat"]
+
+
+def copy(target):
+    """This checkout's files, committed or not, without its history."""
+    names = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT, check=True,
+                           stdout=subprocess.PIPE).stdout.decode().split("\0")
+    for name in filter(None, names):
+        if (ROOT / name).is_file():
+            (target / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, target / name)
+    return target
+
+
+class HeaderCandidates(unittest.TestCase):
+    """The registered probe on the dashboard as it is, with the header change, and with that change done wrong."""
+
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.changed = copy(Path(temporary.name).resolve() / "changed")
+        subprocess.run(["git", "apply", str(UPDATE / "header.patch")], cwd=cls.changed, check=True,
+                       env=dict(os.environ, GIT_CEILING_DIRECTORIES=temporary.name))
+        cls.app = cls.changed / "rockflow" / "dashboard" / "app.py"
+        cls.header = cls.app.read_text(encoding="utf-8")
+        cls.original = cls.report(ROOT)
+
+    @staticmethod
+    def report(project, *options):
+        done = subprocess.run([sys.executable, PROBE, *options], cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True)
+        return ui_requests.read(done.stdout) if not done.returncode else {"error": done.stderr[-400:]}
+
+    def verdict(self, *edits):
+        text = self.header
+        for old, new in edits:
+            self.assertEqual(text.count(old), 1, old)
+            text = text.replace(old, new)
+        self.app.write_text(text, encoding="utf-8")
+        requirement = dict(ui_requests.resolve(ui_requests.parse(HEADER), self.original), probe="ui-probe")
+        status, reasons, _, _ = ui_requests.verify(requirement, self.original, self.report(self.changed), True)
+        return status, " ".join(reasons)
+
+    def test_the_header_change_is_verified(self):
+        status, reason = self.verdict()
+        self.assertEqual(status, ui_requests.VERIFIED, reason)
+
+    def test_measured_in_a_browser_the_rows_and_results_are_the_same(self):
+        self.app.write_text(self.header, encoding="utf-8")
+        for project in (ROOT, self.changed):
+            with self.subTest(project=project.name):
+                self.assertEqual(self.report(project, "--browser", CHROMIUM), self.report(project))
+
+    def test_the_wrong_header_is_stopped_although_its_source_names_every_control(self):
+        gear = "        gear()\n        with st.popover(\"History\""
+        bar = '        with st.container(horizontal=True, key="conversation-bar", vertical_alignment="center", gap="small"):\n'
+        for edits, said in (
+                ([(gear, gear.replace("        gear()\n", "")), (bar, bar + "            gear()\n")],
+                 'Settings (button "settings") is not on the same row as'),
+                # A picker that lists the projects and switches to none: nothing shows that it still works.
+                ([("on_click=select_project, args=(item[\"id\"],))", "on_click=select_project, args=(project[\"id\"],))")],
+                 'both before and after operating All projects (button "all-projects")')):
+            with self.subTest(said=said):
+                status, reason = self.verdict(*edits)
+                self.assertNotEqual(status, ui_requests.VERIFIED)
+                self.assertIn(said, reason)
+
+
+class SelfUpdate(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name).resolve()
+        self.source, self.home = copy(root / "source"), root / "live"
+        self.repo = GitRepo(self.source)
+        self.repo.init("main")
+        self.repo.git("config", "user.name", "Fictional author")
+        self.repo.git("config", "user.email", "author@example.invalid")
+        self.first = self.commit("The reviewed release")
+        self.dash = fixture.create(root / "demo")
+        self.config = root / "rockflow.json"
+        unit = fixture.regression(["tests/" + TESTS])
+        unit["argv"] += ["-b", "-p", TESTS]  # Buffered: Streamlit writes warnings into the listing otherwise.
+        save(self.config, {"repo": "source", "storage": "rockflow.runs", "base": "main", "read": ["*"], "write": ["*"],
+                           "corrections": 1, "adapter": "example.self_update.model:SelfUpdateModel", "model_options": {},
+                           "checks": [unit, load(UPDATE / "ui_probe_check.json")]})
+        self.pictures = os.environ.get("ROCKFLOW_SCREENSHOTS")
+
+    def commit(self, message):
+        self.repo.git("add", "-A")
+        self.repo.git("commit", "-m", message)
+        return self.repo.head("main")
+
+    def picture(self, page, name):
+        if self.pictures:
+            page.wait_for_timeout(400)
+            page.screenshot(path=str(Path(self.pictures) / (name + ".png")))
+
+    def serve(self):
+        """`streamlit run` on the installed launcher, as the host starts it."""
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        env = {key: value for key, value in os.environ.items() if not key.startswith("ROCKFLOW_") and key != "PYTHONPATH"}
+        self.log = open(self.home.parent / "server.log", "wb")
+        self.addCleanup(self.log.close)
+        self.server = subprocess.Popen(
+            [sys.executable, "-m", "streamlit", "run", str(self.home / "rockflow_launcher.py"), "--server.port", str(port),
+             "--server.address", "127.0.0.1", "--server.headless", "true", "--browser.gatherUsageStats", "false"],
+            cwd=self.home, env=env, stdout=self.log, stderr=subprocess.STDOUT)
+        self.addCleanup(self.server.wait, 20)
+        self.addCleanup(self.server.kill)
+        self.url, health = f"http://127.0.0.1:{port}", build_opener(ProxyHandler({}))
+        for _ in range(300):
+            try:
+                if health.open(self.url + "/_stcore/health", timeout=1).read() == b"ok":
+                    return
+            except OSError:
+                time.sleep(0.1)
+        self.fail("Streamlit did not become ready")
+
+    def until(self, wanted, seconds=60):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            state = launcher.read(self.home)
+            if wanted(state):
+                return state
+            time.sleep(0.2)
+        self.fail(json.dumps(launcher.read(self.home), indent=1) + self.log_text())
+
+    def log_text(self):
+        return (self.home.parent / "server.log").read_text(errors="replace")[-3000:]
+
+    def ask(self, page, request):
+        """Send a request, approve exactly its candidate's checks, and open Accept."""
+        box = page.locator(".st-key-composer textarea")
+        box.fill(request)
+        box.press("Enter")
+        approve = page.locator('[class*="st-key-test-review-"]').get_by_role("button").first
+        self.shown(page, approve)
+        self.picture(page, "approve")
+        approve.click()
+        return self.shown(page, page.get_by_role("button", name="Review decision"))
+
+    def shown(self, page, control):
+        """Wait for a control, or fail with what the last request ended with."""
+        try:
+            control.wait_for(timeout=60000)
+        except Exception as exc:
+            self.picture(page, "stopped")
+            raise AssertionError(json.dumps([(run["request"][:60], run["status"], run.get("error"), run.get("question"))
+                                             for run in self.runs()]) + self.log_text()) from exc
+        return control
+
+    def accept(self, page, review):
+        review.click()
+        page.locator('[class*="st-key-accept-open-"]').get_by_role("button").click()
+        confirm = page.locator('[class*="st-key-accept-confirm-"]').get_by_role("button")
+        confirm.wait_for(timeout=30000)
+        self.picture(page, "accept")
+        confirm.click()
+
+    def rows(self, page):
+        """The vertical middle of each header control, as drawn."""
+        def middle(locator):
+            box = locator.bounding_box()
+            return box["y"] + box["height"] / 2
+
+        found = {name: middle(page.locator("button:visible", has_text=name).first)
+                 for name in ("All projects", "Settings", "History", "Chats", "New Chat", "Run panel")}
+        return dict(found, RockFlow=middle(page.locator(".rf-brand")), title=middle(page.locator(".rf-chat-title")))
+
+    def test_an_accepted_header_change_becomes_the_running_release(self):
+        tree = self.repo.output("rev-parse", "HEAD^{tree}")
+        done = subprocess.run([sys.executable, "-m", "rockflow.release", "import", "--home", str(self.home), "--repo",
+                               str(self.source), "--commit", self.first, "--tree", tree, "--dashboard-home", str(self.dash),
+                               "--register", str(self.config)], cwd=self.source, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, universal_newlines=True)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("Startup check: passed", done.stdout)
+        kept = {path: path.read_bytes() for path in (self.dash / "models.json", self.config, self.dash / "projects.json")}
+        self.serve()
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=CHROMIUM, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=2)
+            page.set_default_timeout(30000)
+            page.goto(self.url)
+            before = self.until(lambda state: state["status"] == "deployed")
+            self.assertEqual(before["loaded"]["commit"], self.first)
+            page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
+            page.locator(".st-key-all-project-rockflow").get_by_role("button").click()
+            expect(page.locator(".rf-chat-title")).to_be_visible()
+            rows = self.rows(page)
+            self.assertGreater(rows["Settings"] - rows["RockFlow"], 30)
+            self.picture(page, "before")
+
+            review = self.ask(page, HEADER)
+            run = next(iter(self.runs()))
+            self.assertEqual(launcher.read(self.home)["current"]["commit"], self.first)  # Not accepted: nothing changes.
+            self.assertEqual(run["proof_of_fix"]["ui_behavior"]["request"]["status"], "verified")
+            self.picture(page, "ready")
+            self.accept(page, review)
+
+            state = self.until(lambda state: state["current"]["commit"] != self.first)
+            self.assertEqual(state["checked"]["tree"], run["candidate_tree"])
+            after = self.until(lambda state: state["status"] == "deployed")
+            self.assertEqual((after["loaded"]["commit"], after["loaded"]["tree"]), (run["commit"], run["candidate_tree"]))
+            self.assertEqual(self.repo.head("main"), run["commit"])
+            self.assertIsNone(self.server.poll())  # The host's process was replaced in place, not ended.
+            self.assertEqual(after["loaded"]["process"][0], self.server.pid)
+            self.assertNotIn(after["checked"]["process"][0], (self.server.pid, os.getpid()))
+
+            # The page the person had open is now the new release.
+            expect(page.locator(".st-key-topnav .st-key-project-picker")).to_be_visible(timeout=60000)
+            card = page.locator('[class*="st-key-deployment-"]')  # On the chat it was accepted in.
+            expect(card).to_contain_text("Deployed")
+            expect(card).to_contain_text("loaded exactly this commit")
+            rows = self.rows(page)
+            for name in ("All projects", "Settings", "History", "Chats", "New Chat"):
+                self.assertLess(abs(rows[name] - rows["RockFlow"]), 6, rows)
+            for name in ("title", "Run panel"):
+                self.assertGreater(rows[name] - rows["RockFlow"], 30, rows)
+            self.picture(page, "after")
+            page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
+            for name in ("pantry-planner", "reading-room", "rockflow"):
+                expect(page.locator(f".st-key-all-project-{name}").get_by_role("button")).to_be_visible()
+            self.picture(page, "picker")
+            page.locator(".st-key-all-project-rockflow").get_by_role("button").click()
+            expect(page.locator(".st-key-run-rail")).to_be_visible()
+            page.locator(".st-key-toggle-run").get_by_role("button").click()
+            expect(page.locator(".st-key-run-rail")).to_have_count(0)
+            page.locator(".st-key-toggle-run").get_by_role("button").click()
+            expect(page.locator(".st-key-run-rail")).to_be_visible()
+            self.assertEqual({path: path.read_bytes() for path in kept}, kept)
+
+            if page.locator(".st-key-drawer").count():
+                page.keyboard.press("Escape")
+            # A commit nobody reviewed gets onto the source branch, and then another candidate is accepted on top.
+            (self.source / "README.md").write_text("Edited by hand\n")
+            manual = self.commit("Not reviewed")
+            page.locator("button:visible", has_text="New Chat").first.click()
+            page.wait_for_timeout(1000)
+            self.accept(page, self.ask(page, NOTE))
+            failed = self.until(lambda state: state["status"] == "deployment_failed", 120)
+            self.assertIn(f"Commit {manual[:12]} is not an accepted candidate", failed["reason"])
+            self.assertEqual(failed["current"], after["current"])
+            self.assertTrue((self.source / NOTE_PATH).is_file())  # Accepted, and said not to be deployed.
+            expect(page.locator('[class*="st-key-deployment-"]')).to_contain_text("Accepted, deployment failed")
+            self.picture(page, "failed")
+            browser.close()
+        self.assertEqual(release.describe(self.home, run["commit"])["label"], "Deployed")
+
+    def runs(self):
+        ws = Workspace(self.dash)
+        return [turn["run"] for chat in ws.conversations("rockflow") for turn in ws.view(chat["id"])["turns"] if turn.get("run")]
+
+
+if __name__ == "__main__":
+    unittest.main()

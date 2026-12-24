@@ -6,7 +6,7 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_accept import DashboardBrowserTestCase
+from browser_accept import DashboardBrowserTestCase, choose_project
 from example.dashboard import fixture
 from rockflow.git import GitRepo
 from rockflow.workspace import Workspace
@@ -30,7 +30,7 @@ class ReviewsBrowserTest(DashboardBrowserTestCase):
                         page = browser.new_page(viewport={"width": width, "height": 840})
                         page.set_default_timeout(8000)
                         page.goto(url)
-                        page.locator(".st-key-project-tab-reading-room button").click()
+                        choose_project(page, "reading-room")
                         page.locator(".st-key-new-conversation button").click()
                         entry = page.locator(".st-key-dock .st-key-open-reviews button")
                         expect(entry).to_contain_text("Reviews")

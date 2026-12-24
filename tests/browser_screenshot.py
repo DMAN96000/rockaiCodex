@@ -13,7 +13,7 @@ import time
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_accept import DashboardBrowserTestCase
+from browser_accept import DashboardBrowserTestCase, choose_project
 from example.dashboard import fixture
 from rockflow import attachments
 from rockflow.dashboard import view as V
@@ -101,7 +101,7 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         # A connection that is not set up for screenshots has no attach control at all.
         expect(box).to_be_enabled()
         expect(attach).to_have_count(0)
-        page.locator(".st-key-project-tab-reading-room").get_by_role("button").first.click()
+        choose_project(page, "reading-room")
         expect(attach).to_be_visible()
 
         # Open, with nothing chosen: the reason is shown and the message box does not work.
@@ -181,20 +181,19 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         # A staged screenshot stays where it was attached. Leaving for another chat or another project removes it,
         # says so, and releases the upload: it can never be sent to the runner of the project arrived at.
         toast = page.locator('[data-testid="stToast"]')
-        tab = lambda name: page.locator(f".st-key-project-tab-{name}").get_by_role("button").first  # noqa: E731
         new_chat = page.locator(".st-key-new-conversation").get_by_role("button").first
         # New Chat from the answered chat, New Chat again from the draft that was never sent, then another project.
-        for leave in (new_chat, new_chat, tab("pantry-planner")):
+        for leave in (new_chat.click, new_chat.click, lambda: choose_project(page, "pantry-planner")):
             attach.click()
             choose(MARKER + ".png")
             expect(box).to_be_enabled()
             self.uploads([MARKER + ".png"])
-            leave.click()
+            leave()
             expect(toast.last).to_contain_text(V.ATTACH_MOVED)
             gone()
             expect(dock).not_to_contain_text(MARKER + ".png")
             self.uploads([])
-        tab("reading-room").click()
+        choose_project(page, "reading-room")
         expect(attach).to_be_visible()  # Back where it was attached, it has not come back.
         expect(dock).not_to_contain_text(MARKER + ".png")
         sent = len(self.calls())

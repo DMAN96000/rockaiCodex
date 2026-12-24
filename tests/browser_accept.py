@@ -20,6 +20,12 @@ from rockflow.git import GitRepo
 from rockflow.workspace import Workspace
 
 
+def approve(ws, conversation):
+    """The operator's approval of exactly the waiting candidate, so that its checks run."""
+    run = ws.view(conversation)["turns"][-1]["run"]
+    ws.send(conversation, f"Run reviewed tests {run['id']} {run['test_review_tree']}")
+
+
 class DashboardBrowserTestCase(unittest.TestCase):
     def start_dashboard(self, home, script=ROOT / "rockflow/dashboard/app.py", **environment):
         with socket.socket() as sock:
@@ -41,6 +47,15 @@ class DashboardBrowserTestCase(unittest.TestCase):
         self.fail("Streamlit did not become ready")
 
 
+def choose_project(page, project):
+    """Switch projects through All projects, as a person does."""
+    choice = page.locator(f".st-key-all-project-{project}").get_by_role("button").first
+    if not choice.is_visible():
+        page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
+    choice.click()
+    expect(page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True)).to_be_visible()
+
+
 class BrowserAcceptTest(DashboardBrowserTestCase):
     def test_stacked_confirmation(self):
         temp = tempfile.TemporaryDirectory()
@@ -50,7 +65,9 @@ class BrowserAcceptTest(DashboardBrowserTestCase):
         project = "pantry-planner"
         conversation = ws.create_conversation(project)["id"]
         ws.send(conversation, scripted.MOCKUPS)
+        approve(ws, conversation)
         ws.send(conversation, "Continue with design/recipe-card/b-compact.html")
+        approve(ws, conversation)
         first, revised = [turn["run"] for turn in ws.view(conversation)["turns"]]
         self.assertEqual((first["status"], revised["status"]), ("ready", "ready"))
         repo = GitRepo(root / project)

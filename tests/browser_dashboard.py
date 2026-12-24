@@ -7,7 +7,7 @@ import tempfile
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_accept import DashboardBrowserTestCase
+from browser_accept import DashboardBrowserTestCase, approve, choose_project
 from example.dashboard import fixture, scripted
 from rockflow.core import load, save
 from rockflow.dashboard.__main__ import ROOT
@@ -22,6 +22,7 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
             conversation = ws.create_conversation("pantry-planner")["id"]
             ws.send(conversation, scripted.ASK)
             ws.send(conversation, "Implement option 2")
+            approve(ws, conversation)
 
             config = Path(ws.project("reading-room")["config"])
             runner = root / "runner.json"
@@ -115,23 +116,19 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         button("settings-back").click()
         expect(drawer).to_have_count(0)
 
-        picker = page.locator(".st-key-conversation-bar").get_by_role("button", name="All projects", exact=True)
+        # Which row the picker is on is for tests/ui_probe_dashboard.py to say. Here it works wherever it is.
+        picker = page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True)
         expect(picker).to_be_visible()
-        expect(page.locator(".st-key-topnav").get_by_role("button", name="All projects")).to_have_count(0)
         self.assertLess(picker.bounding_box()["x"], button("open-settings").bounding_box()["x"])
-        self.assertLessEqual(picker.bounding_box()["x"], page.locator(".rf-brand").bounding_box()["x"])
         self.assertLessEqual(abs(picker.bounding_box()["y"] - button("open-settings").bounding_box()["y"]), 2)
-        page.add_style_tag(content="""
+        if not page.locator(".st-key-topnav .st-key-project-picker").count():  # A host bar that covers the title row.
+            page.add_style_tag(content="""
             .st-key-topnav::after { content: ""; position: fixed; inset: 0 0 auto;
                 z-index: 1000; height: 54px; background: var(--rf-surface); pointer-events: auto; }
         """)
 
         def switch(project):
-            choice = button("all-project-" + project)
-            if not choice.is_visible():
-                picker.click()
-            choice.click()
-            expect(page.locator(f'.st-key-project-tab-{project} [data-testid="stBaseButton-secondary"]')).to_be_visible()
+            choose_project(page, project)
 
         switch("reading-room")
         expect(page.locator(".st-key-dock")).to_contain_text("Cause unknown")

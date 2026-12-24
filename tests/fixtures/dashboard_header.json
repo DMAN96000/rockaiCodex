@@ -1,0 +1,9 @@
+{
+  "projects": "example/dashboard",
+  "open": "pantry-planner",
+  "switch_to": "reading-room",
+  "chats": {
+    "Weekly plan questions": "How could I scale a recipe to a different number of servings? Give me three options.",
+    "Shopping list ideas": "Is storing one servings number per recipe a sound way to scale recipes? Review the approach."
+  }
+}

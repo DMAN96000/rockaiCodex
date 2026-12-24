@@ -187,7 +187,7 @@ class DashboardAppTests(unittest.TestCase):
         title = "How could I scale a recipe to a different number of servings?"
         self.assertIn("**Answered**", self.header())
         self.assertEqual([b.label for b in self.chats()], [title])
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.assertEqual(self.chats(), [])
         self.assertIn("What would you like to do", self.page())
         self.assertIn("reading-room", self.at.chat_input(key="composer").placeholder)
@@ -559,7 +559,7 @@ class DashboardAppTests(unittest.TestCase):
         from rockflow.subprocess_adapter import SubprocessModel
 
         runner, log = example.setup(self.ws, self.root.parent)
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         seen = []
         complete = SubprocessModel.complete
 
@@ -869,7 +869,7 @@ class DashboardAppTests(unittest.TestCase):
         from test_studio_pilot import SourceModel, project_fixture
         repo = project_fixture(self.ws, harness=False)
         base = repo.head("main")
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         with patch("rockflow.conversation.load_model", return_value=SourceModel()):
             self.at.chat_input(key="composer").set_value("Collapse repeated spaces in title searches.").run()
             self.wait(review_fixture=False)
@@ -884,7 +884,7 @@ class DashboardAppTests(unittest.TestCase):
         from test_studio_pilot import SourceModel, project_fixture
         repo = project_fixture(self.ws)
         base = repo.head("main")
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         with patch("rockflow.conversation.load_model", return_value=SourceModel()):
             self.at.chat_input(key="composer").set_value("Fix repeated spaces in title searches.").run()
             self.wait(review_fixture=False)
@@ -911,7 +911,7 @@ class DashboardAppTests(unittest.TestCase):
         from test_literal_regressions import CatalogueModel, configure_fixture
         repo = configure_fixture(self.ws)
         base = repo.head("main")
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         with patch("rockflow.conversation.load_model", return_value=CatalogueModel()):
             self.at.chat_input(key="composer").set_value("Fix repeated spaces in title searches.").run()
             self.wait(review_fixture=False)
@@ -1167,7 +1167,7 @@ class DashboardAppTests(unittest.TestCase):
         screenshot_project.script(runner, log, "provider_meta", fields={
             "complete": False, "text": "", "finish_reason": "max_tokens", "usage": {"output_tokens": 0},
         })
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.say("Analysis only. Use ordinary analysis. How are titles listed?")
         self.click(key="toggle-details")
         report, = [c.value for c in self.at.code if c.value.startswith("RockFlow troubleshooting")]
@@ -1398,7 +1398,7 @@ class DashboardAppTests(unittest.TestCase):
         from rockflow.core import LocalRunner
         from rockflow.subprocess_adapter import SubprocessModel
 
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         _, log = screenshot_project.use_runner(self.ws, self.root.parent)
         self.run_app()
         self.at.selectbox(key="model_pick").select("Birch").run()
@@ -1457,7 +1457,7 @@ class DashboardAppTests(unittest.TestCase):
 
     def test_review_cannot_send_a_staged_attachment(self):
         _, log = screenshot_project.use_runner(self.ws, self.root.parent)
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.click(key="attach-png")
         self.click(key="open-reviews")
         self.at.radio(key="review_choice").set_value("ux").run()
@@ -1476,7 +1476,7 @@ class DashboardAppTests(unittest.TestCase):
         composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
         self.assertEqual(self.buttons("attach-"), [])  # The fixture's connection does not declare it.
         _, log = screenshot_project.use_runner(self.ws, self.root.parent)
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-png"])
         self.assertFalse(composer().disabled)
         self.click(key="attach-png")
@@ -1504,13 +1504,13 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual([t.value for t in self.at.toast], [V.ATTACH_OPEN])
         self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-remove"])  # Still open, nothing dropped.
         self.click(key="attach-remove")
-        self.click(key="project-tab-pantry-planner")
+        self.click(key="all-project-pantry-planner")
         self.assertEqual(self.buttons("attach-"), [])
 
     def test_a_connection_that_loses_screenshot_support_blocks_the_send_until_the_screenshot_is_removed(self):
         composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
         _, log = screenshot_project.use_runner(self.ws, self.root.parent)
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.click(key="attach-png")
         # The connection is changed while the control is open: saved from another window, or edited on disk.
         screenshot_project.use_runner(self.ws, self.root.parent, capable=False)
@@ -1539,15 +1539,15 @@ class DashboardAppTests(unittest.TestCase):
         first, second = (self.ws.create_conversation("reading-room")["id"] for _ in range(2))
         for conversation in (first, second):
             self.ws.send(conversation, "How is the catalogue kept?")
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.click(key=f"conv-{first}")
         # Another project: its runner must never be handed what was attached here.
         self.click(key="attach-png")
         self.assertEqual(opened(), ["attach-remove"])
-        self.click(key="project-tab-pantry-planner")
+        self.click(key="all-project-pantry-planner")
         self.assertEqual((opened(), toasts()), (["attach-png"], [V.ATTACH_MOVED]))
         self.assertFalse(composer().disabled)
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.click(key=f"conv-{first}")
         self.assertEqual((opened(), toasts()), (["attach-png"], []))  # And it does not come back.
         # Another chat of the same project, and a new chat.
@@ -1564,7 +1564,7 @@ class DashboardAppTests(unittest.TestCase):
 
     def test_new_chat_removes_a_screenshot_staged_in_a_draft_that_was_never_sent(self):
         screenshot_project.use_runner(self.ws, self.root.parent)
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.assertIsNone(self.at.session_state["conversation"])  # A draft: nothing sent, so no conversation yet.
         self.click(key="attach-png")
         self.assertEqual([b.key for b in self.buttons("attach-")], ["attach-remove"])
@@ -1579,7 +1579,7 @@ class DashboardAppTests(unittest.TestCase):
         runner, log = screenshot_project.use_runner(self.ws, self.root.parent)
         conversation = self.ws.create_conversation("reading-room")["id"]
         self.ws.send(conversation, "What is visible in this screenshot?", attachment=image)
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.at.session_state["conversation"] = conversation
         self.run_app()
         # Routing takes the vague message for a change. RockFlow starts none from screenshot feedback.
@@ -1601,7 +1601,7 @@ class DashboardAppTests(unittest.TestCase):
         runner, log = screenshot_project.use_runner(self.ws, self.root.parent, replies=both)
         answered = self.ws.create_conversation("reading-room")["id"]
         self.ws.send(answered, "What is visible in this screenshot?", attachment=image)
-        self.click(key="project-tab-reading-room")
+        self.click(key="all-project-reading-room")
         self.at.session_state["conversation"] = answered
         self.run_app()
         self.assertIn("**Answered**", self.header())

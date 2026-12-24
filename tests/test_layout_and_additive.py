@@ -476,6 +476,20 @@ class Board(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), self.base)
         return proof
 
+    def assert_stopped_before_planning(self, run, subject, verb="moves"):
+        """No check could ever show the requested control, so no model is asked to plan or write, nothing is changed
+        and there is no candidate. The stop names the UI check that is missing."""
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
+        self.assertEqual((run["blocker"]["code"], run["blocker"]["continuable"]), ("ui_probe_missing", False))
+        self.assertEqual(run["error"], f'This request {verb} {json.dumps(subject)} on a page, and this project has no '
+                         "registered UI check that can observe the original page. RockFlow stopped before planning, and "
+                         "nothing was changed. " + ui_requests.CORRECT["probe"])
+        self.assertLessEqual(set(self.model.roles), {"intake"})
+        self.assertEqual((run["attempts"], run.get("plan"), run.get("commit")), ([], None, None))
+        self.assertFalse(task_status(self.ws.view(self.chat)["turns"][-1])["continuable"])
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+
     def assert_held(self, run, *shown):
         """Kept with its exact patch, never acceptable, and the operator is told what is missing."""
         self.assertEqual(run["status"], "ready", run.get("error"))
@@ -783,24 +797,20 @@ class TwoButtons(Board):
 
 
 class OrdinaryTestWithoutAProbe(Board):
-    """No probe and no declared UI check: the request's requirement does not apply, and the existing evidence rules
-    still refuse a passing test of a different control."""
+    """No probe: a passing test of a different control is never reached, because nothing could show the move."""
     app = TWO
     probe = False
 
     def test_an_ordinary_test_of_print_is_not_accepted_for_a_move_of_export(self):
         run = self.run_request("Move Export above the task table.", [edit(TWO, PRINT_UP), added(PRINT_FIRST_TEST)])
-        self.assertEqual(run["status"], "blocked", run.get("error"))
-        self.assertNotIn("commit", run)
-        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
-        self.assertEqual(self.repo.head("main"), self.base)
+        self.assert_stopped_before_planning(run, "Export")
 
 
 class UnchangedExportWithoutAProbe(Board):
-    """Astra's case: no registered probe and no declared UI check. The candidate changes only the table caption, with
-    an ordinary test of it that fails on the original and passes on the candidate, and Export is left as it was. A
-    request that moves or replaces Export needs evidence about Export itself, which nothing here can give: the candidate
-    keeps its exact patch and Accept stays unavailable. The reason also names the file where the source shows it."""
+    """Astra's case: no registered probe and no declared UI check. The scripted candidate would change only the table
+    caption, with an ordinary test of it that fails on the original and passes on the candidate, and leave Export as it
+    was. A request that moves or replaces Export needs evidence about Export itself, which nothing here can give, so
+    the request stops before that candidate is planned or written."""
     app = TWO
     probe = False
 
@@ -811,19 +821,8 @@ class UnchangedExportWithoutAProbe(Board):
                         "Add an Export shortcut instead of the Export button."):
             with self.subTest(request=request):
                 run = self.run_request(request, [edit(TWO, CAPTIONED), added(CAPTION_TEST)])
-                self.assertIn("(the original's source shows \"Export\" in board.py), and no project UI probe is "
-                              "registered to observe the original", self.pending["question"])
-                self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
-                self.assertEqual(self.repo.head("main"), self.base)
-                request_record = self.request(run)
-                self.assertEqual((request_record["status"], request_record["shown"]),
-                                 ("unverified", [{"label": "Export", "path": "board.py"}]))
-                said = "The original's source shows \"Export\" in board.py."
-                if run["status"] == "ready":
-                    self.assert_unverified(run, said)
-                else:  # Already stopped by another rule: it stays stopped, and the request is said too.
-                    self.assertIn("The requested control is unverified as well", run["error"])
-                    self.assertIn(said, run["error"])
+                moves = "instead of below" in request or request.startswith("Move")
+                self.assert_stopped_before_planning(run, run["ui_requirement"]["subject"], "moves" if moves else "replaces")
 
     def test_ordinary_changes_keep_their_path(self):
         run = self.run_request("Rename the table caption to All tasks.", [edit(TWO, CAPTIONED), added(CAPTION_TEST)])
@@ -1154,9 +1153,11 @@ def st_recaptioned(app):
 class StreamlitWithoutAProbe(Board):
     """The release blocker. An existing Streamlit Export button, no registered UI probe and no declared UI check. The
     candidate changes only the caption, with an ordinary caption test that fails on the original and passes on the
-    candidate; Export is untouched. Nothing shows the requested control, its place or its click result, so Accept is
-    withheld, what is missing is said, the recovery names the UI check rather than unittest setup, and the exact patch
-    stays downloadable. This depends on the request, not on how the source writes the button's label."""
+    candidate; Export is untouched. Nothing can show the requested control, its place or its click result. A request
+    that moves or replaces it stops before planning. One worded as a placement may ask for a new control, so its
+    candidate is made, but Accept is withheld, what is missing is said, the recovery names the UI check rather than
+    unittest setup, and the exact patch stays downloadable. This depends on the request, not on how the source writes
+    the button's label."""
     app = ST_APP
     probe = False
     files = ST_FILES
@@ -1168,12 +1169,9 @@ class StreamlitWithoutAProbe(Board):
         for request in self.REQUESTS:
             with self.subTest(request=request):
                 run = self.run_request(request, [edit(self.app, st_captioned(self.app)), added(ST_CAPTION_TEST)])
-                self.assert_held(run)
-                self.assert_says_what_is_missing(run.get("error") or run["proof_of_fix"]["reason"])
-                self.assertIn("no project UI probe is registered to observe the original: only the project's UI check "
-                              "can verify which control it names, where it is and what operating it displays",
-                              self.pending["question"])
-                self.assertNotIn("Set up regression testing", self.pending["question"])
+                moves = "instead of below" in request or request.startswith("Move")
+                self.assert_stopped_before_planning(run, run["ui_requirement"]["subject"], "moves" if moves else "replaces")
+                self.assertIn("Export", run["ui_requirement"]["subject"])
 
     def test_an_unrelated_passing_test_never_verifies_a_requested_placement(self):
         """A placement is decided by the control it names, as a move is: "Add the Export button above the task table"
@@ -1204,7 +1202,10 @@ class StreamlitWithoutAProbe(Board):
                         "Add the Export button above the task table in `page`."):
             with self.subTest(request=request):
                 run = self.run_request(request, [edit(self.app, st_captioned(self.app)), added(ST_CAPTION_TEST)])
-                self.assert_held(run, kind="move" if request.startswith("Move") else "place")
+                if request.startswith("Move"):
+                    self.assert_stopped_before_planning(run, "Export button")
+                    continue
+                self.assert_held(run, kind="place")
                 self.assertIn('It names page (board.py), code the original defines, but that code contains the text '
                               '"Tasks", which the request names too, so the request may change what a page shows.',
                               run.get("error") or run["proof_of_fix"]["reason"])
@@ -1255,14 +1256,7 @@ class StreamlitWithoutAProbe(Board):
 
     def test_without_any_test_it_stops_before_approval_and_says_what_is_missing(self):
         run = self.run_request("Move the Export button above the task table.", [edit(self.app, st_moved(self.app))], [])
-        self.assertEqual(self.model.implement_calls, 2)  # Asked once for a test, which it does not supply.
-        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"), run.get("error"))
-        self.assertIn("No check here can show the requested control, so RockFlow stopped before asking for any "
-                      "approval.", run["error"])
-        self.assert_says_what_is_missing(run["error"])
-        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
-        self.assert_exact_patch(run)
-        self.assertEqual(self.repo.head("main"), self.base)
+        self.assert_stopped_before_planning(run, "Export button")
 
     def assert_exact_patch(self, run):
         """The exact candidate patch stays downloadable, whether the run is held or stopped."""
@@ -1271,16 +1265,6 @@ class StreamlitWithoutAProbe(Board):
         self.assertEqual((patch["state"], patch["tree"]), ("changes", tree))
         self.assertEqual(patch["diff"], self.repo.diff("--src-prefix=a/", "--dst-prefix=b/", "--unified=3",
                                                        self.base, tree, complete=True))
-
-    def assert_says_what_is_missing(self, said):
-        """What is unverified and the UI check that would show it; never advice to set up unittest examples."""
-        for text in ("No project UI probe observed the original page, so which control",
-                     "where it was, and what operating it displays are unverified",
-                     "A test that fails on the original and passes on the candidate does not show this control",
-                     "To correct: " + ui_requests.CORRECT["probe"]):
-            self.assertIn(text, said)
-        self.assertNotIn("Set up regression testing", said)
-        self.assertNotIn("module.function", said)
 
     def test_ordinary_changes_keep_their_path(self):
         run = self.run_request("Rename the caption to All tasks.",
@@ -1358,16 +1342,10 @@ class StreamlitCodeWithoutAProbe(Board):
 
     def test_code_named_outside_what_the_request_changes_does_not_make_it_a_code_change(self):
         """open_count is named in a clause of its own, not in what the request moves or where: the request is still
-        decided by the control. A candidate that changes open_count, with a test of it, and leaves Export where it was
-        is held."""
+        decided by the control, which nothing here can show."""
         run = self.run_request("Move the Export button above the task table, and keep open_count as it is.",
                                [edit(self.app, ST_COUNTED), added(ST_HELPER_TEST)])
-        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
-        self.assertEqual((self.request(run)["kind"], self.request(run)["status"]), ("move", "unverified"))
-        self.assertIn('No project UI probe observed the original page, so which control "Export button" above the task '
-                      "table names", run.get("error") or run["proof_of_fix"]["reason"])
-        self.assert_exact_patch(run)
-        self.assertEqual(self.repo.head("main"), self.base)
+        self.assert_stopped_before_planning(run, "Export button")
 
     def assert_code_change(self, run, test=ADDED + "::OpenCount.test_done_tasks_are_not_counted"):
         self.assertEqual(run["status"], "ready", run.get("error"))
@@ -1407,7 +1385,10 @@ class StreamlitLabelsWithoutAProbe(Board):
                         "Add the Export button above the task table in render_board()."):
             with self.subTest(request=request):
                 run = self.run_request(request, [edit(self.app, st_recaptioned(self.app)), added(self.CAPTION_TEST)])
-                self.assert_held(run, kind="move" if request.startswith("Move") else "place")
+                if request.startswith("Move"):
+                    self.assert_stopped_before_planning(run, "Export button")
+                    continue
+                self.assert_held(run, kind="place")
                 said = run.get("error") or run["proof_of_fix"]["reason"]
                 self.assertRegex(said, r'It names render_board \(board\.py\), code the original defines, but that code '
                                        r'reads the text "(Tasks|Export|Exported %d tasks)" from labels\.py, which the '
@@ -1516,43 +1497,23 @@ class TwoExports(Board):
 
 class WithoutAProbe(Board):
     """A project that registers no UI probe. Nothing observes the original page independently of the candidate, so a
-    moved or replaced control is never verified: the candidate is kept with its exact patch, Accept is held back and
-    what is unverified is named. With no UI check at all, the rule for rewritten code still applies."""
+    moved or replaced control is never verified, whatever the candidate's own tests declare. The request stops before
+    planning and says which check is missing, instead of building a candidate that could not be accepted."""
     probe = False
 
-    def test_a_move_with_a_declared_check_of_it_is_kept_but_not_acceptable(self):
-        run = self.run_request(MovedButton.REQUEST, [edit(APP, MOVED), added(moved_test())])
-        self.assertIn('This request moves "Export button" on the page (the original\'s source shows "Export" in '
-                      "board.py), and no project UI probe is registered to observe the original: only the project's UI "
-                      "check can verify which control it names, where it is and what operating it displays, so this "
-                      "candidate is kept with its patch but cannot be accepted. " + ui_requests.ORDINARY,
-                      self.pending["question"])
-        self.assertEqual(self.rows(run)[MOVE]["outcome"], "moved")
-        proof = self.assert_unverified(run, 'No project UI probe observed the original page, so which control "Export '
-                                            'button" above the task table names', ui_requests.CORRECT["probe"])
-        self.assertEqual(proof["ui_behavior"]["request"]["unverified"], ["control", "location", "action"])
-
-    def test_placement_alone_is_kept_but_not_acceptable(self):
+    def test_a_declared_check_of_the_move_does_not_stand_in_for_the_probe(self):
         placement = ui_test(declared(WHERE, ABOVE, "read where it sits"), [PLACEMENT])
-        run = self.run_request("Put Export above the task table instead of below it.", [edit(APP, MOVED), added(placement)])
-        self.assert_unverified(run, 'which control "Export" above the task table names')
-        self.assertEqual(self.request(run)["kind"], "move")
+        for request, tests in ((MovedButton.REQUEST, moved_test()),
+                               ("Put Export above the task table instead of below it.", placement)):
+            with self.subTest(request=request):
+                run = self.run_request(request, [edit(APP, MOVED), added(tests)])
+                self.assert_stopped_before_planning(run, run["ui_requirement"]["subject"])
 
-    def test_without_any_check_a_rewrite_still_needs_a_comparison(self):
-        for request in (MovedButton.REQUEST, LONG_REPLACE):
+    def test_without_any_check_a_rewrite_stops_the_same_way(self):
+        for request, verb in ((MovedButton.REQUEST, "moves"), (LONG_REPLACE, "replaces")):
             with self.subTest(request=request):
                 run = self.run_request(request, [edit(APP, MOVED)], [])
-                self.assertEqual(self.model.implement_calls, 2)  # Asked once, not again.
-                self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
-                # No test the model could add shows a moved or replaced control, so asking again cannot help: the stop
-                # names the UI check instead, and Continue is not offered.
-                self.assertEqual(run["evidence_blocker"]["code"], "independent_observation_missing")
-                self.assertIn("No check here can show the requested control", run["error"])
-                self.assertIn(ui_requests.ORDINARY + " To correct: " + ui_requests.CORRECT["probe"], run["error"])
-                self.assertNotIn("Set up regression testing", run["error"])
-                self.assertFalse(task_status(self.ws.view(self.chat)["turns"][-1])["continuable"])
-                self.assertEqual(self.model.reviewed, [])
-                self.assertEqual(self.repo.head("main"), self.base)
+                self.assert_stopped_before_planning(run, run["ui_requirement"]["subject"], verb)
 
 
 class InsertedIntoExisting(Board):

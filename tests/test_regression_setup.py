@@ -277,7 +277,7 @@ class SetupDashboardTests(Fixture):
                 button, = [b for b in at.button if b.label == label]
                 button.click().run()
                 self.assertFalse(list(at.exception))
-            at.button(key="project-tab-" + self.project).click().run()
+            at.button(key="all-project-" + self.project).click().run()
             click("Set up regression testing")
             at.text_input(key="regression-setup-" + self.project + "-behavior").set_value(BEHAVIOR).run()
             click("Prepare setup proposal")

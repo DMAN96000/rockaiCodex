@@ -12,12 +12,13 @@ from datetime import datetime
 from hashlib import sha256
 from html import escape
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import protected_expectations, requested_checks, reviews
+from rockflow import protected_expectations, release, requested_checks, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import settings_page, theme
@@ -25,7 +26,7 @@ from rockflow.dashboard.setup_panel import setup_panel
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
 from rockflow.troubleshooting import COMPLETED, bundle
-from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, acceptance_detail, task_status
+from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, acceptance_detail, has_candidate, task_status
 
 S = st.session_state  # A proxy: each browser session reads its own state.
 DETAILS = {"answer": "Answer", "question": "Question", "previews": "Previews", "plan": "Plan", "changes": "Changes",
@@ -218,6 +219,31 @@ def drawer_dismissal():
     </script>""", height=0)
 
 
+def reopen_after_restart(chat):
+    """Reload this browser page, on the same chat, once the restarted server answers. Streamlit reconnects an idle page without running it
+    again, so it would go on showing the previous release. The script runs in the page itself: a component's frame may
+    not navigate it, and is gone once the server is."""
+    st.components.v1.html("""
+    <script>
+    const page = window.parent;
+    if (!page.rockflowReopens) {
+      page.rockflowReopens = true;
+      const script = page.document.createElement('script');
+      script.textContent = `(() => {
+        const health = new URL('_stcore/health', window.location.origin + window.location.pathname.replace(/[^/]*$/, ''));
+        let gone = false;
+        const poll = setInterval(async () => {
+          let up = false;
+          try { up = (await fetch(health, {cache: 'no-store'})).ok; } catch (error) {}
+          if (!up) gone = true;
+          else if (gone) { clearInterval(poll); window.location.search = '?chat=CHAT'; }
+        }, 200);
+      })()`;
+      page.document.head.appendChild(script);
+    }
+    </script>""".replace("CHAT", quote(chat or "", safe="")), height=0)
+
+
 # ------------------------------------------------------------------------- the page
 def main():
     """One run of the dashboard. Streamlit calls the whole page again on every interaction.
@@ -311,6 +337,11 @@ def main():
             st.info("No projects are registered yet. Open Settings with the gear above to add one.")
         st.stop()
     ids = [p["id"] for p in projects]
+    if "project" not in S and "chat" in st.query_params:  # A page that reopened itself after a restart.
+        found = next((c for p in ids for c in ws.conversations(p) if c["id"] == st.query_params["chat"]), None)
+        if found:
+            S["project"], S["conversation"] = found["project"], found["id"]
+        st.query_params.clear()
     if S.get("project") not in ids:
         S["project"] = ids[0]
     project = next(p for p in projects if p["id"] == S["project"])
@@ -382,6 +413,8 @@ def main():
 
     if S.get("flash"):
         st.toast(S.pop("flash"))
+    if S.get("restarting") is not None:
+        reopen_after_restart(S["restarting"])
 
     # --------------------------------------------------------------------- conversation
     def latest_status(view, eligibility=None):
@@ -552,6 +585,31 @@ def main():
         st.html('<ul class="rf-review-stages" aria-label="Candidate lifecycle">' + "".join(
             f"<li>{stage}</li>" for stage in stages) + "</ul>")
 
+    def published(found):
+        """What to say once an accepted commit was published, after starting the new process where the host allows it."""
+        if found and found["key"] == "starting" and release.restart(RUNNER):
+            S["restarting"] = S.get("conversation") or ""
+            return f"{found['label']}. RockFlow restarts by itself now."
+        return f"{found['label']}. {found['detail']}" if found else ""
+
+    def deployment(turn, commit):
+        """For RockFlow's own source repository: what became of the accepted commit in the installed app."""
+        found = ws.deployment(project["id"], commit)
+        if not found:
+            return
+        tone = {"deployed": "green", "deployment_failed": "orange", "starting": "orange"}.get(found["key"], "gray")
+        with st.container(key=f"deployment-{turn['id']}", gap="small"):
+            st.markdown(f":{tone}[●] **{found['label']}**  \n" + md(found["detail"]))
+            if found["key"] == "starting" and not release.command_line():
+                st.caption("This host does not let RockFlow restart itself. Restart the dashboard where you started it.")
+            if found["key"] in ("accepted", "deployment_failed"):
+                if st.button("Try publishing again" if found["key"] == "deployment_failed" else "Publish",
+                             key=f"publish-{turn['id']}", disabled=bool(RUNNER.active()),
+                             help="Publishes this accepted commit. It was already approved."):
+                    with st.spinner("Starting the accepted release once to check it…"):
+                        flash(published(ws.publish(project["id"], commit)))
+                    st.rerun()
+
     def candidate_review(turn, run, latest, status):
         decision, stages = candidate_state(run, latest, status)
         accepted = status["key"] == "accepted"
@@ -568,6 +626,7 @@ def main():
             if acceptance:
                 branch = acceptance["branch"].removeprefix("refs/heads/")
                 st.caption(f"Accepted into {md(branch)}.")
+                deployment(turn, acceptance["commit"])
             if (blocked or (accepted and latest)) and status["detail"]:
                 st.caption(md(status["detail"]))
             if latest and status.get("recheck_request"):
@@ -685,7 +744,9 @@ def main():
             blocker = status.get("blocker")
             if blocker:
                 # Why it stopped, the exact edit when one is involved, and what the operator can do next.
-                st.markdown(":orange[●] **This candidate is blocked and needs your decision**")
+                st.markdown(":orange[●] **This candidate is blocked and needs your decision**" if has_candidate(run) else
+                            ":orange[●] **This request stopped before planning. Nothing was changed**"
+                            if not run.get("plan") else ":orange[●] **This request is blocked and needs your decision**")
                 st.markdown(md(blocker["reason"] + "."))
                 if blocker.get("edit"):
                     location, values = V.expectation_edit(blocker["edit"])
@@ -698,9 +759,11 @@ def main():
                 st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(RUNNER.active()),
                           on_click=start, args=("continue",))
             if latest and blocker:
-                st.button("Abandon this candidate", key=f"abandon-{turn['id']}", type="tertiary",
-                          disabled=bool(RUNNER.active()), on_click=start, args=("abandon",),
-                          help="Ends this candidate. Its record is kept and nothing is written to the target branch.")
+                made = has_candidate(run)
+                st.button("Abandon this candidate" if made else "Close this request", key=f"abandon-{turn['id']}",
+                          type="tertiary", disabled=bool(RUNNER.active()), on_click=start, args=("abandon",),
+                          help=("Ends this candidate. " if made else "Ends this request. ")
+                          + "Its record is kept and nothing is written to the target branch.")
         elif key in ("ready", "accepted"):
             candidate_review(turn, run, latest, current or status)
         elif key == "no_change":
@@ -781,8 +844,10 @@ def main():
         elif status.get("blocker"):
             placeholder = ("Decide above" + (": say “continue”, " if status.get("continuable") else ": say ")
                            + "“abandon”, or “revise: …” with the request as it should be…")
+            if not has_candidate(turn.get("run")):
+                placeholder = "Say “revise: …” with the request as it should be, or start a new chat…"
         elif status.get("abandoned"):
-            placeholder = "Abandoned. Send the request again, or a revised one…"
+            placeholder = ("Abandoned" if has_candidate(turn.get("run")) else "Closed") + ". Send the request again, or a revised one…"
         elif status.get("screenshot_gone"):
             placeholder = "Attach the screenshot and send the request again, or start with --new…"
         elif status["key"] == "stopped" and V.separate_request_needed(turn["turn"]):
@@ -1130,13 +1195,14 @@ def main():
         if st.button(f"Accept {commit[:12]} into {target}", type="primary",
                      key=f"accept-confirm-{S['accept_binding'][1]}"):
             try:
-                ws.accept(project_id, run_key, commit, preview_id=binding)
+                with st.spinner("Accepting…"):
+                    ws.accept(project_id, run_key, commit, preview_id=binding)
             except (Stop, OSError, ValueError) as exc:
                 S.pop("accept_binding", None)
                 S["accept_error"] = f"{exc} Review the refreshed preview before confirming."
             else:
                 close_accept()
-                flash(f"Accepted {commit[:12]} into {target}.")
+                flash(f"Accepted {commit[:12]} into {target}. {published(ws.deployment(project_id, commit))}".strip())
             st.rerun()
 
     def detail_decision(turn, run):
@@ -1149,6 +1215,9 @@ def main():
             st.success(f"Accepted {when(acceptance['time'])}{actor}: {acceptance['branch'].removeprefix('refs/heads/')} "
                        f"moved from {acceptance['previous'][:12]} to {acceptance['commit'][:12]}.")
             st.markdown(md(acceptance_detail(acceptance, eligibility)))
+            found = ws.deployment(project["id"], acceptance["commit"])
+            if found:
+                st.markdown(f"**{found['label']}**  \n" + md(found["detail"]))
             return
         if eligibility["state"] == "accepted":
             st.success("The target branch already includes this commit.")
@@ -1208,7 +1277,7 @@ def main():
             if resumed and resumed.get("attempts", 0) >= len(run.get("attempts", [])):
                 lines.append(in_place)
             if run.get("status") == "abandoned":
-                lines.append(f"- **Abandoned**: {md(run.get('error', ''))}")
+                lines.append(f"- **{'Abandoned' if has_candidate(run) else 'Closed'}**: {md(run.get('error', ''))}")
             elif run.get("status") in ("blocked", "interrupted") or index < len(runs) - 1:
                 lines.append(f"- **Stopped**: {md(run.get('error', ''))}")
         final = turn.get("run") or {}

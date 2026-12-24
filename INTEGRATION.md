@@ -883,7 +883,7 @@ A reproduction plans and stages only new test modules that a mandatory,
 visible unittest discovery check collects. A plan that names program source, an
 existing test or any other file is refused before any edit; a refused edit or
 an empty candidate stops without a correction. A project without such a check
-stops before any model call (`reproduction_unsupported`). Before anything runs
+stops before planning (`reproduction_unsupported`). Before anything runs
 on the candidate, the engine checks that its tree is the original plus the new
 test blobs (`GitRepo.overlay_tests`) and asks for the usual approval of that
 exact tree (`Run reviewed tests <run> <tree>`); the question says it is a
@@ -1022,7 +1022,9 @@ ROCKFLOW_UI_PROBE {"fixture": "tests/fixtures/board_tasks.json",
 ```
 
 `elements` lists the page in reading order with a stable `id`, `role`, visible
-`label` and containing `region`; `actions` holds what the page displayed just
+`label` and containing `region`. It may add an integer `row` that elements side by
+side share; only then can "onto the same row as the title" be checked. RockFlow's
+own probe is `tests/ui_probe_dashboard.py`. `actions` holds what the page displayed just
 before and after the probe operated each control. At most one probe per project.
 It runs on the original when a request places something on the page, and on the
 candidate after approval. A probe that exits nonzero or prints no usable report
@@ -1044,6 +1046,16 @@ which control is meant. When labels collide, the request's region, a stated
 earlier place or one answer picks one id; otherwise one focused question is
 asked before planning, and an answer that still does not single one out stops.
 Bare "before" and "after" are not read as places.
+
+A request that moves or replaces a control in a project without a probe stops
+before planning (`ui_probe_missing`): no candidate of it could be accepted. It
+says which check is missing, and that nothing was changed.
+
+Several controls, a shared row, or a place together with controls to remove are
+one arrangement: every named control must be in its place and still do the same,
+what the request keeps must be there and still work, what it removes must be
+gone, and nothing else the original showed may disappear. A part that names
+nothing the probe lists is reported as not checked.
 
 A move or replacement is verified only when, with one fixture on both versions,
 the same control (by id; for a replacement, the control now in the old one's

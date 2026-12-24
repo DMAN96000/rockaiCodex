@@ -489,7 +489,7 @@ class ParserTests(unittest.TestCase):
         from streamlit.testing.v1 import AppTest
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
             at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
-            at.button(key="project-tab-pigments").click().run()
+            at.button(key="all-project-pigments").click().run()
             at.chat_input(key="composer").set_value(REQUEST).run()
             self.assertTrue(RUNNER.wait(60))
             at.run()

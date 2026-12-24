@@ -202,7 +202,7 @@ class RepairDashboardTests(RepairFixture):
         save(self.entry["config"], self.raw)
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
             at = self.make_app(AppTest).run()
-            at.button(key="project-tab-" + APP["id"]).click().run()
+            at.button(key="all-project-" + APP["id"]).click().run()
 
             def click(label):
                 button, = [b for b in at.button if b.label == label]
@@ -237,7 +237,7 @@ class RepairDashboardTests(RepairFixture):
                 self.assertTrue(RUNNER.wait(60))
                 at.run()
                 return self.ws.view(at.session_state["conversation"])["turns"][-1]["run"]
-            at.button(key="project-tab-" + APP["id"]).click().run()
+            at.button(key="all-project-" + APP["id"]).click().run()
             self.assertFalse(list(at.warning))
             self.assertEqual(send(APP["question"])["status"], "analyzed")
             at.button(key="new-conversation").click().run()
