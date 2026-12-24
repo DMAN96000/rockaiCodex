@@ -130,7 +130,7 @@ class Release(unittest.TestCase):
             folder = Path(tempfile.mkdtemp(dir=self.root))
             shutil.copyfile(launcher_home / "launcher.py", folder / "rockflow_launcher.py")
         env = {key: value for key, value in os.environ.items() if not key.startswith("ROCKFLOW_") and key != "PYTHONPATH"}
-        done = subprocess.run([sys.executable, str(script), str(folder)], env=dict(env, **environment), cwd=self.root,
+        done = subprocess.run([sys.executable, str(script), str(folder)], env=dict(env, **environment), cwd=environment.get("PYTHONPATH") or self.root,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         # The page that confirms a release is drawn once more, to say so.
         return re.sub(r"(dashboard \S+\n)again\n\1", r"\1", done.stdout)
@@ -289,6 +289,20 @@ class Refused(Release):
         with patch.object(release, "running", return_value=dict(commit="a" * 40, tree="b" * 40)):
             self.refused(self.update(2), "Reopen the dashboard")
 
+    def test_two_publications_at_once(self):
+        self.deployed()
+        second, third, inner = self.update(2), self.update(3), []
+
+        def check(home, host, wanted):
+            with self.assertRaisesRegex(Stop, "Another release is being published"):
+                self.publish(third)
+            inner.append(third)
+            return self.check(home, host, wanted)
+
+        self.publish(second, check=check)
+        self.assertEqual(inner, [third])
+        self.assertEqual(self.start(), f"dashboard 2\n{second}\n")
+
     def test_publishing_again_after_the_cause_is_gone(self):
         self.deployed()
         commit = self.update(2)
@@ -328,6 +342,13 @@ class Starting(Release):
         self.publish(commit, check=lambda *_: dict(process=[0, ""]))
         self.assertEqual(self.start(), f"again\ndashboard one\n{self.first}\n")
         self.assert_kept(commit, "the new page does not start")
+
+    def test_a_stale_checkout_on_the_path_or_in_the_working_directory_is_not_loaded(self):
+        self.deployed()
+        commit = self.update(2)
+        self.publish(commit)
+        self.app(APP.replace("one", "stale checkout"))
+        self.assertEqual(self.start(PYTHONPATH=str(self.source)), f"dashboard 2\n{commit}\n")
 
     def test_a_process_that_died_while_starting_is_not_tried_again(self):
         self.deployed()
