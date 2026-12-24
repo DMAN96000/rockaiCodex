@@ -4,7 +4,7 @@
 
 **READY FOR REVIEW. Not merged, not deployed, no live model or adapter used.** Base
 `6077be4748df4e63b3ec7446bceb4a359df22765`. Branch `review/rockflow-regression-evolution-dec24`. Tested code commit
-`d261ddd8d554acbb8e2430a39678c3dc5c2064cf`, from a clean export; later commits change only `REVIEW_NOTE.md` and this file. Model
+`a789f17f3743f6bed24ae62b39b5735e0ec8b12d`, from a clean export; later commits change only `REVIEW_NOTE.md` and this file. Model
 replies are scripted, projects fictional.
 
 ### Commits
@@ -16,7 +16,10 @@ replies are scripted, projects fictional.
 | `7b187ac` | Second review: added test code is held to a list of what it may be. A removal must name its object. Evidence is bound to the request. |
 | `ec36285` | Third review: stores through loop targets, renames that hide an inherited test. |
 | `c417e0a` | Review of those fixes: two tests becoming one, libraries that replace functions. |
-| `d261ddd` | Last pass, nothing blocking: `wraps`, aliased helpers, polite requests. Not reviewed independently. |
+| `d261ddd` | Last pass: `wraps`, aliased helpers, polite requests. Refused by the external review (issue 1). |
+| `59e69a6`, `9b15d4c`, `d92d601` | External findings 1 to 3: tests per check, setup lost with a retired test, new modules on both versions. Large modules compared quickly. |
+| `3bae91e`, `7ab112a` | External finding 4: no retirement where setup, teardown or inherited code runs. |
+| `fef056e`, `5c174a2`, `a789f17` | External finding 5: every test the candidate runs is accounted for. |
 
 ### Fail before, pass after
 
@@ -25,17 +28,17 @@ setting: 6 tests, 5 failures and 1 error. The runs stop while planning with "Exi
 check policy", the reported defect. The new setting does not exist there. Each review finding was first a failing test on
 the commit it was found in; all pass on the tested commit.
 
-`tests/test_regression_evolution.py` (51 tests) covers the four combinations with different old and new values while the
+`tests/test_regression_evolution.py` (78 tests) covers the four combinations with different old and new values while the
 lowercase, trim and empty-input tests stay; stronger, weaker, skipped, removed, renamed and retired tests; failures
-behind a first expected one; closed files; replanning; reviewer refusals; stale evidence; Accept; and projects that
-declare nothing. One test looks at option targets only; no test here takes a selected option to Accept.
+behind a first expected one; closed files; replanning; reviewer refusals; stale evidence; Accept; projects that
+declare nothing; several checks; setup lost with a retired test; and new modules. One test looks at option targets only; no test here takes a selected option to Accept.
 
-### Commands and results (`d261ddd`)
+### Commands and results (`a789f17`)
 
 | Command | Environment | Result |
 | --- | --- | --- |
-| Every test `unittest discover -s tests` finds, one process per class, four at a time | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1332 tests, OK, 0 skipped |
-| Same | Python 3.13.18, Git 2.43.0, isolated `HOME` | 1332 tests, OK, 158 skipped: 157 need Streamlit, 1 needs setuptools |
+| Every test `unittest discover -s tests` finds, one process per class, four at a time | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1359 tests, OK, 0 skipped |
+| Same | Python 3.13.18, Git 2.43.0, isolated `HOME` | 1359 tests, OK, 158 skipped: 157 need Streamlit, 1 needs setuptools |
 | `python -m rockflow demo`, `demo --weekly`, `python -m example.conversations.demo`, `./offline_smoke.sh --check`, `./offline_smoke.sh` | Python 3.9.25, Git 2.25.1 | Exit 2, 2, 2, 0 and 1, as on the base. They stop at approval or for a missing comparison. Not a passing demonstration. |
 
 Limits, open gates and the checks that need a private environment are in [REVIEW_NOTE.md](REVIEW_NOTE.md).
