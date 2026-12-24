@@ -3354,7 +3354,7 @@ class Engine:
                     discovered_module(check, path) for path in evolved.paths + evolved.fresh)):
                 continue
             original = baseline[check.name]
-            problem = evolution.original_problem(evolved, check, original, candidate)
+            problem = evolution.original_problem(evolved, check, original)
             if problem:
                 return problem + ", so a change to it cannot be verified"
             done = {base: original, tree: candidate}

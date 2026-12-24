@@ -565,33 +565,34 @@ class RetiredFixtures(Garden):
             with self.subTest(name):
                 self.unrun(self.retire(TESTS + self.TAIL + self.ONLY + check + given), "LabelOnly.test_label_only", "setup")
 
-    def test_only_a_test_that_really_runs_keeps_the_fixtures(self):
-        slug = "    def test_slug(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"
-        for name, module in {
-                "disabled in the subclass": TESTS + self.TAIL + self.ONLY + "\n" + slug
-                + "\n\nclass Child(LabelOnly):\n" + self.SETUP + "    test_slug = None\n",
-                "in a class that is never collected": "import unittest\nimport notes\n\n\ndef setUpModule():\n"
-                "    assert notes.slug('A B') == 'a_b'\n" + self.TAIL + self.ONLY + "\n\nclass Never:\n" + slug}.items():
+    def test_another_test_of_the_class_does_not_settle_it(self):
+        keep = "\n    def test_keep(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"
+        by_name = self.SETUP.replace("        self.assertEqual", '        if self._testMethodName == "test_label_only":\n            self.assertEqual')
+        cases = {
+            "setup for one test name": TESTS + self.TAIL + by_name + self.ONLY + keep,
+            "setup for every test": TESTS + self.TAIL + self.SETUP + self.ONLY + keep,
+            "in a subclass": TESTS + self.TAIL + self.ONLY + keep + "\n\nclass Child(LabelOnly):\n" + self.SETUP + "    test_keep = None\n",
+            "of the module": "import unittest\nimport notes\n\n\ndef setUpModule():\n    assert notes.slug('A B') == 'a_b'\n"
+                             + self.TAIL + self.ONLY + keep,
+        }
+        for name, module in cases.items():
             with self.subTest(name):
-                run = self.retire(module)
-                if run["status"] == "needs_input":
-                    run = self.ws.send(self.chat, approval(run))
-                self.held(run, "setup")
+                self.unrun(self.retire(module, self.ONLY + "\n"), "LabelOnly.test_label_only", "setup")
 
-    def test_it_is_retired_when_another_test_keeps_the_fixtures_running(self):
-        tests = TESTS + "\n\nclass More(unittest.TestCase):\n" + self.SETUP + self.ONLY + "\n    def test_slug(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"
-        run = self.retire(tests, self.ONLY + "\n")
+    def test_a_class_without_fixtures_keeps_its_other_tests(self):
+        keep = "\n    def test_keep(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"
+        run = self.retire(TESTS + self.TAIL + self.ONLY + keep, self.ONLY + "\n")
         run = self.ws.send(self.chat, approval(run))
         self.assertEqual(run["status"], "ready", run.get("error"))
 
-    def test_a_skipped_test_does_not_keep_the_fixtures_running(self):
-        for name, skipped, shown in (("decorated", "    @unittest.skip('later')\n    def test_z(self):\n        pass\n", "setup"),
-                                     ("in its body", "    def test_z(self):\n        self.skipTest('later')\n", "setup")):
-            with self.subTest(name):
-                run = self.retire(TESTS + self.TAIL + self.SETUP + self.ONLY + "\n" + skipped, self.ONLY + "\n")
-                if run["status"] == "needs_input":
-                    run = self.ws.send(self.chat, approval(run))
-                self.held(run, shown)
+    def test_a_test_is_not_renamed_where_setup_reads_the_name(self):
+        for read in ('self._testMethodName == "test_label_only"', 'self.id().endswith("test_label_only")',
+                     'getattr(self, "_testMethodName") == "test_label_only"'):
+            with self.subTest(read):
+                self.again()
+                setup = self.SETUP.replace("        self.assertEqual", f"        if {read}:\n            self.assertEqual")
+                self.commit(NOTES, TESTS + self.TAIL + setup + self.ONLY)
+                self.unrun(self.send(CODE, VALUE, revised("test_label_only(self)", "test_label(self)")), "LabelOnly.test_label_only", "name")
 
     def test_a_class_without_fixtures_may_lose_its_last_test(self):
         run = self.retire(TESTS + self.TAIL + self.ONLY, "\n" + self.ONLY)

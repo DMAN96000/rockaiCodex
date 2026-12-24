@@ -43,7 +43,7 @@ EDIT_INSTRUCTIONS = (
     "with assertEqual on the same expression, rename a test without changing its body, or add test methods to an existing "
     "class. Do not change inputs, setup, imports, helpers, decorators or other statements; do not skip, weaken or remove "
     "a test. Put a new input in a new test method. Remove a test only when the request names the feature to remove and "
-    "the test uses nothing else of the program, and keep a test in a class that has setup or teardown. RockFlow compares the Git trees, runs the original and revised tests "
+    "the test uses nothing else of the program, and runs without setup, teardown or a base class of its own. RockFlow compares the Git trees, runs the original and revised tests "
     "on both versions, each revised assertion on its own, and stops the candidate when any of this does not hold.")
 REVIEW_INSTRUCTIONS = (
     "test_evolution.tests lists every substantive test change with what the isolated runs showed. Return test_findings "
@@ -722,22 +722,20 @@ def _fixtures(module):
     return {name for name in classes if has(name)}, bool({*_LIFECYCLE, "*"}.intersection(mentions(module.tree)))
 
 
-def _unkept_fixtures(old, new, key):
-    """The class or module whose setup and teardown no test is left to run once this one is retired, or None.
+def _shared_fixtures(module, key):
+    """The class or the module whose setup, teardown or inherited code runs with this test, or None.
 
-    They can assert too, and nothing reports that they stopped. This refuses what the source already shows, before
-    anything runs; original_problem decides from the tests that really ran.
+    It can assert something for this test alone, so another test that stays does not show that nothing is lost.
     """
-    classes, module = _fixtures(old)
+    classes, own = _fixtures(module)
+    return next((name for name in _inherited(module, key) if name in classes), "the module" if own else None)
 
-    def runs(name):
-        return any(not function.decorator_list and name in _inherited(new, own) for own, function in new.methods.items())
 
-    for name in _inherited(old, key):
-        if name in classes and not runs(name):
-            return name
-    names = [node.name for node in old.tree.body if isinstance(node, ast.ClassDef)]
-    return "the module" if module and not any(runs(name) for name in names) else None
+def _reads_test_name(module):
+    """Whether this module asks which test is running."""
+    return any(getattr(node, "attr", None) == "_testMethodName" or getattr(node, "value", None) == "_testMethodName"
+               or (isinstance(node, ast.Attribute) and node.attr == "id" and getattr(node.value, "id", None) == "self")
+               for node in ast.walk(module.tree))
 
 
 def _module_rows(path, old, new, wording, removed):
@@ -745,8 +743,8 @@ def _module_rows(path, old, new, wording, removed):
     if old.frame != new.frame:
         raise Refused("changes code outside its test methods (imports, helpers, class setup or whether a test is collected)")
     rows, problems = [], []
-    shared = _helpers(new.tree)
-    helpers = {key: _helpers(function, shared) for key, function in new.methods.items()}
+    known, by_name = _helpers(new.tree), _reads_test_name(old)
+    helpers = {key: _helpers(function, known) for key, function in new.methods.items()}
 
     def row(change, key, was=None, units=(), **details):
         rows.append(dict(path=path, change=change, key=key, was=was, units=list(units), **details))
@@ -784,15 +782,18 @@ def _module_rows(path, old, new, wording, removed):
         if len(chosen) == 1 and not rivals:
             _, other, units = chosen[0]
             taken.add(other)
+            if by_name:
+                problems.append(f"{'.'.join(key)} is renamed in a module that asks for the name of the running test")
+                continue
             kinds = {unit.kind for unit in units}
             row("behavior_change" if "revised" in kinds else "renamed", other, key, units)
             continue
         name = ".".join(key)
         used = _only_uses(old, old.methods[key], removed)
-        unkept = _unkept_fixtures(old, new, key)
-        if used and unkept:
-            problems.append(f"{name} is the last test that runs the setup, teardown or inherited code of {unkept}, which would "
-                            "stop with it. Keep another test there, or leave this one to the project's own review")
+        shared = _shared_fixtures(old, key)
+        if used and shared:
+            problems.append(f"{name} runs with the setup, teardown or inherited code of {shared}, which can assert more than the "
+                            "test itself shows. Leave its removal to the project's own review")
         elif used and all(_asked_to_remove(wording, item) for item in used):
             row("retired", key, key, removed_names=sorted(used))
         else:
@@ -1040,17 +1041,7 @@ def reconciled(plan_, check):
             for name in _names(plan_, check, row, False)}
 
 
-def original_problem(plan_, check, original, candidate):
-    ran = {name.rpartition(".")[0] for name, seen in candidate["unittest_outcomes"].items() if seen["status"] == "ok"}
-    for row in plan_.rows:
-        if row["change"] == "retired":
-            classes, module = _fixtures(plan_.modules[row["path"]][0])
-            for owner in {name.rpartition(".")[0] for name in _names(plan_, check, row, False)}:
-                place, _, cls = owner.rpartition(".")
-                # Only a test that ran and passed is known to have run the setup it shares with the retired one.
-                if (cls in classes and owner not in ran) or (module and not any(name.rpartition(".")[0] == place for name in ran)):
-                    return (f"{'.'.join(row['key'])} is the last test that runs the setup, teardown or inherited code of "
-                            f"{owner if cls in classes and owner not in ran else place}, which would stop with it")
+def original_problem(plan_, check, original):
     outcomes, claimed = original.get("unittest_outcomes") or {}, set()
     for row in plan_.rows:
         if row["change"] == "added" or (row["was"] and row["was"] != row["key"]):
