@@ -712,8 +712,10 @@ that belong to the project's behavior rather than to independent verification, o
 that runs `python -m unittest discover`. Changing it is a change to the checks: finish or abandon waiting runs first.
 
 **What it opens.** A tracked, regular test module that this check discovers, inside the read and write scope. It stays
-closed when another check protects it, discovers it without declaring it, hides it, names it in its command or uses it
-as a probe or example harness; when it is a local reference input; or when other tracked Python code imports it.
+closed when another check protects it, may run it without declaring it (another discovery, bare `unittest`, a `pytest`, `tox` or `nox` command), hides it, names
+it in its command or uses it as a probe or example harness; when it is a local reference input; or when other tracked
+Python code, or a script a check runs, imports it or names its path. RockFlow cannot see what an opaque command
+(`make test`) runs: declare a module only when no such check depends on it.
 Fixtures, helpers, example files, probes and commands never open, whatever the pattern. Planning, option targets,
 edits and the staged candidate use the same answer (`rockflow.evolution.eligible`). An edit outside the plan is
 refused and needs a replan. A weekly repair opens nothing.
@@ -722,20 +724,21 @@ refused and needs a replan. A weekly repair opens nothing.
 
 | Change | Rule |
 | --- | --- |
-| Revised expectation | Same assertion method, same tested expression, another literal. `assertTrue`/`assertFalse`, `assertIn`/`assertNotIn` and `assertIsNotNone` to `assertIsNone` may also flip. At most six in one test, none in a loop. |
-| Stronger assertion | `assertTrue`, `assertIn`, `assertIsInstance` or `assertIsNotNone` replaced by `assertEqual` on the same expression. |
-| Added assertion or test | Calls the program and asserts. It assigns only to what it created. |
+| Revised expectation | Same assertion method, same tested expression, another literal; in `assertIn`, a text at least as long. `assertTrue`/`assertFalse` may flip unless the operand is a comparison or `and`/`or`, and `assertNotIn` to `assertIn` and `assertIsNotNone` to `assertIsNone` may flip. At most six in one test, none in a loop. |
+| Stronger assertion | `assertTrue`, `assertIn` or `assertIsNotNone` replaced by `assertEqual` on the same expression. The original assertion must still hold on the candidate. |
+| Added assertion or test | Calls the program and asserts: no patching, conditional or skip, and nothing added inside a `with` block other than `self.subTest`. |
 | Rename | The body stays, or differs only by the changes above. |
-| Retirement | The request asks for the removal, the program no longer defines the name, and every assertion of the test uses it. |
+| Retirement | The request names the function, class or constant to remove, the program no longer defines it, and the test uses nothing else of the program. |
 
 Anything else is refused before a check runs: a weaker or removed assertion, another input, a skip or decorator, setup,
 imports, helpers, a duplicate name, or a module that is removed. A test that asserts from a table or in a loop, or
-whose value becomes an exception, cannot be revised yet; add a test method, or change it in the project's own review.
+whose value becomes an exception, cannot be revised yet. A name imported with `from module import name` cannot be
+retired, and a new test cannot bring a new import, because imports may not change; add a test method, or change it in the project's own review.
 
 **What is run.** After the ordinary approval of the exact tree, whole suites on isolated trees: original tests on the
 original code, revised on the candidate, revised on the original, original on the candidate. The engine also composes
 modules from the original's text with one revised assertion at a time, and with all of them and nothing the candidate
-added, so a first failure cannot hide a second one. Every collected identity must have the expected outcome, and every
+added or strengthened, so a first failure cannot hide a second one. Every collected identity must have the expected outcome, and every
 expected failure must be at its revised assertion. With `n` the most revisions in one test, that is up to `2n + 3`
 suite runs beyond the usual two, fewer when trees are identical.
 

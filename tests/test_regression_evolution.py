@@ -189,6 +189,13 @@ class Garden(unittest.TestCase):
         self.chat = self.ws.create_conversation("garden")["id"]
 
 
+    def commit(self, path, content):
+        (self.repo.root / path).write_text(content)
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-m", "Another fictional original")
+        self.base = self.repo.head("main")
+
+
 class BehaviorChange(Garden):
     def test_the_revised_value_is_proven_on_all_four_combinations_and_accepted(self):
         run = self.ready(CODE, VALUE)
@@ -246,21 +253,32 @@ class BehaviorChange(Garden):
         run = self.ready(CODE, revised(old, new))
         self.assertEqual(run["proof_of_fix"]["status"], evolution.STATUS)
 
-    def commit(self, path, content):
-        (self.repo.root / path).write_text(content)
-        self.repo.git("add", ".")
-        self.repo.git("commit", "-m", "Another fictional original")
-        self.base = self.repo.head("main")
+    def test_a_test_in_a_plain_mixin_is_proven_through_the_cases_that_run_it(self):
+        mixed = ("import unittest\nimport notes\n\n\nclass Mixin:\n" + TIDY + "\n\nclass One(Mixin, unittest.TestCase):\n    pass\n"
+                 "\n\nclass Two(Mixin, unittest.TestCase):\n    pass\n")
+        self.commit(NOTES, mixed)
+        run = self.ready(CODE, VALUE)
+        self.assertEqual(run["proof_of_fix"]["status"], evolution.STATUS)
+        self.assertEqual(run["proof_of_fix"]["test_evolution"]["tests"][0]["run_by"],
+                         [NOTES + "::One.test_tidy", NOTES + "::Two.test_tidy"])
+
+    def test_two_revised_assertions_on_one_line(self):
+        line = '        self.assertEqual(notes.tidy(" Red Fern "), "red fern"); self.assertEqual(notes.tidy("A B"), "a b")\n'
+        self.commit(NOTES, TESTS.replace(FERN, line))
+        longer = AFTER.replace('" ", "-"', '" ", "--"')
+        self.ready(dict(path=SOURCE, old=BEFORE, new=longer), revised(line, line.replace("red fern", "red--fern").replace("a b", "a--b")),
+                   request="tidy joins the words of a plant name with two hyphens.")
+
+    def test_wording_about_something_else_does_not_make_it_a_refactor(self):
+        for request in ("tidy joins the words with a hyphen, without changing the output of slug.",
+                        "Refactoring slug broke nothing; tidy should join the words with a hyphen."):
+            with self.subTest(request):
+                self.again()
+                self.ready(CODE, VALUE, request=request)
 
 
-class StrengthAndNames(BehaviorChange):
+class StrengthAndNames(Garden):
     """Changes that keep the behavior, and changes that take evidence away."""
-    test_the_revised_value_is_proven_on_all_four_combinations_and_accepted = None
-    test_the_models_are_told_what_may_change_and_what_is_enforced = None
-    test_the_operator_is_told_which_existing_test_changes_before_approval = None
-    test_an_added_test_in_the_same_module_is_collected_and_run = None
-    test_a_requested_literal_call_needs_no_second_approval = None
-    test_an_expected_value_held_in_a_variable = None
     SAME = "Refactor tidy without changing behavior."
     REFACTORED = dict(path=SOURCE, old="    return text.strip().lower()", new="    trimmed = text.strip()\n    return trimmed.lower()")
 
@@ -294,6 +312,14 @@ class StrengthAndNames(BehaviorChange):
             "an empty test": (KEEP, KEEP + "\n    def test_new(self):\n        self.assertTrue(True)\n", "asserts nothing"),
             "a test that patches the program": (KEEP, KEEP + "\n    def test_a(self):\n        notes.tidy = str\n"
                                                 '        self.assertEqual(notes.tidy("a"), "a")\n', "test_a"),
+            "an annotation run on import": ("def test_tidy(self):", "def test_tidy(self) -> setattr(notes, 'label', str.title):",
+                                            "annotations"),
+            "an added test that patches through a copy": (
+                KEEP, KEEP + "\n    def test_a(self):\n        m = [notes][0]\n        m.label = str.title\n"
+                '        self.assertEqual(notes.tidy("a"), "a")\n', "test_a"),
+            "a conditional skip": (FERN, FERN + '        self.assertIsNone(getattr(self, "skip" + "Test")("later") if '
+                                   'notes.tidy("A") != "a" else None)\n', "statement"),
+            "the test case handed on": (FERN, FERN + "        self.assertIsNone(notes.label(self))\n", "statement"),
             "only a comment": (FERN, FERN.rstrip("\n") + "  # plants\n", "changes no test"),
             "a test defined twice": (KEEP, KEEP + '\n    def test_trim(self):\n        self.assertEqual(notes.tidy("a"), "a")\n', "twice"),
         }
@@ -302,11 +328,31 @@ class StrengthAndNames(BehaviorChange):
                 self.again()
                 self.unrun(self.send(CODE, revised(old, new)), shown, NOTES)
 
+    def test_an_assertion_added_before_an_expected_exception_is_refused(self):
+        """It would raise first, and the call the test is about would never run."""
+        block = '        with self.assertRaises(AttributeError):\n            notes.tidy(None)\n'
+        self.commit(NOTES, TESTS.replace(FERN, FERN + block))
+        inside = block.replace("            notes", '            self.assertEqual(None.x, 1)\n            notes')
+        self.unrun(self.send(CODE, revised(FERN + block, HYPHEN + inside)), "test_tidy removes or weakens")
+
+    def test_a_kept_assertion_replaced_by_a_stronger_one_must_still_hold(self):
+        """The first, expected failure hides it from the original's run on the candidate."""
+        source = BEFORE + "\n\ndef size(text):\n    return [len(text)]\n"
+        weak = "        self.assertTrue(notes.size(''))\n"
+        self.commit(SOURCE, source)
+        self.commit(NOTES, TESTS.replace(FERN, FERN + weak))
+
+        after = source.replace(BEFORE, AFTER).replace(
+            "    return [len(text)]", "    return Size([0])\n\n\nclass Size(list):\n    def __bool__(self):\n        return False")
+        run = self.finish(dict(path=SOURCE, old=source, new=after),
+                          revised(FERN + weak, HYPHEN + "        self.assertEqual(notes.size(''), [0])\n"))
+        self.held(run, "with every revision", "test_tidy")
+
     def test_a_revised_value_the_original_already_returns_is_refused(self):
         """The code did not change what the test observes, so the edit demonstrates nothing."""
-        contains = '        self.assertIn("red fern", notes.tidy(" Red Fern "))\n'
+        contains = '        self.assertIn("Red Fern", notes.label("red fern tall"))\n'
         self.commit(NOTES, TESTS.replace(FERN, contains))
-        run = self.finish(CODE, revised(contains, contains.replace("red fern", "red")))
+        run = self.finish(CODE, revised(contains, contains.replace("Red Fern", "Fern Tall")))
         self.held(run, "test_tidy", "did not fail on the original code")
 
     def test_tests_alone_may_be_strengthened_but_not_revised(self):
@@ -348,6 +394,28 @@ class Retirement(Garden):
         self.again()
         self.unrun(self.send(CODE, self.DROP, request=self.REMOVE), "Notes.test_label is removed")
 
+    def test_the_request_must_name_what_is_removed(self):
+        both = AFTER.replace(self.GONE["old"], "")
+        for request in ("tidy joins the words of a plant name with a hyphen and drops outer spaces.",
+                        "tidy joins words with a hyphen. Do not remove label.", "Remove the outer spaces but keep label."):
+            with self.subTest(request):
+                self.again()
+                self.unrun(self.send(dict(path=SOURCE, old=BEFORE, new=both), VALUE, self.DROP, request=request),
+                           "Notes.test_label is removed")
+
+    def test_a_retired_test_may_cover_nothing_else(self):
+        """The first missing name ends the test, so what it says about slug or tags would be lost unseen."""
+        self.commit("tags.py", "import notes\n\n\ndef label(text):\n    return '#' + notes.slug(text)\n")
+        for name, more in {
+                "a function of the same name elsewhere": '        self.assertEqual(tags.label("Red Fern"), "#red_fern")\n',
+                "one assertion about both": '        self.assertEqual((notes.label("a"), notes.slug("A B")), ("A", "a_b"))\n',
+                "a helper": "        self.check()\n"}.items():
+            with self.subTest(name):
+                self.again()
+                test = self.LABEL_TEST + "        import tags\n" * ("tags" in more) + more
+                self.commit(NOTES, TESTS + test)
+                self.unrun(self.send(self.GONE, revised(test, ""), request=self.REMOVE), "Notes.test_label is removed")
+
     def test_a_feature_that_only_moved_is_not_retired(self):
         moved = dict(path="labels.py", old="", new="def label(text):\n    return text.title()\n")
         self.unrun(self.send(self.GONE, moved, self.DROP, request=self.REMOVE), "Notes.test_label is removed")
@@ -366,12 +434,12 @@ class Unrelated(Garden):
         self.held(self.finish(dict(path=SOURCE, old=BEFORE, new=broken), VALUE), "test_slug")
 
     def test_a_second_revised_assertion_is_proven_on_its_own(self):
-        """assertIn("Red", ...) passes on both versions. It sits behind the first, expected failure on the original."""
-        second = '        self.assertIn("Red Fern", notes.label("red fern"))\n'
+        """assertIn("Fern Tall", ...) passes on both versions. It sits behind the first, expected failure on the original."""
+        second = '        self.assertIn("Red Fern", notes.label("red fern tall"))\n'
         (self.repo.root / NOTES).write_text(TESTS.replace(FERN, FERN + second))
         self.repo.git("commit", "-am", "Two assertions in one test")
         self.base = self.repo.head("main")
-        run = self.finish(CODE, revised(FERN + second, HYPHEN + second.replace('"Red Fern"', '"Red"')))
+        run = self.finish(CODE, revised(FERN + second, HYPHEN + second.replace('"Red Fern"', '"Fern Tall"')))
         self.held(run, "test_tidy", "did not fail on the original code")
 
     def test_a_revised_value_read_in_a_loop_is_refused(self):
@@ -442,6 +510,9 @@ class AnotherCheckProtectsIt(Protected):
         "a hard protection": dict(name="other", kind="static", argv=[sys.executable, "-c", "pass"], protected_paths=["tests/test_notes.py"]),
         "a probe": dict(name="probe", kind="behavioral", baseline=True, ui_probe=True, argv=[sys.executable, "-c", "pass"], protected_paths=[NOTES]),
         "a command": dict(name="named", kind="behavioral", argv=[sys.executable, "-m", "unittest", "tests.test_notes"]),
+        "discovery from a positional directory": dict(name="twice", kind="behavioral", argv=[sys.executable, "-m", "unittest", "discover", "tests"]),
+        "unittest without arguments": dict(name="twice", kind="behavioral", visibility="hidden", argv=[sys.executable, "-m", "unittest"]),
+        "another runner": dict(name="twice", kind="static", argv=[sys.executable, "-m", "pytest", "tests"]),
         "a second discovery": dict(name="twice", kind="behavioral", argv=[sys.executable, "-m", "unittest", "discover", "-s", "tests"]),
     }
 
@@ -452,6 +523,19 @@ class AnotherCheckProtectsIt(Protected):
                 save(self.config, dict(original, checks=[*original["checks"], other]))
                 self.again()
                 self.refused(self.send(CODE, VALUE))
+
+    def test_a_module_loaded_by_its_path_stays_closed(self):
+        for name, script in {"smoke.py": 'import runpy\nrunpy.run_path("tests/test_notes.py")\n',
+                             "smoke.sh": "python tests/test_notes.py\n"}.items():
+            with self.subTest(name):
+                original = load(self.config)
+                self.commit(name, script)
+                save(self.config, dict(original, checks=[*original["checks"], dict(name="smoke", kind="behavioral", argv=["sh", name])]))
+                self.again()
+                self.refused(self.send(CODE, VALUE))
+                self.repo.git("rm", "-q", name)
+                self.repo.git("commit", "-m", "Without it")
+                save(self.config, original)
 
     def test_a_local_reference_input_stays_read_only(self):
         save(self.config, dict(load(self.config), local_read=[NOTES]))
@@ -573,6 +657,13 @@ class Inventory(unittest.TestCase):
                 ("assert f(1) == 2", "assert f(1) == 3", ["revised"], False),
                 ("self.assertTrue(f(1))", "self.assertFalse(f(1))", ["revised"], False),
                 ("self.assertIn('a', f(1))", "self.assertEqual(f(1), 'cab')", ["strengthened"], False),
+                ("self.assertNotIn('a', f(1))", "self.assertIn('a', f(1))", ["revised"], False),
+                ("with self.subTest(1):\n  self.assertTrue(f(1))", "with self.subTest(1):\n  self.assertTrue(f(1))\n  self.assertTrue(g(1))", ["added"], False),
+                ("with quiet():\n  self.assertTrue(f(1))", "with quiet():\n  self.assertTrue(g(1))\n  self.assertTrue(f(1))", None, True),
+                ("self.assertTrue(f(1) == 2)", "self.assertFalse(f(1) == 2)", None, True),
+                ("self.assertIn('red fern', f(1))", "self.assertNotIn('red fern', f(1))", None, True),
+                ("self.assertIn('red fern', f(1))", "self.assertIn('-', f(1))", None, True),
+                ("self.assertIsInstance(f(1), float)", "self.assertEqual(f(1), 2)", None, True),
                 ("self.assertTrue(f(1))", "self.assertEqual(f(1), 0)", None, True),
                 ("self.assertEqual(f(1), 2)", "self.assertEqual(f(2), 2)", None, True),
                 ("self.assertEqual(f(1), 2)", "self.assertEqual(f(1), g(1))", None, True),

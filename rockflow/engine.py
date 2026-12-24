@@ -2795,6 +2795,7 @@ class Engine:
                         action="Continue asks the implementer to correct the test change; or abandon this candidate, or "
                                "restate the request.",
                         feedback={"test_evolution": dict(problem=problem, instruction=evolution.EDIT_INSTRUCTIONS)})
+                cases = evolved.cases(cases)
                 if evolved.kind != "refactor":
                     # A revised or retired expectation is a claim about both versions, whatever the wording suggested.
                     needs_comparison, intent = True, "fix" if intent in (None, "refactor") else intent

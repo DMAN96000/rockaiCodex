@@ -19,7 +19,7 @@ def evolved_evidence(proof):
     record = proof.get("test_evolution") or {}
     if record.get("status") != "demonstrated" or proof.get("incomplete") or proof.get("not_discovered"):
         return False
-    revised = {row["test"] for row in record["tests"] if row["change"] == "behavior_change"}
+    revised = {name for row in record["tests"] if row["change"] == "behavior_change" for name in row.get("run_by", [row["test"]])}
     if revised:
         return revised <= set(proof["fail_to_pass"])
     return record["kind"] == "retirement" and record["only_removes"]

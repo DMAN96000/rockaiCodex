@@ -15,6 +15,7 @@ Everything here reads Git blobs and recorded results. Only the engine runs a che
 approval of the exact candidate tree.
 """
 import ast
+import builtins
 from collections import namedtuple
 from hashlib import sha256
 import json
@@ -40,8 +41,8 @@ EDIT_INSTRUCTIONS = (
     "tested expression and change only the literal expected value. You may add an assertion, replace a weaker assertion "
     "with assertEqual on the same expression, rename a test without changing its body, or add test methods to an existing "
     "class. Do not change inputs, setup, imports, helpers, decorators or other statements; do not skip, weaken or remove "
-    "a test. Put a new input in a new test method. Remove a test only when the request removes the feature and every "
-    "assertion of that test uses the removed name. RockFlow compares the Git trees, runs the original and revised tests "
+    "a test. Put a new input in a new test method. Remove a test only when the request names the feature to remove and "
+    "the test uses nothing else of the program. RockFlow compares the Git trees, runs the original and revised tests "
     "on both versions, each revised assertion on its own, and stops the candidate when any of this does not hold.")
 REVIEW_INSTRUCTIONS = (
     "test_evolution.tests lists every substantive test change with what the isolated runs showed. Return test_findings "
@@ -53,13 +54,14 @@ REVIEW_INSTRUCTIONS = (
 
 _RETIRE = re.compile(r"\b(?:remov\w*|retir\w*|delet\w*|drop(?:s|ped|ping)?|discontinu\w*)\b", re.I)
 # Said outright. A softer cleanup word can be the name of the function a request is about, so it decides nothing here.
-_PRESERVING = re.compile(r"\brefactor\w*\b", re.I)
+_PRESERVING = re.compile(r"\s*(?:please\s+)?refactor\b", re.I)
 _EQUALITY = {"assertEqual", "assertEquals", "assertListEqual", "assertDictEqual", "assertTupleEqual", "assertSetEqual",
              "assertSequenceEqual", "assertMultiLineEqual", "assertCountEqual", "assertAlmostEqual"}
-_OPPOSITE = {"assertTrue": "assertFalse", "assertFalse": "assertTrue", "assertIn": "assertNotIn", "assertNotIn": "assertIn",
+_OPPOSITE = {"assertTrue": "assertFalse", "assertFalse": "assertTrue", "assertNotIn": "assertIn",
              "assertIsNotNone": "assertIsNone"}
-_UNSAFE_NAMES = {"setattr", "delattr", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "exit", "quit"}
-_UNSAFE_ATTRIBUTES = {"skipTest", "SkipTest", "_exit", "exit", "__setattr__", "__dict__", "modules", "start"}
+_UNSAFE_NAMES = {"setattr", "delattr", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "exit", "quit",
+                 "getattr", "object", "super", "breakpoint", "SkipTest", "expectedFailure"}
+_UNSAFE_ATTRIBUTES = {"SkipTest", "expectedFailure", "exit", "modules", "start"}
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
@@ -69,8 +71,22 @@ def digest(value):
 
 # Eligibility: the one policy boundary. Planning, option targets, edits and the staged candidate all read this answer.
 
+def _runs_everything(check):
+    """The command starts a test runner without naming modules in a form _discovery reads, so it may run any test."""
+    argv = list(check.argv)
+    if _discovery(argv) is not None:
+        return False
+    runners = [i for i, arg in enumerate(argv) if PurePosixPath(arg).name in ("unittest", "pytest", "py.test", "nose2", "tox", "nox")]
+    if not runners:
+        return any(re.search(r"\b(?:unittest|pytest|tox|nox)\b", arg) for arg in argv)
+    rest = argv[runners[0] + 1:]
+    if PurePosixPath(argv[runners[0]]).name == "unittest":
+        return "discover" in rest or all(arg.startswith("-") for arg in rest)
+    return not any(".py" in arg for arg in rest)
+
+
 def _depends(check, path):
-    return (matches(path, check.protected_paths) or check.regression_cases == path or path in dict(check.literal_choices)
+    return (_runs_everything(check) or matches(path, check.protected_paths) or check.regression_cases == path or path in dict(check.literal_choices)
             or (check.protect_baseline_tests and (test_module(path) or path.startswith("tests/")))
             or bool(changed_baseline_assets(check, {path}, [path])))
 
@@ -84,26 +100,33 @@ def _named_in(check, path):
     return _discovery(check.argv) is None and any(word.search(arg) for arg in check.argv)
 
 
-def _imported(repo, revision, path, entries):
-    """Whether other tracked Python code imports this module: then it is a helper as well, whatever its name."""
+def _imported(repo, revision, path, entries, checks):
+    """Whether other tracked Python code, or a script a check runs, imports or loads this module: then it is a helper
+    as well, whatever its name."""
+    commands = [PurePosixPath(arg) for check in checks for arg in check.argv]
     stem = PurePosixPath(path).stem
     found = repo.git("grep", "-l", "-z", "-w", "-F", "-e", stem, revision, ok=(0, 1)).decode("utf-8", "replace")
     for name in found.split("\0"):
         other = name.partition(":")[2]
-        if not other.endswith(".py") or other == path or other not in entries:
+        if other == path or other not in entries:
+            continue
+        if not other.endswith(".py"):
+            if any(str(arg) == other or arg.name == PurePosixPath(other).name for arg in commands):
+                return True
             continue
         try:
             module = ast.parse(repo.git("cat-file", "blob", revision + ":" + other, max_stdout=2000001))
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             return True
+        prose = {id(node.value) for node in ast.walk(module) if isinstance(node, ast.Expr)}
         for node in ast.walk(module):
             if isinstance(node, ast.Import):
                 names = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 names = [node.module or "", *(alias.name for alias in node.names)]
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and len(node.value) < 200:
-                # A name handed to an import function or a test loader.
-                names = [node.value] if re.fullmatch(r"[\w.]+", node.value) else []
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose:
+                # A name or a path handed to an import function, a test loader or a command.
+                names = [re.sub(r"[^\w.]+", ".", word) for word in node.value[:2000].split()]
             else:
                 continue
             if any(stem in value.split(".") for value in names):
@@ -134,7 +157,7 @@ def eligible(repo, revision, settings, hidden):
         if test_module(path) and mode == "100644" and scoped(path, settings.read) and scoped(path, settings.write)
         and path not in settings.local_read and not matches(path, hidden) and supporting(checks, path)
         and all(matches(path, c.project_tests) for c in checks if _depends(c, path))
-        and not any(_named_in(c, path) for c in checks) and not _imported(repo, revision, path, entries))
+        and not any(_named_in(c, path) for c in checks) and not _imported(repo, revision, path, entries, checks))
 
 
 # The inventory: what changed between two exact blobs.
@@ -219,6 +242,12 @@ def _raises(statement):
             and bool(_assertion(ast.Expr(value=statement.items[0].context_expr))))
 
 
+def _subtest(statement):
+    call = statement.items[0].context_expr
+    return len(statement.items) == 1 and isinstance(call, ast.Call) and _dump(call.func) == _dump(
+        ast.parse("self.subTest", mode="eval").body)
+
+
 def _same(left, right):
     return [_dump(node) for node in left] == [_dump(node) for node in right]
 
@@ -236,10 +265,17 @@ def _compare(old, new):
         index = differs[0]
         if not (_literal(before[index]) and _literal(after[index])) or _literal(before[1 - index]):
             return None
-        if name in _EQUALITY or name == "assert ==" or name == "assertIs" or (name == "assertIn" and index == 0):
+        if name in _EQUALITY or name == "assert ==" or name == "assertIs":
             return "revised"
+        if name == "assertIn" and index == 0:
+            # A shorter part of a text is found in more texts.
+            was, now = (ast.literal_eval(side[0]) for side in (before, after))
+            if type(was) is type(now) and (not isinstance(was, (str, bytes)) or len(now) >= len(was)):
+                return "revised"
         return None
-    if _OPPOSITE.get(name) == other and _same(before, after) and not all(_literal(n) for n in before):
+    if (_OPPOSITE.get(name) == other and _same(before, after) and not all(_literal(n) for n in before)
+            # The opposite of a comparison says only what the value is not.
+            and not isinstance(before[0], (ast.Compare, ast.BoolOp))):
         return "revised"
     if other == "assertEqual" and name not in _EQUALITY and len(after) == 2:
         fixed = [node for node in after if _literal(node)]
@@ -249,8 +285,6 @@ def _compare(old, new):
             if name in ("assertTrue", "assert") and _dump(before[0]) == subject and value:
                 return "strengthened"
             if name == "assertIsNotNone" and _dump(before[0]) == subject and value is not None:
-                return "strengthened"
-            if name == "assertIsInstance" and len(before) == 2 and _dump(before[0]) == subject:
                 return "strengthened"
             if name == "assertIn" and len(before) == 2 and _dump(before[1]) == subject and _literal(before[0]):
                 try:
@@ -287,21 +321,23 @@ def _asserts_something(statement):
 
 def _unsafe(node):
     """What added test code does beyond calling the program and asserting, or empty."""
-    local = {n.id for part in ast.walk(node) if isinstance(part, ast.Assign) and not isinstance(part.value, (ast.Name, ast.Attribute))
-             for n in part.targets if isinstance(n, ast.Name)}
+    bound = [(n.id, part) for part in ast.walk(node) if isinstance(part, ast.Assign) for t in part.targets for n in ast.walk(t)
+             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    local = {name for name, part in bound if all(
+        isinstance(other.value, (ast.Dict, ast.List)) and _literal(other.value) for same, other in bound if same == name)}
+    # The test case itself is only asked to assert: handed on or read by another name, it can skip or stop the test.
+    asked = {id(part.value) for part in ast.walk(node) if isinstance(part, ast.Attribute) and isinstance(part.value, ast.Name)}
     for part in ast.walk(node):
         if isinstance(part, (ast.Global, ast.Nonlocal, ast.Delete, ast.Return, ast.Try, ast.Raise, ast.If, ast.While,
-                             ast.ClassDef, ast.NamedExpr)) or (isinstance(part, _FUNCTIONS) and part is not node):
+                             ast.IfExp, ast.ClassDef, ast.NamedExpr)) or (isinstance(part, _FUNCTIONS) and part is not node):
             return "uses " + type(part).__name__.lower()
         if isinstance(part, (ast.Attribute, ast.Subscript)) and isinstance(part.ctx, ast.Store):
-            root = part
-            while isinstance(root, (ast.Attribute, ast.Subscript)):
-                root = root.value
-            if not (isinstance(root, ast.Name) and root.id in local):
-                return "assigns to something it did not create"
-        if isinstance(part, ast.Name) and part.id in _UNSAFE_NAMES:
+            if not (isinstance(part, ast.Subscript) and isinstance(part.value, ast.Name) and part.value.id in local):
+                return "assigns to something other than a dict or list it wrote out itself"
+        if isinstance(part, ast.Name) and (part.id in _UNSAFE_NAMES or part.id.startswith(("skip", "__"))
+                                           or (part.id == "self" and id(part) not in asked)):
             return "uses " + part.id
-        if isinstance(part, ast.Attribute) and part.attr in _UNSAFE_ATTRIBUTES:
+        if isinstance(part, ast.Attribute) and (part.attr in _UNSAFE_ATTRIBUTES or part.attr.startswith(("skip", "_"))):
             return "uses " + part.attr
     return ""
 
@@ -329,8 +365,13 @@ def _align(old, new, functions, loop=False):
                 and not getattr(b, "orelse", None):
             headers = [[_dump(node) for name, value in ast.iter_fields(part) if name not in ("body", "orelse", "type_comment")
                         for node in (value if isinstance(value, list) else [value])] for part in (a, b)]
-            if headers[0] == headers[1]:
-                return _align(a.body, b.body, functions, loop or not isinstance(a, (ast.With, ast.AsyncWith)))
+            if headers[0] == headers[1] and not _raises(a):
+                block = isinstance(a, (ast.With, ast.AsyncWith))
+                cost, units, problems = _align(a.body, b.body, functions, loop or not block)
+                if block and any(unit.kind == "added" for unit in units) and not _subtest(a):
+                    # Whatever the block catches, the added line could stop what came after it unseen.
+                    problems = problems + [f"adds an assertion inside the block on line {b.lineno}"]
+                return cost, units, problems
         return None
 
     def solve(i, j):
@@ -365,12 +406,18 @@ def _align(old, new, functions, loop=False):
     return solve(0, 0)
 
 
+def _signature(function):
+    """Everything of a definition that is evaluated when the module is imported, decorators aside."""
+    return [_dump(function.args), _dump(function.returns) if function.returns else "",
+            [_dump(node) for node in getattr(function, "type_params", ())]]
+
+
 def _changes(old, new):
     """(units, problems) between two versions of one test method, its name aside."""
     if type(old) is not type(new) or not _same(old.decorator_list, new.decorator_list):
         return [], ["changes a decorator, which can skip the test"]
-    if _dump(old.args) != _dump(new.args):
-        return [], ["changes the test's parameters"]
+    if _signature(old) != _signature(new):
+        return [], ["changes the test's parameters or annotations"]
     _, units, problems = _align(_body(old), _body(new), (old, new))
     revised = [unit for unit in units if unit.kind == "revised"]
     if len(revised) > MAX_REVISIONS:
@@ -390,6 +437,9 @@ def _inherited(module, key):
             if name not in found and (name, method) not in module.methods and found.intersection(bases):
                 found.add(name)
                 grew = True
+    if len(found) > 1 and [_dump(b) for node in module.tree.body if isinstance(node, ast.ClassDef) and node.name == owner
+                           for b in node.bases] in ([], [_dump(ast.Name(id="object", ctx=ast.Load()))]):
+        found.discard(owner)  # A plain mixin is collected only through the test cases that use it.
     return sorted(found)
 
 
@@ -398,16 +448,17 @@ def _segment(module, node):
 
 
 def _removed_names(repo, base, tree, paths, entries, now):
-    """(names, only): what the original's changed program files define and the candidate's no longer do, and whether
-    removing definitions is all the candidate does to them."""
-    def names(module):
+    """(names, only): what the original's changed program files define at module level and the candidate defines or
+    imports nowhere in them, as {(file, name)}, and whether removing definitions is all the candidate does to them."""
+    def names(module, imports=False):
         found = set()
-        for node in ast.walk(module):
+        for node in module.body if not imports else ast.walk(module):
             if isinstance(node, _FUNCTIONS + (ast.ClassDef,)):
                 found.add(node.name)
-        for node in module.body:
-            if isinstance(node, ast.Assign):
+            elif isinstance(node, ast.Assign):
                 found.update(target.id for target in node.targets if isinstance(target, ast.Name))
+            elif imports and isinstance(node, (ast.Import, ast.ImportFrom)):
+                found.update(alias.asname or alias.name for alias in node.names)
         return found
 
     def subset(old, new):
@@ -435,13 +486,78 @@ def _removed_names(repo, base, tree, paths, entries, now):
                         for revision, files in ((base, entries), (tree, now)))
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             return set(), False
-        before |= names(old)
-        after |= names(new)
+        before |= {(path, name) for name in names(old)}
+        after |= names(new, imports=True)
         only = only and subset(old.body, new.body)
-    return before - after, only and bool(before - after)
+    gone = {(path, name) for path, name in before if name not in after}
+    return _Removed(gone, entries), only and bool(gone)
 
 
-def _module_rows(path, old, new, retiring, removed):
+# names: {(file, name)} no longer defined. files: the original's tree, to tell which file an import means.
+_Removed = namedtuple("_Removed", "names files")
+
+
+def _only_uses(module, function, removed):
+    """The removed names a test uses, when it uses nothing else of the program. Otherwise empty.
+
+    The first missing name stops the test, so nothing after it runs: any other use would be coverage lost unseen.
+    """
+    imports = {}
+    for node in [*module.tree.body, *ast.walk(function)]:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            imports.update({alias.asname or alias.name: f"{node.module}.{alias.name}" for alias in node.names})
+    stored = {n.id for n in ast.walk(function) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+    def defined(dotted):
+        """The removed name this dotted reference reaches, or None."""
+        parts = dotted.split(".")
+        for cut in range(len(parts) - 1, 0, -1):
+            tail = "/".join(parts[:cut])
+            files = [f for f in removed.files if any(f == tail + end or f.endswith("/" + tail + end) for end in (".py", "/__init__.py"))]
+            if files:
+                return parts[cut] if len(files) == 1 and (files[0], parts[cut]) in removed.names else None
+        return None
+
+    inner = {id(node.value) for node in ast.walk(function) if isinstance(node, ast.Attribute)}
+    used, asserts = set(), False
+    for node in ast.walk(function):
+        if isinstance(node, ast.stmt):
+            asserts = asserts or bool(_assertion(node) or _raises(node))
+        if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in inner or not isinstance(node.ctx, ast.Load):
+            continue
+        chain, root = [], node
+        while isinstance(root, ast.Attribute):
+            chain.insert(0, root.attr)
+            root = root.value
+        if not isinstance(root, ast.Name):
+            continue  # Read from a value: what gave the value is looked at by itself.
+        if root.id == "self":
+            if len(chain) != 1 or not (chain[0].startswith("assert") or chain[0] == "subTest"):
+                return set()
+        elif root.id in stored or (root.id not in imports and hasattr(builtins, root.id)):
+            continue
+        else:
+            found = defined(".".join([imports.get(root.id, root.id), *chain]))
+            if found is None:
+                return set()
+            used.add(found)
+    return used if asserts else set()
+
+
+def _asked_to_remove(wording, name):
+    """Whether one clause of the request asks to remove this name."""
+    words = r"(?<!\w)" + r"[_\s]".join(re.escape(part) for part in name.split("_")) + r"(?!\w)"
+    for clause in re.split(r"[.;:!?](?=\s|$)|\n|\b(?:but|except|instead|keep\w*|leav\w*|retain\w*|preserv\w*)\b", wording, flags=re.I):
+        clause = re.sub(r"(?:\b(?:not|never|without|avoid\w*)|n['\u2019]t)\b[^,]*", " ", clause, flags=re.I)
+        if _RETIRE.search(clause) and re.search(words, clause, re.I):
+            return True
+    return False
+
+
+def _module_rows(path, old, new, wording, removed):
     """What changed between two versions of one test module, or Refused with the first problem."""
     if old.frame != new.frame:
         raise Refused("changes code outside its test methods (imports, helpers, class setup or whether a test is collected)")
@@ -481,23 +597,20 @@ def _module_rows(path, old, new, retiring, removed):
             row("behavior_change" if "revised" in kinds else "renamed", other, key, units)
             continue
         name = ".".join(key)
-        asserted = [node for node in ast.walk(old.methods[key]) if isinstance(node, ast.stmt)
-                    and (_assertion(node) or _raises(node))]
-        used = [{getattr(part, "attr", None) or getattr(part, "id", None) for part in ast.walk(node)
-                 if isinstance(part, (ast.Attribute, ast.Name))} & removed for node in asserted]
-        if retiring and used and all(used):
-            row("retired", key, key, removed_names=sorted(set().union(*used)))
+        used = _only_uses(old, old.methods[key], removed)
+        if used and all(_asked_to_remove(wording, item) for item in used):
+            row("retired", key, key, removed_names=sorted(used))
         else:
-            problems.append(f"{name} is removed. A test may be removed only when the request removes the feature, the "
-                            "candidate removes it from the program, and every assertion of the test uses what was "
-                            "removed; a renamed test must keep its body")
+            problems.append(f"{name} is removed. A test may be removed only when the request names the feature to remove, "
+                            "the candidate removes it from the program, and the test uses nothing else of the program; "
+                            "a renamed test must keep its body")
     for key in arrived:
         if key in taken:
             continue
         function, name = new.methods[key], ".".join(key)
         unsafe = _unsafe(function)
-        if unsafe or function.decorator_list or _dump(function.args) != _dump(ast.parse("def f(self): pass").body[0].args):
-            problems.append(f"{name} {unsafe or 'is decorated or takes parameters'}. A test added to an existing module "
+        if unsafe or function.decorator_list or _signature(function) != _signature(ast.parse("def f(self): pass").body[0]):
+            problems.append(f"{name} {unsafe or 'is decorated, annotated or takes parameters'}. A test added to an existing module "
                             "only calls the program and asserts")
         elif not any(_asserts_something(node) for node in ast.walk(function) if isinstance(node, ast.stmt)):
             problems.append(f"{name} asserts nothing about the program")
@@ -531,12 +644,26 @@ class Plan:
             entry = dict(test=row["path"] + "::" + ".".join(row["key"]), change=row["change"])
             if row["was"] and row["was"] != row["key"]:
                 entry["was"] = row["path"] + "::" + ".".join(row["was"])
+            owners = _inherited(new if row["change"] != "retired" else old, row["key"])
+            if row["key"][0] not in owners:
+                entry["run_by"] = [f"{row['path']}::{owner}.{row['key'][1]}" for owner in owners]
             if row["units"]:
                 entry["assertions"] = [dict(kind=u.kind, line=u.new.lineno, old=_segment(old, u.old) if u.old else None,
                                             new=_segment(new, u.new)) for u in row["units"]]
             if "removed_names" in row:
                 entry["removed_names"] = row["removed_names"]
             found.append(entry)
+        return found
+
+    def cases(self, cases):
+        """changed_cases, with a method of a plain mixin named by the test cases that run it."""
+        found = {}
+        for label, (path, cls, method) in cases.items():
+            if path in self.modules:
+                for owner in _inherited(self.modules[path][1], (cls, method)):
+                    found[f"{path}::{owner}.{method}"] = (path, owner, method)
+            else:
+                found[label] = (path, cls, method)
         return found
 
     def inventory(self):
@@ -556,7 +683,7 @@ class Plan:
                     if wanted(r, u):
                         edits.append(unit)
         shifts = []
-        for unit in sorted(edits, key=lambda item: item.old.lineno, reverse=True):
+        for unit in sorted(edits, key=lambda item: (item.old.lineno, item.old.col_offset), reverse=True):
             a, b = unit.old, unit.new
             text = new.source.split(b"\n")[b.lineno - 1:b.end_lineno]
             text[-1] = text[-1][:b.end_col_offset]
@@ -603,6 +730,10 @@ class Plan:
         def numbered(row):
             return [u for u, unit in enumerate(row["units"]) if unit.kind == "revised"]
 
+        def claimed(r, u):
+            # A strengthened assertion stays as the original wrote it: it must still hold on the candidate.
+            return self.rows[r]["units"][u].kind == "revised"
+
         blobs = {path: self.modules[path][1].source for path in self.paths}
         runs.append(("revised", "original", repo.compose_tree(self.base, blobs, (), directory), {
             r: [(u.new_site.lineno, u.new_site.end_lineno) for u in row["units"]] for r, row in enumerate(self.rows)}))
@@ -616,18 +747,20 @@ class Plan:
 
             for tests, code, wanted in (
                     (f"original with revision {n + 1} alone", "original", nth),
-                    (f"original with every revision but {n + 1}", "candidate", lambda r, u, nth=nth: not nth(r, u))):
+                    (f"original with every revision but {n + 1}", "candidate",
+                     lambda r, u, nth=nth: claimed(r, u) and not nth(r, u))):
                 tree, sites = module_tree(self.base if code == "original" else self.tree, wanted)
                 runs.append((tests, code, tree, {r: [lines for (row, u), lines in sites.items() if row == r and nth(r, u)]
                                                  for r in range(len(self.rows))}))
-        tree, _ = module_tree(self.tree, lambda r, u: True)
+        tree, _ = module_tree(self.tree, claimed)
         runs.append(("original with every revision", "candidate", tree, {r: [] for r in range(len(self.rows))}))
         return runs
 
 
 def preserving(wording):
-    """Whether the request itself says that behavior stays the same."""
-    return bool(_PRESERVING.search(wording) or _PRESERVE.search(wording))
+    """Whether the request itself says that behavior as a whole stays the same, not that of something it names."""
+    return bool(_PRESERVING.match(wording) or any(
+        re.match(r"\s*(?:[.,;:!?)]|$)", wording[found.end():]) for found in _PRESERVE.finditer(wording)))
 
 
 def plan(repo, base, tree, paths, changed, *, wording="", preserving=False):
@@ -642,7 +775,7 @@ def plan(repo, base, tree, paths, changed, *, wording="", preserving=False):
             old, new = (read_module(repo.git("cat-file", "blob", revision + ":" + path, max_stdout=300001))
                         for revision in (base, tree))
             modules[path] = old, new
-            found = _module_rows(path, old, new, bool(_RETIRE.search(wording or "")), removed)
+            found = _module_rows(path, old, new, wording or "", removed)
             if not found:
                 raise Refused("changes no test, only comments or formatting. Leave it as it was")
             rows += found
