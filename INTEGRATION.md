@@ -728,7 +728,7 @@ refused and needs a replan. A weekly repair opens nothing.
 | Stronger assertion | `assertTrue`, `assertIn` or `assertIsNotNone` replaced by `assertEqual` on the same expression. The original assertion must still hold on the candidate. |
 | Added assertion or test | An assertion goes at the end of an existing test. A new test may also set local names, loop over a written-out list and use `self.subTest`. Any other statement is refused, and so are imports, patching and libraries that can replace a function (`unittest`, `mock`, `functools`, `sys` and similar), whatever name they were imported as. A call can still change state through the program itself; the reviewer judges that. |
 | Rename | The body stays, or differs only by the changes above. The new name hides no test the original runs. |
-| Retirement | The request names the function, class or constant to remove ("Remove the label function"), the program no longer defines it, and the test uses nothing else of the program. |
+| Retirement | The request names the function, class or constant to remove ("Remove the label function"), the program no longer defines it, and the test uses nothing else of the program. The last test of a class or module that has setup, teardown or inherited code stays: that code would stop running. |
 
 Anything else is refused before a check runs: a weaker or removed assertion, another input, a skip or decorator, setup,
 imports, helpers, a duplicate name, or a module that is removed. A test that asserts from a table or in a loop, or
@@ -736,13 +736,14 @@ whose value becomes an exception, cannot be revised yet. A name imported with `f
 retired, and a new test cannot bring a new import, because imports may not change; add a test method, or change it in the project's own review.
 
 **What is run.** After the ordinary approval of the exact tree, whole suites on isolated trees: original tests on the
-original code, revised on the candidate, revised on the original, original on the candidate. The engine also composes
+original code, revised on the candidate, revised on the original, original on the candidate. The revised suite includes
+new test modules, and each check accounts for the tests it collects. The engine also composes
 modules from the original's text with one revised assertion at a time, and with all of them and nothing the candidate
 added or strengthened, so a first failure cannot hide a second one. Every collected identity must have the expected outcome, and every
 expected failure must be at its revised assertion. With `n` the most revisions in one test, that is up to `2n + 3`
 suite runs beyond the usual two, fewer when trees are identical.
 
-**What decides.** The reviewer returns one finding per changed test (relevance, retained coverage, whether a wrong
+**What decides.** The reviewer returns one finding per changed or new test (relevance, retained coverage, whether a wrong
 implementation still fails) and any "no" blocks. There is no second approval; the ordinary Accept is still required.
 The record is bound to the project, request, run, base, candidate tree, check configuration, selected checks and that review,
 and is compared with a fresh reading of the Git trees when the run finishes, when it is revised, and at Accept.

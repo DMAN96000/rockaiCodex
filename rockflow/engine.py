@@ -3344,12 +3344,17 @@ class Engine:
             return str(exc)
         self.derived_trees[(base, tree)] = {row[2] for row in composed}
         tests, runs = evolved.tests(), []
+        unseen = [path for path in evolved.paths + evolved.fresh if not any(
+            measures_inventory(check) and discovered_module(check, path) for check in selected)]
+        if unseen:
+            return "No selected check runs " + ", ".join(unseen)
         shown = {"tests": tests}
         for check, candidate in zip(selected, results):
-            if not (measures_inventory(check) and any(discovered_module(check, path) for path in evolved.paths)):
+            if not (measures_inventory(check) and any(
+                    discovered_module(check, path) for path in evolved.paths + evolved.fresh)):
                 continue
             original = baseline[check.name]
-            problem = evolution.original_problem(evolved, check, original)
+            problem = evolution.original_problem(evolved, check, original, candidate)
             if problem:
                 return problem + ", so a change to it cannot be verified"
             done = {base: original, tree: candidate}

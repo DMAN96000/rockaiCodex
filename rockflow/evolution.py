@@ -43,7 +43,7 @@ EDIT_INSTRUCTIONS = (
     "with assertEqual on the same expression, rename a test without changing its body, or add test methods to an existing "
     "class. Do not change inputs, setup, imports, helpers, decorators or other statements; do not skip, weaken or remove "
     "a test. Put a new input in a new test method. Remove a test only when the request names the feature to remove and "
-    "the test uses nothing else of the program. RockFlow compares the Git trees, runs the original and revised tests "
+    "the test uses nothing else of the program, and keep a test in a class that has setup or teardown. RockFlow compares the Git trees, runs the original and revised tests "
     "on both versions, each revised assertion on its own, and stops the candidate when any of this does not hold.")
 REVIEW_INSTRUCTIONS = (
     "test_evolution.tests lists every substantive test change with what the isolated runs showed. Return test_findings "
@@ -673,6 +673,48 @@ def _asked_to_remove(wording, name):
     return bool(passive.search(text))
 
 
+_LIFECYCLE = {"setUpModule", "tearDownModule", "load_tests"}
+
+
+def _unkept_fixtures(old, new, key):
+    """The class or module whose setup and teardown no test would run any more once this one is retired, or None.
+
+    They can assert too, and nothing reports that they stopped. Another undecorated test of the same class keeps them.
+    """
+    classes = {node.name: node for node in old.tree.body if isinstance(node, ast.ClassDef)}
+    known = {"unittest.TestCase", "unittest.IsolatedAsyncioTestCase"}
+    imports = {alias.asname or alias.name: f"{node.module}.{alias.name}" for node in old.tree.body
+               if isinstance(node, ast.ImportFrom) and not node.level for alias in node.names}
+
+    def runs(module, name):
+        return any(not function.decorator_list and name in _inherited(module, own) for own, function in module.methods.items())
+
+    def fixtures(name, seen=()):
+        node = classes[name]
+        if node.decorator_list or node.keywords or name in seen:
+            return True
+        for item in node.body:
+            if not (isinstance(item, _FUNCTIONS) and item.name.startswith("test")) and not (
+                    isinstance(item, ast.Expr) and isinstance(item.value, ast.Constant)) and not isinstance(item, ast.Pass) and not (
+                    isinstance(item, ast.Assign) and _literal(item.value)):
+                return True
+        for base in node.bases:
+            text = base.id if isinstance(base, ast.Name) else (
+                f"{base.value.id}.{base.attr}" if isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name) else "")
+            if text in classes:
+                if fixtures(text, (*seen, name)):
+                    return True
+            elif text != "object" and imports.get(text, text) not in known:
+                return True
+        return False
+
+    for name in _inherited(old, key):
+        if not runs(new, name) and fixtures(name):
+            return name
+    module = any(isinstance(node, _FUNCTIONS) and node.name in _LIFECYCLE for node in old.tree.body)
+    return "the module" if module and not any(runs(new, name) for name in classes) else None
+
+
 def _module_rows(path, old, new, wording, removed):
     """What changed between two versions of one test module, or Refused with the first problem."""
     if old.frame != new.frame:
@@ -720,7 +762,11 @@ def _module_rows(path, old, new, wording, removed):
             continue
         name = ".".join(key)
         used = _only_uses(old, old.methods[key], removed)
-        if used and all(_asked_to_remove(wording, item) for item in used):
+        unkept = _unkept_fixtures(old, new, key)
+        if used and unkept:
+            problems.append(f"{name} is the last test that runs the setup, teardown or inherited code of {unkept}, which would "
+                            "stop with it. Keep another test there, or leave this one to the project's own review")
+        elif used and all(_asked_to_remove(wording, item) for item in used):
             row("retired", key, key, removed_names=sorted(used))
         else:
             problems.append(f"{name} is removed. A test may be removed only when the request names the feature to remove, "
@@ -756,6 +802,8 @@ class Plan:
         entries, now = repo.entries(base), repo.entries(tree)
         # Files the candidate adds beside the tests: absent from every tree the original tests are judged on.
         self.beside = sorted(p for p in now if p not in entries and (test_module(p) or "tests" in PurePosixPath(p).parts[:-1]))
+        # The test modules among them. They run on the original as well, and each of their tests is reviewed.
+        self.fresh = [path for path in self.beside if path in modules]
         self.rounds = max([sum(u.kind == "revised" for u in row["units"]) for row in rows] or [0])
 
     @property
@@ -785,7 +833,7 @@ class Plan:
         """changed_cases, with a method of a plain mixin named by the test cases that run it."""
         found = {}
         for label, (path, cls, method) in cases.items():
-            if path in self.modules:
+            if path in self.paths:
                 for owner in _inherited(self.modules[path][1], (cls, method)):
                     found[f"{path}::{owner}.{method}"] = (path, owner, method)
             else:
@@ -861,6 +909,7 @@ class Plan:
             return self.rows[r]["units"][u].kind == "revised"
 
         blobs = {path: self.modules[path][1].source for path in self.paths}
+        blobs.update({path: repo.git("cat-file", "blob", self.tree + ":" + path) for path in self.beside})
         runs.append(("revised", "original", repo.compose_tree(self.base, blobs, (), directory), {
             r: [(u.new_site.lineno, u.new_site.end_lineno) for u in row["units"]] for r, row in enumerate(self.rows)}))
         tree, sites = module_tree(self.tree, lambda r, u: False)
@@ -909,6 +958,18 @@ def plan(repo, base, tree, paths, changed, *, wording="", preserving=False):
             problems.append(f"{path}: {exc}")
         except (SyntaxError, ValueError, RecursionError, MemoryError):
             problems.append(f"{path}: is not a test module RockFlow can read on both versions")
+    for path in sorted(path for path in now if path not in entries and test_module(path)):
+        # A new module is written freely, as in any other candidate. What it asserts is reviewed test by test.
+        try:
+            module = read_module(repo.git("cat-file", "blob", tree + ":" + path, max_stdout=300001))
+        except Refused as exc:
+            problems.append(f"{path}: {exc}")
+            continue
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            problems.append(f"{path}: is not a test module RockFlow can read")
+            continue
+        modules[path] = read_module(b""), module
+        rows += [dict(path=path, change="added", key=key, was=None, units=[], fresh=True) for key in module.methods]
     found = Plan(repo, base, tree, sorted(paths), rows, modules, only)
     if not problems and preserving and found.kind == "behavior_change":
         problems.append("The request is behavior-preserving, but " + ", ".join(
@@ -924,10 +985,26 @@ def plan(repo, base, tree, paths, changed, *, wording="", preserving=False):
 def _names(plan_, check, row, new):
     old_module, new_module = plan_.modules[row["path"]]
     module = discovered_module(check, row["path"])
-    if row["change"] == "added" and not new:
+    # Only what this check collects. A new module's tests are read from the candidate's own run (see _fresh).
+    if module is None or row.get("fresh") or (row["change"] == "added" and not new):
         return []
     key = row["key"] if new else row["was"]
     return [f"{module}.{cls}.{key[1]}" for cls in _inherited(new_module if new else old_module, key)]
+
+
+def _fresh(plan_, check, candidate):
+    """What the candidate's run collected from the test modules it adds."""
+    modules = tuple(name + "." for name in (discovered_module(check, path) for path in plan_.fresh) if name)
+    return {name for name in candidate["unittest_outcomes"] if modules and name.startswith(modules)}
+
+
+def _unloaded(plan_, check, result):
+    """The placeholders unittest reports for new modules that need what the original does not have."""
+    names = {f"unittest.loader._FailedTest.{name.rpartition('.')[2]}": name
+             for name in (discovered_module(check, path) for path in plan_.fresh) if name}
+    return {placeholder: name for placeholder, name in names.items()
+            if result["unittest_outcomes"].get(placeholder, {}).get("status") == "ERROR"
+            and not any(other.startswith(name + ".") for other in result["unittest_outcomes"])}
 
 
 def reconciled(plan_, check):
@@ -936,7 +1013,16 @@ def reconciled(plan_, check):
             for name in _names(plan_, check, row, False)}
 
 
-def original_problem(plan_, check, original):
+def original_problem(plan_, check, original, candidate):
+    for row in plan_.rows:
+        if row["change"] == "retired":
+            for name in _names(plan_, check, row, False):
+                # Tests that were skipped do not run the setup they share with the retired one.
+                ran = [other for other, seen in candidate["unittest_outcomes"].items()
+                       if other.rpartition(".")[0] == name.rpartition(".")[0] and seen["status"] == "ok"]
+                had = [other for other in original["unittest_outcomes"] if other.rpartition(".")[0] == name.rpartition(".")[0]]
+                if len(had) > 1 and not ran:
+                    return f"{name} is the last test of its class that runs. Its setup and teardown would stop with it"
     outcomes, claimed = original.get("unittest_outcomes") or {}, set()
     for row in plan_.rows:
         if row["change"] == "added" or (row["was"] and row["was"] != row["key"]):
@@ -968,7 +1054,12 @@ def judge(plan_, check, tests, code, sites, result, original, candidate):
             result.get("error") or result.get("inventory_diagnostic") or f"exit {result['code']}")[:300]
     outcomes, frames, new = result["unittest_outcomes"], result.get("assertion_sites") or {}, tests == "revised"
     before, after = original["unittest_outcomes"], candidate["unittest_outcomes"]
-    expected, mine = set(before), {}
+    expected, mine, fresh = set(before), {}, set()
+    if new:
+        fresh = _fresh(plan_, check, candidate)
+        for placeholder, module in _unloaded(plan_, check, result).items():
+            fresh = {name for name in fresh if not name.startswith(module + ".")} | {placeholder}
+        expected |= fresh
     for r, row in enumerate(plan_.rows):
         if new:
             expected -= set(_names(plan_, check, row, False))
@@ -982,6 +1073,8 @@ def judge(plan_, check, tests, code, sites, result, original, candidate):
         blocks.setdefault(_test_id(method, owner), []).append(text)
     for name in sorted(outcomes):
         status = outcomes[name]["status"]
+        if name in fresh:
+            continue  # On the original code a new test may pass, fail or need what is new.
         if name not in mine:
             wanted = before[name]["status"] if code == "original" else after.get(name, {}).get("status")
             if status != wanted:
@@ -1023,6 +1116,8 @@ def observed(plan_, check, tests, code, sites, result, record):
             continue
         source = plan_.repo.git("cat-file", "blob", result["tree"] + ":" + row["path"], max_stdout=300001)
         names = _names(plan_, check, row, False)
+        if not names:
+            continue
         _, value, _ = assertion_values(source, sites[r][0][0], blocks.get(names[0], ""))
         if value is not None:
             record["tests"][r]["assertions"][revised[n]][code + "_returned"] = value

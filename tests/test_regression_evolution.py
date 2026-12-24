@@ -491,6 +491,124 @@ class Retirement(Garden):
         self.held(self.finish(dict(path=SOURCE, old=BEFORE, new=both), self.DROP, request=self.REMOVE), "nverified")
 
 
+class RetiredFixtures(Garden):
+    """What setup and teardown assert runs only while a test of the class does."""
+    REMOVE = Retirement.REMOVE
+    GONE = Retirement.GONE
+    ONLY = '    def test_label_only(self):\n        self.assertEqual(notes.label("fern"), "Fern")\n'
+    SETUP = '    def setUp(self):\n        self.assertEqual(notes.slug("Not covered elsewhere"), "not_covered_elsewhere")\n\n'
+
+    TAIL = "\n\nclass LabelOnly(unittest.TestCase):\n    kind = 'label'\n\n"
+
+    def retire(self, tests, drop=None):
+        self.again()
+        self.commit(NOTES, tests)
+        return self.send(self.GONE, revised(drop or self.ONLY, ""), request=self.REMOVE)
+
+    def test_the_last_test_of_a_class_with_fixtures_is_not_retired(self):
+        tail = self.TAIL
+        cases = {
+            "setUp": TESTS + tail + self.SETUP + self.ONLY,
+            "tearDownClass": TESTS + tail + "    @classmethod\n    def tearDownClass(cls):\n        notes.slug('a')\n\n" + self.ONLY,
+            "an inherited setUp": TESTS + "\n\nclass Base(unittest.TestCase):\n" + self.SETUP
+            + tail.replace("unittest.TestCase", "Base") + self.ONLY,
+            "a base class from elsewhere": TESTS.replace("import notes\n", "import notes\nfrom support import Case\n")
+            + tail.replace("unittest.TestCase", "Case") + self.ONLY,
+        }
+        self.commit("tests/support.py", "import unittest\n\n\nclass Case(unittest.TestCase):\n    def setUp(self):\n        import notes\n"
+                                        '        assert notes.slug("A B") == "a_b"\n')
+        for name, tests in cases.items():
+            with self.subTest(name):
+                self.unrun(self.retire(tests), "LabelOnly.test_label_only", "setup")
+
+    def test_the_last_test_of_a_module_with_fixtures_is_not_retired(self):
+        module = ("import unittest\nimport notes\n\n\ndef setUpModule():\n    assert notes.slug('A B') == 'a_b'\n\n\n"
+                  + self.TAIL.lstrip() + self.ONLY)
+        self.unrun(self.retire(module), "LabelOnly.test_label_only", "setup")
+
+    def test_it_is_retired_when_another_test_keeps_the_fixtures_running(self):
+        tests = TESTS + "\n\nclass More(unittest.TestCase):\n" + self.SETUP + self.ONLY + "\n    def test_slug(self):\n        self.assertEqual(notes.slug('A'), 'a')\n"
+        run = self.retire(tests, self.ONLY + "\n")
+        run = self.ws.send(self.chat, approval(run))
+        self.assertEqual(run["status"], "ready", run.get("error"))
+
+    def test_a_skipped_test_does_not_keep_the_fixtures_running(self):
+        for name, skipped, shown in (("decorated", "    @unittest.skip('later')\n    def test_z(self):\n        pass\n", "setup"),
+                                     ("in its body", "    def test_z(self):\n        self.skipTest('later')\n", "setup")):
+            with self.subTest(name):
+                run = self.retire(TESTS + self.TAIL + self.SETUP + self.ONLY + "\n" + skipped, self.ONLY + "\n")
+                if run["status"] == "needs_input":
+                    run = self.ws.send(self.chat, approval(run))
+                self.held(run, shown)
+
+    def test_a_class_without_fixtures_may_lose_its_last_test(self):
+        run = self.retire(TESTS + self.TAIL + self.ONLY, "\n" + self.ONLY)
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+        run = self.ws.send(self.chat, approval(run))
+        self.assertEqual(run["status"], "ready", run.get("error"))
+
+
+class SeveralChecks(Garden):
+    """Two checks that each run and declare their own tests, for one change that revises both."""
+    project_tests = [NOTES, TAGS]
+    SLUG = dict(path=SOURCE, old=BEFORE, new=AFTER.replace('" ", "_"', '" ", "-"'))
+    EDITS = (SLUG, VALUE, dict(path=TAGS, old='"red_moss"', new='"red-moss"'))
+    ASK = "tidy and slug join the words of a plant name with a hyphen."
+    patterns = ("test_notes.py", "test_tags.py")
+
+    def checks(self, check):
+        return [dict(check, name=name, argv=[*check["argv"], "-p", pattern]) for name, pattern in zip(("first", "second"), self.patterns)]
+
+    def test_each_check_proves_the_tests_it_runs(self):
+        run = self.ready(*self.EDITS, request=self.ASK)
+        record = run["proof_of_fix"]["test_evolution"]
+        self.assertEqual(run["proof_of_fix"]["status"], evolution.STATUS)
+        self.assertEqual({r["test"]: r["assertions"][0]["candidate_returned"] for r in record["tests"]},
+                         {LABEL: "'red-fern'", TAGS + "::Tags.test_slug": "'red-moss'"})
+        self.assertEqual({r["check"] for r in record["runs"]}, {"first", "second"})
+
+    def test_a_failure_in_either_check_still_stops_it(self):
+        broken = dict(self.SLUG, new=self.SLUG["new"].replace("text.lower().replace", "text.replace"))
+        self.held(self.finish(broken, *self.EDITS[1:], request=self.ASK), "test_slug")
+
+
+class OverlappingChecks(SeveralChecks):
+    patterns = ("test_*.py", "test_tags.py")
+
+
+class NewModule(Garden):
+    """A new test module beside the revised one is run on the original too, and reviewed test by test."""
+    MORE = ("import unittest\nimport notes\n\n\nclass More(unittest.TestCase):\n    def test_hyphen(self):\n"
+            '        self.assertEqual(notes.tidy("Tall Red Fern"), "tall-red-fern")\n')
+    NEW = ADDED + "::More.test_hyphen"
+
+    def test_it_is_part_of_the_revised_suite_on_both_versions(self):
+        run = self.ready(CODE, VALUE, dict(path=ADDED, old="", new=self.MORE))
+        record = run["proof_of_fix"]["test_evolution"]
+        counts = {(r["tests"], r["code"]): r["tests_run"] for r in record["runs"]}
+        self.assertEqual([counts[key] for key in (("original", "original"), ("revised", "candidate"), ("revised", "original"),
+                                                  ("original", "candidate"))], [5, 6, 6, 5])
+        self.assertEqual({r["test"]: r["change"] for r in record["tests"]}, {LABEL: "behavior_change", self.NEW: "added"})
+        self.assertEqual([r["test"] for r in self.model.reviewed[0]["test_evolution"]["tests"]], [LABEL, self.NEW])
+
+    def test_the_reviewer_can_block_it(self):
+        def judge(rows):
+            return [dict(row, rejects_incorrect=row["test"] != self.NEW) for row in findings(rows)]
+        self.held(self.finish(CODE, VALUE, dict(path=ADDED, old="", new=self.MORE), judge=judge))
+
+    def test_it_may_need_what_only_the_candidate_has(self):
+        new = dict(path=SOURCE, old=BEFORE, new=AFTER + "\n\ndef words(text):\n    return text.split()\n")
+        more = self.MORE.replace("import notes\n", "import notes\nfrom notes import words\n") + (
+            "\n    def test_words(self):\n        self.assertEqual(words('a b'), ['a', 'b'])\n")
+        run = self.ready(new, VALUE, dict(path=ADDED, old="", new=more), request=REQUEST + " Also add words(text), which splits it.")
+        self.assertEqual(len(run["proof_of_fix"]["test_evolution"]["tests"]), 3)
+
+    def test_it_may_have_its_own_setup_and_base_class(self):
+        more = self.MORE.replace("class More(unittest.TestCase):", "class Shared(unittest.TestCase):\n    def setUp(self):\n"
+                                 "        self.plant = 'Tall Red Fern'\n\n\nclass More(Shared):").replace('"Tall Red Fern"', "self.plant")
+        self.ready(CODE, VALUE, dict(path=ADDED, old="", new=more))
+
+
 class Unrelated(Garden):
     """Failures the revised expectation does not explain, including those a first expected failure would hide."""
     MASKED = TESTS.replace(FERN, FERN + '        self.assertEqual(notes.label("red fern"), "Red Fern")\n')
