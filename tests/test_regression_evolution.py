@@ -711,6 +711,12 @@ class NewModule(Garden):
                 self.again()
                 self.unrun(self.send(CODE, VALUE, dict(path=ADDED, old="", new=more)), ADDED)
 
+    def test_it_may_keep_state_on_its_classes(self):
+        more = self.MORE.replace("class More(unittest.TestCase):\n", "class Fake:\n    calls = 0\n\n\nclass More(unittest.TestCase):\n"
+                                 "    @classmethod\n    def setUpClass(cls):\n        More.raw = 'Tall Red Fern'\n        Fake.calls = 0\n"
+                                 "        setattr(Fake, 'kind', 'plant')\n\n").replace('"Tall Red Fern"', "self.raw")
+        self.ready(CODE, VALUE, dict(path=ADDED, old="", new=more))
+
     def test_a_mixin_in_it_runs_through_its_test_case(self):
         more = self.MORE.replace("class More(unittest.TestCase)", "class Mix") + "\n\nclass One(Mix, unittest.TestCase):\n    pass\n"
         run = self.ready(CODE, VALUE, dict(path=ADDED, old="", new=more))

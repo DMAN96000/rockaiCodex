@@ -221,11 +221,17 @@ def _written_tests_run(module):
     inside = {part.id for node in classes.values() for item in node.body if not isinstance(item, (*_FUNCTIONS, ast.ClassDef))
               for part in ast.walk(item) if isinstance(part, ast.Name) and not isinstance(part.ctx, ast.Load)}
     replaced = inside.intersection(name for _, name in module.methods)
+
+    def decides(name):
+        return name.startswith(("test", "setUp", "tearDown", "asyncSetUp", "asyncTearDown", "__")) or name in ("run", "debug")
+
     for node in ast.walk(module.tree):
-        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and getattr(node.value, "id", None) in classes:
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and (
+                getattr(node.value, "id", None) in classes and decides(node.attr)):
             replaced.add(f"{node.value.id}.{node.attr}")
         elif isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("setattr", "delattr") and node.args and (
-                getattr(node.args[0], "id", None) in classes):
+                getattr(node.args[0], "id", None) in classes) and not (
+                len(node.args) > 1 and isinstance(getattr(node.args[1], "value", None), str) and not decides(node.args[1].value)):
             replaced.add(node.args[0].id)
     if replaced:
         raise Refused(f"changes {sorted(replaced)[0]} after it is written, so another test may run than the one reviewed")
