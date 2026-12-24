@@ -8,7 +8,7 @@ repository publishes it and restarts the dashboard into it. No second approval a
 | Place | Holds | Who changes it |
 | --- | --- | --- |
 | Source checkout | RockFlow's Git repository. The registered project, and the only source of releases | Accept |
-| Release home | `rockflow_launcher.py`, the notebook, `host.json`, `release.json`, `releases/COMMIT/` | The import and publishing |
+| Release home | `rockflow_launcher.py`, the notebook, `release.json`, `releases/COMMIT/` | The import and publishing |
 | Dashboard home | `projects.json`, models, chats, appearance | You, through Settings |
 | Project configurations, run history, private adapters | Wherever they are now | You |
 
@@ -44,7 +44,8 @@ dashboard, not another one that happens to be on the terminal.
    `DASHBOARD_PYTHON -m rockflow.release status --home RELEASE_HOME`. It must say `deployed` and name the commit under `Loaded`.
 
 The import stops, and installs nothing, for a dirty checkout, another commit or tree, an adapter it cannot find, or a
-release that does not start. Repeating it is safe, and the way on after an interruption. To undo it, put the saved notebook back: everything it used is
+release that does not start. Repeating it is safe, and the way on after an interruption: importing over an installed
+release keeps that release as the way back, and refuses a launcher that could not start it. Then use a new release home. To undo it, put the saved notebook back: everything it used is
 unchanged.
 
 ## What Accept does

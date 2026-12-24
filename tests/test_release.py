@@ -565,6 +565,95 @@ class Import(Release):
         self.install(register=self.config, project="rockflow-itself")
         self.assertEqual([row["id"] for row in json.loads(projects.read_text())["projects"]], ["rockflow", "rockflow-itself"])
 
+    def second(self, extra=b""):
+        """A reviewed commit after the deployed one, on the checked-out branch."""
+        path = self.source / "rockflow/launcher.py"
+        path.write_bytes(path.read_bytes() + extra)
+        commit = self.app(APP.replace("one", "2"), "A second reviewed release")
+        self.repo.git("reset", "--hard", commit)
+        return commit
+
+    def everything(self):
+        return {name: (self.home / name).read_bytes() for name in ("rockflow_launcher.py", "release.json", "rockflow_dashboard.ipynb")}
+
+    def test_an_import_over_a_release_that_cannot_finish_changes_nothing(self):
+        self.deployed()
+        commit, daily, before = self.second(), self.root / "daily.ipynb", self.everything()
+        for text in ("not json", "[]", '{"cells": [3]}'):
+            daily.write_text(text)
+            with self.subTest(text=text), self.assertRaisesRegex(Stop, "not a readable notebook"):
+                self.install(commit, notebook=daily)
+            self.assertEqual((daily.read_text(), self.everything()), (text, before))
+        with patch.object(launcher, "install", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.install(commit)
+        self.assertEqual(self.everything(), before)
+        self.assertEqual(self.start(), f"dashboard one\n{self.first}\n")
+
+    def test_an_import_whose_launcher_cannot_start_the_release_in_use_is_refused(self):
+        self.deployed()
+        commit, before = self.second(b"# Another launcher.\n"), self.everything()
+        checked = []
+
+        def check(home, host, wanted, script=None):
+            checked.append((wanted["commit"], script.read_bytes().endswith(b"# Another launcher.\n")))
+            if wanted["commit"] == self.first:
+                raise Stop("It did not start")
+            return dict(process=[0, ""])
+
+        with self.assertRaisesRegex(Stop, "does not start the release in use, so nothing was changed"):
+            self.install(commit, check=check)
+        self.assertEqual(checked, [(commit, True), (self.first, True)])
+        self.assertEqual(self.everything(), before)
+
+    def test_an_import_killed_at_any_write_leaves_a_release_that_starts(self):
+        """Whatever was written, the next start is one whole release with the host settings it was imported with."""
+        self.deployed()
+        adapters = self.root / "adapters"
+        adapters.mkdir()
+        commit, original = self.second(b"# Another launcher.\n"), self.everything()
+        script = self.root / "killed.py"
+        script.write_text("""import os, sys
+sys.path.insert(0, sys.argv[1])
+from rockflow import release
+left, replace = int(sys.argv[2]), os.replace
+def replaced(*names, **options):
+    global left
+    replace(*names, **options)
+    left -= 1
+    if not left:
+        os._exit(77)
+os.replace = replaced
+release.install(*sys.argv[3:8], python_path=[sys.argv[8]], check=lambda *_: dict(process=[0, ""]))
+""")
+        seen = set()
+        for writes in range(1, 20):
+            for name, content in original.items():
+                (self.home / name).write_bytes(content)
+            done = subprocess.run([sys.executable, str(script), str(ROOT), str(writes), str(self.home), str(self.source),
+                                   commit, self.tree(commit), str(self.dash), str(adapters)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertIn(done.returncode, (0, 77), done.stdout.decode())
+            state = launcher.read(self.home)
+            new = state["current"]["commit"] == commit
+            self.assertEqual(state["host"]["python_path"], [str(adapters)] if new else [])
+            if not new:
+                self.assertEqual((self.home / "rockflow_launcher.py").read_bytes(), original["rockflow_launcher.py"])
+            self.assertEqual(self.start(), f"dashboard 2\n{commit}\n" if new else f"dashboard one\n{self.first}\n")
+            seen.add(new)
+            if not done.returncode:
+                break
+        self.assertEqual((done.returncode, seen), (0, {False, True}))
+
+    def test_going_back_from_an_import_brings_the_earlier_host_settings_back(self):
+        self.deployed()
+        adapters = self.root / "adapters"
+        adapters.mkdir()
+        commit = self.accepted(self.app(BROKEN))
+        self.repo.git("reset", "--hard", commit)
+        self.install(commit, python_path=[str(adapters)], check=lambda *_: dict(process=[0, ""]))
+        self.assertEqual(self.start(), f"again\ndashboard one\n{self.first}\n")
+        self.assertEqual(launcher.read(self.home)["host"]["python_path"], [])
+
     def test_a_notebook_restored_after_an_import_is_saved_again_by_the_next(self):
         daily = self.root / "daily.ipynb"
         for text in ("print('first')", "print('restored and edited')"):

@@ -4,7 +4,6 @@ it alone, so that the launcher in place always is one that the release before an
 notebook or `streamlit run` entry point calls main() on every page run.
 
     HOME/rockflow_launcher.py   this file
-    HOME/host.json              host settings: source repository, dashboard home, adapter directories
     HOME/release.json           which release is current, which came before it, and whether the current one started
     HOME/releases/COMMIT/       one complete, read-only release per accepted commit
 
@@ -198,6 +197,7 @@ def restore(home, release, reason):
         event(state, "deployment_failed", release, reason=reason[:500])
         if previous:
             state.update(status="deployment_failed", target=release, current=previous, previous=None)
+            state["host"] = state.pop("previous_host", None) or state["host"]
             event(state, "restored", previous)
         write(home, state)
         return bool(previous)
@@ -218,7 +218,7 @@ def _choose(home):
                 write(home, state)
         if not problem:
             try:
-                return release, intact(home, release), starting
+                return release, intact(home, release), starting, state["host"]
             except (LaunchError, OSError) as exc:
                 problem = str(exc)
         if not restore(home, release, problem):
@@ -244,8 +244,7 @@ def _select():
         host, directory, starting = spec["host"], intact(home, release), True
     else:
         spec, home = None, HOME
-        host = read(home, "host.json")
-        release, directory, starting = _choose(home)
+        release, directory, starting, host = _choose(home)
     foreign = getattr(sys.modules.get("rockflow"), "__file__", None)
     if foreign:
         raise LaunchError(f"rockflow was already imported from {foreign} before the launcher ran. The entry point must "

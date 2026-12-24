@@ -1,9 +1,10 @@
 """Start a staged release once, in a fresh process of this dashboard's own runtime, and read what it really loaded.
 
-The same interpreter runs `streamlit run` on the launcher that will start the release (the installed one, or the one being imported), on a free local port and with a disposable copy of
-the project list, so the check neither writes to nor shows anything of the dashboard in use. A real browser session is
-opened over Streamlit's own socket, because Streamlit runs a page only for a session. The new process then writes a
-receipt: the tree id computed from the files it imports. Nothing is taken from this process or from the directory name.
+The same interpreter runs `streamlit run` on the launcher that will start the release (the installed one, or the one
+being imported), on a free local port and with a disposable copy of the project list, so the check neither writes to
+nor shows anything of the dashboard in use. A real browser session is opened over Streamlit's own socket, because
+Streamlit runs a page only for a session. The new process then writes a receipt: the tree id computed from the files it
+imports. Nothing is taken from this process or from the directory name.
 """
 import asyncio
 import json

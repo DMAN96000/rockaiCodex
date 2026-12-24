@@ -161,7 +161,7 @@ def baseline(state):
 
 def is_source(home, entry):
     """Whether a registered project is the source repository of the installed release."""
-    host = read(home, "host.json")
+    host = read(home)["host"]
     return bool(entry.get("repo")) and Path(entry["repo"]).resolve() == Path(host["repo"]).resolve()
 
 
@@ -178,7 +178,7 @@ def publish(home, entry, commit, *, check=None):
     """
     home, check = Path(home), check or _check
     with _publishing(home):
-        host = read(home, "host.json")
+        host = read(home)["host"]
         repo = GitRepo(host["repo"])
         release = {"commit": commit, "tree": repo.output("rev-parse", "--verify", commit + "^{tree}")}
         with state_lock(home):
@@ -205,6 +205,8 @@ def publish(home, entry, commit, *, check=None):
                 state = read(home)
                 if baseline(state) != deployed:
                     raise Stop("Another release was deployed meanwhile. Publish again")
+                if state.get("status") != "starting":
+                    state.pop("previous_host", None)
                 state.update(current=release, previous=deployed, status="starting", attempt=None, target=release,
                              reason="", checked=receipt)
                 state.pop("publishing", None)
@@ -262,7 +264,7 @@ def describe(home, commit):
         if not loaded:
             return found("unconfirmed", "No running dashboard process has reported that it loaded this commit.")
         return found("deployed", f"The running dashboard process loaded exactly this commit ({loaded['time']}).")
-    repo = GitRepo(read(home, "host.json")["repo"])
+    repo = GitRepo(state["host"]["repo"])
     if _contained(repo, commit, baseline(state)["commit"]):
         return found("included", f"Release {kept} contains it.")
     if state.get("status") == "starting" and _contained(repo, commit, current["commit"]):
@@ -358,19 +360,26 @@ def _register(ws, config, name):
 
 
 def _entry_notebook(path, source):
-    """The notebook at path pointed at the launcher, with its metadata, after saving what is there beside it. A saved
-    copy is never overwritten: an import after an undo saves the notebook under the next free name."""
+    """(path, the notebook at path pointed at the launcher, where to save what is there first or None). Nothing is
+    written yet. A saved copy is never overwritten: an import after an undo uses the next free name."""
     from .dashboard.notebook import notebook_text
     notebook = json.loads(notebook_text())
+    notebook["cells"][0]["source"], save_as = source.splitlines(keepends=True), None
+    if not path.parent.is_dir() or not os.access(path.parent, os.W_OK):
+        raise Stop(f"The notebook's directory {path.parent} cannot be written")
     if path.exists():
-        existing = json.loads(path.read_text(encoding="utf-8"))
-        cells = existing.get("cells") or [{}]
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            cells = existing.get("cells") or [{}]
+            "".join(cells[0].get("source", ""))
+        except (ValueError, AttributeError, TypeError, KeyError, IndexError) as exc:
+            raise Stop(f"{path} is not a readable notebook, so nothing was changed: {exc}") from exc
         if len(cells) != 1 or "".join(cells[0].get("source", "")) != source:
             names = (path.with_name(path.name + ".before-import" + (f"-{number}" if number > 1 else ""))
                      for number in range(1, 1000))
-            shutil.copy2(path, next(name for name in names if not name.exists()))
+            save_as = next(name for name in names if not name.exists())
         notebook["metadata"] = existing.get("metadata", notebook["metadata"])
-    return notebook
+    return path, notebook, save_as
 
 
 def install(home, repo, commit, tree, dashboard_home, *, python_path=(), notebook=None, register=None,
@@ -413,9 +422,11 @@ def _install(home, source, release, ref, ws, python_path, notebook, check):
     if "refs/heads/" + entry["base"].replace("refs/heads/", "", 1) != ref:
         raise Stop(f"Project {entry['id']} targets {entry['base']}, but the checkout is on {ref}")
     paths = [str(Path(path).expanduser().resolve()) for path in python_path]
-    host = dict(version=1, repo=str(source.root), ref=ref, dashboard_home=str(dashboard_home), python_path=paths)
+    host = dict(repo=str(source.root), ref=ref, dashboard_home=str(dashboard_home), python_path=paths)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _publishing(home):
+        books = [_entry_notebook(path, entry_source(home)) for path in [home / "rockflow_dashboard.ipynb"] + (
+            [Path(notebook).expanduser().resolve()] if notebook else [])]  # Read before anything is changed.
         directory = stage(home, source, release)
         problems = _adapter_problems(ws, [str(directory)] + paths)
         if problems:
@@ -424,25 +435,55 @@ def _install(home, source, release, ref, ws, python_path, notebook, check):
             check = _check
         script = directory / "rockflow" / "launcher.py"
         receipt = check(home, host, release, script) if check else None
-        with state_lock(home):
-            state = read(home) if (home / "release.json").exists() else {"version": 1, "history": []}
-            before = state.get("current")
-            if before != release:
-                state.update(previous=baseline(state) if before else None, current=release)
-            state.update(status="starting", attempt=None, target=None, reason="", checked=receipt)
-            launcher.event(state, "imported", release)
-            launcher.install(home, script)
-            write(home, host, "host.json")
-            write(home, state)
+        installed, record = home / (launcher.NAME + ".py"), home / "release.json"
+        used = read(home) if record.exists() else None
+        if used and check and baseline(used) != release and installed.read_bytes() != script.read_bytes():
+            # The release in use is what a failed start goes back to, and the new launcher has to start it then.
+            in_use = used.get("previous_host") if used["status"] == "starting" and used.get("previous") else None
+            try:
+                check(home, in_use or used["host"], baseline(used), script)
+            except Stop as exc:
+                raise Stop("The new launcher does not start the release in use, so nothing was changed. Import into a "
+                           f"new --home instead, which leaves this one as it is. {exc}") from exc
+
         from .dashboard.theme import write_config
         write_config(home)
-        for path in [home / "rockflow_dashboard.ipynb"] + ([Path(notebook).expanduser().resolve()] if notebook else []):
-            mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
-            book = _entry_notebook(path, entry_source(home))
-            book["cells"][0]["source"] = entry_source(home).splitlines(keepends=True)
-            write(path.parent, book, path.name)
-            path.chmod(mode)
+        if used:  # They only open the launcher, whichever release it runs.
+            _write_notebooks(books)
+        with state_lock(home):
+            state = read(home) if used else {"version": 1, "history": []}
+            if used and state.get("current") != used.get("current"):
+                raise Stop("Another release was deployed meanwhile. Import again")
+            before = record.read_bytes() if used else None
+            if state.get("current") != release:
+                if used and not (state["status"] == "starting" and state.get("previous")):
+                    state["previous_host"] = state["host"]
+                state.update(previous=baseline(state) if used else None, current=release)
+            state.update(host=host, status="starting", attempt=None, target=None, reason="", checked=receipt)
+            launcher.event(state, "imported", release)
+            # One write switches the release and its host settings. The launcher follows: until then the one in place
+            # starts the new release, or goes back.
+            write(home, state)
+            try:
+                launcher.install(home, script)
+            except BaseException:
+                if used:
+                    write(home, json.loads(before))
+                else:
+                    record.unlink()
+                raise
+        if not used:
+            _write_notebooks(books)
     return state
+
+
+def _write_notebooks(books):
+    for path, book, save_as in books:
+        mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+        if save_as:
+            shutil.copy2(path, save_as)
+        write(path.parent, book, path.name)
+        path.chmod(mode)
 
 
 def is_repo(entry, source):
@@ -466,6 +507,8 @@ def rollback(home):
             raise Stop("There is no previous release to go back to")
         previous, current = identity(state["previous"]), identity(state["current"])
         intact(home, previous)
+        if state.get("previous_host"):
+            state.update(host=state["previous_host"], previous_host=state["host"])
         state.update(current=previous, previous=current, status="starting", attempt=None, target=None, reason="")
         launcher.event(state, "rolled_back", previous, replaced=current["commit"])
         write(home, state)
@@ -480,7 +523,8 @@ def launcher_differs(home, state):
 
 
 def report(home):
-    state, host = read(home), read(home, "host.json")
+    state = read(home)
+    host = state["host"]
     lines = [f"Release home     {Path(home).resolve()}", f"Source           {host['repo']} ({host['ref']})",
              f"Dashboard home   {host['dashboard_home']}",
              f"Current          {state['current']['commit']}  tree {state['current']['tree']}",

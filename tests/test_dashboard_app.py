@@ -137,13 +137,14 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.at.sidebar.children, {})
         self.assertEqual(len(self.keyed("topnav")), 1)
         self.assertEqual([p.proto.popover.label for p in self.at.get("popover")], ["All projects", "History", "Chats"])
-        toolbar = self.keyed("conversation-bar")[0]
+        # Every control once, in this order. Which of the two rows holds the first ones is not decided here: the UI
+        # probe (tests/ui_probe_dashboard.py) shows it, and a request may change it.
+        bars = [self.keyed("topnav")[0], self.keyed("conversation-bar")[0]]
         controls = [b.key if b.type == "button" else b.proto.popover.label
-                    for b in toolbar.children.values() if b.type in ("popover", "button")]
+                    for bar in bars for b in bar.children.values() if b.type in ("popover", "button")]
         self.assertEqual(controls, ["open-settings", "History", "Chats", "new-conversation", "toggle-run", "compact-run"])
-        self.assertIn(self.popover("All projects"), self.blocks(next(iter(toolbar.children.values()))))
+        self.assertEqual(sum(self.popover("All projects") in self.blocks(bar) for bar in bars), 1)
         self.assertTrue(self.in_popover("History", "open-notes"))
-        self.assertNotIn(self.popover("All projects"), self.blocks(self.keyed("topnav")[0]))
 
     def test_settings_add_actions_precede_the_lists(self):
         for section, add, edit in (("projects", "project-add", "project-edit-pantry-planner"),
