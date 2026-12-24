@@ -215,6 +215,22 @@ def read_module(source):
     return Module(source, tree, methods, [_dump(node) for node in frame.body])
 
 
+def _written_tests_run(module):
+    """Refuse a new module that puts something else in place of a test written in it."""
+    classes = {node.name: node for node in module.tree.body if isinstance(node, ast.ClassDef)}
+    inside = {part.id for node in classes.values() for item in node.body if not isinstance(item, (*_FUNCTIONS, ast.ClassDef))
+              for part in ast.walk(item) if isinstance(part, ast.Name) and not isinstance(part.ctx, ast.Load)}
+    replaced = inside.intersection(name for _, name in module.methods)
+    for node in ast.walk(module.tree):
+        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and getattr(node.value, "id", None) in classes:
+            replaced.add(f"{node.value.id}.{node.attr}")
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("setattr", "delattr") and node.args and (
+                getattr(node.args[0], "id", None) in classes):
+            replaced.add(node.args[0].id)
+    if replaced:
+        raise Refused(f"changes {sorted(replaced)[0]} after it is written, so another test may run than the one reviewed")
+
+
 def _body(function):
     body = function.body
     if (body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
@@ -878,7 +894,7 @@ class Plan:
         """changed_cases, with a method of a plain mixin named by the test cases that run it."""
         found = {}
         for label, (path, cls, method) in cases.items():
-            if path in self.paths:
+            if path in self.modules:
                 for owner in _inherited(self.modules[path][1], (cls, method)):
                     found[f"{path}::{owner}.{method}"] = (path, owner, method)
             else:
@@ -1007,6 +1023,7 @@ def plan(repo, base, tree, paths, changed, *, wording="", preserving=False):
         # A new module is written freely, as in any other candidate. What it asserts is reviewed test by test.
         try:
             module = read_module(repo.git("cat-file", "blob", tree + ":" + path, max_stdout=300001))
+            _written_tests_run(module)
         except Refused as exc:
             problems.append(f"{path}: {exc}")
             continue
@@ -1058,19 +1075,19 @@ def reconciled(plan_, check):
             for name in _names(plan_, check, row, False)}
 
 
-def _unmapped(plan_, check, candidate):
-    """Where the tests a new module really has differ from the ones its source shows, which are the ones reviewed."""
+def _unmapped(plan_, check, original, candidate):
+    """Where the candidate's tests differ from the original's with the reviewed changes. A new module's are read from its source."""
     shown = {f"{discovered_module(check, row['path'])}.{cls}.{row['key'][1]}" for row in plan_.rows
              if row.get("fresh") and discovered_module(check, row["path"])
              for cls in _inherited(plan_.modules[row["path"]][1], row["key"])}
-    return sorted(shown ^ _fresh(plan_, check, candidate))
+    before, after = (set(result.get("unittest_outcomes") or {}) for result in (original, candidate))
+    for row in plan_.rows:
+        before -= set(_names(plan_, check, row, False))
+        shown |= set() if row["change"] == "retired" else set(_names(plan_, check, row, True))
+    return sorted((before | shown) ^ after)
 
 
 def original_problem(plan_, check, original, candidate):
-    unmapped = _unmapped(plan_, check, candidate)
-    if unmapped:
-        return ("the tests written in a new module are not the ones that ran, so they cannot be reviewed one by one: "
-                + ", ".join(unmapped[:8]))
     outcomes, claimed = original.get("unittest_outcomes") or {}, set()
     for row in plan_.rows:
         if row["change"] == "added" or (row["was"] and row["was"] != row["key"]):
@@ -1091,6 +1108,9 @@ def original_problem(plan_, check, original, candidate):
             for name in _names(plan_, check, row, True):
                 if name in outcomes:
                     return f"{name} would replace a test the original already runs"
+    unmapped = _unmapped(plan_, check, original, candidate)
+    if unmapped:
+        return ("the candidate's tests are not the original's with the changes shown for review: " + ", ".join(unmapped[:8]))
     return ""
 
 

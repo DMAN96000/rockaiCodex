@@ -677,7 +677,7 @@ class NewModule(Garden):
         slug = 'self.assertEqual(notes.slug("RED MOSS"), "red_moss")\n'
         self.commit("tests/support.py", "import unittest\nimport notes\n\n\nclass Shared(unittest.TestCase):\n    def test_extra(self):\n        " + slug)
         for name, more in {
-                "assigned": self.MORE + "\n\ndef extra(self):\n    " + slug + "\n\nMore.test_extra = extra\n",
+                "assigned": self.MORE + "\n\ndef extra(self):\n    " + slug + "\n\nglobals()['More'].test_extra = extra\n",
                 "inherited from elsewhere": self.MORE.replace("import notes\n", "import notes\nfrom support import Shared\n").replace(
                     "More(unittest.TestCase)", "More(Shared)"),
                 "written but never collected": self.MORE + "\n\nclass Never:\n    def test_extra(self):\n        " + slug,
@@ -685,6 +685,36 @@ class NewModule(Garden):
             with self.subTest(name):
                 self.again()
                 self.held(self.finish(CODE, VALUE, dict(path=ADDED, old="", new=more)), "test_extra")
+
+    def test_tests_it_brings_in_are_seen_when_it_cannot_load_on_the_original(self):
+        slug = 'self.assertEqual(notes.slug("RED MOSS"), "red_moss")\n'
+        self.commit("tests/support.py", "import unittest\nimport notes\n\n\nclass Shared(unittest.TestCase):\n    def test_extra(self):\n        " + slug)
+        new = dict(path=SOURCE, old=BEFORE, new=AFTER + "\n\ndef words(text):\n    return text.split()\n")
+        more = self.MORE.replace("import notes\n", "import notes\nfrom notes import words\n")
+        extra = "\n\ndef extra(self):\n    " + slug
+        for name, module in {
+                "imported": more.replace("import words\n", "import words\nfrom support import Shared\n"),
+                "loaded": more.replace("import words\n", "import words\nimport support\n") + "\n\ndef load_tests(loader, tests, pattern):\n"
+                "    tests.addTests(loader.loadTestsFromTestCase(support.Shared))\n    return tests\n",
+                "given to another module": more.replace("import words\n", "import words\nimport support\n") + extra
+                + "\n\nclass Other(unittest.TestCase):\n    pass\n\n\ncase = Other\ncase.__module__ = 'elsewhere'\ncase.test_extra = extra\n"}.items():
+            with self.subTest(name):
+                self.again()
+                self.held(self.finish(new, VALUE, dict(path=ADDED, old="", new=module), request=REQUEST + " Also add words(text), which splits it."))
+
+    def test_a_written_test_is_the_one_that_runs(self):
+        other = "\n\ndef other(self):\n    pass\n"
+        for name, more in {"assigned": self.MORE + other + "\n\nMore.test_hyphen = other\n",
+                           "set": self.MORE + other + "\n\nsetattr(More, 'test_hyphen', other)\n",
+                           "in the class": self.MORE.replace("class More", other.strip() + "\n\n\nclass More") + "\n    test_hyphen = other\n"}.items():
+            with self.subTest(name):
+                self.again()
+                self.unrun(self.send(CODE, VALUE, dict(path=ADDED, old="", new=more)), ADDED)
+
+    def test_a_mixin_in_it_runs_through_its_test_case(self):
+        more = self.MORE.replace("class More(unittest.TestCase)", "class Mix") + "\n\nclass One(Mix, unittest.TestCase):\n    pass\n"
+        run = self.ready(CODE, VALUE, dict(path=ADDED, old="", new=more))
+        self.assertIn(ADDED + "::Mix.test_hyphen", [r["test"] for r in run["proof_of_fix"]["test_evolution"]["tests"]])
 
     def test_tests_it_inherits_within_itself_are_reviewed(self):
         more = self.MORE + "\n\nclass Again(More):\n    pass\n"
