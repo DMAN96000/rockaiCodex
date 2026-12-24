@@ -100,7 +100,12 @@ class HeaderCandidates(unittest.TestCase):
         for rule in (".st-key-open-settings button, .st-key-open-settings button * { color: transparent !important; "
                      "background: transparent !important; border-color: transparent !important; }",
                      ".st-key-topnav { position: relative; } .st-key-topnav::after { content: ''; position: absolute; "
-                     "inset: 0; background: #efe9e1; z-index: 9; pointer-events: none; }"):
+                     "inset: 0; background: #efe9e1; z-index: 9; pointer-events: none; }",
+                     ".st-key-topnav { position: relative; } .st-key-topnav::after { content: ''; position: absolute; inset: 0; "
+                     "background: repeating-linear-gradient(90deg, #fff 0 8px, #999 8px 16px); z-index: 9; pointer-events: none; }",
+                     ".st-key-topnav button, .st-key-topnav button * { color: transparent !important; background: "
+                     "transparent !important; } .st-key-topnav button { border: 1px solid #888 !important; }",
+                     ".st-key-topnav button { transform: scale(0.25); }"):
             with self.subTest(rule=rule):
                 style.write_text(text + "\n" + rule + "\n", encoding="utf-8")
                 status, reason = self.verdict()
@@ -110,6 +115,9 @@ class HeaderCandidates(unittest.TestCase):
         gear = "        gear()\n        with st.popover(\"History\""
         bar = '        with st.container(horizontal=True, key="conversation-bar", vertical_alignment="center", gap="small"):\n'
         for edits, said in (
+                # The shortcuts are a list to choose from now, not gone.
+                ([("        gear()\n        with st.popover(\"History\"", "        st.selectbox(\"Project\", [p[\"name\"] for p in "
+                   "projects], key=\"shortcut\", label_visibility=\"collapsed\")\n" + gear)], "other-"),
                 ([(gear, gear.replace("        gear()\n", "")), (bar, bar + "            gear()\n")],
                  'Settings (button "settings") is not on the same row as'),
                 # A picker that lists the projects and switches to none: nothing shows that it still works.

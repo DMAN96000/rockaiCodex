@@ -106,27 +106,33 @@ _ALSO = re.compile(r"^\s*(?:please\s+)?(?:also\s+|then\s+|and\s+)?(keep|leave|pr
                    r"(?:do not|don't|never)\s+(?:remove|delete|drop|hide|move|touch|change))\s+(.+)$", re.I)
 _GOES = {"remove", "delete", "drop", "get rid of"}
 # Clauses that say again what is checked of every arrangement: the rest stays as it is, and nothing else goes.
-_STAYS = r"(?:\s+(?:as (?:it is|they are|is|before)|unchanged|in place|where (?:it is|they are)|alone|the same|untouched))?"
+_STAYS = r"(?:\s+(?:as (?:it is|they are|is|before)|unchanged|in place|where (?:it is|they are)|alone|the same|untouched)(?: now)?)?"
 _REST = r"(?:(?:everything|anything|all) else|(?:the|all) rest|(?:all |the |all the )?others?(?: \w+)?)"
 _SAID_ANYWAY = re.compile(r"(?:(?:keep|leave|preserve|retain|do not (?:change|move|remove|touch)|don't (?:change|move|remove|touch)) "
                           + _REST + _STAYS + r"|" + _REST + r" (?:stays?|remains?|must stay|should stay)" + _STAYS
                           + r"|nothing(?: else)? (?:should|must|may|is to) (?:be )?(?:removed|changed?|moved?|disappear)"
-                          r"|(?:change|move|remove) nothing else|without (?:removing|changing|moving) (?:anything|any)(?: else)?)", re.I)
+                          r"|(?:change|move|remove) nothing else|(?:do not|don't|never) (?:change|move|remove) (?:anything|any)(?: else)?|without (?:removing|changing|moving) (?:anything|any)(?: else)?)", re.I)
 # "Make sure Export still works", "Archive stays where it is": the thing named is kept.
 _STILL = re.compile(r"(?:(?:make sure|ensure)(?: that)? )?(.+?) (?:(?:must |should )?(?:still|continues? to|keeps?) "
                     r"(?:works?|working|do(?:es|ing)? the same)|(?:must |should )?(?:stays?|remains?)" + _STAYS + r")", re.I)
-# What else a listed name may hold beside the words the page shows for it.
-_FILLERS = {_word for _word in ("button link control toggle menu icon title heading label field shortcut item standalone existing "
-                                "current both also two three four five all").split()}
+# Why something is asked, or how it came about. It asks for nothing.
+_REASON = re.compile(r"(?:because|since)\b(?!.*\b(?:should|must|needs?|has to|have to)\b).*|(?:it|this|they|that|we|i|the .+?|\w+) "
+                     r"(?:was|were|had|used to)\b(?!.*\b(?:should|must|needs?|supposed|meant)\b).*|(?:it|this|the .+?|\w+) (?:is|are|looks?|gets?) "
+                     r"(?:(?:currently|now|often|very|so|really) )*(?:(?:too )?(?:hard|difficult) to \w+|(?:easily |often )?"
+                     r"(?:overlooked|missed|lost)|too (?:low|far (?:down|away)))(?: \w+){0,3}", re.I)
+_RESULT = re.compile(r"(?:pressing|clicking|tapping|selecting|operating) |what it (?:does|did)\b|no (?:functional|behaviou?r)|"
+                     r"(?:it|they) (?:must |should |will )?(?:still|keeps?|does|do|works?|behaves?|acts?)\b|(?:keep|leave|preserve|retain) "
+                     r"(?:what it does|(?:its |the |their )?(?:\w+ ){0,3}(?:actions?|results?|behaviou?r|output))\b", re.I)
+_LAYOUT_LEAD = re.compile(r"^\W*(?:(?:please|ui|layout|page|header|dashboard|small|only|just|change|request|update|fix|task)\s*)+:\s*", re.I)
+# What else a listed name may hold beside the words the page shows for it. Not "icon" or "label": a part of a control.
+_FILLERS = {_word for _word in ("button link control toggle shortcut item standalone existing current both also two three "
+                                "four five all").split()}
 # The words that place the listed controls, in the clause that names their place.
-_PLACING = _FILLERS | set("please kindly can you could would move put place bring shift relocate get have show display should must "
+_PLACING = _FILLERS | set("please kindly can you could would add move put place bring shift relocate get have show display should must "
                           "need be to go sit up down over onto and so are is".split())
-# Words of a clause that changes what a page shows, for a request about one control.
-_LAYOUT_VERB = re.compile(r"\b(?:hid(?:e|es|ing|den)|remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|drop(?:s|ped)?|eliminat(?:e|es|ed|ing)|"
-                          r"mov(?:e|es|ed|ing)|plac(?:e|es|ed|ing)|puts?|renam(?:e|es|ed|ing)|get rid of|disappears?|gone)\b", re.I)
 _TEXT_ROLES = {"title", "heading", "text", "caption", "table", "image", "status", "label", "paragraph"}
 _NOT_MEANT = re.compile(r"\s*(?:[,;(]\s*|\bbut\s+)(?:not|without|never)\b.*$", re.I)
-_AS_IS = re.compile(r"\s+(?:as (?:it is|they are|is)|unchanged|in place|where (?:it is|they are))$", re.I)
+_AS_IS = re.compile(r"\s+(?:as (?:it is|they are|is)|unchanged|in place|alone|untouched|where (?:it is|they are))(?: now)?$", re.I)
 _LISTED = re.compile(r"\s*,\s*(?:and\s+)?|\s+and\s+", re.I)
 _COURTESY = re.compile(r"^\s*(?:please|kindly|can you|could you|would you)\s+", re.I)
 _ARTICLES = {"the", "a", "an", "this", "that", "its", "our", "my", "your", "their"}
@@ -436,13 +442,13 @@ def _clauses(parsed, place, elements, roles):
         if parsed["earlier"]:
             rest = _INSTEAD.split(rest, maxsplit=1)[0]
         clauses.append(rest[len(anchor):] if rest.casefold().startswith(anchor.casefold()) else rest)
-        head = _tokens(_COURTESY.sub("", sentence[:relation.start()]))
+        head = _tokens(_COURTESY.sub("", _LAYOUT_LEAD.sub("", sentence[:relation.start()])))
         named = [row for name in _split(parsed["subject"], elements) for row in _named_elements(name, elements, roles, exact=True)]
         if _leftover(" ".join(head - {_stem(word) for word in _PLACING}), named):
             unread.append(sentence.strip(" .;!"))
     for clause in clauses:
         clause = re.sub(r"^(?:and|but|then|also|please)\s+", "", clause.strip(" ,;.!"), flags=re.I)
-        if not clause or _SAID_ANYWAY.fullmatch(clause):
+        if not clause or any(rule.fullmatch(clause) for rule in (_SAID_ANYWAY, _REASON)):
             continue
         said, still = _ALSO.match(clause), _STILL.fullmatch(clause)
         if said:
@@ -450,8 +456,16 @@ def _clauses(parsed, place, elements, roles):
             items = _split(said.group(2), elements)
         else:
             verb, items = "keep", _split(still.group(1), elements) if still else []
+        if not any(_named_elements(item, elements, roles) for item in items) and (
+                _CHANGED_RESULT.search(clause) or keeps_behavior(clause) and _RESULT.match(clause)):
+            continue  # What operating the control shows: parse() reads it, and the verdict checks it.
         if not items:
             unread.append(clause)
+        besides = _NOT_MEANT.search(clause)  # "Keep Archive but not Help" says something about Help.
+        if besides and any(_named_elements(name, elements, roles) for name in _split(re.sub(
+                r"^\W*(?:but\s+)?(?:not|without|never)\s+", "", besides.group(0), flags=re.I), elements)):
+            unread.append(clause)
+            continue
         for item in items:
             rows = _named_elements(item, elements, roles)
             if rows and _leftover(item, rows):
@@ -469,12 +483,13 @@ def _named_elements(item, elements, roles, exact=False):
         return same
     if not exact:
         inside = [row for row in elements if row["region"] and _tokens(row["region"]) <= words]
-        if inside:
-            return inside
+        if inside:  # "The pantry-planner project shortcut" is one of the project shortcuts.
+            own = [(row, _tokens(row["label"]) - _tokens(row["region"])) for row in inside]
+            return [row for row, label in own if label and label <= words] or inside
     return _resolve_phrase(item, elements, roles)
 
 
-def _arrangement(parsed, elements, roles, place, answers):
+def _arrangement(parsed, elements, roles, place, answers, earlier=None):
     """An arrangement of several controls, or None when the request is about one control."""
     names = _split(parsed["subject"], elements)
     gone, kept, unmatched = [], [], []
@@ -491,15 +506,11 @@ def _arrangement(parsed, elements, roles, place, answers):
         for row in found:
             if row not in (gone if verb == "remove" else kept):
                 (gone if verb == "remove" else kept).append(row)
-    if place["relation"] != "same row" and len(names) < 2:
-        # One control keeps the rules for one control, unless the request also says what stays or goes.
-        unread = [clause for clause in unread if clause != parsed["sentence"].strip(" .;!")
-                  and _LAYOUT_VERB.search(clause) and any(_tokens(row["label"]) <= _tokens(clause) for row in elements if row["label"])]
-        if parsed["earlier"] or not (gone or kept or unread):
-            return None
+    if place["relation"] != "same row" and len(names) < 2 and not (gone or kept or unread or unmatched):
+        return None  # One control, and nothing else is said.
     controls = []
     for name in names:
-        found = _choose(_named_elements(name, elements, roles, exact=True), name, answers, elements)
+        found = _choose(_named_elements(name, elements, roles, exact=True), name, answers, elements, earlier)
         if len(found) != 1:
             return {"question": _which(json.dumps(name), found) if found else
                     f"Which control is {json.dumps(name)}? It does not match a control on the original page: "
@@ -518,6 +529,8 @@ def _arrangement(parsed, elements, roles, place, answers):
     there = [holds(elements, row["id"], place) for row in controls]
     if None in there:
         arranged["unresolved"] = "it reports no row for " + _named(controls[there.index(None)]) + " or what it goes next to"
+    elif all(there) and not gone and not parsed["moves"] and place["relation"] != "same row":
+        return None  # "Fix the Export button below the table" says where it is.
     elif all(there) and not gone:
         return {"question": f"{_named(controls[0])} is already {place['words']} on the original page. Where should it go?"}
     return arranged
@@ -549,8 +562,8 @@ def resolve(parsed, report, answers=()):
         return {"question": asked}
     subject = parsed["subject"]
     found = _resolve_phrase(subject, elements, roles)
-    if place and not parsed["replaced"] and (parsed["moves"] or found and place["relation"] == "same row"):
-        arranged = _arrangement(parsed, elements, roles, place, answers)
+    if place and not parsed["replaced"] and (parsed["moves"] or found):
+        arranged = _arrangement(parsed, elements, roles, place, answers, earlier)
         if arranged:
             return arranged
     if parsed["replaced"]:

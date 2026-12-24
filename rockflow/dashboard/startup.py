@@ -62,7 +62,7 @@ async def _open_page(port, finished, deadline):
 
     request = HTTPRequest(f"ws://127.0.0.1:{port}/_stcore/stream", connect_timeout=20, request_timeout=20)
     connection = await websocket_connect(request, max_message_size=200 * 1024 * 1024)
-    shown = set()
+    shown, ended = set(), None
     try:
         message = BackMsg()
         message.rerun_script.query_string = ""
@@ -71,8 +71,8 @@ async def _open_page(port, finished, deadline):
             try:
                 raw = await asyncio.wait_for(connection.read_message(), 1)
             except asyncio.TimeoutError:
-                if finished():
-                    break
+                if finished() or ended and time.monotonic() > ended + 5:
+                    break  # Reported, or the page ended without a report and did not start again.
                 continue
             if raw is None:
                 break
@@ -84,8 +84,12 @@ async def _open_page(port, finished, deadline):
                     element = delta.new_element
                     if element.WhichOneof("type") == "button":
                         shown.add(element.button.id)
-            elif forward.WhichOneof("type") == "script_finished" and finished():
-                break
+            elif forward.WhichOneof("type") == "new_session":
+                ended = None
+            elif forward.WhichOneof("type") == "script_finished":
+                if finished():
+                    break
+                ended = time.monotonic()
     finally:
         connection.close()
     return shown

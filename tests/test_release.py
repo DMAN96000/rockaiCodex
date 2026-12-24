@@ -611,14 +611,63 @@ class Import(Release):
 
         def check(home, host, wanted, script=None):
             checked.append((wanted["commit"], script.read_bytes().endswith(b"# Another launcher.\n")))
-            if wanted["commit"] == self.first:
+            if wanted["commit"] == self.first and checked[-1][1]:
                 raise Stop("It did not start")
             return dict(process=[0, ""])
 
         with self.assertRaisesRegex(Stop, "does not start the release in use, so nothing was changed"):
             self.install(commit, check=check)
-        self.assertEqual(checked, [(commit, True), (self.first, True)])
+        self.assertEqual(checked, [(commit, True), (self.first, True), (self.first, False)])
         self.assertEqual(self.everything(), before)
+
+    def test_an_import_repairs_a_release_that_no_longer_starts(self):
+        for damage in ("files", "dashboard home"):
+            with self.subTest(damage=damage):
+                self.setUp()
+                self.deployed()
+                commit, dash = self.second(b"# Another launcher.\n"), self.dash
+                if damage == "files":
+                    page = self.home / "releases" / self.first / "rockflow/dashboard/app.py"
+                    page.parent.chmod(0o755)
+                    page.chmod(0o644)
+                    page.write_text("damaged")
+                else:
+                    dash = self.dash.rename(self.root / "moved-dashboard")
+
+                def check(home, host, wanted, script=None):
+                    (Path(host["dashboard_home"]) / "projects.json").read_bytes()  # As the real check does first.
+                    return self.check(home, host, wanted, script)
+
+                release.install(self.home, self.source, commit, self.tree(commit), dash, check=check)
+                self.assertIsNone(launcher.read(self.home)["previous"])
+                self.assertEqual(self.start(), f"dashboard 2\n{commit}\n")
+
+    def test_importing_the_same_commit_with_other_settings_keeps_the_way_back(self):
+        self.deployed()
+        self.publish(self.update(2))
+        self.start()
+        self.repo.git("reset", "--hard", launcher.read(self.home)["current"]["commit"])
+        adapters = self.root / "adapters"
+        adapters.mkdir()
+        self.install(launcher.read(self.home)["current"]["commit"], python_path=[str(adapters)])
+        launcher.restore(self.home, launcher.read(self.home)["current"], "It did not start")
+        self.assertEqual(launcher.read(self.home)["host"]["python_path"], [])
+
+    def test_a_first_import_whose_daily_notebook_cannot_be_written_installs_nothing(self):
+        projects = self.dash / "projects.json"
+        save(projects, {"projects": []})
+        daily = self.root / "daily.ipynb"
+        written = release.write
+
+        def write(folder, value, name="release.json"):
+            if name == daily.name:
+                raise OSError("disk full")
+            written(folder, value, name)
+
+        with patch.object(release, "write", write), self.assertRaises(OSError):
+            self.install(self.first, notebook=daily, register=self.config)
+        self.assertFalse((self.home / "release.json").exists())
+        self.assertEqual([row["id"] for row in json.loads(projects.read_text())["projects"]], [])
 
     def test_an_import_of_a_launcher_that_cannot_choose_a_release_is_refused(self):
         self.deployed()

@@ -439,15 +439,17 @@ def _install(home, source, release, ref, ws, python_path, notebook, check):
         script = directory / "rockflow" / "launcher.py"
         receipt = check(home, host, release, script) if check else None
         installed, record = home / (launcher.NAME + ".py"), home / "release.json"
-        used = read(home) if record.exists() else None
+        used, usable = read(home) if record.exists() else None, True
         if used and check and baseline(used) != release and installed.read_bytes() != script.read_bytes():
             # The release in use is what a failed start goes back to, and the new launcher has to start it then.
             in_use = used.get("previous_host") if used["status"] == "starting" and used.get("previous") else None
-            try:
-                check(home, in_use or used["host"], baseline(used), script)
-            except Stop as exc:
+            in_use = in_use or used["host"]
+            problem = _refused(check, home, in_use, baseline(used), script)
+            if problem and _refused(check, home, in_use, baseline(used), installed):
+                usable = False  # It does not start with its own launcher either: nothing to go back to is lost.
+            elif problem:
                 raise Stop("The new launcher does not start the release in use, so nothing was changed. Import into a "
-                           f"new --home instead, which leaves this one as it is. {exc}") from exc
+                           f"new --home instead, which leaves this one as it is. {problem}")
 
         from .dashboard.theme import write_config
         write_config(home)
@@ -458,10 +460,15 @@ def _install(home, source, release, ref, ws, python_path, notebook, check):
             if used and state.get("current") != used.get("current"):
                 raise Stop("Another release was deployed meanwhile. Import again")
             before = record.read_bytes() if used else None
-            if state.get("current") != release:
+            if state.get("current") == release:
+                if state.get("previous"):  # It ran with the settings this import replaces, unless an import said so.
+                    state.setdefault("previous_host", state["host"])
+            else:
                 if used and not (state["status"] == "starting" and state.get("previous")):
                     state["previous_host"] = state["host"]
-                state.update(previous=baseline(state) if used else None, current=release)
+                state.update(previous=baseline(state) if used and usable else None, current=release)
+            if not state["previous"]:
+                state.pop("previous_host", None)
             state.update(host=host, status="starting", attempt=None, target=None, reason="", checked=receipt)
             launcher.event(state, "imported", release)
             # One write switches the release and its host settings. The launcher follows: until then the one in place
@@ -476,8 +483,21 @@ def _install(home, source, release, ref, ws, python_path, notebook, check):
                     record.unlink()
                 raise
         if not used:
-            _write_notebooks(books)
+            try:
+                _write_notebooks(books)
+            except BaseException:
+                record.unlink()  # Not installed. The daily notebook is written last, so it is as it was.
+                raise
     return state
+
+
+def _refused(check, home, host, release, script):
+    """Why this launcher does not start this release, or ""."""
+    try:
+        check(home, host, release, script)
+    except Exception as exc:  # Its dashboard home or files may be gone, too.
+        return " ".join(str(exc).split()) or type(exc).__name__
+    return ""
 
 
 def _write_notebooks(books):

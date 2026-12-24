@@ -920,8 +920,21 @@ class OneControlAndMore(Board):
     """A request about one control that also says what another one does. The other part is checked or stops it."""
     app = TWO
 
+    def test_a_removal_beside_an_earlier_place_is_checked(self):
+        for lead in ("Move", "Put"):
+            with self.subTest(lead=lead):
+                run = self.run_request(lead + " Export above the task table instead of below it. Remove the Print button.",
+                                       [edit(TWO, EXPORT_UP)])
+                self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+
+    def test_a_reason_stops_nothing(self):
+        run = self.run_request("Move Export above the task table. It was moved below the Print button last week.",
+                               [edit(TWO, EXPORT_UP)])
+        self.assertTrue(self.ws.acceptance("board", run["id"])["eligible"], run.get("error"))
+
     def test_a_part_about_another_control_is_not_dropped(self):
-        for part in ("Hide the Print button.", "Remove everything except Print."):
+        for part in ("Hide the Print button.", "Remove everything except Print.", "Take out the Print button.",
+                     "Remove the search box.", "Make Print red.", "Print is no longer needed.", "Add a Help button."):
             with self.subTest(part=part):
                 run = self.run_request("Move Export above the task table. " + part, [edit(TWO, EXPORT_UP)])
                 self.assertEqual((run["status"], (run.get("blocker") or {}).get("code")), ("blocked", "ui_request_unread"),

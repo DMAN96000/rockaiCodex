@@ -43,10 +43,11 @@ dashboard, not another one that happens to be on the terminal.
 5. Open the daily notebook's Preview, or `streamlit run RELEASE_HOME/rockflow_launcher.py`. Then run
    `DASHBOARD_PYTHON -m rockflow.release status --home RELEASE_HOME`. It must say `deployed` and name the commit under `Loaded`.
 
-The import stops, and installs nothing, for a dirty checkout, another commit or tree, an adapter it cannot find, or a
-release that does not start. Repeating it is safe, and the way on after an interruption: importing over an installed
-release keeps that release as the way back, and refuses a launcher that could not start it. Then use a new release home. To undo it, put the saved notebook back: everything it used is
-unchanged.
+The import stops, and installs nothing, for a dirty checkout, another commit or tree, an adapter it cannot find, a
+notebook it cannot read, or a release that does not start. Repeating it is safe, and the way on after an interruption.
+Importing over an installed release keeps that release as the way back, with its own host settings. A new launcher that
+could not start it is refused: then import into a new release home. An installed release that no longer starts at all is
+replaced and not kept. To undo an import, put the saved notebook back: everything it used is unchanged.
 
 ## What Accept does
 

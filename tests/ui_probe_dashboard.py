@@ -5,9 +5,8 @@
 Register it as the project's one "ui_probe" check (see SELF_UPDATE.md). It starts the dashboard beside it on the
 fictional example projects, with the conversations of tests/fixtures/dashboard_header.json, opens it in Chromium and
 prints one ROCKFLOW_UI_PROBE line. It reads no source text. Controls are found by the label a person sees and count
-only where the mouse reaches them and the drawn page shows something of them, so one that is hidden, covered,
-transparent, tiny or outside the page is not listed. A row
-is measured from the boxes the browser draws. It needs Playwright for Python and a Chromium: Playwright's own, or one
+only where the mouse reaches them and their words show in the drawn page. One that is hidden, covered or outside the page
+is not listed, and one that can be pressed but not read is listed as "unseen", not as the control. A row is measured from the boxes the browser draws. It needs Playwright for Python and a Chromium: Playwright's own, or one
 on PATH. Without them it says so and reports nothing; there is no second way to look at the page.
 """
 import argparse
@@ -80,6 +79,11 @@ WORDS = """const words = node => {
             };"""
 
 
+NO_TEXT = """* { color: transparent !important; -webkit-text-fill-color: transparent !important;
+                 transition: none !important; animation: none !important; }
+             ::placeholder { color: transparent !important; } svg, img { visibility: hidden !important; }"""
+
+
 class Browser:
     """The page in Chromium: positions are the boxes it draws, and controls are clicked with the mouse."""
 
@@ -131,7 +135,7 @@ class Browser:
         texts = ["RockFlow", "New chat"] + list(self.fixture["chats"])
         return self.page.evaluate("""(texts) => {
             """ + WORDS + """
-            const found = [], PRESSED = 'button, a[href], select, input, textarea, [role="tab"], [role="radio"], [role="combobox"]';
+            const found = [], PRESSED = 'button, a[href], select, input, textarea, [role="tab"], [role="radio"], [role="combobox"], [data-baseweb="select"], [role="checkbox"], [role="switch"]';
             for (const node of document.querySelectorAll(PRESSED + ', [data-testid="stHtml"] *')) {
                 const box = node.getBoundingClientRect(), button = node.matches(PRESSED);
                 if (box.width < 6 || box.height < 6) continue;
@@ -150,12 +154,22 @@ class Browser:
         }""", texts)
 
     def shown(self):
-        from PIL import Image  # Streamlit needs it, so it is there.
+        from PIL import Image, ImageChops  # Streamlit needs it, so it is there.
         rows, listed = [], []
-        picture = Image.open(io.BytesIO(self.page.screenshot(caret="hide"))).convert("RGB")
-        for item in sorted(self.boxes(), key=lambda item: item["y"]):
-            if max(high - low for low, high in picture.crop(item["box"]).getextrema()) < 40:
-                continue  # One color: nothing of it can be seen.
+        def picture():
+            return Image.open(io.BytesIO(self.page.screenshot(caret="hide"))).convert("RGB")
+
+        items, drawn = self.boxes(), picture()
+        without = self.page.add_style_tag(content=NO_TEXT)
+        blank = picture()
+        without.evaluate("node => node.remove()")
+        for item in sorted(items, key=lambda item: item["y"]):
+            # Its words are seen when the page looks different without them.
+            changed = ImageChops.difference(drawn.crop(item["box"]), blank.crop(item["box"])).convert("L").histogram()
+            if sum(changed[40:]) < 12 or item["box"][3] - item["box"][1] < 12:
+                if item["kind"] == "text":
+                    continue
+                item["text"] = "unseen " + item["text"]  # It can be pressed, so it is not gone, but it is no control to use.
             if not rows or item["y"] - rows[-1][0]["y"] > 12:
                 rows.append([])
             rows[-1].append(item)
