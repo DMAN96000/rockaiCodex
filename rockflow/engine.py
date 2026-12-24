@@ -162,6 +162,12 @@ def _already_staged(state, tree, checkout):
     return repeated
 
 
+def has_candidate(state):
+    """Whether a run ever staged something to look at. One that stopped before its first edit has no candidate."""
+    return bool(state and (state.get("attempts") or any(state.get(name) for name in (
+        "checkpoint", "test_review_tree", "candidate_tree", "commit", "rebased_from"))))
+
+
 class Engine:
     def __init__(self, settings, model, runner=None, repository=GitRepo):
         self.cfg = settings
@@ -2344,7 +2350,7 @@ class Engine:
             return record.finish(
                 "abandoned", stopped=state["status"], withdrawn=dropped, failure_category="abandoned",
                 error=("You abandoned this candidate. Nothing was written to the target branch. Its record and "
-                       "checkout are kept to read. " if state["attempts"] or state.get("rebased_from") else
+                       "checkout are kept to read. " if has_candidate(state) else
                        "You closed this request before anything was changed. Its record is kept to read. ")
                 + "Send the request again, or a revised one, to start over.")
 
@@ -2522,7 +2528,8 @@ class Engine:
         if requirement and "question" in requirement:
             return self._question(record, requirement["question"])
         if (requirement and requirement.get("probe") is None and not requirement.get("code")
-                and requirement["kind"] in ("move", "replace") and not state.get("plan") and not state["attempts"]):
+                and requirement["kind"] in ("move", "replace") and not state.get("plan") and not state["attempts"]
+                and (requirement.get("shown") or ui_requests.about_a_page(requirement))):
             # Whatever were built, nothing could show the requested control, so it could never be accepted.
             raise self._early(state, "verification", "ui_probe_missing", continuable=False, reason=(
                 f"This request {'replaces' if requirement['kind'] == 'replace' else 'moves'} "
@@ -3729,6 +3736,13 @@ class Engine:
                 failed += [" ".join(str(original["error"]).split())[:300]] if original["error"] else []
                 failed += [report["error"]] if "error" in report else []
                 requirement = ui_requests.unresolved(parsed, probe.name, "; ".join(failed))
+                if (requirement and requirement["kind"] in ("move", "replace") and report.get("unavailable")
+                        and not state.get("plan") and not state["attempts"]):
+                    del baseline[probe.name]  # The host can be corrected; ask it again then.
+                    raise self._early(state, "verification", "ui_probe_unavailable", reason=(
+                        f"The project's UI check {probe.name} could not observe the original page: {report['error']}. "
+                        "So nothing could show the requested control"), action="Provide what it needs on this host, "
+                        "then continue.")
             else:
                 requirement = ui_requests.resolve(parsed, report, [str(a.get("answer", "")) for a in state["answers"]])
                 if requirement and "question" in requirement:
@@ -3738,6 +3752,11 @@ class Engine:
                     return requirement
                 if requirement:
                     requirement["probe"] = probe.name
+                    if requirement["kind"] == "arrange" and ui_requests.unchecked(requirement) \
+                            and not state.get("plan") and not state["attempts"]:
+                        raise self._early(state, "verification", "ui_request_unread", continuable=False, reason=(
+                            "A part of this request could not be checked: " + ui_requests.unchecked(requirement).rstrip(".")),
+                            action=ui_requests.CORRECT["unread"])
         state["ui_requirement"] = requirement
         if requirement:
             record.note("ui_requirement", requirement=requirement)

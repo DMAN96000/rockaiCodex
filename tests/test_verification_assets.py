@@ -100,8 +100,8 @@ class NoTests(Assets):
 
 class ExistingUnitTests(Assets):
     def test_an_edit_to_an_existing_test_is_refused_before_it_is_written(self):
-        run = self.run_request(MOVE, [board.edit(self.app, board.st_moved(self.app)),
-                                      board.edit(board.ST_EXISTING, REWRITTEN, path=EXISTING)])
+        run = self.run_request(CAPTION, [board.edit(self.app, board.st_captioned(self.app)),
+                                         board.edit(board.ST_EXISTING, REWRITTEN, path=EXISTING)])
         self.assert_edit_refused_before_it_is_written(run, EXISTING)
         self.assertEqual((self.repo.root / EXISTING).read_text(), board.ST_EXISTING)
 
@@ -127,8 +127,8 @@ class GeneratedCheck(Assets):
         board.Board.setUp(self)
 
     def test_the_generated_check_keeps_its_own_refusal(self):
-        run = self.run_request(MOVE, [board.edit(self.app, board.st_moved(self.app)),
-                                      board.edit(board.ST_EXISTING, REWRITTEN, path=EXISTING)])
+        run = self.run_request(CAPTION, [board.edit(self.app, board.st_captioned(self.app)),
+                                         board.edit(board.ST_EXISTING, REWRITTEN, path=EXISTING)])
         self.assertEqual((run["status"], run["failure_category"]), ("blocked", "policy"), run.get("error"))
         self.assertIn("Existing regression files are protected by check policy", run["error"])
         self.assertNotIn(REFUSED, run["error"])
@@ -188,7 +188,7 @@ class IncompatibleTest(Assets):
 
 class ProbeNotRegistered(Assets):
     """Incomplete setup: the probe script is configured as an ordinary check, without ui_probe. It is not run for the
-    request, is never evidence, and Accept is withheld."""
+    request and is never evidence: the request stops before planning, as without any probe."""
     probe = True
 
     def setUp(self):
@@ -197,7 +197,8 @@ class ProbeNotRegistered(Assets):
 
     def test_an_unregistered_probe_never_runs_for_the_request_or_counts(self):
         run = self.run_request(MOVE, [board.edit(self.app, board.st_moved(self.app))], [])
-        self.assertEqual(sorted(run["baseline_checks"]), ["regression"])
+        self.assertEqual((run["blocker"]["code"], run["attempts"]), ("ui_probe_missing", []))
+        self.assertNotIn("ui-probe", run.get("baseline_checks") or {})
         self.assertNotEqual((run.get("proof_of_fix") or {}).get("reason_code"), "ui_request_verified")
         self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
         self.assertEqual(self.repo.head("main"), self.base)
@@ -210,7 +211,7 @@ class StagedBeforeTheRefusal(Assets):
     call."""
     def test_a_staged_edit_to_an_existing_test_is_blocked_with_the_owner_action(self):
         with patch.object(Engine, "_refuse_asset_edits", lambda engine, edits: None, create=True):
-            run = self.run_request(MOVE, [board.edit(self.app, board.st_moved(self.app)),
+            run = self.run_request(CAPTION, [board.edit(self.app, board.st_captioned(self.app)),
                                           board.edit(board.ST_EXISTING, REWRITTEN, path=EXISTING)])
         self.assertEqual(self.model.implement_calls, 1)
         self.assert_blocked_for_good(run)
@@ -252,7 +253,7 @@ class BlockedOnAnOlderBuild(Assets):
     def blocked(self, build):
         with patch.object(Engine, "_refuse_asset_edits", lambda engine, edits: None):  # Neither build refuses it early.
             with patch.object(Engine, "_assets_changed", staticmethod(f616a23_stop)) if build == "f616a23" else nullcontext():
-                run = self.run_request(MOVE, [board.edit(self.app, board.st_moved(self.app)),
+                run = self.run_request(CAPTION, [board.edit(self.app, board.st_captioned(self.app)),
                                               board.edit(board.ST_EXISTING, REWRITTEN, path=EXISTING)])
         return run, self.ws.view(self.chat)["turns"][-1]
 

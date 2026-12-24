@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -108,12 +110,12 @@ class Release(unittest.TestCase):
     def update(self, number):
         return self.accepted(self.app(APP.replace("one", str(number)), f"Update {number}"))
 
-    def check(self, home, host, wanted):
+    def check(self, home, host, wanted, script=None):
         """A startup check in a new process, without Streamlit."""
         self.checks.append(wanted["commit"])
         folder = Path(tempfile.mkdtemp(dir=self.root))
         save(folder / "check.json", dict(home=str(home), release=wanted, host=host, receipt=str(folder / "receipt.json")))
-        self.start(launcher_home=home / "releases" / wanted["commit"] / "rockflow",
+        self.start(launcher=script or home / "rockflow_launcher.py",
                    **{launcher.CHECK: str(folder / "check.json")})
         receipt = json.loads((folder / "receipt.json").read_text())
         if "error" in receipt:
@@ -121,14 +123,14 @@ class Release(unittest.TestCase):
         self.assertEqual({key: receipt[key] for key in ("commit", "tree")}, wanted)
         return receipt
 
-    def start(self, launcher_home=None, **environment):
+    def start(self, launcher=None, **environment):
         """Open the dashboard in a new process, as the host does. Its output, or what it said when it ended."""
         script = self.root / "driver.py"
         script.write_text(DRIVER)
-        folder = launcher_home or self.home
-        if launcher_home:  # A release holds the launcher as rockflow/launcher.py.
+        folder = self.home
+        if launcher:  # A release holds the launcher as rockflow/launcher.py.
             folder = Path(tempfile.mkdtemp(dir=self.root))
-            shutil.copyfile(launcher_home / "launcher.py", folder / "rockflow_launcher.py")
+            shutil.copyfile(launcher, folder / "rockflow_launcher.py")
         env = {key: value for key, value in os.environ.items() if not key.startswith("ROCKFLOW_") and key != "PYTHONPATH"}
         done = subprocess.run([sys.executable, str(script), str(folder)], env=dict(env, **environment), cwd=environment.get("PYTHONPATH") or self.root,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
@@ -179,7 +181,8 @@ class Publishing(Release):
         self.assertEqual((state["status"], state["loaded"]["commit"], state["loaded"]["tree"]),
                          ("deployed", commit, self.tree(commit)))
         self.assertNotEqual(state["loaded"]["process"], state["checked"]["process"])
-        self.assertEqual(release.describe(self.home, commit)["label"], "Deployed")
+        # That process has ended. What it reported does not say that anything runs now.
+        self.assertEqual(release.describe(self.home, commit)["label"], "Deployed, not running now")
         self.assertEqual(self.checks, [commit])
         self.publish(commit)  # Asked again: nothing is staged, checked or switched twice.
         self.assertEqual(self.checks, [commit])
@@ -204,7 +207,7 @@ class Publishing(Release):
         self.publish(third)
         self.assertEqual(launcher.read(self.home)["history"][-1]["accepted"], [second, third])
         self.assertEqual(self.start(), f"dashboard 3\n{third}\n")
-        self.assertEqual(release.describe(self.home, second)["label"], "Deployed, since replaced")
+        self.assertEqual(release.describe(self.home, second)["label"], "Deployed as part of a later release")
 
     def test_a_second_publication_before_the_restart_still_goes_back_to_what_runs(self):
         self.deployed()
@@ -288,6 +291,46 @@ class Refused(Release):
         self.deployed()
         with patch.object(release, "running", return_value=dict(commit="a" * 40, tree="b" * 40)):
             self.refused(self.update(2), "Reopen the dashboard")
+
+    def test_a_commit_that_came_with_a_later_release_is_deployed_and_not_published_again(self):
+        self.deployed()
+        second, third = self.update(2), self.update(3)
+
+        def fails(*_):
+            raise Stop("It did not start")
+
+        with self.assertRaises(Stop):
+            self.publish(second, check=fails)
+        self.assertEqual(release.describe(self.home, second)["key"], "deployment_failed")
+        self.publish(third)
+        self.assertEqual(release.describe(self.home, second)["key"], "starting")
+        self.start()
+        self.assertEqual(release.describe(self.home, second)["label"], "Deployed as part of a later release")
+        before = launcher.read(self.home)
+        self.publish(second)
+        self.assertEqual(launcher.read(self.home), before)
+
+    def test_an_unexpected_error_ends_the_publication(self):
+        self.deployed()
+        commit = self.update(2)
+
+        def fails(*_):
+            raise RuntimeError("out of ideas")
+
+        with self.assertRaisesRegex(Stop, "out of ideas"):
+            self.publish(commit, check=fails)
+        self.assert_kept(commit, "out of ideas")
+
+    def test_a_publication_the_same_process_id_no_longer_runs_can_be_repeated(self):
+        """A process replaced in place keeps its id and its start time."""
+        self.deployed()
+        commit = self.update(2)
+        state = launcher.read(self.home)
+        state["publishing"] = dict(commit=commit, tree=self.tree(commit), process=launcher.process(), image="replaced")
+        launcher.write(self.home, state)
+        self.assertEqual(release.describe(self.home, commit)["key"], "deployment_failed")
+        self.publish(commit)
+        self.assertEqual(release.describe(self.home, commit)["key"], "starting")
 
     def test_two_publications_at_once(self):
         self.deployed()
@@ -379,16 +422,75 @@ class Starting(Release):
             self.publish(commit)
         self.assert_kept(commit, "was not loaded from release")
 
-    def test_the_launcher_comes_from_the_release_and_goes_back_with_it(self):
+    def test_a_publication_killed_at_any_write_leaves_one_release_with_the_launcher_it_was_checked_with(self):
+        """The accepted release brings another launcher. Whatever is written before the kill, the launcher in place
+        stays the one both releases were started with, and the next process shows one whole release."""
         self.deployed()
         installed, original = self.home / "rockflow_launcher.py", (ROOT / "rockflow/launcher.py").read_bytes()
-        self.assertEqual(installed.read_bytes(), original)
-        (self.source / "rockflow/launcher.py").write_bytes(original + b"# A later launcher.\n")
-        commit = self.accepted(self.app(BROKEN))
+        (self.source / "rockflow/launcher.py").write_bytes(original + b"raise SystemExit('B launcher ran')\n")
+        commit = self.accepted(self.app(APP.replace("one", "2")))
+        script = self.root / "killed.py"
+        script.write_text("""import os, pathlib, sys
+sys.path.insert(0, sys.argv[1])
+from rockflow import release
+left, replace = int(sys.argv[2]), os.replace
+def replaced(*names, **options):
+    global left
+    replace(*names, **options)
+    left -= 1
+    if not left:
+        os._exit(77)
+os.replace = replaced
+release.publish(sys.argv[3], dict(id="rockflow", repo=sys.argv[4], config=pathlib.Path(sys.argv[5])), sys.argv[6], check=lambda *_: dict(process=[0, ""]))
+""")
+        before = (self.home / "release.json").read_text()
+        for writes in range(1, 20):
+            (self.home / "release.json").write_text(before)
+            done = subprocess.run([sys.executable, str(script), str(ROOT), str(writes), str(self.home), str(self.source),
+                                   str(self.config), commit], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertIn(done.returncode, (0, 77), done.stdout.decode())
+            with self.subTest(writes=writes):
+                self.assertEqual(installed.read_bytes(), original)
+                self.assertIn(self.start(), (f"dashboard one\n{self.first}\n", f"dashboard 2\n{commit}\n"))
+            if not done.returncode:
+                break
+        self.assertGreater(writes, 2)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.start(), f"dashboard 2\n{commit}\n")
+        self.assertIn("older than the one in this release", release.report(self.home))
+
+    def test_every_new_process_reports_what_it_loaded(self):
+        """After a failed start the previous release runs again, in another process than the one that first reported it."""
+        self.deployed()
+        first = launcher.read(self.home)["loaded"]["process"]
+        commit = self.accepted(self.app("import os\ndef main():\n    os._exit(3)\n"))
         self.publish(commit, check=lambda *_: dict(process=[0, ""]))
-        self.assertEqual(installed.read_bytes(), original + b"# A later launcher.\n")
         self.start()
-        self.assertEqual(installed.read_bytes(), original)
+        self.assertEqual(launcher.read(self.home)["loaded"]["process"], first)  # It never got to report.
+        self.assertEqual(self.start(), f"dashboard one\n{self.first}\n")
+        again = launcher.read(self.home)["loaded"]
+        self.assertNotEqual(again["process"], first)
+        self.assertEqual(again["commit"], self.first)
+        self.assertEqual(self.start(), f"dashboard one\n{self.first}\n")  # A plain restart reports as well.
+        self.assertNotEqual(launcher.read(self.home)["loaded"]["process"], again["process"])
+        self.assertIn("no dashboard process has reported the current release", release.report(self.home))
+        # A receipt counts for as long as its own process runs.
+        state = launcher.read(self.home)
+        state["loaded"]["process"] = launcher.process()
+        self.assertEqual(release.live(state)["commit"], self.first)
+        state["loaded"]["process"] = [launcher.process()[0], "another start"]
+        self.assertIsNone(release.live(state))
+
+    def test_an_acceptance_that_names_itself_or_nothing_as_its_start_stops_at_once(self):
+        self.deployed()
+        for number, previous in enumerate((None, "", "main", "commit"), 2):
+            commit = self.update(number)
+            path = self.storage / "runs" / commit[:12] / "run.json"
+            state = json.loads(path.read_text())
+            state["acceptance"]["previous"] = commit if previous == "commit" else previous
+            save(path, state)
+            with self.subTest(previous=previous), self.assertRaisesRegex(Stop, "does not name the commit it moved"):
+                self.publish(commit)
 
     def test_the_operator_can_go_back(self):
         self.deployed()
@@ -440,6 +542,41 @@ class Import(Release):
             self.install()
         self.install(register=self.config)
         self.assertEqual([row["id"] for row in load(self.dash / "projects.json")["projects"]], ["rockflow"])
+
+    def test_a_stopped_import_leaves_the_registered_projects_as_they_were(self):
+        repo, other = GitRepo(self.root / "greeter"), self.root / "greeter.json"
+        repo.root.mkdir()
+        repo.init("main")
+        save(other, dict(load(self.config), repo="greeter", storage="greeter-runs"))
+        projects = self.dash / "projects.json"
+        listed = json.loads(projects.read_text())["projects"]
+        save(projects, {"projects": [dict(listed[0], id="rockflow", config=str(other))]})
+        before = projects.read_bytes()
+        with self.assertRaisesRegex(Stop, "already registered as 'rockflow'"):
+            self.install(register=self.config)
+        self.assertEqual(projects.read_bytes(), before)
+
+        def fails(*_):
+            raise Stop("It did not start")
+
+        with self.assertRaisesRegex(Stop, "It did not start"):
+            self.install(register=self.config, project="rockflow-itself", check=fails)
+        self.assertEqual(projects.read_bytes(), before)
+        self.install(register=self.config, project="rockflow-itself")
+        self.assertEqual([row["id"] for row in json.loads(projects.read_text())["projects"]], ["rockflow", "rockflow-itself"])
+
+    def test_a_notebook_restored_after_an_import_is_saved_again_by_the_next(self):
+        daily = self.root / "daily.ipynb"
+        for text in ("print('first')", "print('restored and edited')"):
+            daily.write_text(json.dumps({"cells": [{"cell_type": "code", "source": [text], "metadata": {}, "outputs": [],
+                                                    "execution_count": None}], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}))
+            daily.chmod(0o644)
+            self.install(notebook=daily)
+            self.install(notebook=daily)  # Repeated: the launcher's own notebook is not saved.
+        saved = sorted(self.root.glob("daily.ipynb.before-import*"))
+        self.assertEqual([json.loads(path.read_text())["cells"][0]["source"] for path in saved],
+                         [["print('first')"], ["print('restored and edited')"]])
+        self.assertEqual(daily.stat().st_mode & 0o777, 0o644)
 
     def test_it_installs_only_the_named_clean_commit(self):
         (self.source / "notes.txt").write_text("left over\n")
@@ -495,6 +632,16 @@ class Restart(unittest.TestCase):
         self.assertEqual(calls, [(sys.executable, self.ARGV)])
         self.assertGreaterEqual(len(waits), 3)
 
+    def test_it_waits_for_an_accept_that_is_still_publishing(self):
+        done, waited = threading.Event(), threading.Event()
+        with patch.object(release, "command_line", lambda: ["python", "-m", "streamlit", "run", "x.py"]):
+            with RUNNER.uninterrupted():
+                self.assertTrue(release.restart(RUNNER, delay=0, replace=lambda *_: done.set(),
+                                                wait=lambda seconds: (seconds and waited.set(), time.sleep(0.01))))
+                self.assertTrue(waited.wait(10))
+                self.assertFalse(done.is_set())
+            self.assertTrue(done.wait(10))
+
     def test_a_host_process_that_is_not_a_plain_server_is_left_alone(self):
         self.assertIsNone(release.command_line())  # This test process is no Streamlit server.
         self.assertFalse(release.restart(RUNNER, replace=lambda *_: self.fail("replaced")))
@@ -539,7 +686,7 @@ class AcceptPublishes(Release):
             self.assertEqual(self.ws.deployment("rockflow", run["commit"])["key"], "starting")
         self.assertEqual(self.start(), f"dashboard one\n{run['commit']}\n")
         self.assertTrue((self.home / "releases" / run["commit"] / "design/recipe-card/a-classic.html").is_file())
-        self.assertEqual(release.describe(self.home, run["commit"])["label"], "Deployed")
+        self.assertEqual(release.describe(self.home, run["commit"])["label"], "Deployed, not running now")
 
     def test_a_failed_startup_keeps_the_acceptance_and_the_previous_release(self):
         run = self.candidate()

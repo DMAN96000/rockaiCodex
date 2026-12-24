@@ -30,6 +30,7 @@ import time
 from . import attachments as screenshots, release, ui_observations
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
                            separate, smaller_step)
+from .engine import has_candidate  # noqa: F401  (the dashboard asks it of a run)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
 from .git import GitRepo
 from .behavior_examples import STALE
@@ -204,11 +205,6 @@ def acceptance_detail(event, eligibility):
     return f"{branch} {presence} {event['commit'][:12]}"
 
 
-def has_candidate(run):
-    """Whether a run ever made something to look at. One that stopped before its first edit has no candidate."""
-    return bool(run and (run.get("attempts") or run.get("candidate_tree") or run.get("commit") or run.get("rebased_from")))
-
-
 def task_status(view, *, live=False, eligibility=None):
     """One plain-English status for a task, derived only from its records.
 
@@ -338,6 +334,7 @@ class TaskRunner:
         self._thread = None
         self._job = None
         self._testing = 0
+        self._critical = 0
         self.errors = {}
 
     def active(self):
@@ -352,9 +349,20 @@ class TaskRunner:
                 raise Stop(self.BUSY, category="busy")
             yield
 
-    def busy_testing(self):
-        """Whether a model test runs. Only meaningful inside exclusive(), which keeps new work from starting."""
-        return bool(self._testing)
+    @contextmanager
+    def uninterrupted(self):
+        """Mark an Accept or a publication: this process is not replaced meanwhile. Tasks may run beside it."""
+        with self._guard:
+            self._critical += 1
+        try:
+            yield
+        finally:
+            with self._guard:
+                self._critical -= 1
+
+    def uninterruptible(self):
+        """Whether something runs that replacing this process would cut off. Only meaningful inside exclusive()."""
+        return bool(self._testing or self._critical)
 
     @contextmanager
     def testing(self):
@@ -738,11 +746,12 @@ class Workspace:
 
     def accept(self, project_id, run_key, commit, *, preview_id=None):
         """Fast-forward the target branch to exactly commit. The engine revalidates everything first."""
-        message = self.engine(project_id).accept(run_key, text(commit, "Commit", 64), preview_id=preview_id)
-        for entry in self.conversations(project_id):
-            if run_key in entry.get("runs", []):
-                self.refresh_index(entry["id"])
-        outcome = self.publish(project_id, commit)
+        with RUNNER.uninterrupted():
+            message = self.engine(project_id).accept(run_key, text(commit, "Commit", 64), preview_id=preview_id)
+            for entry in self.conversations(project_id):
+                if run_key in entry.get("runs", []):
+                    self.refresh_index(entry["id"])
+            outcome = self.publish(project_id, commit)
         return message + (f"\n{outcome['label']}. {outcome['detail']}" if outcome else "")
 
     # ---------------------------------------------------------------- the installed release of RockFlow itself
@@ -764,7 +773,8 @@ class Workspace:
         found = self.deployment(project_id, commit)
         if found and found["key"] in ("accepted", "deployment_failed"):
             try:
-                release.publish(release.installed(), self.project(project_id), commit)
+                with RUNNER.uninterrupted():
+                    release.publish(release.installed(), self.project(project_id), commit)
             except (Stop, release.LaunchError, OSError, ValueError, KeyError) as exc:
                 found = self.deployment(project_id, commit)
                 if found["key"] != "deployment_failed":  # Refused before anything was recorded.

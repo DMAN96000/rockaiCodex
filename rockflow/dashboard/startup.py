@@ -1,6 +1,6 @@
 """Start a staged release once, in a fresh process of this dashboard's own runtime, and read what it really loaded.
 
-The same interpreter runs `streamlit run` on the release's own launcher, on a free local port and with a disposable copy of
+The same interpreter runs `streamlit run` on the launcher that will start the release (the installed one, or the one being imported), on a free local port and with a disposable copy of
 the project list, so the check neither writes to nor shows anything of the dashboard in use. A real browser session is
 opened over Streamlit's own socket, because Streamlit runs a page only for a session. The new process then writes a
 receipt: the tree id computed from the files it imports. Nothing is taken from this process or from the directory name.
@@ -77,14 +77,14 @@ async def _open_page(port, finished, deadline):
     return shown
 
 
-def startup_check(home, host, release, *, timeout=TIMEOUT):
+def startup_check(home, host, release, *, script=None, timeout=TIMEOUT):
     """The new process's receipt. Raises Stop, with what it said last, when it did not load and show the release."""
     home, deadline = Path(home), time.monotonic() + timeout
     with tempfile.TemporaryDirectory(prefix=".check-", dir=home) as temporary:
         folder = Path(temporary)
         projects = _registry_copy(Path(host["dashboard_home"]), folder / "dashboard")
-        script = folder / (launcher.NAME + ".py")
-        shutil.copyfile(home / "releases" / release["commit"] / "rockflow" / "launcher.py", script)
+        source, script = script or home / (launcher.NAME + ".py"), folder / (launcher.NAME + ".py")
+        shutil.copyfile(source, script)
         receipt, output = folder / "receipt.json", folder / "output.txt"
         save(folder / "check.json", dict(home=str(home), release=release, receipt=str(receipt),
                                          host=dict(host, dashboard_home=str(folder / "dashboard"))))

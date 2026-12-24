@@ -1023,7 +1023,12 @@ ROCKFLOW_UI_PROBE {"fixture": "tests/fixtures/board_tasks.json",
 
 `elements` lists the page in reading order with a stable `id`, `role`, visible
 `label` and containing `region`. It may add an integer `row` that elements side by
-side share; only then can "onto the same row as the title" be checked. RockFlow's
+side share; only then can "onto the same row as the title" be checked. A probe that cannot
+observe any page on this host, for example without a browser, prints
+`{"unavailable": "why"}` instead: a request that moves or replaces a control
+then stops before planning (`ui_probe_unavailable`) and can be continued once
+the host is corrected. A probe that reads a page model instead of the drawn
+page cannot notice what a style sheet hides or moves. RockFlow's
 own probe is `tests/ui_probe_dashboard.py`. `actions` holds what the page displayed just
 before and after the probe operated each control. At most one probe per project.
 It runs on the original when a request places something on the page, and on the
@@ -1047,15 +1052,17 @@ earlier place or one answer picks one id; otherwise one focused question is
 asked before planning, and an answer that still does not single one out stops.
 Bare "before" and "after" are not read as places.
 
-A request that moves or replaces a control in a project without a probe stops
+A request that moves or replaces a control on a page, in a project without a probe, stops
 before planning (`ui_probe_missing`): no candidate of it could be accepted. It
 says which check is missing, and that nothing was changed.
 
 Several controls, a shared row, or a place together with controls to remove are
 one arrangement: every named control must be in its place and still do the same,
 what the request keeps must be there and still work, what it removes must be
-gone, and nothing else the original showed may disappear. A part that names
-nothing the probe lists is reported as not checked.
+gone, and nothing else may disappear, appear or change its row relative to the
+place. A part that names nothing the probe lists, or that is worded in a way
+RockFlow does not read, stops the request before planning
+(`ui_request_unread`) and is quoted: nothing could verify it.
 
 A move or replacement is verified only when, with one fixture on both versions,
 the same control (by id; for a replacement, the control now in the old one's

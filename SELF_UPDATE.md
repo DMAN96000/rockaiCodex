@@ -24,7 +24,9 @@ dashboard, not another one that happens to be on the terminal.
 2. Check out the reviewed commit on the branch that the RockFlow project targets. `git status` must be clean. Keep local
    edits as a patch outside: nothing uncommitted is imported.
 3. Register the UI probe: add the object in [`example/self_update/ui_probe_check.json`](example/self_update/ui_probe_check.json)
-   to `checks` in the RockFlow project's configuration. If its unittest check runs Streamlit tests, add `-b` after
+   to `checks` in the RockFlow project's configuration. It opens the dashboard in a real browser, so the Python that runs
+   the project's checks needs Playwright and a Chromium: Playwright's own, one on `PATH`, or one named with
+   `"--browser", "PATH"` at the end of `argv`. If its unittest check runs Streamlit tests, add `-b` after
    `discover`: Streamlit's warnings otherwise break the test listing. Changing a configuration makes older chats of that project read-only.
 4. Import, from the source checkout:
 
@@ -37,12 +39,12 @@ dashboard, not another one that happens to be on the terminal.
 
    `--dashboard-home` is the one in use now. `--python-path` names each directory that holds a private adapter.
    `--notebook` points your daily notebook at the launcher and saves the original beside it as `*.before-import`.
-   `--register` adds the RockFlow project if the picker does not list it.
+   `--register` adds the RockFlow project if the picker does not list it, as `rockflow` or under the `--project` name.
 5. Open the daily notebook's Preview, or `streamlit run RELEASE_HOME/rockflow_launcher.py`. Then run
    `DASHBOARD_PYTHON -m rockflow.release status --home RELEASE_HOME`. It must say `deployed` and name the commit under `Loaded`.
 
 The import stops, and installs nothing, for a dirty checkout, another commit or tree, an adapter it cannot find, or a
-release that does not start. Repeating it is safe. To undo it, put the saved notebook back: everything it used is
+release that does not start. Repeating it is safe, and the way on after an interruption. To undo it, put the saved notebook back: everything it used is
 unchanged.
 
 ## What Accept does
@@ -53,13 +55,18 @@ unchanged.
 3. It exports the accepted tree beside the running one and compares its Git tree id.
 4. It starts it once in a new process: same Python, real Streamlit server, one page session, a copy of the project list.
    That process reports the tree of the files it loaded, and must offer every registered project.
-5. It switches `release.json` and the launcher, and restarts the server when no task runs. The page reopens on the same
-   chat. "Deployed" appears only after the restarted process has drawn the page and reported the accepted tree.
+5. It switches `release.json`, one file replaced in one step, and restarts the server when no task runs. The page reopens on the same
+   chat. "Deployed" appears only after the restarted process has drawn the page and reported the accepted tree, and for as
+   long as such a process runs. Every process reports for itself: after a restart an older report no longer counts.
 
 A failure before step 5 changes nothing that runs. A failure after it puts the previous release back, in the same
 process where possible. The chat then says **Accepted, deployment failed** with the reason and offers **Try publishing
 again**. The acceptance stays: the branch has the commit, the dashboard does not run it. `rollback --home RELEASE_HOME`
 returns to the previous release for one that starts but should not stay.
+
+The installed launcher is not replaced by an update, so that it can always start the previous release too. The check in
+step 4 uses that launcher. An update whose own launcher differs runs with the installed one; `status` says so, and the
+next import installs the new one.
 
 A manual commit stays in the way of later updates on purpose. Review that commit, then import it with the procedure above.
 
@@ -70,6 +77,7 @@ A manual commit stays in the way of later updates on purpose. Review that commit
 | The dashboard process is a plain `streamlit run`, readable in `/proc` | The release is published and checked, but you restart the dashboard yourself. The chat says so |
 | The host keeps serving a process that replaces itself (same process id and port) | Same: restart the Preview. The new release loads then |
 | The dashboard's Python has Streamlit | The import cannot check the start. Opening the dashboard is the check |
+| Playwright and a Chromium for the UI probe | A request that moves a control stops before planning and says so. Nothing else changes |
 | The release home is on a disk that supports `flock` and atomic renames | Publishing stops with the reason |
 
 **The one integration check.** Open Settings: the last line names the running release and says whether RockFlow can

@@ -897,6 +897,68 @@ class ProbeFailsEverywhere(UnresolvedControl):
     WHY = "it exited 3"
 
 
+class PartNobodyReads(Board):
+    """A part of an arrangement that RockFlow does not read, or that names nothing on the page, could never be shown.
+    The request stops before planning and quotes it, instead of building a candidate that nothing can verify."""
+    app = TWO
+
+    def test_it_stops_before_planning_and_quotes_the_part(self):
+        for part, said in (("Hide the Print button.", "is not a part of a request that RockFlow can check"),
+                           ("Remove the weather panel.", "names nothing the project's UI probe lists")):
+            with self.subTest(part=part):
+                run = self.run_request("Move Export and Print above the task table. " + part, [edit(TWO, EXPORT_UP)])
+                self.assertEqual((run["status"], (run.get("blocker") or {}).get("code")), ("blocked", "ui_request_unread"),
+                                 run.get("error"))
+                self.assertIn(said, run["error"])
+                self.assertIn(part.rstrip(".").lower(), run["error"].lower())
+                self.assertNotIn("candidate", run["error"])
+                self.assertLessEqual(set(self.model.roles), {"intake"})
+                self.assertEqual(run["attempts"], [])
+
+
+class NotAboutAPage(Board):
+    """A request about code or text, in a project without a probe, is not told to register a UI check."""
+    probe = False
+
+    def test_words_that_read_like_a_replacement_do_not_stop_it_as_a_page_request(self):
+        run = self.run_request("Replace tabs with spaces.", [edit(self.app, self.app + "\n# Spaces only.\n")])
+        self.assertNotEqual((run.get("blocker") or {}).get("code"), "ui_probe_missing")
+        self.assertIn("plan", self.model.roles)
+
+
+class ProbeCannotLook(Board):
+    """The probe says this host lets it observe no page, for example because it has no browser. That stops the request
+    before anything is planned. It can be continued once the host is corrected: the probe is asked again."""
+    app = TWO
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.browser = Path(folder.name) / "browser"
+        self.probe_text = PROBE_TEXT.replace("page = _Page(", f"""if not Path({str(self.browser)!r}).exists():
+    print('ROCKFLOW_UI_PROBE {{"unavailable": "no browser is installed"}}')
+    sys.exit(0)
+page = _Page(""", 1)
+        super().setUp()
+
+    def test_it_stops_before_planning(self):
+        run = self.run_request("Move Export above the task table.", [edit(TWO, EXPORT_UP)])
+        self.assertEqual((run["status"], run["blocker"]["code"], run["blocker"]["continuable"]),
+                         ("blocked", "ui_probe_unavailable", True), run.get("error"))
+        self.assertIn("could not observe the original page: it cannot run here: no browser is installed", run["error"])
+        self.assertIn("nothing was changed", run["error"])
+        self.assertLessEqual(set(self.model.roles), {"intake"})
+        self.assertEqual((run["attempts"], run.get("commit"), run.get("ui_requirement")), ([], None, None))
+        self.assertNotIn("ui-probe", run["baseline_checks"])
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+        self.browser.write_text("")
+        with patch("rockflow.conversation.load_model", return_value=self.model):
+            run = self.ws.send(self.chat, "continue")
+        self.assertEqual((run["ui_requirement"]["kind"], ui_requests.resolved(run["ui_requirement"])), ("move", True))
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+
+
 # The same board as a Streamlit page. The project's tests and its UI probe read the page through a small stand-in for
 # Streamlit (tests/streamlit.py), so the fictional project needs no Streamlit installed. Its Export button is written
 # with a positional label, st.button("Export"), and, in ST_KEYWORD, with a keyword label, st.button(label="Export").

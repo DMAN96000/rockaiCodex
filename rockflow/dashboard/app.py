@@ -597,7 +597,7 @@ def main():
         found = ws.deployment(project["id"], commit)
         if not found:
             return
-        tone = {"deployed": "green", "deployment_failed": "orange", "starting": "orange"}.get(found["key"], "gray")
+        tone = {"deployed": "green", "deployment_failed": "orange", "starting": "orange", "unconfirmed": "orange"}.get(found["key"], "gray")
         with st.container(key=f"deployment-{turn['id']}", gap="small"):
             st.markdown(f":{tone}[●] **{found['label']}**  \n" + md(found["detail"]))
             if found["key"] == "starting" and not release.command_line():

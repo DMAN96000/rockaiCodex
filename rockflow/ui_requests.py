@@ -20,6 +20,9 @@ page, its role, its visible label and the region that contains it. An element ca
 elements shown side by side on one row share: "onto the same row as the title" is checked with it. actions holds, for each control the probe operated,
 what the page displayed just before and just after, as plain data.
 
+A probe that cannot observe a page on this host, for example without a browser, prints {"unavailable": why} instead.
+On the original that stops a request that moves or replaces a control before it is planned.
+
 A probe that exits nonzero or prints no usable report on the original resolves nothing: the request's control is then
 unresolved, which is missing evidence. The candidate and its exact patch are kept, Accept is held back, and the reason
 says which control, place and action stay unverified and what the probe did instead.
@@ -51,8 +54,9 @@ How a request is read. The kind is not taken from a verb: it is resolved against
 - A place the original control already occupies only says which control is meant: nothing moves.
 - Several controls, a shared row, or a place together with controls to remove, are one arrangement ("Move A, B and C
   onto the same row as the title. Keep D. Remove the shortcuts."): every named control is checked for its place and its
-  action, what is kept must still be there and do the same, what is removed must be gone, and nothing else that the
-  original page showed may disappear. A part that names nothing on the page is reported as not checked.
+  action, what is kept must still be there and do the same, what is removed must be gone, and nothing else may
+  disappear, appear or move the thing the others are placed next to. A part that names nothing on the page, or that is
+  not read here, stops the request before planning: no candidate of it could be verified.
 Labels can collide: a request is resolved to one stable id, by the request's words, its stated earlier place, the
 containing region or an answer. When it cannot be, one focused question is asked before any model call.
 
@@ -98,7 +102,16 @@ _REPLACE_WITH = re.compile(r"^\s*replac(?:e|ing)\s+(.+?)\s+with\s+(.+)$", re.I)
 _PHRASE_END = re.compile(r"\s*(?:[,;:]|\b(?:that|which|so|and|where|while|but|when|then|to be)\b).*$", re.I | re.S)
 _SUBJECT_END = re.compile(r"\s+\b(?:should|must|needs? to|has to|is|are|will|so|to|into|onto|from)\b.*$", re.I | re.S)
 # Other sentences of an arrangement: what stays, and what goes. "not the registered projects" says what is not meant.
-_ALSO = re.compile(r"^\s*(?:please\s+)?(?:also\s+|then\s+|and\s+)?(keep|leave|remove|delete|drop|get rid of)\s+(.+)$", re.I)
+_ALSO = re.compile(r"^\s*(?:please\s+)?(?:also\s+|then\s+|and\s+)?(keep|leave|preserve|retain|remove|delete|drop|get rid of|"
+                   r"(?:do not|don't|never)\s+(?:remove|delete|drop|hide|move|touch|change))\s+(.+)$", re.I)
+_GOES = {"remove", "delete", "drop", "get rid of"}
+_THE_REST = re.compile(r"^(?:everything|anything|all|the rest)(?:\s+else)?$", re.I)
+_ALL_BUT = re.compile(r"\b(?:everything|anything|nothing|except|apart from|other than|besides|all but)\b", re.I)
+# Words of a clause that changes what a page shows. Such a clause is read, or the request is not verified.
+_LAYOUT_VERB = re.compile(r"\b(?:hid(?:e|es|ing|den)|remov(?:e|es|ed|ing)|delet(?:e|es|ed|ing)|drop(?:s|ped)?|mov(?:e|es|ed|ing)|"
+                          r"plac(?:e|es|ed|ing)|puts?|renam(?:e|es|ed|ing)|replac(?:e|es|ed|ing)|swap(?:s|ped)?|adds?|added|"
+                          r"get rid of|disappears?|gone)\b", re.I)
+_TEXT_ROLES = {"title", "heading", "text", "caption", "table", "image", "status", "label", "paragraph"}
 _NOT_MEANT = re.compile(r"\s*(?:[,;(]\s*|\bbut\s+)(?:not|without|never)\b.*$", re.I)
 _AS_IS = re.compile(r"\s+(?:as (?:it is|they are|is)|unchanged|in place|where (?:it is|they are))$", re.I)
 _LISTED = re.compile(r"\s*,\s*(?:and\s+)?|\s+and\s+", re.I)
@@ -122,6 +135,8 @@ CORRECT = {
               "that lists this control and reports what operating it displays just before and just after.",
     "not_met": "Change the candidate so that the requested control is where the request puts it and operating it "
                "displays what it did on the original, unless the request says to change that.",
+    "unread": 'Name each control by its label in sentences such as "Keep the A button." and "Remove the B button.", or send '
+              "that part as a request of its own.",
     "code": "Add a test that fails on the original and passes on the candidate because of what the code the request "
             "names returns or changes: assert on its result, on an argument it changes, or on the error it raises.",
 }
@@ -209,6 +224,8 @@ def read(output):
         report = json.loads(lines[0][len(MARKER) + 1:])
     except (ValueError, RecursionError):
         return {"error": "its report is not JSON"}
+    if isinstance(report, dict) and set(report) == {"unavailable"} and _text(report["unavailable"], 300):
+        return {"error": "it cannot run here: " + " ".join(report["unavailable"].split()), "unavailable": True}
     if not isinstance(report, dict) or set(report) != {"fixture", "elements", "actions"}:
         return {"error": "its report needs exactly fixture, elements and actions"}
     elements, actions = report["elements"], report["actions"]
@@ -270,8 +287,8 @@ def _also(text):
     for sentence in _sentences(text):
         said = _ALSO.match(sentence)
         if said:
-            verb = "keep" if said.group(1).casefold() in ("keep", "leave") else "remove"
-            found += [(verb, item) for item in _items(said.group(2))]
+            verb = "remove" if said.group(1).casefold() in _GOES else "keep"
+            found.append((verb, _NOT_MEANT.sub("", said.group(2)).strip(" .;!")))
     return found[:40]
 
 
@@ -390,6 +407,39 @@ def _which(phrase, found):
             + "; ".join(_named(row) for row in found[:6]) + ". Reply with its id or its region.")
 
 
+def _split(phrase, elements):
+    """The things a list names, where a label of the page that itself holds "and" or a comma is one thing."""
+    labels = sorted({row["label"] for row in elements if _LISTED.search(row["label"])}, key=len, reverse=True)
+    for at, label in enumerate(labels):
+        phrase = re.sub(r"(?<!\w)" + re.escape(label) + r"(?!\w)", f"label{at}held", phrase, flags=re.I)
+    return [re.sub(r"label(\d+)held", lambda held: labels[int(held.group(1))], item) for item in _items(phrase)]
+
+
+def _unread(parsed, place, elements, roles):
+    """The clauses of an arrangement that say something about the page and that nothing here reads."""
+    found = []
+
+    def says(clause):
+        words = _tokens(clause) - {_stem(role) for role in roles}
+        return bool(_LAYOUT_VERB.search(clause) or words and any(_matches(clause, row, roles) for row in elements))
+
+    for sentence in _sentences(parsed["text"]):
+        if sentence == parsed["sentence"]:
+            relation = _RELATION.search(sentence)
+            rest = sentence[relation.end():].strip() if relation else ""
+            anchor = place["phrase"]
+            clauses = [rest[len(anchor):] if rest.casefold().startswith(anchor.casefold()) else rest]
+            if parsed["earlier"]:
+                clauses = [_INSTEAD.split(clauses[0], maxsplit=1)[0]]
+        elif _ALSO.match(sentence):
+            said = _ALSO.match(sentence).group(2).strip(" .;!")
+            clauses = [sentence] if _ALL_BUT.search(said) and not _THE_REST.match(_AS_IS.sub("", said)) else []
+        else:
+            clauses = [sentence]
+        found += [clause.strip(" ,;.!") for clause in clauses if says(clause)]
+    return found
+
+
 def _named_elements(item, elements, roles, exact=False):
     """The elements one listed name means: its exact label first, then a region whose controls it names together."""
     words = _tokens(item)
@@ -405,15 +455,18 @@ def _named_elements(item, elements, roles, exact=False):
 
 def _arrangement(parsed, elements, roles, place, answers):
     """An arrangement of several controls, or None when the request is about one control."""
-    names = _items(parsed["subject"])
-    whole = [row for row in elements if _tokens(parsed["subject"]) == _tokens(row["label"])]
-    if whole:
-        names = [parsed["subject"]]
+    names = _split(parsed["subject"], elements)
     gone, kept, unmatched = [], [], []
-    for verb, item in parsed.get("also", ()):
+    for verb, item in [(verb, item) for verb, phrase in parsed.get("also", ()) if not _ALL_BUT.search(phrase)
+                       for item in _split(phrase, elements)]:
         found = _named_elements(item, elements, roles)
         if not found:
             unmatched.append(f"{verb} {item}")
+        together = {row["region"] for row in found} != {""} and all(_tokens(row["region"]) <= _tokens(item) for row in found)
+        if verb == "remove" and len(found) > 1 and not together and not re.search(r"[^s]s$", item.casefold()):
+            found = _choose(found, item, answers, elements)
+            if len(found) != 1:
+                return {"question": _which(json.dumps(item), found)}
         for row in found:
             if row not in (gone if verb == "remove" else kept):
                 (gone if verb == "remove" else kept).append(row)
@@ -435,7 +488,7 @@ def _arrangement(parsed, elements, roles, place, answers):
         return {"question": f"Should {_named(clash[0])} stay or go? The request says both."}
     arranged = dict(kind="arrange", subject=parsed["subject"], controls=[_brief(row) for row in controls], place=place,
                     kept=[_brief(row) for row in kept if row not in controls], removed=[_brief(row) for row in gone],
-                    unmatched=unmatched, result=parsed["result"], quoted=parsed["quoted"], words=parsed["sentence"])
+                    unmatched=unmatched, unread=_unread(parsed, place, elements, roles), result=parsed["result"], quoted=parsed["quoted"], words=parsed["sentence"])
     there = [holds(elements, row["id"], place) for row in controls]
     if None in there:
         arranged["unresolved"] = "it reports no row for " + _named(controls[there.index(None)]) + " or what it goes next to"
@@ -541,6 +594,15 @@ def unresolved(parsed, probe=None, why=""):
     if probe:
         found["unresolved"] = why or "it did not report the original page"
     return found
+
+
+_PAGE_WORD = re.compile(r"\b(?:buttons?|links?|menus?|header|footer|toolbar|sidebar|page|panel|toggle|icons?|checkbox|"
+                        r"dropdown|heading|table|screen|shortcuts?|controls?|widgets?|same row)\b", re.I)
+
+
+def about_a_page(req):
+    """Whether an unresolved request names a part of a page. "Move the constants to the top of the file" does not."""
+    return bool(_PAGE_WORD.search(req["words"]))
 
 
 def page_text(raw, tree, is_test):
@@ -1244,6 +1306,19 @@ def _where(elements, target, place):
     return f"{pair[0] if side['before'] else pair[1]} {place['phrase']}"
 
 
+def _order(rows, one, other):
+    """Whether one is on a row above, the same row as or a row below other. None when the probe reports no row."""
+    first, second = rows[one].get("row"), rows[other].get("row")
+    return None if None in (first, second) else (first > second) - (first < second)
+
+
+def unchecked(req):
+    """What an arrangement asks for that no part of it checks, in one sentence, or "". It can never be verified."""
+    said = [f"{json.dumps(part)} names nothing the project's UI probe lists" for part in req.get("unmatched") or ()]
+    said += [f"{json.dumps(part)} is not a part of a request that RockFlow can check" for part in req.get("unread") or ()]
+    return "; ".join(said) + "." if said else ""
+
+
 def _arranged(req, original, candidate, ids):
     """The verdict on an arrangement: every part must be shown, and one part that is contradicted decides."""
     place, wrong, open_, shown, missing = req["place"], [], [], [], set()
@@ -1265,6 +1340,9 @@ def _arranged(req, original, candidate, ids):
                 wrong.append(f"{_named(control)} is gone from the candidate page, and the request keeps it.")
             continue
         if control in req["kept"] and control["id"] not in original["actions"]:
+            if control["role"].casefold() not in _TEXT_ROLES:
+                open_.append(f"the probe did not operate {_named(control)}, so whether it still does the same is unverified.")
+                missing.add("action")
             continue  # Text such as a title: it is there, and there is nothing to operate.
         status, said = _outcome(req, _named(control), control["id"], control["id"], original, candidate)
         if status == CONTRADICTED:
@@ -1279,12 +1357,24 @@ def _arranged(req, original, candidate, ids):
     named = {row["id"] for row in req["controls"] + req["kept"] + req["removed"]}
     wrong += [f"{_named(row)} is gone from the candidate page, and the request does not say so."
               for row in original["elements"] if row["id"] not in ids and row["id"] not in named]
-    notes = [f"Not checked, because it names nothing the probe lists: {', '.join(map(json.dumps, req['unmatched']))}."] \
-        if req.get("unmatched") else []
+    before = {row["id"]: row for row in original["elements"]}
+    wrong += [f"{_named(row)} is new on the candidate page, and the request does not ask for it."
+              for row in candidate["elements"] if row["id"] not in before]
+    # A shared row is reached by moving the controls, not what they are placed next to.
+    anchor, moving = place["anchor"]["id"], {row["id"] for row in req["controls"]}
+    shifted = [row for name, row in before.items() if name in ids and name != anchor and name not in moving
+               and _order(before, anchor, name) != _order(ids, anchor, name)]
+    if place["relation"] == "same row" and shifted:
+        wrong.append(f"{_named(place['anchor'])} and {_named(shifted[0])} are placed differently to each other on the "
+                     "candidate page, and the request moves neither.")
+    if unchecked(req):
+        open_.append(unchecked(req))
+        missing.add("control")
     if wrong:
         return CONTRADICTED, [text[0].upper() + text[1:] for text in wrong + open_], [], "not_met"
     if open_:
-        return UNVERIFIED, [text[0].upper() + text[1:] for text in open_], sorted(missing), "report"
+        return UNVERIFIED, [text[0].upper() + text[1:] for text in open_], sorted(missing), \
+            "unread" if unchecked(req) else "report"
     moved = [row for row in req["controls"] if not holds(original["elements"], row["id"], place)]
     listed = ", ".join(row["label"] or row["id"] for row in req["controls"])
     reasons = [f"{listed}: each is {place['words']} on the candidate page"
@@ -1295,7 +1385,7 @@ def _arranged(req, original, candidate, ids):
         reasons.append("Still there: " + ", ".join(map(_named, req["kept"])) + ".")
     if req["removed"]:
         reasons.append("Gone, as requested: " + ", ".join(map(_named, req["removed"])) + ".")
-    return VERIFIED, reasons + notes, [], ""
+    return VERIFIED, reasons, [], ""
 
 
 def verify(req, original, candidate, same_fixture):

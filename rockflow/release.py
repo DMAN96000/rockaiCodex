@@ -35,7 +35,8 @@ MAX_CHAIN = 200
 # What the operator reads for each state of an accepted commit.
 LABELS = {"accepted": "Accepted, not deployed", "publishing": "Accepted, being published",
           "starting": "Published, waiting for a restart", "deployed": "Deployed",
-          "replaced": "Deployed, since replaced", "deployment_failed": "Accepted, deployment failed"}
+          "unconfirmed": "Deployed, not running now",
+          "included": "Deployed as part of a later release", "replaced": "Deployed, since replaced", "deployment_failed": "Accepted, deployment failed"}
 
 
 def installed():
@@ -90,10 +91,13 @@ def transitions(repo, storage, ref, deployed, commit):
             raise Stop(f"Commit {_short(at)} is not an accepted candidate, so nothing after the deployed release "
                        f"{_short(deployed)} was published. Every commit between the two needs its own acceptance"
                        if at != commit else f"Commit {_short(at)} has no recorded acceptance")
+        previous = str(acceptance.get("previous"))
+        if not launcher.COMMIT.fullmatch(previous) or previous == at:
+            raise Stop(f"The acceptance of commit {_short(at)} does not name the commit it moved the branch from")
         if acceptance.get("branch") != ref:
             raise Stop(f"Commit {_short(at)} was accepted into {acceptance.get('branch')}, not {ref}")
         chain.append(at)
-        while at != acceptance.get("previous"):
+        while at != previous:
             state, seen = candidates.get(at), seen + 1
             if seen > MAX_CHAIN:
                 raise Stop(f"More than {MAX_CHAIN} changes separate the deployed release from {_short(commit)}")
@@ -161,9 +165,9 @@ def is_source(home, entry):
     return bool(entry.get("repo")) and Path(entry["repo"]).resolve() == Path(host["repo"]).resolve()
 
 
-def _check(home, host, release):
+def _check(home, host, release, script=None):
     from .dashboard.startup import startup_check
-    return startup_check(home, host, release)
+    return startup_check(home, host, release, script=script)
 
 
 def publish(home, entry, commit, *, check=None):
@@ -179,10 +183,10 @@ def publish(home, entry, commit, *, check=None):
         release = {"commit": commit, "tree": repo.output("rev-parse", "--verify", commit + "^{tree}")}
         with state_lock(home):
             state = read(home)
-            if state.get("current") == release:
-                return state  # Published already.
             deployed = baseline(state)
-            state["publishing"] = dict(release, process=process())
+            if state.get("current") == release or _contained(repo, commit, deployed["commit"]):
+                return state  # Published already, by itself or as part of what is deployed.
+            state["publishing"] = dict(release, process=process(), image=launcher._image)
             write(home, state)
         try:
             loaded = running()
@@ -205,10 +209,9 @@ def publish(home, entry, commit, *, check=None):
                              reason="", checked=receipt)
                 state.pop("publishing", None)
                 launcher.event(state, "published", release, previous=deployed["commit"], accepted=chain)
-                launcher.install(home, intact(home, release))  # The one the check just started it with.
                 write(home, state)
                 return state
-        except (Stop, LaunchError, OSError, ValueError, KeyError) as exc:
+        except Exception as exc:  # Whatever it was, the publication is over and says so.
             reason = " ".join(str(exc).split()) or type(exc).__name__
             with state_lock(home):
                 state = read(home)
@@ -219,6 +222,21 @@ def publish(home, entry, commit, *, check=None):
                 launcher.event(state, "deployment_failed", release, reason=reason[:500])
                 write(home, state)
             raise Stop(reason, category="deployment") from exc
+
+
+def live(state):
+    """The receipt of a dashboard process that still runs and loaded the current release, or None. A receipt says what
+    one process loaded; once that process is gone it says nothing about what runs."""
+    own = (getattr(sys.modules.get(launcher.NAME), "running", lambda: None)() or {}).get("receipt")
+    for loaded in (own, state.get("loaded")):  # This page's own process first: another one may have reported since.
+        if loaded and {key: loaded.get(key) for key in ("commit", "tree")} == state.get("current") \
+                and launcher.process(loaded["process"][0]) == loaded["process"]:
+            return loaded
+    return None
+
+
+def _contained(repo, commit, release):
+    return repo.git("merge-base", commit, release, ok=(0, 1, 128)).decode().strip() == commit
 
 
 def describe(home, commit):
@@ -233,14 +251,22 @@ def describe(home, commit):
         return dict(key=key, label=LABELS[key], detail=detail)
 
     if publishing.get("commit") == commit:
-        if process(publishing["process"][0]) == publishing["process"]:
+        mine_ended = publishing["process"] == process() and publishing.get("image") != launcher._image
+        if process(publishing["process"][0]) == publishing["process"] and not mine_ended:
             return found("publishing", f"Release {kept} keeps running meanwhile.")
         return found("deployment_failed", f"Publishing was interrupted. Release {kept} is still the deployed one.")
     if current.get("commit") == commit:
         if state.get("status") == "starting":
             return found("starting", f"The next start of the dashboard loads it. Until then this page runs {kept}.")
-        loaded = state.get("loaded") or {}
-        return found("deployed", f"A new dashboard process loaded exactly this commit ({loaded.get('time', '')}).")
+        loaded = live(state)
+        if not loaded:
+            return found("unconfirmed", "No running dashboard process has reported that it loaded this commit.")
+        return found("deployed", f"The running dashboard process loaded exactly this commit ({loaded['time']}).")
+    repo = GitRepo(read(home, "host.json")["repo"])
+    if _contained(repo, commit, baseline(state)["commit"]):
+        return found("included", f"Release {kept} contains it.")
+    if state.get("status") == "starting" and _contained(repo, commit, current["commit"]):
+        return found("starting", f"The next start of the dashboard loads it, with {_short(current['commit'])}.")
     failed = next((row for row in reversed(mine) if row["event"] in ("deployment_failed", "deployed", "published")), None)
     if failed and failed["event"] == "deployment_failed":
         return found("deployment_failed", f"{failed.get('reason', '').rstrip('.')}. Release {kept} is still the deployed one.")
@@ -278,8 +304,9 @@ def restart(runner, *, delay=3, replace=os.execv, wait=time.sleep):
         wait(delay)  # The page shows the outcome of Accept first.
         while True:
             try:
-                with runner.exclusive():  # No task or settings write may be cut off, and none may start now.
-                    if not runner.busy_testing():
+                # No task, settings write, Accept or publication may be cut off, and none may start now.
+                with runner.exclusive():
+                    if not runner.uninterruptible():
                         sys.stdout.flush()
                         sys.stderr.flush()
                         replace(sys.executable, argv)
@@ -318,19 +345,30 @@ def _register(ws, config, name):
     config = Path(config).expanduser().resolve()
     Settings.parse(load(config), config.parent)
     path = ws.home / "projects.json"
-    data = load(path) if path.exists() else {"projects": []}
+    before = path.read_bytes() if path.exists() else None
+    data = load(path) if before else {"projects": []}
+    if any(entry.get("id") == name for entry in data["projects"]):
+        raise Stop(f"Another project is already registered as {name!r}. Name this one with --project")
+
+    def undo():
+        path.unlink() if before is None else path.write_bytes(before)
+
     write_json(ws.home, path, {"projects": data["projects"] + [{"id": name, "name": name, "config": str(config)}]})
+    return undo
 
 
-def _entry_notebook(path):
-    """Point a notebook at the launcher, keeping its metadata, after saving the original beside it."""
+def _entry_notebook(path, source):
+    """The notebook at path pointed at the launcher, with its metadata, after saving what is there beside it. A saved
+    copy is never overwritten: an import after an undo saves the notebook under the next free name."""
     from .dashboard.notebook import notebook_text
     notebook = json.loads(notebook_text())
     if path.exists():
         existing = json.loads(path.read_text(encoding="utf-8"))
-        saved = path.with_name(path.name + ".before-import")
-        if not saved.exists():
-            shutil.copy2(path, saved)
+        cells = existing.get("cells") or [{}]
+        if len(cells) != 1 or "".join(cells[0].get("source", "")) != source:
+            names = (path.with_name(path.name + ".before-import" + (f"-{number}" if number > 1 else ""))
+                     for number in range(1, 1000))
+            shutil.copy2(path, next(name for name in names if not name.exists()))
         notebook["metadata"] = existing.get("metadata", notebook["metadata"])
     return notebook
 
@@ -356,8 +394,19 @@ def install(home, repo, commit, tree, dashboard_home, *, python_path=(), noteboo
     if not (dashboard_home / "projects.json").exists() and not register:
         raise Stop(f"{dashboard_home} has no projects.json. Name the dashboard home that is in use now")
     ws = Workspace(dashboard_home)
+    registered = None
     if register and not any(is_repo(entry, source) for entry in ws.projects()):
-        _register(ws, register, project)
+        registered = _register(ws, register, project)
+    try:
+        return _install(home, source, release, ref, ws, python_path, notebook, check)
+    except BaseException:
+        if registered:
+            registered()
+        raise
+
+
+def _install(home, source, release, ref, ws, python_path, notebook, check):
+    dashboard_home = ws.home
     entry = next((entry for entry in ws.projects() if is_repo(entry, source)), None)
     if entry is None:
         raise Stop(f"No registered project uses {source.root}. Add --register with that project's configuration file")
@@ -373,7 +422,8 @@ def install(home, repo, commit, tree, dashboard_home, *, python_path=(), noteboo
             raise Stop("These registered projects would not work from the release: " + "; ".join(problems))
         if check is None and importlib.util.find_spec("streamlit"):
             check = _check
-        receipt = check(home, host, release) if check else None
+        script = directory / "rockflow" / "launcher.py"
+        receipt = check(home, host, release, script) if check else None
         with state_lock(home):
             state = read(home) if (home / "release.json").exists() else {"version": 1, "history": []}
             before = state.get("current")
@@ -381,15 +431,17 @@ def install(home, repo, commit, tree, dashboard_home, *, python_path=(), noteboo
                 state.update(previous=baseline(state) if before else None, current=release)
             state.update(status="starting", attempt=None, target=None, reason="", checked=receipt)
             launcher.event(state, "imported", release)
-            launcher.install(home, directory)
+            launcher.install(home, script)
             write(home, host, "host.json")
             write(home, state)
         from .dashboard.theme import write_config
         write_config(home)
         for path in [home / "rockflow_dashboard.ipynb"] + ([Path(notebook).expanduser().resolve()] if notebook else []):
-            book = _entry_notebook(path)
+            mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
+            book = _entry_notebook(path, entry_source(home))
             book["cells"][0]["source"] = entry_source(home).splitlines(keepends=True)
             write(path.parent, book, path.name)
+            path.chmod(mode)
     return state
 
 
@@ -413,11 +465,18 @@ def rollback(home):
         if not state.get("previous"):
             raise Stop("There is no previous release to go back to")
         previous, current = identity(state["previous"]), identity(state["current"])
-        launcher.install(home, intact(home, previous))
+        intact(home, previous)
         state.update(current=previous, previous=current, status="starting", attempt=None, target=None, reason="")
         launcher.event(state, "rolled_back", previous, replaced=current["commit"])
         write(home, state)
         return state
+
+
+def launcher_differs(home, state):
+    """Whether the current release carries another launcher than the installed one. Publishing never replaces the
+    launcher: it has to be able to start the previous release too. The release was checked with the installed one."""
+    own = Path(home) / "releases" / state["current"]["commit"] / "rockflow" / "launcher.py"
+    return own.read_bytes() != (Path(home) / (launcher.NAME + ".py")).read_bytes()
 
 
 def report(home):
@@ -430,8 +489,13 @@ def report(home):
         lines.append(f"Reason           {state['reason']}")
     loaded = state.get("loaded")
     if loaded:
-        lines.append(f"Loaded           {loaded['commit']} by process {loaded['process'][0]} at {loaded['time']} "
-                     f"(Python {loaded['python']}, Streamlit {loaded['streamlit']})")
+        runs = launcher.process(loaded["process"][0]) == loaded["process"]
+        lines.append(f"{'Running' if runs else 'Last loaded'}{' ' * (10 if runs else 6)}{loaded['commit']} by process "
+                     f"{loaded['process'][0]} at {loaded['time']} (Python {loaded['python']}, Streamlit {loaded['streamlit']})")
+    if not live(state):
+        lines.append("Running          no dashboard process has reported the current release")
+    if launcher_differs(home, state):
+        lines.append("Launcher         older than the one in this release. The next import replaces it")
     return "\n".join(lines)
 
 
@@ -449,6 +513,7 @@ def main(argv=None):
     add.add_argument("--notebook", help="Existing notebook to point at the launcher. The original is saved beside it")
     add.add_argument("--register", metavar="CONFIG",
                      help="Add the source repository's project configuration when it is not registered yet")
+    add.add_argument("--project", default="rockflow", metavar="NAME", help="The name --register gives it (rockflow)")
     for name, text in (("status", "Show which release is current and which one a process loaded"),
                        ("rollback", "Make the previous release current for the next start")):
         commands.add_parser(name, help=text).add_argument("--home", required=True)
@@ -456,7 +521,7 @@ def main(argv=None):
     try:
         if args.command == "import":
             state = install(args.home, args.repo, args.commit, args.tree, args.dashboard_home,
-                            python_path=args.python_path, notebook=args.notebook, register=args.register)
+                            python_path=args.python_path, notebook=args.notebook, register=args.register, project=args.project)
             print("Startup check: " + (f"passed in Python {state['checked']['python']} with Streamlit "
                                        f"{state['checked']['streamlit']}" if state["checked"] else
                                        "not run, because this Python has no Streamlit. Opening the dashboard is the check"))

@@ -1,13 +1,13 @@
 """RockFlow's own UI probe: what the dashboard's header shows, on which row, and what operating each control does.
 
-    python tests/ui_probe_dashboard.py                     # the page as Streamlit lays it out
-    python tests/ui_probe_dashboard.py --browser CHROMIUM  # the same page, measured in a real browser
+    python tests/ui_probe_dashboard.py [--browser CHROMIUM]
 
-Register it as the project's one "ui_probe" check (see INTEGRATION.md). It starts the dashboard beside it on the
-fictional example projects, with the conversations of tests/fixtures/dashboard_header.json, and prints one
-ROCKFLOW_UI_PROBE line. It reads no source text. Controls are found by the label a person sees, so a control that is
-renamed, dropped or rendered twice is reported as such. Without --browser a row is a horizontal container of the
-layout Streamlit sends to the page; with it, a row is measured from the boxes the browser draws.
+Register it as the project's one "ui_probe" check (see SELF_UPDATE.md). It starts the dashboard beside it on the
+fictional example projects, with the conversations of tests/fixtures/dashboard_header.json, opens it in Chromium and
+prints one ROCKFLOW_UI_PROBE line. It reads no source text. Controls are found by the label a person sees and count
+only where the mouse reaches them, so one that is hidden, covered, transparent or outside the page is not listed. A row
+is measured from the boxes the browser draws. It needs Playwright for Python and a Chromium: Playwright's own, or one
+on PATH. Without them it says so and reports nothing; there is no second way to look at the page.
 """
 import argparse
 import atexit
@@ -15,6 +15,7 @@ import html
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import socket
@@ -37,6 +38,27 @@ class ProbeError(RuntimeError):
     pass
 
 
+class Unavailable(ProbeError):
+    """This host has no browser to look at a page with."""
+
+
+def chromium(driver, scratch, wanted=None):
+    """A started Chromium: the wanted one, Playwright's own, or the first on PATH. scratch: a directory with a short
+    path. Chromium puts a socket there, and the directory a check gets is often too deep for one."""
+    names = ("chromium", "chromium-browser", "google-chrome")
+    found = [wanted] if wanted else [None] + [shutil.which(name, path=place) for place in (None, os.defpath + ":/usr/local/bin")
+                                              for name in names]
+    said = ""
+    for path in dict.fromkeys(found[:1] + [path for path in found[1:] if path]):
+        try:
+            return driver.chromium.launch(executable_path=path, args=["--no-sandbox"],
+                                          env=dict(os.environ, TMPDIR=scratch))
+        except Exception as exc:  # Playwright's own error type, and its message names the cause first.
+            lines = str(exc).strip().split("\n")
+            said = said or " ".join(lines[:1] + [line.partition("FATAL:")[2] for line in lines if "FATAL:" in line][:1])
+    raise Unavailable("no Chromium starts here: " + said[:200])
+
+
 def one(found, what):
     if len(found) != 1:
         raise ProbeError(f"{what}: {len(found)} are shown, not one")
@@ -48,84 +70,6 @@ def plain(text):
     return " ".join(re.sub(r"\\([^\w\s])", r"\1", html.unescape(re.sub(r"<[^>]*>", "", text))).replace("**", "").split())
 
 
-class Layout:
-    """The page Streamlit sends, read and operated through its own test client."""
-
-    def __init__(self, home, fixture, names):
-        from streamlit.testing.v1 import AppTest
-        self.fixture, self.names = fixture, names
-        self.page = AppTest.from_file(str(APP), default_timeout=60)
-        self.run(self.page)
-
-    def run(self, action):
-        action.run()
-        if self.page.exception:
-            raise ProbeError("the dashboard raised: " + str(self.page.exception[0].value))
-
-    def items(self):
-        """(kind, text, node, row, popover label) in reading order. Entries of a menu belong to that menu."""
-        rows, found = {}, []
-
-        def horizontal(node):
-            proto = getattr(node, "proto", None)
-            return node.type == "flex_container" and proto.flex_container.direction == proto.flex_container.HORIZONTAL
-
-        def walk(node, row, menu):
-            children = list(getattr(node, "children", {}).values())
-            if node.type in ("main", "root"):
-                pass
-            elif horizontal(node):
-                row = row or id(node)
-            elif node.type == "flex_container" and len(children) != 1:
-                row = None  # A column of several things, even inside a row: each of them starts its own.
-            elif node.type == "popover":
-                label = plain(node.proto.popover.label)
-                found.append(("button", label, node, row or id(node), menu))
-                menu = label
-            if node.type == "button":
-                found.append(("button", plain(node.label), node, row or id(node), menu))
-            elif node.type == "html":
-                found.append(("text", plain(node.proto.body), node, row or id(node), menu))
-            elif node.type in ("caption", "subheader"):
-                found.append((node.type, plain(node.value), node, row or id(node), menu))
-            for child in children:
-                walk(child, row, menu)
-
-        walk(self.page._tree, None, None)
-        return [(kind, text, node, rows.setdefault(row, len(rows)), menu) for kind, text, node, row, menu in found]
-
-    def shown(self):
-        """The header's visible texts and buttons: [(kind, text, row)]. The compact twin of the Run panel button is
-        rendered beside it and shown instead of it on narrow pages, so the two count once."""
-        listed, seen = [], set()
-        for kind, text, _, row, menu in self.items():
-            if menu is None and kind in ("button", "text") and (kind, text, row) not in seen:
-                seen.add((kind, text, row))
-                listed.append((kind, text, row))
-        return listed
-
-    def press(self, label, menu=None):
-        found = [node for kind, text, node, _, inside in self.items()
-                 if kind == "button" and inside == menu and node.type == "button" and text == label]
-        if label == "Run panel":
-            found = found[:1]
-        self.run(one(found, f"The button {label}" + (f" in {menu}" if menu else "")).click())
-
-    def menu(self, label):
-        one([1 for kind, text, _, _, menu in self.items() if kind == "button" and text == label and menu is None], label)
-        return [(kind, text) for kind, text, _, _, menu in self.items() if menu == label]
-
-    def panel(self):
-        return any(kind == "subheader" and text == "Run" for kind, text, *_ in self.items())
-
-    def settings(self):
-        buttons = [text for kind, text, _, _, menu in self.items() if kind == "button" and menu is None]
-        return all(name in buttons for name in ("Projects", "Models", "Appearance", "Close"))
-
-    def close(self):
-        pass
-
-
 # A button's text without the name of its icon.
 WORDS = """const words = node => {
                 const copy = node.cloneNode(true);
@@ -135,10 +79,13 @@ WORDS = """const words = node => {
 
 
 class Browser:
-    """The same page in Chromium: positions are the boxes it draws, and controls are clicked with the mouse."""
+    """The page in Chromium: positions are the boxes it draws, and controls are clicked with the mouse."""
 
     def __init__(self, home, fixture, names, executable):
-        from playwright.sync_api import sync_playwright
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            raise Unavailable("Playwright is not installed for this Python")
         from rockflow.dashboard.__main__ import streamlit_argv
         self.fixture, self.names = fixture, names
         with socket.socket() as probe:
@@ -155,8 +102,17 @@ class Browser:
                     break
             except OSError:
                 time.sleep(0.1)
+        installed = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".cache" / "ms-playwright"
+        if installed.is_dir():  # Checks run with a HOME of their own, where Playwright would not find its browser.
+            os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(installed))
+        self.scratch = tempfile.mkdtemp(prefix="rf-", dir="/tmp" if os.path.isdir("/tmp") else None)
+        atexit.register(shutil.rmtree, self.scratch, ignore_errors=True)
         self.driver = sync_playwright().start()
-        self.browser = self.driver.chromium.launch(executable_path=executable, args=["--no-sandbox"])
+        try:
+            self.browser = chromium(self.driver, self.scratch, executable)
+        except Unavailable:
+            self.driver.stop()
+            raise
         self.page = self.browser.new_page(viewport={"width": 1440, "height": 900})
         self.page.set_default_timeout(20000)
         self.page.goto(self.url)
@@ -174,11 +130,16 @@ class Browser:
         return self.page.evaluate("""(texts) => {
             """ + WORDS + """
             const found = [];
-            for (const node of document.querySelectorAll('button, [data-testid="stHtml"] *')) {
-                const box = node.getBoundingClientRect(), button = node.tagName === 'BUTTON';
-                if (!box.width || !box.height || getComputedStyle(node).visibility === 'hidden') continue;
+            for (const node of document.querySelectorAll('button, a[href], [role="tab"], [role="radio"], [data-testid="stHtml"] *')) {
+                const box = node.getBoundingClientRect(), button = node.matches('button, a[href], [role="tab"], [role="radio"]');
+                if (!box.width || !box.height) continue;
+                const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+                if (!hit || !node.contains(hit) && !hit.contains(node)) continue;  // Covered or outside the page.
+                let opacity = 1;
+                for (let at = node; at; at = at.parentElement) opacity *= getComputedStyle(at).opacity;
+                if (opacity < 0.2 || getComputedStyle(node).visibility === 'hidden') continue;
                 if (node.closest('[data-testid="stPopoverBody"]')) continue;
-                const text = words(node);
+                const text = words(node) || (button ? node.getAttribute('aria-label') || node.title || 'unnamed' : '');
                 if (button || texts.includes(text) && !node.children.length)
                     found.push({kind: button ? 'button' : 'text', text, x: box.x, y: box.y + box.height / 2});
             }
@@ -204,11 +165,15 @@ class Browser:
         }""", [label, within])
         self.page.locator("button").nth(one(found, f"The button {label}")).click()
 
-    def open(self, label):
+    def shut(self):
+        """Close an open menu. Choosing an entry leaves its menu open, where it covers what is below it."""
         body = self.page.locator('[data-testid="stPopoverBody"]:visible')
-        if body.count():  # Choosing an entry leaves its menu open, and a click on the button would only close it.
+        if body.count():
             self.page.keyboard.press("Escape")
             body.wait_for(state="hidden")
+
+    def open(self, label):
+        body = self.page.locator('[data-testid="stPopoverBody"]:visible')
         self.click(label)
         body.get_by_role("button").first.wait_for()  # The menu is shown a moment before its entries.
         if label == "All projects":
@@ -219,16 +184,17 @@ class Browser:
         if menu:
             self.open(menu)
             self.click(label, '[data-testid="stPopoverBody"]')
+            self.settle()
+            self.shut()
         else:
             self.click(label)
-        self.settle()
+            self.settle()
 
     def menu(self, label):
         body = self.open(label)
         found = [("button", plain(text)) for text in body.get_by_role("button").all_inner_texts()]
         found += [("caption", plain(text)) for text in body.locator('[data-testid="stCaptionContainer"]').all_inner_texts()]
-        self.page.keyboard.press("Escape")
-        body.wait_for(state="hidden")
+        self.shut()
         return found
 
     def panel(self):
@@ -295,6 +261,11 @@ def observe(make, fixture, names):
             elif kind == "button" and text in names:
                 found.append(dict(id="shortcut-" + re.sub(r"[^a-z0-9]+", "-", text.lower()), role="button", label=text,
                                   region=SHORTCUTS, row=row))
+            elif kind == "button":  # Anything else that can be pressed, so that nothing comes or goes unseen.
+                name = "other-" + (re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "button")
+                number = sum(row["id"].startswith(name) for row in found)
+                found.append(dict(id=name + (f"-{number + 1}" if number else ""), role="button", label=text[:200],
+                                  region="Rest of the page", row=row))
         return found
 
     def switch(page):
@@ -338,15 +309,16 @@ def observe(make, fixture, names):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--browser", metavar="CHROMIUM", help="Measure in this Chromium. Needs Playwright")
+    parser.add_argument("--browser", metavar="CHROMIUM", help="Use this Chromium")
     browser = parser.parse_args().browser
     fixture = json.loads((ROOT / FIXTURE).read_text(encoding="utf-8"))
     folder = Path(tempfile.mkdtemp(prefix="rockflow-probe-"))
     try:
         home, names = prepare(folder, fixture)
         os.environ["ROCKFLOW_DASHBOARD_HOME"] = str(home)
-        report = observe(lambda: Browser(home, fixture, names, browser) if browser else Layout(home, fixture, names),
-                         fixture, names)
+        report = observe(lambda: Browser(home, fixture, names, browser), fixture, names)
+    except Unavailable as exc:
+        report = {"unavailable": str(exc)}
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print("ROCKFLOW_UI_PROBE " + json.dumps(report), flush=True)

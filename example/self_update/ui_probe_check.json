@@ -2,6 +2,7 @@
   "name": "ui-probe",
   "kind": "behavioral",
   "argv": ["{python}", "tests/ui_probe_dashboard.py"],
+  "timeout": 300,
   "always": false,
   "baseline": true,
   "ui_probe": true,

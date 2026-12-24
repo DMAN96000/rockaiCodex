@@ -28,7 +28,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from example.dashboard import fixture  # noqa: E402
 from example.self_update.model import HEADER, NOTE, NOTE_PATH  # noqa: E402
 from rockflow import launcher, release, ui_requests  # noqa: E402
-from rockflow.core import load, save  # noqa: E402
+from rockflow.core import Stop, load, save  # noqa: E402
 from rockflow.git import GitRepo  # noqa: E402
 from rockflow.workspace import Workspace  # noqa: E402
 
@@ -84,11 +84,18 @@ class HeaderCandidates(unittest.TestCase):
         status, reason = self.verdict()
         self.assertEqual(status, ui_requests.VERIFIED, reason)
 
-    def test_measured_in_a_browser_the_rows_and_results_are_the_same(self):
-        self.app.write_text(self.header, encoding="utf-8")
-        for project in (ROOT, self.changed):
-            with self.subTest(project=project.name):
-                self.assertEqual(self.report(project, "--browser", CHROMIUM), self.report(project))
+    def test_a_header_that_is_right_in_the_program_and_wrong_on_the_page_is_stopped(self):
+        """The same Streamlit layout every time. Only the style sheet differs, so only the drawn page shows it."""
+        style = self.changed / "rockflow" / "dashboard" / "style.css"
+        text = style.read_text(encoding="utf-8")
+        self.addCleanup(style.write_text, text, encoding="utf-8")
+        for rule in ("display: none !important", "visibility: hidden !important", "opacity: 0 !important",
+                     "position: fixed !important; left: -400px !important", "transform: translateY(120px) !important",
+                     "pointer-events: none !important"):
+            with self.subTest(rule=rule):
+                style.write_text(text + "\n.st-key-open-settings { " + rule + "; }\n", encoding="utf-8")
+                status, reason = self.verdict()
+                self.assertNotEqual(status, ui_requests.VERIFIED, reason)
 
     def test_the_wrong_header_is_stopped_although_its_source_names_every_control(self):
         gear = "        gear()\n        with st.popover(\"History\""
@@ -120,9 +127,11 @@ class SelfUpdate(unittest.TestCase):
         self.config = root / "rockflow.json"
         unit = fixture.regression(["tests/" + TESTS])
         unit["argv"] += ["-b", "-p", TESTS]  # Buffered: Streamlit writes warnings into the listing otherwise.
+        probe = load(UPDATE / "ui_probe_check.json")
+        probe["argv"] += ["--browser", CHROMIUM]
         save(self.config, {"repo": "source", "storage": "rockflow.runs", "base": "main", "read": ["*"], "write": ["*"],
                            "corrections": 1, "adapter": "example.self_update.model:SelfUpdateModel", "model_options": {},
-                           "checks": [unit, load(UPDATE / "ui_probe_check.json")]})
+                           "checks": [unit, probe]})
         self.pictures = os.environ.get("ROCKFLOW_SCREENSHOTS")
 
     def commit(self, message):
@@ -184,7 +193,7 @@ class SelfUpdate(unittest.TestCase):
     def shown(self, page, control):
         """Wait for a control, or fail with what the last request ended with."""
         try:
-            control.wait_for(timeout=60000)
+            control.wait_for(timeout=240000)  # The probe opens a browser on both versions.
         except Exception as exc:
             self.picture(page, "stopped")
             raise AssertionError(json.dumps([(run["request"][:60], run["status"], run.get("error"), run.get("question"))
@@ -208,6 +217,36 @@ class SelfUpdate(unittest.TestCase):
         found = {name: middle(page.locator("button:visible", has_text=name).first)
                  for name in ("All projects", "Settings", "History", "Chats", "New Chat", "Run panel")}
         return dict(found, RockFlow=middle(page.locator(".rf-brand")), title=middle(page.locator(".rf-chat-title")))
+
+    def test_the_engine_never_offers_a_header_whose_page_hides_a_control(self):
+        """The requested edits plus one style rule, through the real engine: the program is right, the page is not."""
+        import example.self_update.model as scripted
+        from unittest.mock import patch
+        change, style = scripted.SelfUpdateModel._change, "rockflow/dashboard/style.css"
+        text = (self.source / style).read_text(encoding="utf-8")
+        line = text.rstrip("\n").splitlines()[-1]
+        end = text[text.rindex("\n", 0, text.rindex(line) - 1):] if text.count(line) > 1 else line + "\n"
+        self.assertEqual(text.count(end), 1)
+        hidden = dict(path=style, old=end, new=end + ".st-key-open-settings { display: none !important; }\n")
+        # Without the project's own header test, which stops this candidate too: here the probe has to do it alone.
+        raw = load(self.config)
+        raw["checks"][0]["argv"][-1] = "test_dashboard_launcher.py"
+        save(self.config, raw)
+        release._register(Workspace(self.dash), self.config, "rockflow")
+        ws = Workspace(self.dash)
+        chat = ws.create_conversation("rockflow")["id"]
+        with patch.object(scripted.SelfUpdateModel, "_change", staticmethod(lambda ctx: change(ctx) + [hidden])):
+            run = ws.send(chat, HEADER)
+            self.assertEqual(run["status"], "needs_input", run.get("error"))
+            run = ws.send(chat, f"Run reviewed tests {run['id']} {run['test_review_tree']}")
+        # Kept to look at, as for any control the probe no longer finds. Accept is withheld and names the control.
+        seen = run["proof_of_fix"]["ui_behavior"]["request"]
+        self.assertEqual(seen["status"], "unverified")
+        self.assertIn('Settings (button "settings") is not on the candidate page', json.dumps(seen).replace('\\"', '"'))
+        self.assertFalse(ws.acceptance("rockflow", run["id"])["eligible"])
+        with self.assertRaises(Stop):
+            ws.accept("rockflow", run["id"], run["commit"])
+        self.assertEqual(self.repo.head("main"), self.first)
 
     def test_an_accepted_header_change_becomes_the_running_release(self):
         tree = self.repo.output("rev-parse", "HEAD^{tree}")

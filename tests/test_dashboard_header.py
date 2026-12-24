@@ -132,11 +132,65 @@ class Verdict(unittest.TestCase):
         self.assertIn("it reports no row for", requirement["unresolved"])
         self.assertFalse(ui_requests.resolved(dict(requirement, probe="ui-probe")))
 
-    def test_a_part_that_names_nothing_on_the_page_is_said(self):
-        requirement = ui_requests.resolve(ui_requests.parse(REQUEST + " Remove the weather panel."), self.original)
-        self.assertEqual(requirement["unmatched"], ["remove the weather panel"])
-        self.requirement = dict(requirement, probe="ui-probe")
-        self.assertIn('Not checked, because it names nothing the probe lists: "remove the weather panel".', self.verdict()[1])
+    def test_a_part_that_is_not_read_or_names_nothing_is_never_verified(self):
+        """The page is the requested one in everything else. Each of these says something the candidate did not do."""
+        lead = "Move All projects, Settings, History, Chats and New Chat onto the same row as the RockFlow title"
+        for request, part in ((REQUEST + " Remove the weather panel.", "remove the weather panel"),
+                              (REQUEST + " Hide the Settings button.", "Hide the Settings button"),
+                              (REQUEST + " The Run panel button should be removed.", "The Run panel button should be removed"),
+                              (REQUEST + " Move Run panel above Chats.", "Move Run panel above Chats"),
+                              (REQUEST + " Remove everything except the Run panel toggle.",
+                               "Remove everything except the Run panel toggle"),
+                              (lead + " and remove the reading-room shortcut.", "and remove the reading-room shortcut")):
+            with self.subTest(part=part):
+                self.requirement = dict(ui_requests.resolve(ui_requests.parse(request), self.original), probe="ui-probe")
+                if request.startswith(REQUEST):
+                    status, reason, unverified = self.verdict()
+                    self.assertEqual((status, unverified), (ui_requests.UNVERIFIED, ["control"]), reason)
+                    self.assertIn(json.dumps(part), reason)
+                else:
+                    self.assertEqual(self.requirement["unread"], [part])
+        for request in (" Do not remove the Run panel toggle.", " Leave everything else as it is.", " Preserve the chat title."):
+            with self.subTest(request=request):
+                requirement = ui_requests.resolve(ui_requests.parse(REQUEST + request), self.original)
+                self.assertEqual(ui_requests.unchecked(requirement), "")
+
+    def test_a_kept_control_the_probe_did_not_operate_is_not_verified(self):
+        for report in (self.original, self.candidate):
+            del report["actions"]["run-panel-toggle"]
+        status, reason, unverified = self.verdict()
+        self.assertEqual((status, unverified), (ui_requests.UNVERIFIED, ["action"]), reason)
+        self.assertIn("did not operate Run panel", reason)
+
+    def test_the_title_moved_down_to_the_controls_is_not_the_requested_row(self):
+        self.candidate = copy.deepcopy(self.original)
+        self.candidate["elements"] = [row for row in self.candidate["elements"] if not row["region"]]
+        self.find("rockflow-title")["row"] = 1
+        status, reason, _ = self.verdict()
+        self.assertEqual(status, ui_requests.CONTRADICTED, reason)
+        self.assertIn("are placed differently to each other", reason)
+
+    def test_a_removed_control_that_comes_back_under_another_label_is_not_gone(self):
+        self.candidate["elements"].append(element("other-open-reading-room", "Open reading-room", 0))
+        status, reason, _ = self.verdict()
+        self.assertEqual(status, ui_requests.CONTRADICTED, reason)
+        self.assertIn("is new on the candidate page, and the request does not ask for it", reason)
+
+    def test_a_removal_that_names_two_controls_is_asked_about_unless_it_names_them_all(self):
+        self.original["elements"] += [element("import-top", "Import", 1, region="Toolbar"),
+                                      element("import-low", "Import", 2, region="Footer")]
+        asked = ui_requests.resolve(ui_requests.parse(REQUEST + " Remove the Import button."), self.original)
+        self.assertIn("The original page has 2", asked["question"])
+        both = ui_requests.resolve(ui_requests.parse(REQUEST + " Remove the Import buttons."), self.original)
+        self.assertEqual(len(both["removed"]), 3)
+
+    def test_a_label_that_holds_and_is_one_control(self):
+        self.original["elements"].append(element("save-close", "Save and close", 2))
+        for request, controls in (("Move the Save and close button above the RockFlow title.", None),
+                                  ("Move Save and close and Settings above the RockFlow title.", ["save-close", "settings"])):
+            requirement = ui_requests.resolve(ui_requests.parse(request), self.original)
+            self.assertEqual(controls or requirement["control"]["id"],
+                             [row["id"] for row in requirement["controls"]] if controls else "save-close")
 
     def test_contradictory_wording_is_asked_about(self):
         asked = ui_requests.resolve(ui_requests.parse(REQUEST + " Remove the History button."), self.original)
@@ -162,6 +216,8 @@ class RegisteredProbe(unittest.TestCase):
                               universal_newlines=True)
         self.assertEqual(done.returncode, 0, done.stderr[-2000:])
         report = ui_requests.read(done.stdout)
+        if report.get("unavailable"):
+            self.skipTest(report["error"])
         self.assertNotIn("error", report)
         rows = {row["id"]: row.get("row") for row in report["elements"]}
         self.assertLessEqual({"rockflow-title", "chat-title", "run-panel-toggle", *MOVED}, set(rows))

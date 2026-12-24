@@ -1,5 +1,7 @@
-"""The one launcher of an installed RockFlow. It is part of every release: whichever release is made current has its
-copy of this file put, unchanged, into the release home as rockflow_launcher.py; the notebook or `streamlit run` entry point calls main() on every page run.
+"""The one launcher of an installed RockFlow. The import copies this file from the release,
+unchanged, into the release home as rockflow_launcher.py, and only an import replaces it: publishing an update leaves
+it alone, so that the launcher in place always is one that the release before and the new one were started with. The
+notebook or `streamlit run` entry point calls main() on every page run.
 
     HOME/rockflow_launcher.py   this file
     HOME/host.json              host settings: source repository, dashboard home, adapter directories
@@ -9,7 +11,7 @@ copy of this file put, unchanged, into the release home as rockflow_launcher.py;
 It uses only the standard library and never imports rockflow before it has chosen a release, so one process loads
 one release and keeps it: switching release.json changes nothing in a process that is already running.
 
-A release that was just switched to is "starting" until a new process has loaded exactly its files and rendered the
+Every process reports which files it really loaded once it has drawn the dashboard. A release that was just switched to is "starting" until a new process has loaded exactly its files and rendered the
 dashboard once. If it raises first, or the process that tried it is gone, the previous release is put back and run.
 """
 from contextlib import contextmanager
@@ -167,13 +169,13 @@ def _vanished(attempt):
 
 
 # ------------------------------------------------------------------ choosing and loading
-def install(home, directory):
-    """Make a release's own launcher the installed one, in one step."""
-    source, target = Path(directory) / "rockflow" / "launcher.py", Path(home) / (NAME + ".py")
+def install(home, source):
+    """Make source the installed launcher, in one step."""
+    target = Path(home) / (NAME + ".py")
     fd, temporary = tempfile.mkstemp(dir=str(home), prefix=".launcher-")
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(source.read_bytes())
+            stream.write(Path(source).read_bytes())
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, target)
@@ -191,11 +193,12 @@ def restore(home, release, reason):
             return True  # Another process already did.
         previous = state.get("previous")
         state.update(reason=reason[:2000], attempt=None)
+        if (state.get("loaded") or {}).get("process") == process():
+            state["loaded"] = None  # Of the program this process replaced. What it runs now has to report itself.
         event(state, "deployment_failed", release, reason=reason[:500])
         if previous:
             state.update(status="deployment_failed", target=release, current=previous, previous=None)
             event(state, "restored", previous)
-            install(home, Path(home) / "releases" / identity(previous)["commit"])
         write(home, state)
         return bool(previous)
 
@@ -252,7 +255,7 @@ def _select():
     sys.dont_write_bytecode = True  # Release directories stay exactly as published, in child processes too.
     os.environ.update({"PYTHONDONTWRITEBYTECODE": "1", DASHBOARD_VARIABLE: str(host["dashboard_home"]),
                        HOME_VARIABLE: str(home)})
-    _active = dict(release, home=home, directory=directory, paths=paths, confirmed=not starting, check=spec)
+    _active = dict(release, home=home, directory=directory, paths=paths, confirmed=False, starting=starting, check=spec)
     return _active
 
 
@@ -282,12 +285,14 @@ def _confirm(active):
     else:
         with state_lock(active["home"]):
             state = read(active["home"])
-            if (state.get("current") or {}).get("commit") == active["commit"] and state.get("status") == "starting":
-                state.update(status="deployed", loaded=receipt, attempt=None, target=None, reason="")
-                event(state, "deployed", active, process=receipt["process"][0])
+            if (state.get("current") or {}).get("commit") == active["commit"]:
+                state["loaded"] = receipt  # Every process says what it runs, a plain restart included.
+                if state.get("status") == "starting":
+                    state.update(status="deployed", attempt=None, target=None, reason="")
+                    event(state, "deployed", active, process=receipt["process"][0])
                 write(active["home"], state)
                 news = True
-    active["confirmed"] = True
+    active.update(confirmed=True, receipt=receipt)
     return news
 
 
@@ -306,10 +311,10 @@ def main():
         dashboard()
         if not active["confirmed"] and _confirm(active):
             import streamlit
-            streamlit.rerun()  # The page was drawn while the release was still starting.
+            streamlit.rerun()  # The page was drawn before this process had reported what it runs.
     except BaseException as exc:
-        if active["confirmed"] or _flow(exc) or not isinstance(exc, Exception):
-            raise
+        if active["confirmed"] or not active["starting"] or _flow(exc) or not isinstance(exc, Exception):
+            raise  # A release that already started is not taken back for an error of one page.
         reason = f"It did not start: {type(exc).__name__}: {exc}"
         if active["check"]:
             receipt = Path(active["check"]["receipt"])
