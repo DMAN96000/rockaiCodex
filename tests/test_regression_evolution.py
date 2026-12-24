@@ -673,6 +673,24 @@ class NewModule(Garden):
         run = self.ready(new, VALUE, dict(path=ADDED, old="", new=more), request=REQUEST + " Also add words(text), which splits it.")
         self.assertEqual(len(run["proof_of_fix"]["test_evolution"]["tests"]), 3)
 
+    def test_every_test_it_really_collects_is_reviewed_or_it_stops(self):
+        slug = 'self.assertEqual(notes.slug("RED MOSS"), "red_moss")\n'
+        self.commit("tests/support.py", "import unittest\nimport notes\n\n\nclass Shared(unittest.TestCase):\n    def test_extra(self):\n        " + slug)
+        for name, more in {
+                "assigned": self.MORE + "\n\ndef extra(self):\n    " + slug + "\n\nMore.test_extra = extra\n",
+                "inherited from elsewhere": self.MORE.replace("import notes\n", "import notes\nfrom support import Shared\n").replace(
+                    "More(unittest.TestCase)", "More(Shared)"),
+                "written but never collected": self.MORE + "\n\nclass Never:\n    def test_extra(self):\n        " + slug,
+        }.items():
+            with self.subTest(name):
+                self.again()
+                self.held(self.finish(CODE, VALUE, dict(path=ADDED, old="", new=more)), "test_extra")
+
+    def test_tests_it_inherits_within_itself_are_reviewed(self):
+        more = self.MORE + "\n\nclass Again(More):\n    pass\n"
+        run = self.ready(CODE, VALUE, dict(path=ADDED, old="", new=more))
+        self.assertIn(self.NEW, [r["test"] for r in run["proof_of_fix"]["test_evolution"]["tests"]])
+
     def test_it_may_have_its_own_setup_and_base_class(self):
         more = self.MORE.replace("class More(unittest.TestCase):", "class Shared(unittest.TestCase):\n    def setUp(self):\n"
                                  "        self.plant = 'Tall Red Fern'\n\n\nclass More(Shared):").replace('"Tall Red Fern"', "self.plant")

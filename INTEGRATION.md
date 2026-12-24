@@ -739,8 +739,9 @@ retired, and a new test cannot bring a new import, because imports may not chang
 original code, revised on the candidate, revised on the original, original on the candidate. The revised suite includes
 new test modules, and each check accounts for the tests it collects. A new module that needs new code may fail to load on
 the original; that is recognized for modules directly in the discovery folder. With `-t`, in a package, or when its class
-or module setup needs the new code, the change stops as unverified, and so does one that defines its tests conditionally
-or needs a new helper or data file. The engine also composes
+or module setup needs the new code, the change stops as unverified. So does a new module that
+needs a new helper or data file, or whose tests are not all written in it as methods of a collected class (assigned,
+conditional, or inherited from another module). The engine also composes
 modules from the original's text with one revised assertion at a time, and with all of them and nothing the candidate
 added or strengthened, so a first failure cannot hide a second one. Every collected identity must have the expected outcome, and every
 expected failure must be at its revised assertion. With `n` the most revisions in one test, that is up to `2n + 3`

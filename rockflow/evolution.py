@@ -1058,7 +1058,19 @@ def reconciled(plan_, check):
             for name in _names(plan_, check, row, False)}
 
 
-def original_problem(plan_, check, original):
+def _unmapped(plan_, check, candidate):
+    """Where the tests a new module really has differ from the ones its source shows, which are the ones reviewed."""
+    shown = {f"{discovered_module(check, row['path'])}.{cls}.{row['key'][1]}" for row in plan_.rows
+             if row.get("fresh") and discovered_module(check, row["path"])
+             for cls in _inherited(plan_.modules[row["path"]][1], row["key"])}
+    return sorted(shown ^ _fresh(plan_, check, candidate))
+
+
+def original_problem(plan_, check, original, candidate):
+    unmapped = _unmapped(plan_, check, candidate)
+    if unmapped:
+        return ("the tests written in a new module are not the ones that ran, so they cannot be reviewed one by one: "
+                + ", ".join(unmapped[:8]))
     outcomes, claimed = original.get("unittest_outcomes") or {}, set()
     for row in plan_.rows:
         if row["change"] == "added" or (row["was"] and row["was"] != row["key"]):
