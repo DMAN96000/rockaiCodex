@@ -240,12 +240,23 @@ class KnownEvidence(Recovery):
         self.assertEqual([(read["path"], read["start"]) for read in held(last)], [(A, 1), ("web/site.css", 1), (B, 1)])
 
     def test_the_widest_of_three_nested_readings_stays_when_the_middle_one_is_left_out(self):
-        self.planned_with({"path": A, "start": 1, "lines": 30}, "web/site.css")
-        state = self.start([reads({"path": A, "lines": 70}), reads({"path": A, "lines": 90}), reads({"path": B, "lines": 60}),
-                            edits(FONT)], budgets={"context_bytes": 15800})
+        """Room is left for the middle one's own text to go, and not for putting back what the widest one holds."""
+        def last(budget):
+            self.planned_with({"path": A, "start": 1, "lines": 40}, "web/site.css")
+            state = self.start([reads({"path": A, "lines": 70}, {"path": B, "lines": 60}), reads({"path": A, "lines": 140}),
+                                reads({"path": B, "start": 100, "lines": 20}), edits(FONT)], budgets={"context_bytes": budget})
+            return state, self.model.contexts("implement")[-1]
+
+        def size(lines):
+            return sum(len(line) + 2 for line in whole.splitlines()[:lines])
+
+        _, everything = last(60000)
+        whole = next(read["text"] for read in held(everything) if read["path"] == A)
+        self.doCleanups()
+        self.setUp()
+        state, kept = last(len(json.dumps(everything)) - size(60) + size(40) // 2)
         self.assertTrue(self.events(state, "context_compacted"))
-        last = self.model.contexts("implement")[-1]
-        self.assertEqual([len(read["text"].splitlines()) for read in held(last) if read["path"] == A], [90])
+        self.assertEqual([len(read["text"].splitlines()) for read in held(kept) if read["path"] == A], [140])
 
     def test_every_window_the_planner_read_is_supplied_or_named(self):
         self.planned_with(*({"path": A, "start": 1 + 30 * index, "lines": 10} for index in range(6)))
