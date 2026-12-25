@@ -1033,6 +1033,13 @@ candidate has only such assertions, RockFlow asks the implementer once,
 before any approval, for a declared check, and says how to write one. Without
 it the candidate still stops as unverified, with its patch kept.
 
+A declaration that cannot be read, or that names a fixture which is missing or
+changed by the candidate, goes back to the implementer with the exact problem
+and the format, before anything runs. This happens at most twice in a run and
+takes no correction from the change. A report line that cannot be read is
+found only by the approved run; it goes back once, within the correction
+limit. The corrected candidate is a new one and needs its own approval.
+
 What a declared check observes must also be what the request names: the words
 of its `control` have to be in what the request asks for, not in an aside such
 as "leave Print as it is". Its action and the texts its own code uses may not

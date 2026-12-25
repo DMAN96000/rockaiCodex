@@ -328,6 +328,33 @@ def approved_fixtures(repo, base, tree, declared):
                    if fixture(repo, base, tree, row["fixture"])["origin"] == "approved"})
 
 
+def fixture_problem(repo, base, tree, declared):
+    """Why a declared check's fixture cannot be fed to both versions, or ""."""
+    for row in declared.values():
+        origin = fixture(repo, base, tree, row["fixture"])["origin"]
+        if origin in ("missing", "changed"):
+            return (f"{row['module']}: the fixture {row['fixture']} of {row['test']} "
+                    + ("is not in the candidate." if origin == "missing" else
+                       "is changed by the candidate, so the original and the candidate would not be fed the same file."))
+    return ""
+
+
+def unreadable(rows):
+    """What the declared checks that ran did not report in a form that can be read, or "". A wrong result, a missing
+    control and a skip are findings, not this."""
+    return " ".join(row["reason"] for row in rows.values() if row["fixture"]["origin"] in ("approved", "project")
+                    and row["outcome"] == "unobserved" and row.get("check")
+                    and any(row[side]["reported"] in ("", "ambiguous", "unusable") for side in ("baseline", "candidate")))[:1500]
+
+
+def correction(problem):
+    """The implementer's next instruction about its own declared check."""
+    return {"display_check": dict(problem=problem, format=HOW_TO_DECLARE, instruction=(
+        "Correct only the declared check, its report or its fixture. Keep the program change exactly as it is, and keep "
+        "the project's own fixture files and tests unchanged: add a new small data file where none fits. Request a "
+        "replan if a file is outside the plan."))}
+
+
 def _side(status, record):
     record = record or {}
     side = dict(status=status, reported=record.get("status", ""))

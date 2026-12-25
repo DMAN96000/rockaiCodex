@@ -1746,9 +1746,63 @@ class ReworkedDisplay(Board):
         silent = self.OBSERVED.replace("        page_driver.report(self, displayed=displayed)\n", "")
         self.assertNotEqual(silent, self.OBSERVED)
         run = self.run_request(self.REQUEST, [edit(APP, self.REWORDED), added(self.ORDINARY)],
-                               [edit(self.ORDINARY, silent, ADDED)])
+                               [edit(self.ORDINARY, silent, ADDED)], [])
         self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
         self.assertEqual(self.rows(run)[PRESS]["outcome"], "unobserved")
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+
+    def test_a_plan_a_fixture_and_two_formats_are_corrected_without_the_operator(self):
+        """One request meets the protected test policy, a fixture that is not there, a declaration that cannot be read and
+        a report line that cannot be read. Each goes back to the implementer; the operator only approves candidates."""
+        missing = self.OBSERVED.replace(FIXTURE, "tests/fixtures/absent.json")
+        malformed = self.OBSERVED.replace('"expected"', '"expects"', 1)
+        silent = self.OBSERVED.replace("        page_driver.report(self, displayed=displayed)\n", "")
+        self.model = Model([[edit(APP, self.REWORDED), added(missing)], [edit(missing, malformed, ADDED)],
+                            [edit(malformed, silent, ADDED)], [edit(silent, self.OBSERVED, ADDED)]])
+        planned, script = [], self.model.complete
+
+        def complete(role, system, ctx):
+            reply = script(role, system, ctx)
+            if role == "plan" and "paths" in reply:
+                planned.append(ctx)
+                if len(planned) == 1:
+                    reply["paths"] = reply["paths"] + [EXISTING]
+            return reply
+        self.model.complete = complete
+        chat = self.ws.create_conversation("board")["id"]
+        with patch("rockflow.conversation.load_model", return_value=self.model):
+            first = self.ws.send(chat, self.REQUEST)
+            self.assertEqual(first["status"], "needs_input", first.get("error"))
+            self.assertEqual((len(planned), self.model.implement_calls), (2, 3))
+            self.assertNotIn(EXISTING, first["plan"]["paths"])
+            self.assertFalse(any(attempt.get("checks") for attempt in first["attempts"]))  # Found without running anything.
+            told = [json.dumps(feedback) for feedback in self.model.feedback]
+            self.assertIn("tests/fixtures/absent.json of " + PRESS + " is not in the candidate", told[1])
+            self.assertIn("needs exactly fixture, control, action, expected", told[2])
+            second = self.ws.send(chat, approval(first))
+            # The page was not read: another candidate, so another approval. The first one covers nothing of it.
+            self.assertEqual(second["status"], "needs_input", second.get("error"))
+            self.assertNotEqual(second["test_review_tree"], first["test_review_tree"])
+            self.assertIn("without reporting what the UI displayed", json.dumps(self.model.feedback[3]))
+            self.assertIn(ui_observations.MARKER + " {", json.loads(json.dumps(self.model.feedback[3]))["display_check"]["format"])
+            self.assertEqual(self.model.reviewed, [])
+            with self.assertRaises(Stop):
+                self.ws.send(chat, approval(second).replace(second["test_review_tree"], first["test_review_tree"]))
+            run = self.ws.send(chat, approval(second))
+        self.assertEqual(run["proof_of_fix"]["status"], ui_observations.DEMONSTRATED, run.get("error"))
+        self.assertEqual((self.model.implement_calls, len(self.model.reviewed)), (4, 1))
+        self.assertEqual(self.repo.git("cat-file", "blob", run["candidate_tree"] + ":" + EXISTING).decode(), EXISTING_TEST)
+        self.assert_accepted(run, self.REWORDED)
+
+    def test_a_declaration_that_stays_malformed_stops_before_any_approval(self):
+        malformed = [self.OBSERVED.replace('"expected"', word, 1) for word in ('"expects"', '"wanted"', '"shown"', '"result"')]
+        run = self.run_request(self.REQUEST, [edit(APP, self.REWORDED), added(malformed[0])],
+                               *[[edit(old, new, ADDED)] for old, new in zip(malformed, malformed[1:])])
+        self.assertEqual((run["status"], run["failure_category"]), ("blocked", "verification"))
+        self.assertIn("needs exactly fixture, control, action, expected", run["error"])
+        self.assertLessEqual(self.model.implement_calls, 3)
+        self.assertNotIn("test_review_tree", run)
+        self.assertEqual(self.model.reviewed, [])
         self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
 
     def test_nothing_runs_without_the_approval_of_this_exact_candidate(self):
@@ -1852,8 +1906,8 @@ class NewButton(Board):
     app = BARE
     REQUEST = "Put an Export button under the task table that reports how many tasks were exported."
 
-    def new_button(self, test, request=REQUEST):
-        return self.run_request(request, [edit(BARE, APP), added(test)])
+    def new_button(self, test, request=REQUEST, then=()):
+        return self.run_request(request, [edit(BARE, APP), added(test)], *then)
 
     def test_a_new_button_is_absent_on_the_original_and_works_on_the_candidate(self):
         run = self.new_button(ui_test(declared(PRESS, EXPORTED, "press Export", "absent"), [ACTION]))
@@ -1886,7 +1940,7 @@ class NewButton(Board):
         self.assertFalse(self.ws.acceptance("board", manual["id"])["eligible"])
         run = self.run_request(self.REQUEST, [edit(BARE, with_helper), added(broken)])
         self.assert_blocked(run, "ui_setup_failure", "setup", "could not be set up on the original")
-        run = self.new_button(silent)
+        run = self.new_button(silent, then=[[]])  # Asked once to correct the report, and it changes nothing.
         self.assert_blocked(run, "ui_unobserved", "observation", "without reporting what the UI displayed")
         run = self.new_button(wrong)  # The candidate's own check fails: a wrong result is never a candidate.
         checked = [attempt for attempt in run["attempts"] if attempt.get("checks")]

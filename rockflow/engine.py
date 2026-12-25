@@ -3714,7 +3714,26 @@ class Engine:
             base_files = repo.entries(state["base"])
             cases = changed_cases(repo, state["base"], tree, paths, selected)
             # Changed tests their module declares as observations of displayed UI behavior. Read as a literal.
-            ui_declared = ui_observations.declarations(repo, tree, cases, state["base"])
+            # One that cannot be read, or names a fixture both versions cannot share, is the implementer's to correct,
+            # before anyone is asked to approve anything. Nothing ran, so it takes no correction from the change itself;
+            # it has a bound of its own: two different problems in one run.
+            try:
+                ui_declared, malformed = ui_observations.declarations(repo, tree, cases, state["base"]), None
+            except Stop as exc:
+                ui_declared, malformed = {}, exc
+            problem = str(malformed) if malformed else ui_observations.fixture_problem(repo, state["base"], tree, ui_declared)
+            told = state.get("display_check_problems", [])
+            if (problem and self.cfg.corrections and state.get("approved_test_tree") != tree and problem not in told
+                    and len(told) < 2):
+                state["attempts"].pop()
+                state.update(verify_checkpoint=False, display_check_problems=told + [problem],
+                             feedback=ui_observations.correction(problem))
+                if attempt["edited"]:
+                    state.setdefault("staged_summaries", []).append(reply["summary"])
+                record.note("verification_incomplete", reason="display_check_malformed", problem=problem[:600])
+                continue
+            if malformed:
+                raise malformed
             # A request that places, moves or replaces a control is decided by that control, its place and its click
             # result, however the original's source writes it and whatever else the candidate's tests show: an ordinary
             # test never says which control it observed. Only the project's UI probe, or for a new control a declared
@@ -4142,6 +4161,16 @@ class Engine:
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
                                       preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep)
+                unread = ui_observations.unreadable(proof["ui_behavior"]["observations"])
+                if (unread and (needs_comparison or changes_existing) and proof["status"] == "not_demonstrated"
+                        and not state.get("requested_display_report") and self._may_correct(state)):
+                    # The page was never read, so nothing is known against the change. Whatever is corrected is another
+                    # candidate: this approval and these results do not carry over to it.
+                    state.update(verify_checkpoint=False, requested_display_report=True,
+                                 feedback=ui_observations.correction(unread))
+                    attempt["proof"] = proof
+                    record.note("verification_incomplete", reason="display_report_unreadable", problem=unread[:600])
+                    continue
                 if astray and proof["status"] == ui_observations.DEMONSTRATED:
                     proof["ui_behavior"]["blocker"] = dict(issue="other_subject", correct=ui_requests.OBSERVE_REQUESTED)
                     proof.update(status="not_demonstrated", reason_code="ui_request_not_observed",

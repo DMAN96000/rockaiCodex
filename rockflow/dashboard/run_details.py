@@ -128,12 +128,13 @@ def _answer(record):
     return "\n".join(lines + ([f"Suggested verification: {verification}"] if verification else []))
 
 
-def _withheld(row, hidden):
-    """A hidden check's output stays with the operator. An older row does not say, so the project's settings do."""
-    return row["visibility"] == "hidden" if "visibility" in row else hidden is None or row["name"] in hidden
+def _withheld(row, visibility):
+    """A hidden check's output stays with the operator. An older row does not say, so the project's settings do. Anything
+    that is not known to be shown is withheld: an unknown value, and a check the settings no longer have."""
+    return (row["visibility"] if "visibility" in row else (visibility or {}).get(row["name"])) not in ("visible", "contract-only", "")
 
 
-def _attempt(attempt, last, hidden):
+def _attempt(attempt, last, visibility):
     lines = [f"### Attempt {attempt.get('number', '')}", attempt.get("summary", "")]
     for row in attempt.get("checks") or []:
         outcome = V.check_outcome(row)
@@ -142,7 +143,7 @@ def _attempt(attempt, last, hidden):
         lines.append(f"- Check {row['name']}: {outcome}" + (f" ({', '.join(counts)})" if counts else ""))
         # Masked before it is cut: a cut can take away the part that shows what the rest is.
         output = masked((row.get("error", "") + "\n" + row.get("output", "")).strip())
-        if outcome != "Passed" and output and _withheld(row, hidden):
+        if outcome != "Passed" and output and _withheld(row, visibility):
             lines.append("  Output withheld: this check is hidden, or its visibility is unknown. The Checks tab has it.")
         elif outcome != "Passed" and output:
             lines.append(_block(_cut(output, OUTPUT if last else OUTPUT // 4, keep_end=True)))
@@ -168,9 +169,9 @@ def _proof(run):
     return "\n".join(lines)
 
 
-def text(record, *, project, patch=None, bundle="", hidden=()):
+def text(record, *, project, patch=None, bundle="", visibility=None):
     """The whole run as Markdown. record: a turn as Workspace.view gives it. patch: Workspace.candidate_patch's reading.
-    hidden: Workspace.hidden_checks, for rows recorded before a check's visibility was."""
+    visibility: Workspace.check_visibility, for rows recorded before a check's visibility was."""
     run, status = record.get("run") or {}, record["status"]
     parts = [("", "# RockFlow run details\nContains project code, messages and test output. Text that looks like a "
                   "credential is masked.\n\n"
@@ -201,7 +202,7 @@ def text(record, *, project, patch=None, bundle="", hidden=()):
         parts.append(("Changes", patch["label"] + "\n" + shown()))
     attempts = run.get("attempts") or []
     if attempts:
-        parts.append(("Checks and review", "\n\n".join(_attempt(item, item is attempts[-1], hidden) for item in attempts)))
+        parts.append(("Checks and review", "\n\n".join(_attempt(item, item is attempts[-1], visibility) for item in attempts)))
     if run.get("proof_of_fix"):
         parts.append(("Proof", _proof(run)))
     earlier = [f"- {item.get('id', '')}: {item.get('status', '')}. {item.get('error') or ''}" for item in record.get("earlier") or []]

@@ -22,7 +22,8 @@ PATCH = {"state": "changes", "label": "Base aaa → checkpoint bbb", "diff": "di
 
 class RunDetailsTests(unittest.TestCase):
     def text(self, record, patch=PATCH):
-        return run_details.text(record, project="Orchard", patch=patch, bundle="RockFlow troubleshooting bundle v1\n")
+        return run_details.text(record, project="Orchard", patch=patch, bundle="RockFlow troubleshooting bundle v1\n",
+                                visibility={"regression": "visible", "style": "visible"})
 
     def test_one_text_holds_the_whole_run(self):
         found = self.text(turn(
@@ -133,15 +134,17 @@ class RunDetailsTests(unittest.TestCase):
     def test_the_output_of_a_hidden_check_is_withheld(self):
         """It stays in operator storage: this text is meant for another assistant."""
         private = "PRIVATE HARNESS expected 7"
-        def copied(hidden=(), **row):
+        def copied(now=None, **row):
             record = turn(attempts=[{"number": 1, "summary": "x", "checks": [check("harness", output=private, error=private, **row)]}])
-            return run_details.text(record, project="Orchard", hidden=hidden)
-        # Rows from before the visibility was recorded are read with the project's settings, or not at all without them.
-        for found in (copied(visibility="hidden"), copied(hidden={"harness"}), copied(hidden=None)):
+            return run_details.text(record, project="Orchard", visibility=now)
+        # Rows from before the visibility was recorded are read with the project's settings. What is not known to be shown,
+        # such as a check the project has renamed or removed since, is withheld.
+        for found in (copied(visibility="hidden"), copied({"harness": "hidden"}), copied(), copied({}), copied({"other": "visible"}),
+                      copied({"harness": "visible"}, visibility="unknown"), copied({"harness": "visible"}, visibility=None)):
             self.assertNotIn(private, found)
             self.assertIn("Check harness: Failed (4 tests)", found)
             self.assertIn("Output withheld", found)
-        for found in (copied(visibility="visible", hidden=None), copied(hidden={"other"})):
+        for found in (copied(visibility="visible"), copied(visibility="contract-only"), copied({"harness": "visible"})):
             self.assertIn(private, found)
 
     def test_a_very_long_part_is_cut_and_says_so(self):

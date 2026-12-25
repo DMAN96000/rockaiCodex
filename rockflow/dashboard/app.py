@@ -1419,7 +1419,7 @@ def main():
             st.caption("Copy all is offered when this run stops or finishes.")
             return
         report = bundle(record, turn_directory=turn["directory"], run_directory=turn["run_directory"]) if record else ""
-        text = run_details.text(turn, project=project["name"], patch=patch, bundle=report, hidden=ws.hidden_checks(project))
+        text = run_details.text(turn, project=project["name"], patch=patch, bundle=report, visibility=ws.check_visibility(project))
         st.components.v1.html(copy_button(text, theme.palette(look["preset"], look["accent"])), height=COPY_HEIGHT)
 
     def artifact_panel(view):
