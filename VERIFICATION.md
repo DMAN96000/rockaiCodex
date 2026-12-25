@@ -1,5 +1,36 @@
 # Verification record
 
+## Verification time, context, two projects at once and a health check
+
+**READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
+`ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`. Branch `review/rockflow-reliability-dec24`. Tested code commit
+`c418689fdd04eb979e57d69a984a3071286960e0`, tree `d4c2681a2599024b5ccde7529478c01210fbd087`, from fresh clones; later
+commits change only `REVIEW_NOTE.md` and this file. Model replies are scripted, projects fictional.
+
+| Command | Environment | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1699 | 0 | 0 |
+| same, with `example/self_update/header.patch` applied | same | 1699 | 0 | 0 |
+| same, without the patch | Python 3.13.18, Git 2.43.0, no Streamlit | 1527 | 0 | 172 |
+| the whole suite as RockFlow's own check runs it, 4 workers | Python 3.9.25, Git 2.25.1 | 1699 | 0 | 0 |
+| six `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 10 | 0 | 0 |
+
+171 of the skipped tests need Streamlit, 1 needs setuptools. The two demos, the conversation replay and the offline smoke
+exit 2, 2, 2 and 1, as on the base: they stop at an approval or for a missing comparison. The smoke check exits 0.
+
+`python example/performance/benchmark.py --repeat 3 --fixed-tests` on `edfa994` and `b881e26`: 29 of 29 named tests pass on
+both. On the older one the investigation larger than its context (B07) is not answered; everything else is correct on both.
+
+| Test module | Shows |
+| --- | --- |
+| `test_verification_coverage`, `test_verification_time` | Side by side, focused and reused runs; what makes each run again or widen |
+| `test_context_efficiency`, `test_deadline_recovery` | What a request carries, gives up, names as left out, and has again after a stop |
+| `test_analysis_repair`, `test_subprocess_adapter` | One text repaired alone; each runner failure under its own category |
+| `test_two_projects` | Two implementations inside their model call at once; one task per repository; queue, limits, restart, Accept |
+| `test_assertion_evidence`, `test_maintenance`, `test_performance_benchmark` | A mock's assertion located; a health check that writes nothing; a benchmark that fails a wrong result |
+
+Causes, measurements, protections kept, findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
+
 ## Discovery, kept candidates, changed settings and a separate release
 
 **READY FOR REVIEW. Not merged, not deployed, no live model, adapter or notebook host used.** Base

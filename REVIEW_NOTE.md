@@ -1,25 +1,29 @@
-# Review note: keep useful work, drop only the evidence that no longer counts
+# Review note: one branch for reliability, verification time, context, and two projects at once
 
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
-- **Tested code commit:** `1b1b87bf6a7decc410cf2fbbd4ed11c7bbfef923`, tree `899b49800e92bf7088df70b7e5116a22a8c22b5f`. 
-- **Status of the tip: NOT READY.** `b6e8532` and `d1a93c9` came after the tested commit above, and their full test run has
-  not finished. The results below are for the tested commit only.
-- Not merged, not deployed. Scripted model and fictional projects only.
-- Use: README, "Check the test command before relying on it" and "Get a candidate back".
+- **Tested code commit:** `c418689fdd04eb979e57d69a984a3071286960e0`, tree `d4c2681a2599024b5ccde7529478c01210fbd087`.
+- **Status of the tip: READY FOR REVIEW.** Later commits change only this file and VERIFICATION.md. The independent
+  review closed its remaining findings on this commit, on condition of the full run below.**
+- Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
 ## Tests on the tested commit
 
 | Command | Environment | Passed | Failed | Skipped |
-| --- | --- | --- | --- | --- |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1541 | 0 | 0 |
-| same, with `example/self_update/header.patch` applied | same | 1541 | 0 | 0 |
-| same, without the patch | Python 3.13.18, Git 2.43.0, no Streamlit | 1375 | 0 | 166 |
+| --- | --- | ---: | ---: | ---: |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1699 | 0 | 0 |
+| same, with `example/self_update/header.patch` applied | same | 1699 | 0 | 0 |
+| same, without the patch | Python 3.13.18, Git 2.43.0, no Streamlit | 1527 | 0 | 172 |
+| the whole suite as RockFlow's own check runs it, 4 workers | Python 3.9.25, Git 2.25.1 | 1699 | 0 | 0 |
 | six `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 10 | 0 | 0 |
 
-165 of the skipped tests need Streamlit, 1 needs setuptools. The two demos, the conversation replay and the offline smoke
-exit 2, 2, 2 and 1, as on the base. The smoke check exits 0.
+171 of the skipped tests need Streamlit, 1 needs setuptools. The two demos, the conversation replay and the offline smoke
+exit 2, 2, 2 and 1, as on the base: they stop at an approval or for a missing comparison. The smoke check exits 0.
 
-`tests/test_reliability_regressions.py` uses only behavior both versions have: 4 of 4 fail on `ea9f510`, 4 of 4 pass here.
+## What to look at first
+
+1. The findings on `d1a93c9` are fixed in `bcf80ff` (section 5), those on `b881e26` in `c418689` (at the end).
+2. Two projects at once: `rockflow/capacity.py`, `TaskRunner` in `rockflow/workspace.py` (section 7).
+3. What a request leaves out, and when: `_ask`, `_send_once`, `_supply` in `rockflow/engine.py` (section 6).
 
 ## 1. What a check collects (`7b0d9ec`)
 
@@ -69,16 +73,152 @@ second review pass the same tree. `26d6d8d` fixes three further cases from the b
 - **Migration:** an installed release from before this commit still publishes on Accept. The new rule applies once a release
   that contains it runs.
 
+## 5. Verification time (`d1a93c9`, `bcf80ff`)
+
+- **Cause:** a whole suite ran in one process, twice for each candidate, whatever had changed. RockFlow's own did not end
+  within its limit of 1,800 s: 1,405 of its tests were done.
+- **Now, only where the owner's settings ask for it:** test files run side by side (`workers`), a change of named files runs
+  the tests named for them (`focused`), and a passing result of the unchanged original is kept 24 hours (`reuse_baseline`).
+  A timeout names what ran and what did not.
+- **Kept:** the model cannot choose any of it. A focused run is never called the full suite. A file that something outside
+  the area refers to widens the run. Skipped, unfinished and uncollected tests are not passes.
+- **The review's findings on `d1a93c9`, each reproduced first:** groups shared a checkout that one could change for the next:
+  each has its own now. A kept result survived Continue when the environment could not be told: now it does not. The
+  fingerprint used size and time, so an equal-looking edit passed: it reads content now, and a kept result names the run,
+  tree and base it came from.
+
+| RockFlow's own suite, 4 cores | Tests | Seconds |
+| --- | ---: | ---: |
+| Before, one process, limit 1,800 s | 1,405 done, not ended | 1,800 |
+| Whole suite, 4 workers | 1,699 passed | 614 |
+| The same again, result reused | 1,699 | 1 |
+| Change of the page only, `focused` | 517 of 1,697 | 266 |
+
+The first row was measured on `d1a93c9` and the last on `b881e26`. The slowest file alone takes 282 s.
+
+## 6. Context (`48c22c2`, `7d10ec5`, `dd506f5`)
+
+- **Cause of growth:** a model call remembers nothing, so every call carries all evidence so far. The same lines were sent
+  several times in one request when windows overlapped, each stage asked again for files RockFlow knew it needed, and one
+  too long sentence asked for the whole answer again.
+- **Now:** an excerpt inside another one of the same source is sent once. The next stage starts with what the earlier one
+  still used, read again from the current source. The model may give up a file by name. A stated context window reserves
+  room for the answer. One invalid text field is repaired alone, and the whole answer is validated again.
+- **Kept:** nothing is summarized or cut by RockFlow. What is left out for room is named in the request. A file given up can
+  be neither cited nor edited until it is read again. Claims, citations, targets and blockers are never repaired alone.
+- **Stops:** context overflow, a cut-off reply, a provider deadline, RockFlow's own deadline, a rate limit and an exhausted
+  quota have their own category. A runner that says nothing is "unknown", also with exit code 1. Continue after a plan or
+  answer that stopped reads its files again and does not start over.
+
+## 7. Two projects at once (`65e14b2`)
+
+- **Cause:** one lock for the whole dashboard.
+- **Now:** one task for each physical repository and storage, two projects at a time, a third waits in line. Model requests
+  have two places and checks one, held only while they run. Requests and tokens a minute can be limited by the owner.
+- **Kept:** two registrations of one repository, or two chats of one project, never run together. Settings changes and a
+  restart need everything finished; nothing new starts while a restart waits. State, log and approval stay with a project.
+- **Shown by barrier tests:** two implementations are inside their model call at the same moment and each ends with its own
+  candidate. A rate limit in one leaves the other working. It does not show that a provider works on both at once.
+
+## 8. Smaller parts
+
+- **Assertion evidence (`d7c6b62`).** The suspected cause, a snapshot removed too early, is not one: a real run keeps the
+  location, because it is read from the output. A mock's own assertion was the reproducible loss: it ends in the standard
+  library. It is now attributed to the test line that called it, and to nothing else outside the project.
+- **Tests that change with behavior.** Already here from `review/rockflow-regression-evolution-dec24`: `project_tests`,
+  `rockflow/evolution.py`, 78 tests. Unchanged.
+- **Health check (`bda98b0`).** Settings, Maintenance, and `python -m rockflow.maintenance`. It only reads.
+- **UI probe (`f401efe`).** It drew and operated the header, project picker, chats, history, New Chat and Run panel. It now
+  also opens each section of Settings. A missing browser still stops only requests about the page.
+- **Release (`f401efe`).** Import, exact approval, start check, rollback and the kept previous release were here. The review
+  and the record now also say which run, tree and check result each accepted change rests on.
+
+## Measured: seven fixed tasks, before (`edfa994`) and after
+
+`python example/performance/benchmark.py`, the middle of three runs, 4 cores, same scripted engineer for both.
+Measured on `b881e26`; what came later changes a test, admission, Accept and one error rule, and nothing that is sent.
+
+| Task | Correct before / after | Bytes sent | Largest request | Model calls | Seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| B01 small change | yes / yes | 39,920 → 38,651 | 7,968 → 8,275 | 7 → 6 | 1.2 → 1.4 |
+| B02 in 600 files | yes / yes | 91,288 → 76,922 (−16%) | 12,341 → 13,127 | 9 → 7 | 1.9 → 2.2 |
+| B03 investigation and follow-up | yes / yes | 275,942 → 191,609 (−31%) | 45,296 → 23,238 (−49%) | 13 → 12 | 0.3 → 0.3 |
+| B04 two projects | yes / yes | 79,832 → 77,295 | 7,969 → 8,276 | 14 → 12 | 16.4 → 8.0 |
+| B05 killed while checking | yes / yes | 8,070 → 8,377 | 8,070 → 8,377 | 1 → 1 | 1.4 → 1.9 |
+| B06 rendered page | yes / yes | 41,922 → 40,507 | 7,965 → 8,272 | 7 → 6 | 6.5 → 6.7 |
+| B07 limits | **no** / yes | 419,231 → 302,443 | 40,664 → 23,238 | 36 → 31 | 3.8 → 5.5 |
+
+- Large investigations gain; small changes hardly do. The hoped-for 40 to 60% fewer bytes is not reached: 31% is the most.
+- RockFlow itself takes a little longer: 0.2 to 0.5 s in most tasks and 1.7 s in B07, which it did not finish before. No real
+  model was timed. B04 is faster because the two overlap, with a scripted wait of 1 s a call.
+- Part of the gain in B03 needs a model that gives up files it is done with. The scripted one does. A real one may not.
+- The agreed tests run by name (`--fixed-tests`): 29 of 29 pass on both versions. They show behavior, not speed.
+
+## Questions asked about this design
+
+- **Is evidence kept effectively?** Within a request, yes: each line once while it is needed. Between requests it is read
+  again, never remembered. Source sent again fell 64% in B03 and 69% in B07.
+- **Is sending source repeatedly necessary?** With calls that remember nothing, yes. Only copies and unneeded files went.
+- **Can repairing one field make an answer inconsistent?** Only text that decides nothing can be replaced, its current words
+  are in front of the model, and the merged answer passes the full validation. Whether the new words mean the same is the
+  model's judgment, as with a whole answer.
+- **Do follow-ups keep limits and sources when findings are left out?** Yes. What is left out is named, and a file that
+  changed must be read again before it is cited.
+- **Do budgets match real models?** Only what the owner states is used. An unknown window stays unknown. Three bytes a token
+  is an estimate.
+- **Does working on two projects add shared trouble?** Both count against the same places and minute limits. A second
+  RockFlow process is not counted.
+- **Can any of this weaken verification, review or Accept?** None of it touches the review call, the acceptance check or an
+  approval. The reviewer cannot give up evidence, and what a focused run did not cover is said.
+- **Does the benchmark measure development?** It judges the finished change and exits 1 on a wrong one. With scripts it
+  measures what RockFlow sends and asks, not how well a model works. `--live` exists for that and was not run.
+
+## Separate review of `69878da..7d10ec5`, fixed in `dd506f5`
+
+A reviewing agent with its own clone reproduced nine defects. The serious one: a long file supplied in part did not count
+as read although the model was told not to ask again, so a change to it lost its Implement button. Also: a supplied excerpt
+was lost with the wider one that held it; a released file could not always be read again; windows beyond the fourth went
+missing unnamed; a damaged release record stopped the health check; a damaged `capacity.json` stopped the page; a message
+could stay shown as waiting; text could be typed away during a restart; harmless console words became a rate limit.
+Its second pass confirmed all nine fixes and found three smaller cases, fixed in `b881e26`: the widest of three nested
+readings could be left out for the narrowest; a narrowed reading was not remembered; a named rate limit beside a vague
+error was ignored.
+
+## Independent review of `b881e26`, fixed in `c418689`
+
+- **Admission race.** What a project uses was read before the lock was taken, so a settings write in between could let two
+  tasks into one repository. Both are one step now. The barrier test fails on `b881e26`.
+- **Stale Accept dialog.** Confirming in a dialog that was open before a task started ran beside that task. An Accept now
+  holds the repository and its records: it is refused while a task runs or waits there, and no task or settings write
+  starts while it runs. The comparison with the reviewed commit is unchanged.
+- **Reported cause.** An error with a code of its own is no longer overruled by a rate limit named on the console.
+
 ## Limits
 
+- `workers`, `focused` and `reuse_baseline` are off until the owner sets them. Changing settings makes older chats of the
+  project read-only; a kept candidate can be revalidated.
+- Side by side is only as fast as the slowest file. References built at run time are not seen by the coverage rule.
+- Settings changes wait until no project works. A waiting message is lost if RockFlow is closed.
+- The health check reads. It does not show that a check passes or that a browser starts.
+- `source_map` is a text search, never proof.
+- A runner that hides a provider's error still leaves "unknown". SUBPROCESS_RUNNER.md, "Response contract", says what it should write.
 - Evidence is dropped as a whole for a changed group of settings. Unaffected results are run again, not reused.
 - "Full" means every file named like a test contributed a test that ran, not that every behavior is tested.
 - A run stacked on an unaccepted candidate, a repair, a setup and one with a screenshot cannot be revalidated, only exported.
 - Kept refs stay until someone deletes them, and `git push --mirror` would send them.
 - Runs made before this branch can be recovered only while Git or their checkout still has the files.
 
+- Not verified: a live model, a private runner, a real notebook host, provider-side overlap, two RockFlow processes at once.
+
+## Moving to this branch
+
+Nothing has to change. New settings are optional. An installed release from before `80e2419` still releases on Accept once.
+A script that calls `Workspace.publish` needs the approval from `release_proposal`.
+
 ## For the reviewer
 
-1. Can `revalidate` carry anything that counts as an approval (`Engine._revalidation`, `Engine.revalidate`)?
-2. Is stopping early right when a check collects nothing but another start directory does (`Engine._collected_none`)?
-3. Can anything but `Workspace.publish` with a current approval change what the next start loads?
+1. Can a kept result of the original be used where it should not (`_same_environment`, the fingerprint)?
+2. Can evidence leave a request without being named (`_ask`, the compaction and `released` blocks)?
+3. Can two tasks reach one repository or storage (`_shares`, `Workspace.uses`)?
+4. Can `revalidate` carry anything that counts as an approval (`Engine._revalidation`, `Engine.revalidate`)?
+5. Can anything but `Workspace.publish` with a current approval change what the next start loads?
