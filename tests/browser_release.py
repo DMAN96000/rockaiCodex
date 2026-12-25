@@ -27,6 +27,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from example.dashboard import fixture  # noqa: E402
 from example.self_update.model import HEADER, NOTE, NOTE_PATH  # noqa: E402
+from browser_accept import choose_project  # noqa: E402
 from rockflow import launcher, release, ui_requests  # noqa: E402
 from rockflow.core import Stop, load, save  # noqa: E402
 from rockflow.git import GitRepo  # noqa: E402
@@ -282,8 +283,7 @@ class SelfUpdate(unittest.TestCase):
             page.goto(self.url)
             before = self.until(lambda state: state["status"] == "deployed")
             self.assertEqual(before["loaded"]["commit"], self.first)
-            page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
-            page.locator(".st-key-all-project-rockflow").get_by_role("button").click()
+            choose_project(page, "rockflow")
             expect(page.locator(".rf-chat-title")).to_be_visible()
             rows = self.rows(page)
             self.assertGreater(rows["Settings"] - rows["RockFlow"], 30)

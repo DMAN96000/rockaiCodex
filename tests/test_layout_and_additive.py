@@ -933,7 +933,7 @@ class OneControlAndMore(Board):
         for request in ("Move Export above Tasks, please.", "Can you move Export above Tasks?", "Just move Export above Tasks.",
                         "Let's move Export directly above Tasks.", "I want Export moved above Tasks. Thanks!") + tuple(
                 "Move Print above Export. " + more for more in (
-                    "Add a test for it.", "Run the tests.", "No other changes.", "Users keep missing it.", "Update the docs.")):
+                    "Add a test for it.", "Run the tests.", "No other changes.", "Users keep missing it.", "Update the docs.", "Add a short comment.", "Do not change anything else.")):
             with self.subTest(request=request):
                 report["elements"].sort(key=lambda row: ("tasks", "export", "print").index(row["id"]))
                 found = ui_requests.resolve(ui_requests.parse(request), report)
@@ -959,6 +959,7 @@ class OneControlAndMore(Board):
     def test_a_part_about_another_control_is_not_dropped(self):
         for part in ("Hide the Print button.", "Remove everything except Print.", "Take out the Print button.",
                      "Make Print red.", "Print is no longer needed.", "Because nobody uses Print, remove it.", "I had hoped Print could go.",
+                     "Add a Help button.", "Remove the search box.", "It was blue, make it red.", "Show a search box.",
                      "Print was a mistake, so remove it.", "Since nobody uses it, remove the Print button."):
             with self.subTest(part=part):
                 run = self.run_request("Move Export above the task table. " + part, [edit(TWO, EXPORT_UP)])

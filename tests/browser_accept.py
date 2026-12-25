@@ -53,6 +53,13 @@ def choose_project(page, project):
     if not choice.is_visible():
         page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
     choice.click()
+    # Until the page of the chosen project is drawn, what is typed or clicked still belongs to the one before.
+    menu = page.locator('[data-testid="stPopoverBody"]:visible')
+    expect(menu).to_contain_text("Current project: " + project)
+    page.locator('[data-testid="stApp"][data-test-script-state="notRunning"]').wait_for()
+    # The menu stays open, and at a narrow width the next click elsewhere would only close it.
+    page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
+    expect(menu).to_have_count(0)
     expect(page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True)).to_be_visible()
 
 

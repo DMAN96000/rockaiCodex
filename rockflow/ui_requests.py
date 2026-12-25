@@ -129,6 +129,11 @@ _RESULT = re.compile(r"(?:pressing|clicking|tapping|selecting|operating) |what i
                      r"(?:it|they) (?:must |should |will )?(?:still|keeps?|does|do|works?|behaves?|acts?)\b|(?:keep|leave|preserve|retain) "
                      r"(?:what it does|(?:its |the |their )?(?:\w+ ){0,3}(?:actions?|results?|behaviou?r|output))\b", re.I)
 _LAYOUT_LEAD = re.compile(r"^\W*(?:(?:please|ui|layout|page|header|dashboard|small|only|just|change|request|update|fix|task)\s*)+:\s*", re.I)
+# A clause that tells to add, remove or change something, whatever that is. Tests and documentation are no part of a page.
+_LEAD = r"(?:^|[,;:]\s*|\b(?:and|so|but|then|please|also)\s+)"
+_REMOVAL = re.compile(_LEAD + r"(?:hide|remove|delete|drop|eliminate|rename|get rid of|take (?:out|off|away))\b", re.I)
+_DEMAND = re.compile(_REMOVAL.pattern + "|" + _LEAD + r"(?:add|insert|create|show|display|make|turn|set|change|replace|swap|move|put|place)\b"
+                     r"(?! (?:\w+ ){0,3}(?:tests?|docs?|documentation|docstrings?|comments?|changelog|readme)\b)", re.I)
 # What else a listed name may hold beside the words the page shows for it. Not "icon" or "label": a part of a control.
 _FILLERS = {_word for _word in ("button link control toggle shortcut item standalone existing current both also two three "
                                 "four five all").split()}
@@ -517,10 +522,11 @@ def _arrangement(parsed, elements, roles, place, answers, earlier=None):
         others = [row for row in elements if row["id"] not in [one["id"] for one in its]]
         names_other = [_tokens(row["label"]) for row in others if row["label"]] + [
             _tokens(row["region"]) for row in others if row["region"] not in [one["region"] for one in its]]
-        unread = [clause for clause in unread if any(
+        main = parsed["sentence"].strip(" .;!")
+        unread = [clause for clause in unread if (_DEMAND if clause != main else _REMOVAL).search(clause) or any(
             name and name <= _tokens(clause) and not name <= _tokens(place["phrase"]) for name in names_other)]
-        unmatched = []
-        if not (gone or kept or unread):
+        unmatched = [clause for clause in unmatched if clause.startswith("remove ")]
+        if not (gone or kept or unread or unmatched):
             return None
     controls = []
     for name in names:
