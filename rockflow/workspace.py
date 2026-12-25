@@ -855,6 +855,10 @@ class Workspace:
         patch.update(state="changes" if diff else "none", diff=diff)
         return patch
 
+    def export_candidate(self, project_id, run_key):
+        """The exact patch of a run's candidate as bytes, whatever the settings are now and whether Git still has it."""
+        return self.engine(project_id).candidate_patch_bytes(run_key)
+
     def previews(self, project_id, run):
         """HTML files the reviewed candidate added or changed, read from its commit. Never rendered here."""
         if not run or run.get("status") != "ready" or not run.get("commit"):

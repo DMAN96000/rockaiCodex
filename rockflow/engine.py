@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import actions, check_setup, continuity, evolution, protected_expectations, requested_checks, reviews, ui_observations, ui_requests
+from . import actions, candidates, check_setup, continuity, evolution, protected_expectations, requested_checks, reviews, ui_observations, ui_requests
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -267,6 +267,54 @@ class Engine:
     def recorded_context(self):
         """Fields added to new run and conversation records: the identity and the per-group settings digests."""
         return {"project_identity": self.identity, "execution_context": dict(self.context)}
+
+    # ------------------------------------------------------------------ a kept candidate, whatever became of its run
+    def recorded_run(self, key):
+        """A run of this project as it was recorded, also under earlier settings. For reading and recovery only.
+
+        status() stays the one way to work with a run: it refuses other settings. Here only the project must be the
+        same one, by its recorded identity; a run recorded before identities existed is told apart by the caller.
+        """
+        try:
+            state = load(self.status_path(key))
+        except FileNotFoundError as exc:
+            raise Stop(f"Unknown run {key}") from exc
+        if state.get("project_identity", self.identity) != self.identity:
+            raise Stop("This run belongs to another repository or run storage, so nothing of it is carried over. "
+                       "Export its patch from the project it was made in.", category="identity")
+        return state
+
+    def candidate_patch_bytes(self, key):
+        """The exact patch of a run's candidate, whatever its status and the current settings are."""
+        repo, directory = self.repository(self.cfg.repo), self._run_directory(key)
+        commit = None if self.status_path(key).exists() else candidates.listed(repo).get(key)
+        if commit:  # Its record is gone. What the repository keeps is still exact, with the base as first parent.
+            return candidates.patch(repo, commit + "^", commit)
+        return candidates.export(repo, directory, self.recorded_run(key))
+
+    def kept_candidates(self):
+        """Every candidate of this project that can still be named, newest first, also without its run's record."""
+        repo, rows = self.repository(self.cfg.repo), []
+        kept = candidates.listed(repo)
+        runs = self.cfg.storage / "runs"
+        for path in sorted(runs.glob("*/run.json"), reverse=True) if runs.is_dir() else ():
+            try:
+                state = self.recorded_run(path.parent.name)
+                found = candidates.find(repo, path.parent, state) if state.get("kind") != "analysis" else None
+            except (Stop, OSError, ValueError, KeyError, TypeError):
+                continue  # Not a readable run of this project. Its kept commit, if any, is listed below.
+            kept.pop(path.parent.name, None)
+            if found:
+                rows.append(dict(run=path.parent.name, status=state["status"], created=state.get("created", ""),
+                                 request=state.get("request", ""), base=found["base"], tree=found["tree"],
+                                 paths=found["paths"], recoverable=bool(found["sources"]), problems=found["problems"],
+                                 settings_changed=self.changed_settings(state), accepted=bool(state.get("acceptance"))))
+        for key, commit in sorted(kept.items(), reverse=True):
+            # A repository can serve more than one registration, so this names what Git keeps and claims no more.
+            rows.append(dict(run=key, status="no_record", created="", request="", commit=commit, recoverable=True,
+                             tree=repo.head(commit + "^{tree}"), base=repo.head(commit + "^"), problems=[], paths=[],
+                             settings_changed=[], accepted=False))
+        return rows
 
     def _explorer(self, repo, record, request, **revision):
         return Explorer(repo, record, self.cfg.read, request, excluded=self.hidden_paths,
@@ -1914,6 +1962,7 @@ class Engine:
                     if restored != tree:
                         raise Stop("Recovered tree differs from recorded candidate")
                     if paths:
+                        candidates.keep(record, repo, tree)
                         self._record_diff(record, repo, checkout)
                 record.state.pop("restoring", None)
                 return self._advance(record, repo)
@@ -1961,6 +2010,7 @@ class Engine:
                 state["staged_edits"] = {**batch, "tree": tree}
             elif made:  # The operator changed the candidate, and may have taken one out again.
                 state["staged_edits"] = {"tree": tree, "edits": [], "not_carried": made}
+            candidates.keep(record, repo, tree)
             self._record_diff(record, repo, checkout)
             if earlier.get("changed_from"):
                 record.note("resume_invalidated", reason="candidate_changed", previous=earlier["changed_from"],
@@ -2374,6 +2424,7 @@ class Engine:
                 dropped = sorted(field for field in (*self.CANDIDATE_GRANTS, "deadline_recovery", "staged_edits")
                                  if state.pop(field, None) is not None)
                 state.update(checkpoint=tree, verify_checkpoint=bool(paths))
+                candidates.keep(record, repo, tree)
                 self._record_diff(record, repo, checkout)
                 record.note("resume_invalidated", reason="candidate_changed", previous=previous, tree=tree, dropped=dropped)
             with self.using_model(state.get("model_selection")):
@@ -2749,6 +2800,7 @@ class Engine:
                 whole = set(repo.names("diff", "--name-only", "--no-renames", "-z", origin, tree)) if origin else paths
                 attempt["target_changes"] = {path: path in whole for path in sorted(self.selected_targets)}
             state.update(checkpoint=tree, verify_checkpoint=bool(paths))
+            candidates.keep(record, repo, tree)  # Before anything can stop this pass: a check, its limit or a review.
             if not paths and reproducing:
                 raise self._blocked(state, "evidence", "reproduction_empty", continuable=False, reason=(
                     "Reproduction run: the implementer staged no new test module"), action=(

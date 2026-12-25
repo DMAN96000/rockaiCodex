@@ -107,6 +107,32 @@ def show_change(engine, state):
     return 0 if state["status"] in ("ready", "no_change", "analyzed") else 2
 
 
+def candidate_command(engine, args):
+    if args.action == "list":
+        rows = engine.kept_candidates()
+        for row in rows:
+            state = "accepted" if row["accepted"] else row["status"].replace("_", " ")
+            print(f"{row['run']}  {state}" + ("" if row["recoverable"] else ", cannot be recovered")
+                  + (", settings changed since" if row["settings_changed"] else "")
+                  + (f"  {row['request'].splitlines()[0][:80]}" if row["request"].strip() else "")
+                  + (f"  kept as commit {row['commit'][:12]}" if row.get("commit") else ""))
+        print("No candidates are kept." if not rows else "Next: candidate export RUN --output FILE")
+        return 0
+    if not args.run_id:
+        raise Stop(f"Name the run: candidate {args.action} RUN. candidate list shows them.")
+    content = engine.candidate_patch_bytes(args.run_id)
+    if args.output is None:
+        sys.stdout.buffer.write(content)
+        return 0
+    try:
+        with args.output.open("xb") as stream:
+            stream.write(content)
+    except FileExistsError as exc:
+        raise Stop(f"{args.output} exists. Nothing was overwritten.") from exc
+    print(f"Wrote the complete patch to {args.output}. It carries no approval.")
+    return 0
+
+
 def show_checks(report):
     print(f"Checked the base branch at {report['base'][:12]}. Nothing in the project was changed.")
     for row in report["checks"]:
@@ -293,6 +319,10 @@ def main(argv=None):
     commands.add_parser("weekly")
     commands.add_parser("check", help="Run the configured checks once on the base branch and say what they showed. "
                                       "No model is called")
+    kept = commands.add_parser("candidate", help="List or export the candidates RockFlow kept")
+    kept.add_argument("action", choices=("list", "export"))
+    kept.add_argument("run_id", nargs="?")
+    kept.add_argument("--output", type=Path, metavar="FILE", help="Where export writes the patch. It must not exist yet")
     status = commands.add_parser("status")
     status.add_argument("id")
     resume = commands.add_parser("resume")
@@ -329,7 +359,7 @@ def main(argv=None):
             engine = setup(config)
             print(f"Demo adapter: {engine.model.label}")
             return show_weekly(engine, engine.weekly()) if args.weekly else show_change(engine, engine.change(REQUEST))
-        engine = setup(args.config, require_model=args.command not in ("status", "check"))
+        engine = setup(args.config, require_model=args.command not in ("status", "check", "candidate"))
         if args.command == "change":
             if args.from_config and not args.from_analysis:
                 raise Stop("--from-config requires --from-analysis")
@@ -341,6 +371,8 @@ def main(argv=None):
                                                      reproduction=args.reproduce_only))
         if args.command == "analyze":
             return show_change(engine, engine.analyze(args.request))
+        if args.command == "candidate":
+            return candidate_command(engine, args)
         if args.command == "check":
             return show_checks(engine.validate_checks())
         if args.command == "weekly":
