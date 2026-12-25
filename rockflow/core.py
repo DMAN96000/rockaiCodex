@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 import fnmatch
+from hashlib import sha256
 import json
 import os
 import re
@@ -736,8 +737,8 @@ class LocalRunner:
         found = dict(program=str(Path(executable).absolute()), variables={
             key: value for key, value in self.environment("").items() if value}, complete=True)
         if not re.fullmatch(r"python[0-9.]*(?:\.exe)?", Path(executable).name, re.I):
-            status = Path(executable).stat()
-            return dict(found, file=[status.st_size, status.st_mtime_ns])
+            with open(executable, "rb") as stream:
+                return dict(found, file=sha256(stream.read()).hexdigest())
         with tempfile.TemporaryDirectory(prefix="rockflow-environment-") as folder:
             empty = Path(folder) / "empty"
             empty.mkdir()

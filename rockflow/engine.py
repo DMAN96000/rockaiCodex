@@ -1563,7 +1563,7 @@ class Engine:
     def _run_groups(self, repo, record, tree, check, groups, progress):
         """Run each test file's tests in a process of its own, several at a time, until the check's one time limit.
 
-        Every worker has its own checkout of the tree. Returns (a result for the whole, {test file: its row}, the
+        Every group has a checkout of its own, made for it: what one writes no other ever sees. Returns (a result for the whole, {test file: its row}, the
         files whose group never started).
         """
         known = {row["module"]: row["elapsed_seconds"] for row in (
@@ -1589,21 +1589,22 @@ class Engine:
             return row
 
         with ExitStack() as stack:
-            free = [stack.enter_context(repo.snapshot(tree, record.directory)) for _ in range(size)]
+            checkouts = stack.enter_context(ExitStack())
             pool = stack.enter_context(ThreadPoolExecutor(size))
             # Undone in reverse: the groups end, the pool joins them, and only then do the checkouts go.
             stack.callback(ended.append, True)
             running = {}
             while waiting or running:
-                while waiting and free and time.monotonic() < deadline:
-                    path, snapshot = waiting.pop(0), free.pop()
-                    running[pool.submit(group, path, snapshot)] = path, snapshot
+                while waiting and len(running) < size and time.monotonic() < deadline:
+                    path, checkout = waiting.pop(0), checkouts.enter_context(ExitStack())
+                    snapshot = checkout.enter_context(repo.snapshot(tree, record.directory))
+                    running[pool.submit(group, path, snapshot)] = path, checkout
                 if not running:
                     break
                 for future in wait(running, timeout=1, return_when=FIRST_COMPLETED).done:
-                    path, snapshot = running.pop(future)
+                    path, checkout = running.pop(future)
                     rows[path] = future.result()
-                    free.append(snapshot)
+                    checkout.close()  # Refuses a group that changed a tracked file, then removes the checkout.
                 done = sum(len(row["unittest_outcomes"]) for row in rows.values())
                 progress(b"", done + sum(len(test_outcomes(text.decode("utf-8", "replace")))
                                          for path, text in list(printed.items()) if path not in rows),
@@ -1656,7 +1657,8 @@ class Engine:
 
     def _same_environment(self, record):
         """Forget the results this run kept when what its checks run with changed since. Its candidate stays, and so
-        does the approval to run that exact candidate: they do not depend on it. Both versions are observed again."""
+        does the approval to run that exact candidate: they do not depend on it. Both versions are observed again.
+        What cannot be told completely may have changed unseen, so nothing observed with it is kept either."""
         if type(self.runner) is not LocalRunner:
             return
         state, seen = record.state, {}
@@ -1664,12 +1666,13 @@ class Engine:
             if check.argv[0] not in seen:
                 seen[check.argv[0]] = self.runner.fingerprint(check)
         # Added only when configured, so other projects' recorded value stays comparable.
+        unknown = any(not found.get("complete") for found in seen.values())
         used = sorted({name for check in self.checks.values() for name in check.reuse_baseline or ()})
         if used:
             seen["programs"] = [suites.programs([name]) for name in used]
         found, before = _digest(seen), state.get("check_environment")
         state["check_environment"] = found
-        if before not in (None, found):
+        if before is not None and (unknown or before != found):
             dropped = sorted(field for field in ("baseline_checks", "original_checks") if state.pop(field, None))
             (record.directory / self.KEPT_CHECKS).unlink(missing_ok=True)
             record.note("environment_changed", dropped=dropped)
@@ -1688,8 +1691,9 @@ class Engine:
                 listed = set(self._collect(repo, record, base, check)[0]["tests"])
                 if kept["outcome"]["collected"] == len(listed) and kept["outcome"]["unittest_outcomes"].keys() <= listed:
                     record.note("baseline_reused", name=check.name, tree=base, run=kept["run"], time=kept["time"])
-                    return dict(kept["outcome"], timeout=check.timeout, check_id=self.check_ids[check.name],
-                                reused_from=dict(run=kept["run"], time=kept["time"]))
+                    # Observed on a commit with the same files. The result now belongs to this run's exact base.
+                    return dict(kept["outcome"], tree=base, timeout=check.timeout, check_id=self.check_ids[check.name],
+                                reused_from=dict(run=kept["run"], time=kept["time"], base=kept["outcome"]["tree"]))
         outcome = self._run_check(repo, record, base, check, coverage=coverage)
         if path and outcome["result"] in check_setup.VERIFIED and outcome.get("inventory_complete") and "collected" in outcome:
             path.parent.mkdir(mode=0o700, exist_ok=True)

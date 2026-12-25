@@ -7,8 +7,10 @@ from contextlib import redirect_stdout
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -233,6 +235,30 @@ class Groups(Case):
         self.assertEqual(row["result"], "passed", row["output"])
         self.assertEqual(len({path.read_text() for path in meet.iterdir()}), 2)
 
+    def test_no_group_sees_what_an_earlier_one_left_behind(self):
+        """More test files than workers: a checkout one group wrote in is never given to the next."""
+        looks = ("import pathlib, unittest\n\n\nclass Clean(unittest.TestCase):\n    def test_clean(self):\n"
+                 "        left = pathlib.Path('left-behind.txt')\n        self.assertFalse(left.exists())\n"
+                 "        self.assertEqual(pathlib.Path('notes.txt').read_text(), 'as committed\\n')\n"
+                 "        left.write_text(__name__)\n")
+        for workers in (1, 2):
+            with self.subTest(workers=workers):
+                shutil.rmtree(self.root / "app", ignore_errors=True)
+                row = self.checked(dict({f"tests/test_{name}.py": looks for name in "abcde"}, **{"notes.txt": "as committed\n"}),
+                                   workers=workers)
+                self.assertEqual((row["result"], row["tests_run"]), ("passed", 5), row["output"])
+
+    def test_a_group_that_changes_a_tracked_file_is_refused_as_a_whole_run_would_be(self):
+        writes = PASSING.replace("        self.assert", "        import pathlib\n        pathlib.Path('notes.txt').write_text('x')\n"
+                                                        "        self.assert")
+        for workers in (1, 2):
+            with self.subTest(workers=workers):
+                shutil.rmtree(self.root / "app", ignore_errors=True)
+                row = self.checked(dict({"tests/test_a.py": writes, "notes.txt": "as committed\n"},
+                                        **{f"tests/test_{name}.py": PASSING for name in "bcd"}), workers=workers)
+                self.assertIn("modified tracked files", row["error"])
+                self.assertFalse(row["verified"])
+
     def test_a_check_out_of_time_counts_the_finished_groups_and_passes_nothing(self):
         row = self.checked({"tests/test_a.py": PASSING, "tests/test_b.py": SLOW, "tests/test_c.py": SLOW}, workers=2, timeout=4)
         self.assertEqual((row["result"], row["code"], row["inventory_complete"], row["unittest_outcomes"], row["verified"]),
@@ -273,6 +299,28 @@ class Fingerprint(unittest.TestCase):
             self.assertEqual(seen(), first)
             package.write_text("VALUE = 22\n")
             self.assertNotEqual(seen(), first)
+
+    def test_other_bytes_of_the_same_length_and_time_count(self):
+        """A restored change time says nothing: tools that unpack or copy packages set it."""
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "installed.py"
+            package.write_text("VALUE = 1\n")
+            first, before = self.seen(folder), package.stat()
+            package.write_text("VALUE = 2\n")
+            os.utime(package, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual((package.stat().st_size, package.stat().st_mtime_ns), (before.st_size, before.st_mtime_ns))
+            self.assertNotEqual(self.seen(folder)[0], first[0])
+
+    def test_another_program_of_the_same_length_and_time_counts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tool = Path(folder) / "tool"
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
+            check = SimpleNamespace(argv=(str(tool),))
+            first, before = LocalRunner().fingerprint(check), tool.stat()
+            tool.write_text("#!/bin/sh\nexit 1\n")
+            os.utime(tool, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertNotEqual(LocalRunner().fingerprint(check), first)
 
     def seen(self, folder, setup=""):
         driver = Path(suites.__file__).parent
@@ -451,6 +499,15 @@ class SameEnvironment(Stopped):
         self.assertNotIn("check_reused", self.stages(ready))
         self.assertEqual(ready["candidate_tree"], blocked["checkpoint"])  # Only the evidence is new.
 
+    def test_an_installation_that_cannot_be_told_keeps_nothing_although_it_looks_the_same(self):
+        actual = LocalRunner.fingerprint
+        unknown = dict(complete=False, error="environment unknown")
+        with patch.object(LocalRunner, "fingerprint", lambda runner, check: dict(actual(runner, check), **unknown)):
+            blocked = self.reviewed_offline()
+            ready = self.ws.send(self.chat, "continue")
+        self.assertEqual((ready["status"], ready["candidate_tree"]), ("ready", blocked["checkpoint"]), ready.get("error"))
+        self.assertIn("environment_changed", self.stages(ready))
+        self.assertNotIn("check_reused", self.stages(ready))
 
     def test_a_changed_program_the_tests_use_does_too(self):
         raw = load(self.config)
@@ -548,6 +605,15 @@ class ReusedBaseline(Focused):
         run, reused = self.baseline()
         self.assertIsNotNone(reused)
         self.assertEqual(run["baseline_checks"]["regression"]["check_id"], run["attempts"][-1]["checks"][1]["check_id"])
+
+    def test_a_result_of_an_equal_tree_is_bound_to_this_runs_base_and_names_where_it_was_observed(self):
+        self.baseline()
+        observed = self.repo.head("main")
+        self.repo.git("commit", "--allow-empty", "-qm", "Nothing changes")
+        self.base = self.repo.head("main")
+        run, reused = self.baseline()
+        self.assertEqual((run["base"], reused["base"]), (self.base, observed))
+        self.assertEqual(run["baseline_checks"]["regression"]["tree"], self.base)
 
     def test_a_failing_original_is_never_kept(self):
         (self.repo.root / "tests/test_other.py").write_text(FAILING.replace("Counts", "Other"))

@@ -24,8 +24,10 @@ def names(suite):
 def environment(outside):
     """What an earlier result depended on besides the tree: the interpreter and every importable installed file.
 
-    Paths, sizes and change times stand for the content, so an edit in place counts. "complete" is False when part of
-    it cannot be told: an editable installation can add an importer that finds files elsewhere.
+    A file's identity on its disk stands for its content: besides its size and modification time, which tools that copy
+    or unpack files set, the system's own record of when the file last changed and which file it is. No tool sets those.
+    Where the system keeps no such record (Windows), the content is read. "complete" is False when part of it cannot be
+    told: an editable installation can add an importer that finds files elsewhere.
     """
     complete = not any("editable" in str(getattr(finder, "__module__", "")).lower() for finder in sys.meta_path)
     listed, count, walked = sha256(), 0, set()
@@ -54,7 +56,10 @@ def environment(outside):
                 path = os.path.join(folder, name)
                 try:
                     found = os.stat(path)
-                    signature = [path, found.st_size, found.st_mtime_ns]
+                    signature = [path, found.st_size, found.st_mtime_ns, found.st_ctime_ns, found.st_dev, found.st_ino]
+                    if os.name == "nt":
+                        with open(path, "rb") as stream:
+                            signature.append(sha256(stream.read()).hexdigest())
                 except OSError as exc:  # A link to nothing cannot be imported, and its absence is what counts.
                     signature = [path]
                     unreadable(exc)
