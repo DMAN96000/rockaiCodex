@@ -1733,6 +1733,31 @@ class ReworkedDisplay(Board):
                 self.assertNotIn("commit", run)
                 self.assertEqual(self.repo.head("main"), self.base)
 
+    def test_a_display_check_that_reports_nothing_stays_blocked(self):
+        silent = self.OBSERVED.replace("        page_driver.report(self, displayed=displayed)\n", "")
+        self.assertNotEqual(silent, self.OBSERVED)
+        run = self.run_request(self.REQUEST, [edit(APP, self.REWORDED), added(self.ORDINARY)],
+                               [edit(self.ORDINARY, silent, ADDED)])
+        self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
+        self.assertEqual(self.rows(run)[PRESS]["outcome"], "unobserved")
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+
+    def test_nothing_runs_without_the_approval_of_this_exact_candidate(self):
+        self.model = Model([[edit(APP, self.REWORDED), added(self.ORDINARY)], [edit(self.ORDINARY, self.OBSERVED, ADDED)]])
+        chat = self.ws.create_conversation("board")["id"]
+        with patch("rockflow.conversation.load_model", return_value=self.model):
+            pending = self.ws.send(chat, self.REQUEST)
+            first, asked = pending["attempts"][0]["tree"], pending["test_review_tree"]
+            self.assertNotEqual(first, asked)
+            with self.assertRaisesRegex(Stop, "approve the exact tree"):  # Not the candidate before the check was added.
+                self.ws.send(chat, approval(pending).replace(asked, first))
+        run = self.ws.view(chat)["turns"][-1]["run"]
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+        self.assertFalse(any(attempt.get("checks") for attempt in run["attempts"]))
+        self.assertNotIn("proof_of_fix", run)
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+
 
 class NewButton(Board):
     app = BARE

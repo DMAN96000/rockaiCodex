@@ -11,31 +11,84 @@ from . import view as V
 MASK = "[masked]"
 LIMIT = 120000  # Characters of one patch. Its complete file is offered under Changes.
 OUTPUT = 20000  # Characters of one check's output.
-_SECRET_NAME = r"[\w.-]*(?:passwo?r?d|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?"
+# A name that says its value is a credential. Only its end is matched, so api_token, db_password and X-Api-Key count too.
+_NAME = (r"(?:passwo?r?d|passwd|passphrase|pwd|secret|token|credential|"
+         r"(?:api|access|private|secret|account|signing|encryption|shared)[_ -]?key)s?(?:[_-]?\d{1,3}|[_-](?:value|key))?")
+_IS = r"[ \t]{0,8}(?:[:=]=?|=>)[ \t]{0,8}"
+_TYPED = r"(?:[ \t]{0,8}:[ \t]{0,8}[\w.\[\], |]{1,60}(?==))?"  # password: str = "..."
+_KEY = _NAME + r"\\*[\"']?\]?" + _TYPED + _IS
+_PEM_END = re.compile(r"-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+_PEM_LINE = re.compile(r"[\s+>|-]*[A-Za-z0-9+/=]+\s*\Z")
+# Written after such a name in code: not a credential itself.
+_CODE_WORDS = {"str", "bytes", "int", "bool", "none", "true", "false", "null", "any", "object", "string", "optional", "not",
+               "await", "lambda", "yield", "new"}
+_CODE_OWNERS = {"self", "cls", "os", "sys", "st", "args", "config", "settings", "request", "options"}
+
+
+def _bare(match):
+    """A value without quotes. A call, an index, a type, a passed-on variable or a count of tokens is code: kept."""
+    name, value = match["name"].lower(), match["value"]
+    after = match.string[match.end():match.end() + 1]
+    owner, _, last = value.rpartition(".")
+    if (after in ("(", "[") and after or value.lower() in _CODE_WORDS or name.endswith("tokens") and value.isdigit()
+            or last.lower() == name and owner.split(".")[0] in _CODE_OWNERS | {""}):
+        return match[0]
+    return match["key"] + MASK
+
+
+def _line(match):
+    """The rest of a line that states a value of several words, unless it reads as code."""
+    return match[0] if re.search(r"[()\[\]{}=]", match[2]) else match[1] + MASK
+
+
+# In this order. Each is bounded, so long text without credentials takes time in proportion to its length.
 _SECRETS = (
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), MASK),
-    (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/-]{6,}=*"), r"\1 " + MASK),
+    (re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----|\Z)",
+                re.S), MASK),
+    (re.compile(r"(?i)\b(bearer|basic)[ \t]+[\w.~+/-]{6,}=*"), r"\1 " + MASK),
+    (re.compile(r"(?i)\b((?:proxy-)?authorization[\"']?[ \t]{0,8}[:=][ \t]{0,8}[\"']?(?:token|apikey|digest|negotiate)[ \t]+)[^\s\"']+"),
+     r"\1" + MASK),
+    (re.compile(r"(?im)\b((?:set-)?cookie[\"']?:[ \t]*)[^\n]{4,}"), r"\1" + MASK),
     (re.compile(r"\b(?:sk-[\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|"
-                r"A[KS]IA[A-Z0-9]{16}|AIza[\w-]{30,}|eyJ[\w-]{5,}\.[\w-]{5,}\.[\w-]{5,})"), MASK),
-    (re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s:/@]*:)[^\s/@]+(?=@)", re.I), r"\1" + MASK),
-    # A quoted value after a name such as password, in code, JSON or a log. A call or a variable there is code: kept.
-    (re.compile(r"(?i)(" + _SECRET_NAME + r"[\"']?\s*[:=]\s*[a-z]{0,2})([\"'])(?:(?!\2)[^\n]){4,}\2"), r"\1\2" + MASK + r"\2"),
-    # The same without quotes: an environment setting (DB_PASSWORD=...) or a line that states one (password: ...).
-    (re.compile(r"\b([A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_?KEY|ACCESS_KEY|CREDENTIAL)S?=)[^\s\"'()\[\]{}]{4,}"), r"\1" + MASK),
-    (re.compile(r"(?i)\b((?:password|passwd|secret|api[_-]?key)\s*:\s*)(?![\"'\[])[^\s()\[\]{},]{6,}(?=\s|$)"), r"\1" + MASK),
+                r"A[KS]IA[A-Z0-9]{16}|AIza[\w-]{30,}|eyJ[\w-]{5,2000}\.[\w-]{5,4000}\.[\w-]{5,})"), MASK),
+    (re.compile(r"(://[^\s:/@]{0,200}:)[^\s/@]{1,500}(?=@)"), r"\1" + MASK),
+    # Quoted, in code, JSON or a log, also where the quotes themselves are escaped. One that never closes ends with its
+    # line. Text already masked is closed again, so a second pass changes nothing.
+    (re.compile(r"(?is)(" + _KEY + r"[a-z]{0,2})(\"\"\"|\'\'\').+?(?:\2|\Z)"), r"\1\2" + MASK + r"\2"),
+    (re.compile(r"(?i)(" + _KEY + r"[a-z]{0,2})(\\+[\"'])(?:(?!\2)[^\n])+(?:\2|$)", re.M), r"\1\2" + MASK + r"\2"),
+    (re.compile(r"(?i)(" + _KEY + r"[a-z]{0,2})([\"'])(?:\\[^\n]|(?!\2)[^\\\n])+(?:\2|\\?$)", re.M), r"\1\2" + MASK + r"\2"),
+    (re.compile(r"(?i)(<[\w:.-]{0,40}?" + _NAME + r">)[^<\n]+"), r"\1" + MASK),
+    (re.compile(r"(?i)((?<![\w-])--?[\w-]{0,40}?" + _NAME + r"[ \t]+)(?![-\[])[^\s\"']+"), r"\1" + MASK),
+    (re.compile(r"(?im)^([ \t+>-]{0,40}[\w.-]{0,40}?" + _NAME + r"[ \t]?:[ \t]{1,8})([^\s\"'\[({][^\s]*[ \t]+[^\n]*)$"), _line),
+    (re.compile(r"(?i)(?P<key>(?P<name>" + _NAME + r")\\*[\"']?\]?" + _IS + r")(?P<value>(?!=)[^\s\"',;&<>()\[\]{}\\]+)"), _bare),
 )
+
+
+def _key_ends(text):
+    """Masks the lines of a private key whose beginning was already cut from the recorded text."""
+    if not _PEM_END.search(text):
+        return text
+    kept = []
+    for line in text.split("\n"):
+        if _PEM_END.search(line):
+            while kept and kept[-1] != MASK and _PEM_LINE.match(kept[-1]):
+                kept.pop()
+            line = _PEM_END.sub(MASK, line)
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def masked(text):
     for pattern, replacement in _SECRETS:
         text = pattern.sub(replacement, text)
-    return text
+    return _key_ends(text)
 
 
-def _cut(text, limit, keep_end=False):
-    if len(text) <= limit:
+def _cut(text, limit, whole=0, keep_end=False):
+    """whole: how long the text was, when only its beginning was passed."""
+    if max(len(text), whole) <= limit:
         return text
-    note = f"[{len(text) - limit} characters left out]"
+    note = f"[{max(len(text), whole) - limit} characters left out]"
     if not keep_end:
         return text[:limit] + "\n" + note
     head = limit // 4  # What failed is at the end; how it began is still worth a little.
@@ -77,7 +130,8 @@ def _attempt(attempt, last):
         counts = [f"{row['tests_run']} tests"] if row.get("tests_run") is not None else []
         counts += [f"{row['tests_skipped']} skipped"] if row.get("tests_skipped") else []
         lines.append(f"- Check {row['name']}: {outcome}" + (f" ({', '.join(counts)})" if counts else ""))
-        output = (row.get("error", "") + "\n" + row.get("output", "")).strip()
+        # Masked before it is cut: a cut can take away the part that shows what the rest is.
+        output = masked((row.get("error", "") + "\n" + row.get("output", "")).strip())
         if outcome != "Passed" and output:
             lines.append(_block(_cut(output, OUTPUT if last else OUTPUT // 4, keep_end=True)))
     review = attempt.get("review")
@@ -127,7 +181,8 @@ def text(record, *, project, patch=None, bundle=""):
         parts.append(("Plan", "\n".join([plan["summary"], _list(plan.get("steps") or []),
                                          "Files it may change: " + ", ".join(plan.get("paths") or [])])))
     if patch:
-        shown = {"changes": lambda: _block(_cut(patch["diff"], LIMIT), "diff"),
+        # Masked with a margin past the cut, so a credential there is masked whole however long the patch is.
+        shown = {"changes": lambda: _block(_cut(masked(patch["diff"][:LIMIT + OUTPUT]), LIMIT, len(patch["diff"])), "diff"),
                  "none": lambda: "The candidate is identical to its base."}.get(
                      patch["state"], lambda: "The exact patch is unavailable. " + patch.get("reason", ""))
         parts.append(("Changes", patch["label"] + "\n" + shown()))
@@ -141,4 +196,5 @@ def text(record, *, project, patch=None, bundle=""):
         parts.append(("Earlier runs of this request", "\n".join(earlier)))
     if bundle:
         parts.append(("Troubleshooting bundle", _block(bundle)))
-    return masked("\n\n".join((f"## {title}\n" if title else "") + body for title, body in parts)) + "\n"
+    # Each part by itself first, so that a key that never ends in one part takes nothing of the next.
+    return masked("\n\n".join((f"## {title}\n" if title else "") + masked(body) for title, body in parts)) + "\n"

@@ -1,4 +1,5 @@
 """What Copy all in the Run panel copies: the whole run in one text, with credentials masked."""
+import time
 import unittest
 
 from rockflow.dashboard import run_details
@@ -67,6 +68,63 @@ class RunDetailsTests(unittest.TestCase):
         self.assertIn(code, found)
         self.assertIn("host.example.invalid/x", found)
         self.assertIn(run_details.MASK, found)
+
+    def test_named_credentials_are_masked_in_every_common_form(self):
+        secret = "hunter2-Orchard"
+        for form in ("token: {}", "token={}", "api_token = {}", "client_secret: {}", "access_key={}", "db_password: {}",
+                     "db_password={}", "export DB_PASSWORD={}", "- password: {}", "X-Api-Key: {}", "api key: {}",
+                     '"client_secret": "{}"', "'token': '{}'", 'headers["token"] = "{}"', "password: str = '{}'",
+                     'if password == "{}":', 'token="{}"', "token = b'{}'", '{{\\"password\\": \\"{}\\"}}', "--password {}",
+                     "--token={}", "https://host.example.invalid/x?access_token={}&page=2", "<password>{}</password>",
+                     "Authorization: Token {}", "passphrase: {}", "account_key={};next", "token2: {}",
+                     'password = "a\\"{}"', "password = 'it\\'s {}'", 'password = "never closed {}',
+                     'password = \"\"\"first\n{}\n\"\"\"', "password: two words {}", "password: '{}", "Cookie: a=1; b={}"):
+            line = form.format(secret)
+            with self.subTest(line=line):
+                found = run_details.masked("before\n" + line + "\nafter it")
+                self.assertNotIn(secret, found)
+                self.assertNotIn("Orchard", found)
+                self.assertIn(run_details.MASK, found)
+                self.assertTrue(found.startswith("before\n") and found.endswith("\nafter it"), found)
+                self.assertEqual(run_details.masked(found), found)
+        self.assertNotIn("123456", run_details.masked('{"password": 123456}'))
+
+    def test_code_about_credentials_stays_readable(self):
+        code = ("+token = parts[0]\n+password = read_password()\n+tokens = count(words)\n+max_tokens = 4096\n"
+                "+def sign_in(password: str, token: Optional[str] = None):\n+    connect(password=password, token=self.token)\n"
+                "+token = value.split(':')[1]\n+password = \"\"\n+tokenizer = 'words'\n+token = os.environ['TOKEN']\n")
+        self.assertEqual(run_details.masked(code), code)
+
+    def test_a_private_key_is_masked_when_what_is_kept_begins_or_ends_inside_it(self):
+        body = [("A1b2" * 16) for _ in range(3000)]
+        key = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(body) + "\n-----END PRIVATE KEY-----"
+        for output in ("start\n" + key + "\nthe last line", "\n".join(body[:40]) + "\n-----END PRIVATE KEY-----\nthe last line"):
+            found = self.text(turn(attempts=[{"number": 1, "summary": "x", "checks": [check(output=output)]}]))
+            self.assertNotIn("A1b2A1b2", found)
+            self.assertIn("the last line", found)
+        opened = self.text(turn(), dict(PATCH, diff="+x\n" * 10 + key))
+        self.assertNotIn("A1b2A1b2", opened)
+        self.assertIn("RockFlow troubleshooting bundle v1", opened)
+        # One that never ends takes nothing of the parts after it.
+        endless = self.text(turn(), dict(PATCH, diff=key[:5000]))
+        self.assertNotIn("A1b2A1b2", endless)
+        self.assertIn("RockFlow troubleshooting bundle v1", endless)
+
+    def test_a_credential_at_the_cut_is_masked_whole(self):
+        secret = "hunter2" * 6
+        for shift in range(0, 60, 3):
+            diff = "+" + "x" * (run_details.LIMIT - 40 - shift) + "\n+password = \"" + secret + "\"\n" + "+y\n" * 500
+            output = "z\n" * 20000 + "password: " + secret + "\n" + "w" * (run_details.OUTPUT * 3 // 4 - 20 - shift)
+            found = self.text(turn(attempts=[{"number": 1, "summary": "x", "checks": [check(output=output)]}]), dict(PATCH, diff=diff))
+            self.assertNotIn("hunter2", found)
+
+    def test_long_harmless_text_is_masked_quickly(self):
+        for text in ("a" * 400000, "a.b-" * 100000, "token" * 80000, "password " * 40000, "://a:" * 80000, "eyJabcdef-" * 40000,
+                     "'\"" * 200000, "A1b2" * 100000, ("A1b2" * 16 + "\n") * 6000, "token: " * 50000, "\\" * 400000,
+                     "password=" * 40000, "-----END PRIVATE KEY-----\n" * 15000, " " * 400000):
+            started = time.monotonic()
+            run_details.masked(text)
+            self.assertLess(time.monotonic() - started, 5, text[:20])
 
     def test_a_very_long_part_is_cut_and_says_so(self):
         diff = "diff --git a/page.py b/page.py\n" + "+line\n" * 100000
