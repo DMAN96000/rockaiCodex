@@ -342,7 +342,7 @@ class Fingerprint(unittest.TestCase):
 
     def test_an_editable_installation_makes_it_incomplete(self):
         with tempfile.TemporaryDirectory() as folder:
-            self.assertFalse(self.seen(folder, "class Finder:\n    __module__ = 'some_backend_editable'\n    find_spec = None\n"
+            self.assertFalse(self.seen(folder, "class Finder:\n    __module__ = 'some_backend_editable'\n    find_spec = staticmethod(lambda *_: None)\n"
                                                "sys.meta_path.append(Finder())")[1])
 
     def test_the_real_interpreter_is_described_completely_and_a_missing_program_is_not(self):
