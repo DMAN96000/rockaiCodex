@@ -208,6 +208,15 @@ class Claims(Case):
     def test_an_optional_check_cannot_even_when_it_runs_everything(self):
         self.assertEqual(self.claim("-m", "unittest", "discover", "-s", "tests", always=False)["claim"], "focused")
 
+    def test_a_file_only_the_pattern_names_as_a_test_is_missed_too(self):
+        self.contributed("spec/testcounts.py", **{"spec/testcounts.py": PASSING})
+
+    def test_nothing_is_claimed_beside_a_check_that_failed(self):
+        whole = dict(argv=["{python}", "-m", "unittest", "discover", "-s", "tests"])
+        found = self.project(self.FILES, whole, dict(argv=["{python}", "-c", "raise SystemExit(3)"])).validate_checks()["coverage"]
+        self.assertEqual(found["claim"], "none")
+        self.assertIn("check-2 did not pass", found["statement"])
+
     def test_an_exit_status_cannot(self):
         self.assertEqual(self.claim("-c", "pass")["claim"], "exit_status")
 
@@ -268,6 +277,48 @@ class BeforeWork(DemoProject):
         state = engine.change(REQUEST)
         self.assertEqual((state["status"], (state.get("blocker") or {}).get("code")), ("blocked", "no_tests_collected"))
         self.assertNotIn("implement", model.calls)
+
+    def moved(self, name, source, *argv, **more):
+        """The project's one test file under another name, with the configured discovery left as it was."""
+        config = self.configured(*argv)
+        (self.config.repo / "tests" / "test_counts.py").unlink()
+        for path, content in {name: source, **more}.items():
+            (self.config.repo / path).parent.mkdir(exist_ok=True)
+            (self.config.repo / path).write_text(content)
+        self.repo.git("add", "-A")
+        self.repo.git("-c", "user.name=Someone", "-c", "user.email=someone@example.com", "commit", "-m", "Move the tests")
+        engine, model = self.engine(self.plan, config=config)
+        return engine.change(REQUEST), model
+
+    def assertStopped(self, found, *said):
+        state, model = found
+        self.assertEqual((state["status"], (state.get("blocker") or {}).get("code"), model.calls),
+                         ("blocked", "no_tests_collected", []))
+        for text in said:
+            self.assertIn(text, state["error"] + state["blocker"]["action"])
+
+    def test_a_file_only_the_pattern_names_as_a_test_counts(self):
+        """unittest's own pattern is test*.py. It needs no underscore."""
+        self.assertStopped(self.moved("spec/testcounts.py", PASSING, "-s", "."), "spec/testcounts.py", "-s spec")
+
+    def test_a_pattern_that_misses_the_projects_tests_is_a_command_to_correct(self):
+        self.assertStopped(self.moved("tests/test_sums.py", PASSING, "-s", "tests", "-p", "check_*.py"),
+                           "-s tests -p 'test*.py'")
+
+    def test_the_configured_pattern_is_used_for_another_start(self):
+        self.assertStopped(self.moved("spec/check_counts.py", PASSING, "-s", ".", "-p", "check_*.py"),
+                           "-s spec -p 'check_*.py'")
+
+    def test_every_start_that_could_collect_them_is_tried(self):
+        """The directory with the most files holds none that unittest runs. The next one does."""
+        function = "def test_api(service):\n    assert service.ok\n"
+        self.assertStopped(self.moved("spec/testcounts.py", PASSING, "-s", ".", **{
+            "api/test_a.py": function, "api/test_b.py": function}), "-s spec")
+
+    def test_tests_that_cannot_be_loaded_are_named_and_stop_nothing(self):
+        state, model = self.moved("api/test_a.py", "import a_module_that_does_not_exist\n", "-s", ".")
+        self.assertIn("implement", model.calls)
+        self.assertEqual((state["first_suite"], state["first_suite_unread"]), (["regression"], ["api"]))
 
     def test_test_files_unittest_cannot_run_do_not_stop_a_first_suite(self):
         """No start directory would collect them, so there is no command to correct."""

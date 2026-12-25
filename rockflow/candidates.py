@@ -91,13 +91,30 @@ def _load(directory):
         kept.get("paths"), list) else None
 
 
-def _patch_problem(directory, kept):
-    """Why the patch file cannot stand for the kept candidate, or "" when it matches its digest."""
+def _patch_problem(repo, directory, kept, has_base):
+    """Why the patch file cannot stand for the kept candidate, or "" when it rebuilds exactly the recorded tree.
+
+    Its digest is in a file beside it, so a match only says that the two belong together. The tree decides. Rebuilding
+    adds objects to Git and moves no ref.
+    """
     try:
         content = (directory / PATCH).read_bytes()
     except OSError:
         return "The kept patch file is missing."
-    return "" if sha256(content).hexdigest() == kept["patch_sha256"] else "The kept patch file does not match its digest."
+    if sha256(content).hexdigest() != kept["patch_sha256"]:
+        return "The kept patch file does not match its digest."
+    if not has_base:
+        return "The kept patch file cannot be checked without its base commit."
+    with tempfile.TemporaryDirectory(prefix="recover-", dir=directory) as temp:
+        env = {"GIT_INDEX_FILE": str(Path(temp) / "index")}
+        repo.git("read-tree", kept["base"], env=env)
+        try:
+            repo.git("apply", "--cached", *APPLY, env=env, data=content)
+        except Stop as exc:
+            return f"The kept patch does not apply to its base. {exc}"
+        rebuilt = repo.output("write-tree", env=env)
+    return "" if rebuilt == kept["tree"] else (
+        f"The kept patch rebuilds {rebuilt[:12]}, not the recorded candidate {kept['tree'][:12]}.")
 
 
 def verify(repo, rev):
@@ -124,7 +141,7 @@ def recorded_tree(state):
 
 
 def find(repo, directory, state):
-    """What can be recovered of a run's candidate, and from where. Read-only.
+    """What can be recovered of a run's candidate, and from where. Changes no ref, checkout or record.
 
     {"tree", "base", "paths", "sources": repository and patch as far as each still holds this exact tree,
     "problems", "patch_sha256"}, or None when the run never staged one. A source that does not match is named as a
@@ -146,7 +163,7 @@ def find(repo, directory, state):
     elif has_base:
         found["problems"].append("The candidate's files are no longer in the repository.")
     if kept and kept["tree"] == tree and kept["base"] == base:
-        problem = _patch_problem(directory, kept)
+        problem = _patch_problem(repo, directory, kept, has_base)
         if problem:
             found["problems"].append(problem)
         else:
@@ -159,14 +176,9 @@ def find(repo, directory, state):
 
 
 def export(repo, directory, state):
-    """The candidate's exact patch, as bytes. From the kept file when it matches its digest, else read from Git."""
-    found = find(repo, directory, state)
-    if found and "patch" in found["sources"]:
-        return (directory / PATCH).read_bytes()
-    if found and "repository" in found["sources"]:
-        return patch(repo, found["base"], found["tree"])
-    raise Stop("This run has no candidate." if not found else "The candidate cannot be recovered. "
-               + " ".join(found["problems"]), category="integrity")
+    """The candidate's exact patch, as bytes: always written from the verified tree, never handed on from the file."""
+    found = restore(repo, directory, state)
+    return patch(repo, found["base"], found["tree"])
 
 
 def restore(repo, directory, state):
@@ -177,22 +189,11 @@ def restore(repo, directory, state):
     found = find(repo, directory, state)
     if not found:
         raise Stop("This run has no candidate to recover.")
-    if verify(repo, found["base"] + "^{commit}") is None or not found["sources"]:
+    if not found["sources"]:
         raise Stop("The candidate cannot be recovered. " + " ".join(found["problems"]), category="integrity")
-    if "repository" in found["sources"]:
-        return found
-    with tempfile.TemporaryDirectory(prefix="recover-", dir=directory) as temp:
-        env = {"GIT_INDEX_FILE": str(Path(temp) / "index")}
-        repo.git("read-tree", found["base"], env=env)
-        try:
-            repo.git("apply", "--cached", *APPLY, env=env, data=(directory / PATCH).read_bytes())
-        except Stop as exc:
-            raise Stop(f"The kept patch does not apply to its base. Nothing was recovered. {exc}", category="integrity") from exc
-        rebuilt = repo.output("write-tree", env=env)
-    if rebuilt != found["tree"]:
-        raise Stop(f"The kept patch rebuilds {rebuilt[:12]}, not the recorded candidate {found['tree'][:12]}. Nothing "
-                   "was recovered.", category="integrity")
-    return dict(found, sources=["repository", *found["sources"]])
+    if "repository" not in found["sources"]:  # find() has just rebuilt it from the patch, exactly.
+        found = dict(found, sources=["repository", *found["sources"]])
+    return found
 
 
 COMPARED = {

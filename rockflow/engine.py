@@ -6,6 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 import json
 import re
+import shlex
 import time
 
 from . import actions, candidates, check_setup, continuity, evolution, protected_expectations, requested_checks, reviews, ui_observations, ui_requests
@@ -1341,46 +1342,60 @@ class Engine:
         files = repo.entries(state["base"])
         for check in self.checks.values():
             found = check_setup.discovery(check.argv, files) if measures_inventory(check) else None
-            if not found or found["reached"] or not found["unreached"]:
+            if not found or found["reached"] or not check_setup.alternatives(check.argv, files):
                 continue
             baseline = state.setdefault("baseline_checks", {})
             if baseline.get(check.name, {}).get("tree") != state["base"]:
                 baseline[check.name] = self._run_check(repo, record, state["base"], check)
-            self._collected_none(record, repo, check, found)
+            self._collected_none(record, repo, check)
 
-    def _collecting_start(self, record, repo, check, found):
-        """Another start directory from which this check really collects tests on the original, or None.
+    # How many other starts are tried before the rest is only named. Each is one run of a check that collected nothing.
+    STARTS_TRIED = 12
 
-        Shown by one run, never read from the files: they can hold tests that unittest does not run at all, and then
+    def _collecting_start(self, record, repo, check):
+        """(another (start, pattern) with which this check really collects tests on the original or None, starts whose
+        test files could not be tried or loaded).
+
+        Shown by a run, never read from the files: they can hold tests that unittest does not run at all, and then
         there is no command to correct.
         """
-        files = repo.entries(record.state["base"])
-        start = check_setup.best_start([p for p in files if p not in found["reached"]])
-        if start is None:
-            return None
-        argv = (*check.argv[:check.argv.index("discover") + 1], "-v", "-b", "-s", start)
-        return start if self._run_check(repo, record, record.state["base"], check, module_argv=argv)["tests_run"] else None
+        unread, others = [], check_setup.alternatives(check.argv, repo.entries(record.state["base"]))
+        for start, pattern in others[:self.STARTS_TRIED]:
+            argv = (*check.argv[:check.argv.index("discover") + 1], "-v", "-b", "-s", start, "-p", pattern)
+            row = self._run_check(repo, record, record.state["base"], check, module_argv=argv)
+            if any(not check_setup.unloaded(name) for name in row.get("unittest_outcomes", ())) or row["tests_skipped"]:
+                return (start, pattern), []
+            if row["result"] != "no_tests":
+                unread.append(start)
+        return None, unread + [start for start, _ in others[self.STARTS_TRIED:]]
 
-    def _collected_none(self, record, repo, check, found):
-        """Stop when this check collected no tests on the original although another start directory does.
+    def _collected_none(self, record, repo, check):
+        """Stop when this check collected no tests on the original although another start or pattern does.
 
         Without one it is the project's first suite. That is allowed and recorded: an original without tests
         shows nothing about behavior the candidate has to keep.
         """
         state = record.state
-        if state["baseline_checks"][check.name].get("result") != "no_tests":
+        if state["baseline_checks"][check.name].get("result") != "no_tests" or check.name in state.get("first_suite", ()):
             return
-        start = self._collecting_start(record, repo, check, found) if found and found["unreached"] else None
-        if start is None:
+        better, unread = self._collecting_start(record, repo, check)
+        if better is None:
             state["first_suite"] = sorted({*state.get("first_suite", ()), check.name})
+            if unread:
+                state["first_suite_unread"] = sorted({*state.get("first_suite_unread", ()), *unread})
             return
         hidden = check.visibility == "hidden"
+        found = check_setup.discovery(check.argv, repo.entries(state["base"]))
+        where = "" if hidden or not found else (
+            (f" ({', '.join(found['unreached'][:4])})" if found["unreached"] else "") + f". It starts in {found['start']} "
+            f"with the pattern {found['pattern']}." + "".join(" " + w for w in found["warnings"]))
+        options = f"-s {shlex.quote(better[0])}" + (
+            f" -p {shlex.quote(better[1])}" if better[1] != "test*.py" or found and found["pattern"] != "test*.py" else "")
         raise self._early(state, "verification", "no_tests_collected", check=check.name, reason=(
-            f"{check.name} collected no tests on the original code, although the project has test files"
-            + ("" if hidden else f" ({', '.join(found['unreached'][:4])}). It starts in {found['start']} with the "
-               f"pattern {found['pattern']}." + "".join(" " + w for w in found["warnings"]))).rstrip("."), action=(
-            "Correct the test command in the project's settings"
-            + ("" if hidden else f", for example to discover -s {start}, which does collect tests") + ", then send the request again."), continuable=False)
+            f"{check.name} collected no tests on the original code, although the project has test files{where}").rstrip("."),
+            action="Correct the test command in the project's settings"
+            + ("" if hidden else f", for example to discover {options}, which does collect tests")
+            + ", then send the request again.", continuable=False)
 
     @staticmethod
     def _original_incomplete(check, original):
@@ -2989,7 +3004,7 @@ class Engine:
                         and not baseline[check.name].get("inventory_complete")):
                     raise self._original_incomplete(check, baseline[check.name])
                 if measures_inventory(check) and baseline[check.name].get("result") == "no_tests":
-                    self._collected_none(record, repo, check, check_setup.discovery(check.argv, repo.entries(state["base"])))
+                    self._collected_none(record, repo, check)
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
             staged_tree, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             explorer = self._explorer(repo, record, request, cwd=checkout)
@@ -3639,7 +3654,8 @@ class Engine:
             commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
             state["regression_coverage"] = check_setup.coverage(selected, results, repo.entries(tree),
-                                                                first_suite=state.get("first_suite", ()))
+                                                                first_suite=state.get("first_suite", ()),
+                                                                unread=state.get("first_suite_unread", ()))
             state.pop("manual_preview", None)
             state["candidate_tree"] = tree
             _, owed = self._acceptance_requirements(state)

@@ -27,6 +27,11 @@ VERIFIED = ("passed", "passed_with_skips")
 _LOADER = re.compile(r"unittest\.loader\.(?:_FailedTest|ModuleImportFailure|LoadTestsFailure)\.")
 
 
+def unloaded(name):
+    """Whether unittest reported this in place of a module it could not load."""
+    return bool(_LOADER.match(name))
+
+
 def classify(check, result, outcome):
     """The one key of RESULTS that names this run. outcome is the engine's row for it, result the runner's own."""
     if outcome["code"] is None:
@@ -35,7 +40,7 @@ def classify(check, result, outcome):
         return "incomplete_output" if result.stopped == "output" else "not_started"
     if check.kind != "behavioral":
         return "failed" if outcome["code"] or outcome["error"] else "passed"
-    if any(_LOADER.match(name) for name in outcome.get("unittest_outcomes", ())) or (
+    if any(unloaded(name) for name in outcome.get("unittest_outcomes", ())) or (
             outcome["code"] and "ImportError: Start directory is not importable" in result.output):
         return "import_failure"
     if outcome["tests_run"] == 0:
@@ -78,8 +83,11 @@ def _reach(start, top, pattern, files):
     return sorted(found)
 
 
-def test_files(files):
-    return sorted(p for p in files if test_module(p))
+def test_files(files, *patterns):
+    """Tracked Python files named like a test, by convention or by a discovery pattern in use."""
+    patterns = [p for p in patterns if p.strip("*") not in ("", ".py")]  # "*.py" names every file, not the tests.
+    return sorted(p for p in files if test_module(p) or p.endswith(".py") and any(
+        fnmatch(PurePosixPath(p).name, pattern) for pattern in patterns))
 
 
 def best_start(files, pattern="test*.py", preferred="."):
@@ -87,10 +95,36 @@ def best_start(files, pattern="test*.py", preferred="."):
 
     The start directory is part of every test's name, so a start that already reaches as much is never exchanged.
     """
-    tests = test_files(files)
+    named, tests = set(test_files(files)), set(test_files(files, pattern))
     starts = {"."} | {str(parent) for p in tests for parent in PurePosixPath(p).parents}
-    reached = {start: len(set(_reach(start, None, pattern, files)).intersection(tests)) for start in starts}
-    return min(starts, key=lambda s: (-reached[s], s != preferred, len(PurePosixPath(s).parts), s)) if any(reached.values()) else None
+    found = {start: tests.intersection(_reach(start, None, pattern, files)) for start in starts}
+    # Names like testing.py match the pattern too. They decide only between starts that reach as many named tests.
+    return min(starts, key=lambda s: (-len(found[s] & named), -len(found[s]), s != preferred, len(PurePosixPath(s).parts), s)
+               ) if any(found.values()) else None
+
+
+def alternatives(argv, files):
+    """Other (start, pattern) pairs that could collect the project's tests, each reaching files no earlier one does.
+
+    The configured pattern comes first, then the two conventional ones. Only a run says whether one collects anything.
+    """
+    command = _discovery(argv)
+    if command is None:
+        return []
+    seen, found, own = set(), [], (str(PurePosixPath(command["start"])), command["pattern"])
+    for pattern in dict.fromkeys((command["pattern"], "test*.py", "*_test.py")):
+        tests = test_files(files, pattern)
+        near = tests + [p for p in files if PurePosixPath(p).name == "__init__.py"]
+        reach = {start: set(_reach(start, None, pattern, near)).intersection(tests)
+                 for start in {str(parent) for p in tests for parent in PurePosixPath(p).parents}}
+        while True:
+            left = [start for start in reach if reach[start] - seen and ((start, pattern) != own or command["top"])]
+            if not left:
+                break
+            start = min(left, key=lambda s: (-len(reach[s] - seen), len(PurePosixPath(s).parts), s))
+            seen |= reach[start]
+            found.append((start, pattern))
+    return found
 
 
 def discovery(argv, files):
@@ -109,7 +143,7 @@ def discovery(argv, files):
         return None  # A dotted package name. It is imported, so the files alone do not say what it finds.
     packages = {str(PurePosixPath(p).parent) for p in files if PurePosixPath(p).name == "__init__.py"}
     collected = _reach(start, top, pattern, files)
-    tests = test_files(files)
+    tests = test_files(files, pattern)
     unreached = [p for p in tests if p not in collected]
     warnings = []
     if str(PurePosixPath(start)) not in directories:
@@ -170,8 +204,8 @@ def describe(argv, files):
 
 
 CLAIMS = {
-    "full": "Unittest discovery ran tests from every tracked file named like a test (test_*.py or *_test.py), and each "
-            "collected test is accounted for.",
+    "full": "Unittest discovery ran tests from every tracked file named like a test (test_*.py, *_test.py or the "
+            "configured pattern), and each collected test is accounted for.",
     "partial": "Unittest discovery ran and each collected test is accounted for, but no test ran from some tracked test "
                "files, so this does not show that the whole suite passes.",
     "focused": "Only selected tests ran. That is useful feedback, but it does not show that the whole suite passes.",
@@ -180,7 +214,7 @@ CLAIMS = {
 }
 
 
-def coverage(checks, rows, files, first_suite=()):
+def coverage(checks, rows, files, first_suite=(), unread=()):
     """What these results allow anyone to say about the project's suite: a claim of CLAIMS, never more.
 
     Only a mandatory check that ran unittest discovery and accounted for every test can support a claim about the
@@ -188,29 +222,36 @@ def coverage(checks, rows, files, first_suite=()):
     failed or did not complete supports nothing.
     """
     rows = {row["name"]: row for row in rows}
+    failed = [c.name for c in checks if c.kind == "behavioral" and c.always and c.name in rows and (
+        rows[c.name]["code"] != 0 or rows[c.name]["error"]
+        or rows[c.name].get("result") in ("incomplete_collection", "incomplete_output"))]
     ran = [(c, rows[c.name]) for c in checks if c.kind == "behavioral" and not c.ui_probe and c.name in rows
            and rows[c.name]["code"] == 0 and not rows[c.name]["error"]
-           and rows[c.name].get("result") not in ("incomplete_collection", "incomplete_output")]
+           and rows[c.name].get("result") not in ("incomplete_collection", "incomplete_output") and not failed]
     measured = [(c, row) for c, row in ran if measures_inventory(c) and row.get("inventory_complete")]
     unreached = []
     if measured:
         reached = set()
+        tests = test_files(files, *(_discovery(check.argv)["pattern"] for check, _ in measured))
         for check, row in measured:
-            for path in test_files(files):
+            for path in tests:
                 module = discovered_module(check, path)
                 if module and any(name.startswith(module + ".") for name in row.get("unittest_outcomes", ())):
                     reached.add(path)
-        unreached = [p for p in test_files(files) if p not in reached]
+        unreached = [p for p in tests if p not in reached]
         claim = "partial" if unreached else "full"
     elif any(row.get("tests_run") for _, row in ran):
         claim = "focused"
     else:
         claim = "exit_status" if ran else "none"
-    statement = CLAIMS[claim]
+    statement = CLAIMS[claim] if not failed else (
+        ", ".join(failed) + " did not pass, so nothing is claimed about the whole suite.")
     if unreached:
         statement += " No test ran from: " + ", ".join(unreached[:6]) + (
             f" and {len(unreached) - 6} more." if len(unreached) > 6 else ".")
     if first_suite and claim != "none":
-        statement += (" The original collected no tests, so nothing here shows that the behavior it had before is kept.")
+        statement += " The original collected no tests, so nothing here shows that the behavior it had before is kept."
+        if unread:
+            statement += f" Its test files under {', '.join(sorted(unread)[:6])} could not be tried or loaded."
     return dict(claim=claim, statement=statement, unreached=unreached[:200], checks=[c.name for c, _ in ran],
                 first_suite=sorted(first_suite))

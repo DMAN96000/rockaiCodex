@@ -626,7 +626,7 @@ tracked test files it reaches. That is read from the files and proves nothing by
 itself. `unittest` does not enter a directory without an `__init__.py`, so
 `discover -s .` can collect nothing where `discover -s tests` works. A request
 stops before any model call when its check collects no tests although another
-start directory really does. A project without any goes on to its first tests,
+start directory or file pattern really does. A project without any goes on to its first tests,
 and the result says that they show nothing about earlier behavior.
 
 ### Get a candidate back
@@ -644,7 +644,8 @@ python -m rockflow --config project.json candidate revalidate RUN_ID
 
 `show` separates the source from what was said about it: which check results,
 review and approvals still count and why not, and whether the change still
-applies to the target branch. `export` works under any later settings.
+applies to the target branch. `export` works under any later settings. It always writes the patch from the
+exact recorded files. A kept patch that rebuilds anything else is refused.
 `revalidate` starts a new run with the same source under the current settings
 and target. The checks, the independent review and every approval are made again,
 and nothing is accepted by it. It refuses while the reviewer's question about the

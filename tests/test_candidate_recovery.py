@@ -121,8 +121,31 @@ class Kept(Case):
         content = b"\n+#".join((directory / "candidate.patch").read_bytes().rsplit(b"\n+", 1))
         (directory / "candidate.patch").write_bytes(content)
         save(directory / "candidate.json", dict(load(directory / "candidate.json"), patch_sha256=sha256(content).hexdigest()))
-        with self.assertRaisesRegex(Stop, "Nothing was recovered"):
+        with self.assertRaisesRegex(Stop, "not the recorded candidate"):
             candidates.restore(self.repo, directory, state)
+
+    def swap(self, state):
+        """Another change under the recorded digest: file and record agree with each other, not with the run."""
+        directory = self.run_directory(state)
+        content = (directory / candidates.PATCH).read_bytes().split(b"\n")
+        at = next(n for n, line in enumerate(content) if line.startswith(b"+") and not line.startswith(b"+++"))
+        content[at] += b"  # Not reviewed."
+        content = b"\n".join(content)
+        (directory / candidates.PATCH).write_bytes(content)
+        kept = load(directory / candidates.RECORD)
+        save(directory / candidates.RECORD, dict(kept, patch_sha256=sha256(content).hexdigest()))
+
+    def test_a_swapped_patch_with_a_matching_digest_is_never_exported(self):
+        state = self.blocked()
+        self.swap(state)
+        engine = self.engine()[0]
+        self.assertExact(engine.candidate_patch_bytes(state["id"]), state, state["checkpoint"])  # Git still has it.
+        self.assertIn("not the recorded candidate", " ".join(engine.candidate_report(state["id"])["source"]["problems"]))
+        self.repo.git("update-ref", "-d", candidates.REFS + state["id"])
+        self.lose_checkout(state)
+        with self.assertRaisesRegex(Stop, "not the recorded candidate"):
+            engine.candidate_patch_bytes(state["id"])
+        self.assertFalse(engine.candidate_report(state["id"])["source"]["recoverable"])
 
     def test_binary_and_non_utf8_content_is_kept_exactly(self):
         blob = bytes(range(256)) * 8

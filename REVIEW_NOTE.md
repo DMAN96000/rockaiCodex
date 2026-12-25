@@ -3,7 +3,7 @@
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
 - **Tested code commit:** `342c968ce5e5775600feafbd50548a250b309eb7`, tree `3cf22cd7405d6ad91ddd67c3685ebd7456468347`. Later
   commits change only this file and `VERIFICATION.md`.
-- **Status: ready for independent review.** Not merged, not deployed. Scripted model and fictional projects only.
+- **Status: NOT READY.** Later commits on this branch are still being tested. Not merged, not deployed. Scripted model and fictional projects only.
 - Use: README, "Check the test command before relying on it" and "Get a candidate back".
 
 ## Tests on the tested commit
