@@ -24,6 +24,7 @@ from example.dashboard import fixture, scripted
 from rockflow import launcher, release
 from rockflow.core import Stop, load, save
 from rockflow.dashboard import startup
+from rockflow.dashboard.view import checks_summary
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, TaskRunner, Workspace
 
@@ -911,6 +912,9 @@ class AcceptThenRelease(Release):
             self.assertEqual((shown["installed"]["commit"], shown["release"]), (
                 self.first, dict(commit=run["commit"], tree=run["candidate_tree"])))
             self.assertEqual([row["commit"] for row in shown["accepted"]], [run["commit"]])
+            verified = dict(commit=run["commit"], tree=run["candidate_tree"], run=run["id"], checks=checks_summary(run))
+            self.assertRegex(verified["checks"], "^[0-9]+ .*passed")
+            self.assertEqual({key: shown["accepted"][0][key] for key in verified}, verified)
             for approval in (None, "", "0" * 64, run["commit"]):
                 found = self.ws.publish("rockflow", run["commit"], approval=approval)
                 self.assertEqual(found["key"], "accepted")
@@ -918,6 +922,7 @@ class AcceptThenRelease(Release):
             self.assertEqual((self.checks, launcher.read(self.home)["current"]["commit"]), ([], self.first))
             self.assertEqual(self.ws.publish("rockflow", run["commit"], approval=shown["id"])["key"], "starting")
         self.assertEqual(launcher.read(self.home)["history"][-1]["approval"], shown["id"])
+        self.assertEqual(launcher.read(self.home)["history"][-1]["verified"], [verified])  # What the release rests on.
         self.assertEqual(self.start(), f"dashboard one\n{run['commit']}\n")
         self.assertTrue((self.home / "releases" / run["commit"] / "design/recipe-card/a-classic.html").is_file())
         self.assertEqual(release.describe(self.home, run["commit"])["label"], "Deployed, not running now")

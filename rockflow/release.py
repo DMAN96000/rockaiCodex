@@ -197,6 +197,14 @@ def _accepted_way(home, host, repo, entry, deployed, commit):
     return chain
 
 
+def _verified(entry, repo, chain):
+    """What each accepted commit was verified with, from its own run record. The checks are not run again for a release."""
+    from .dashboard.view import checks_summary
+    records = _candidates(Settings.parse(load(entry["config"]), Path(entry["config"]).parent).storage)
+    return [dict(commit=at, tree=repo.output("rev-parse", "--verify", at + "^{tree}"), run=records[at].get("id"),
+                 checks=checks_summary(records[at])) for at in chain]
+
+
 def proposal(home, entry, commit):
     """What releasing an accepted commit would do, for the person who decides it. Records and starts nothing."""
     state = read(home)
@@ -205,7 +213,7 @@ def proposal(home, entry, commit):
     deployed = baseline(state)
     chain = _accepted_way(home, state["host"], repo, entry, deployed, commit)
     return dict(id=approval_id(state, release), installed=deployed, release=release, accepted=[
-        dict(commit=at, summary=repo.output("log", "-1", "--format=%s", at)) for at in chain])
+        dict(row, summary=repo.output("log", "-1", "--format=%s", row["commit"])) for row in _verified(entry, repo, chain)])
 
 
 def publish(home, entry, commit, *, approval, check=None):
@@ -232,7 +240,7 @@ def publish(home, entry, commit, *, approval, check=None):
         try:
             chain = _accepted_way(home, host, repo, entry, deployed, commit)
             stage(home, repo, release)
-            receipt = check(home, host, release)
+            receipt, verified = check(home, host, release), _verified(entry, repo, chain)
             with state_lock(home):
                 state = read(home)
                 if baseline(state) != deployed:
@@ -243,7 +251,7 @@ def publish(home, entry, commit, *, approval, check=None):
                              reason="", checked=receipt)
                 state.pop("publishing", None)
                 launcher.event(state, "published", release, previous=deployed["commit"], accepted=chain,
-                               approval=approval)
+                               verified=verified, approval=approval)
                 write(home, state)
                 return state
         except Exception as exc:  # Whatever it was, the publication is over and says so.

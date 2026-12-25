@@ -628,7 +628,7 @@ def main():
         st.markdown(f"Installed `{shown['installed']['commit']}`  \nRelease `{shown['release']['commit']}`  \n"
                     f"Tree `{shown['release']['tree']}`")
         label("Accepted changes it brings")
-        st.markdown("\n".join(f"- `{row['commit'][:12]}` {md(row['summary'])}" for row in shown["accepted"]))
+        st.markdown("\n".join(f"- `{row['commit'][:12]}` {md(row['summary'])} · {md(row['checks'])}" for row in shown["accepted"]))
         # The key names the decision, so that a click on an earlier page never confirms another one.
         if st.button(f"Release {commit[:12]}", type="primary", key=f"release-confirm-{shown['id']}",
                      disabled=bool(RUNNER.active())):

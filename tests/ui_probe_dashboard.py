@@ -33,6 +33,7 @@ FIXTURE = "tests/fixtures/dashboard_header.json"
 APP = ROOT / "rockflow" / "dashboard" / "app.py"
 CONTROLS = (("all-projects", "All projects"), ("settings", "Settings"), ("history", "History"), ("chats", "Chats"),
             ("new-chat", "New Chat"), ("run-panel-toggle", "Run panel"))
+SECTIONS = ("Projects", "Models", "Appearance", "Maintenance")
 SHORTCUTS = "Project shortcuts"
 
 
@@ -226,6 +227,14 @@ class Browser:
         shown = [text for kind, text, _ in self.shown()]
         return all(name in shown for name in ("Projects", "Models", "Appearance", "Close"))
 
+    def offers(self, name):
+        return any(kind == "button" and text == name for kind, text, _ in self.shown())
+
+    def section(self, name):
+        """Whether pressing this section of Settings shows it, by its heading."""
+        self.press(name)
+        return self.page.get_by_role("heading", name=name, exact=True).is_visible()
+
     def close(self):
         self.browser.close()
         self.driver.stop()
@@ -298,7 +307,9 @@ def observe(make, fixture, names):
     def settings(page):
         before = page.settings()
         page.press("Settings")
-        return dict(before={"settings": before}, after={"settings": page.settings()})
+        opened = page.settings()
+        sections = {name: page.section(name) for name in SECTIONS if opened and page.offers(name)}
+        return dict(before={"settings": before}, after={"settings": opened, "sections": sections})
 
     def leave(menu):
         def action(page):
