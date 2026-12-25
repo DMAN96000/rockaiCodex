@@ -606,6 +606,14 @@ class Workspace:
         except (Stop, OSError, ValueError) as exc:
             return f"Regression setup: correct the project registration. {exc}"
 
+    def hidden_checks(self, entry):
+        """Names of the checks whose output stays with the operator, or None when the settings cannot be read."""
+        try:
+            return {check.name for check in Settings.parse(load(entry["config"]), entry["config"].parent).checks
+                    if check.visibility == "hidden"}
+        except (Stop, OSError, ValueError):
+            return None
+
     def evidence_setup(self, entry):
         """Whether this project can show a change failing before and passing after, or what is missing.
 

@@ -111,6 +111,7 @@ class AppearanceTests(Base):
                     for background in ("paper", "paper2", "surface"):
                         self.assertGreaterEqual(theme.contrast(colors["ink"], colors[background]), 7)
                         self.assertGreaterEqual(theme.contrast(colors["ink2"], colors[background]), 4.5)
+                    self.assertGreaterEqual(theme.contrast(colors["ink2"], colors["accent_wash"]), 4.5)  # Answers, own messages.
                     self.assertGreaterEqual(theme.contrast(colors["on_accent"], colors["accent"]), 4.5)
                     self.assertGreaterEqual(theme.contrast(colors["accent"], colors["paper"]), 4.5)  # Links, focus.
                     self.assertGreaterEqual(theme.contrast(colors["accent"], colors["surface"]), 4.5)

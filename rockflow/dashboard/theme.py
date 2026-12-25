@@ -192,9 +192,12 @@ def palette(preset="light", accent="teal"):
     base = dict(derived(own_color(preset)) if own_color(preset) else PRESETS[preset])
     color = own_color(accent) or ACCENTS[accent]["dark" if base["dark"] else "light"]
     color = readable(color, [base["paper"], base["surface"]])
+    # As much of the accent behind an answer as its quieter text stays readable on.
+    wash = next(tone for step in range(13, -1, -1) for tone in [mix(base["surface"], color, step / 100)]
+                if not step or contrast(base["ink2"], tone) >= 4.5)
     base.update(accent=color, accent_hover=mix(color, "#ffffff", 0.14) if base["dark"] else mix(color, "#000000", 0.16),
                 on_accent=next(text for text in ("#ffffff", "#1b1713", "#000000") if contrast(text, color) >= 4.5),
-                accent_wash=mix(base["surface"], color, 0.13), scheme="dark" if base["dark"] else "light")
+                accent_wash=wash, scheme="dark" if base["dark"] else "light")
     return base
 
 

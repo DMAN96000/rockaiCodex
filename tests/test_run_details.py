@@ -76,7 +76,8 @@ class RunDetailsTests(unittest.TestCase):
                      '"client_secret": "{}"', "'token': '{}'", 'headers["token"] = "{}"', "password: str = '{}'",
                      'if password == "{}":', 'token="{}"', "token = b'{}'", '{{\\"password\\": \\"{}\\"}}', "--password {}",
                      "--token={}", "https://host.example.invalid/x?access_token={}&page=2", "<password>{}</password>",
-                     "Authorization: Token {}", "passphrase: {}", "account_key={};next", "token2: {}",
+                     "DB_PASSWORD: {}", "aws_secret_access_key = {}", "postgres://u:p@{}@h.example.invalid/db", "sk_live_{}",
+                     "npm_{}", "Authorization: Token {}", "passphrase: {}", "account_key={};next", "token2: {}",
                      'password = "a\\"{}"', "password = 'it\\'s {}'", 'password = "never closed {}',
                      'password = \"\"\"first\n{}\n\"\"\"', "password: two words {}", "password: '{}", "Cookie: a=1; b={}"):
             line = form.format(secret)
@@ -105,6 +106,9 @@ class RunDetailsTests(unittest.TestCase):
         opened = self.text(turn(), dict(PATCH, diff="+x\n" * 10 + key))
         self.assertNotIn("A1b2A1b2", opened)
         self.assertIn("RockFlow troubleshooting bundle v1", opened)
+        # A header that stands alone in code takes nothing but itself, in its own part too.
+        alone = self.text(turn(), dict(PATCH, diff='+HEADER = "-----BEGIN PRIVATE KEY-----"\n+def used():\n+    return 7\n'))
+        self.assertIn("+def used():\n+    return 7", alone)
         # One that never ends takes nothing of the parts after it.
         endless = self.text(turn(), dict(PATCH, diff=key[:5000]))
         self.assertNotIn("A1b2A1b2", endless)
@@ -125,6 +129,20 @@ class RunDetailsTests(unittest.TestCase):
             started = time.monotonic()
             run_details.masked(text)
             self.assertLess(time.monotonic() - started, 5, text[:20])
+
+    def test_the_output_of_a_hidden_check_is_withheld(self):
+        """It stays in operator storage: this text is meant for another assistant."""
+        private = "PRIVATE HARNESS expected 7"
+        def copied(hidden=(), **row):
+            record = turn(attempts=[{"number": 1, "summary": "x", "checks": [check("harness", output=private, error=private, **row)]}])
+            return run_details.text(record, project="Orchard", hidden=hidden)
+        # Rows from before the visibility was recorded are read with the project's settings, or not at all without them.
+        for found in (copied(visibility="hidden"), copied(hidden={"harness"}), copied(hidden=None)):
+            self.assertNotIn(private, found)
+            self.assertIn("Check harness: Failed (4 tests)", found)
+            self.assertIn("Output withheld", found)
+        for found in (copied(visibility="visible", hidden=None), copied(hidden={"other"})):
+            self.assertIn(private, found)
 
     def test_a_very_long_part_is_cut_and_says_so(self):
         diff = "diff --git a/page.py b/page.py\n" + "+line\n" * 100000

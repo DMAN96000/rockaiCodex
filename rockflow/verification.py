@@ -723,10 +723,17 @@ def presentation_wording(request):
     return change_intent(request) == "feature" and not _FEATURE.search(request)
 
 
+# Words about what a page shows. "Improve" alone can mean anything, so it is not one of them.
+_DISPLAY = re.compile(r"\b(?:layouts?|appearance|presentation|look and feel|(?:user )?interface|ui|ux|visual\w*|readab\w*"
+                      r"|usabilit\w*|legib\w*|tooltips?|reword\w*|restyl\w*|declutter\w*|wording|captions?|labels?|headings?"
+                      r"|(?:looks?|reads?|displayed|shown) (?:on|like|as|better|clearer|easier|nicer|cleaner)"
+                      r"|how (?:\w+ ){1,6}(?:looks?|reads?|appears?|(?:is|are) (?:shown|displayed)))\b", re.I)
+
+
 def about_display(request):
     """True when the request speaks of how something looks or reads. It decides which evidence is asked for, and never
     waives any."""
-    return bool(_IMPROVE.search(request or ""))
+    return bool(_DISPLAY.search(request or ""))
 
 
 def presentation_only(paths):

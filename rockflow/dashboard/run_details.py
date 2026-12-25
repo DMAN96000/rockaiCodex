@@ -4,6 +4,7 @@ Unlike the troubleshooting bundle, which holds only identifiers and numbers, thi
 test output. It is built from the records on screen: nothing is run, asked or written. Text that looks like a credential
 is masked. That is a pattern match, not a guarantee, so the button says what the text holds. No Streamlit here.
 """
+import functools
 import re
 
 from . import view as V
@@ -17,6 +18,7 @@ _NAME = (r"(?:passwo?r?d|passwd|passphrase|pwd|secret|token|credential|"
 _IS = r"[ \t]{0,8}(?:[:=]=?|=>)[ \t]{0,8}"
 _TYPED = r"(?:[ \t]{0,8}:[ \t]{0,8}[\w.\[\], |]{1,60}(?==))?"  # password: str = "..."
 _KEY = _NAME + r"\\*[\"']?\]?" + _TYPED + _IS
+_PEM_BEGIN = r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
 _PEM_END = re.compile(r"-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
 _PEM_LINE = re.compile(r"[\s+>|-]*[A-Za-z0-9+/=]+\s*\Z")
 # Written after such a name in code: not a credential itself.
@@ -43,15 +45,17 @@ def _line(match):
 
 # In this order. Each is bounded, so long text without credentials takes time in proportion to its length.
 _SECRETS = (
-    (re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----|\Z)",
-                re.S), MASK),
+    (re.compile(_PEM_BEGIN + r"(?:(?!-----BEGIN ).)*?-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----", re.S), MASK),
+    # One that never ends: its header and the lines after it that can be key material.
+    (re.compile(_PEM_BEGIN + r"(?:[ \t\"',)]*(?:\\r|\\n|\r?\n)+[ \t+>|\"'-]*(?:[\w-]{1,20}: [^\n\\]*|[A-Za-z0-9+/=]*)"
+                r"(?=[ \t\"',)]*(?:\\[rn]|\r?\n|\Z)))*"), MASK),
     (re.compile(r"(?i)\b(bearer|basic)[ \t]+[\w.~+/-]{6,}=*"), r"\1 " + MASK),
     (re.compile(r"(?i)\b((?:proxy-)?authorization[\"']?[ \t]{0,8}[:=][ \t]{0,8}[\"']?(?:token|apikey|digest|negotiate)[ \t]+)[^\s\"']+"),
      r"\1" + MASK),
     (re.compile(r"(?im)\b((?:set-)?cookie[\"']?:[ \t]*)[^\n]{4,}"), r"\1" + MASK),
-    (re.compile(r"\b(?:sk-[\w-]{16,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|"
+    (re.compile(r"\b(?:sk-[\w-]{16,}|[sr]k_(?:live|test)_[\w-]{10,}|npm_[\w-]{10,}|gh[a-z]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[a-z]-[\w-]{10,}|"
                 r"A[KS]IA[A-Z0-9]{16}|AIza[\w-]{30,}|eyJ[\w-]{5,2000}\.[\w-]{5,4000}\.[\w-]{5,})"), MASK),
-    (re.compile(r"(://[^\s:/@]{0,200}:)[^\s/@]{1,500}(?=@)"), r"\1" + MASK),
+    (re.compile(r"(://[^\s:/@]{0,200}:)[^\s/\"']{1,500}(?=@)"), r"\1" + MASK),
     # Quoted, in code, JSON or a log, also where the quotes themselves are escaped. One that never closes ends with its
     # line. Text already masked is closed again, so a second pass changes nothing.
     (re.compile(r"(?is)(" + _KEY + r"[a-z]{0,2})(\"\"\"|\'\'\').+?(?:\2|\Z)"), r"\1\2" + MASK + r"\2"),
@@ -78,6 +82,7 @@ def _key_ends(text):
     return "\n".join(kept)
 
 
+@functools.lru_cache(maxsize=16)  # The page is drawn again on every click, with the same run on it.
 def masked(text):
     for pattern, replacement in _SECRETS:
         text = pattern.sub(replacement, text)
@@ -123,7 +128,12 @@ def _answer(record):
     return "\n".join(lines + ([f"Suggested verification: {verification}"] if verification else []))
 
 
-def _attempt(attempt, last):
+def _withheld(row, hidden):
+    """A hidden check's output stays with the operator. An older row does not say, so the project's settings do."""
+    return row["visibility"] == "hidden" if "visibility" in row else hidden is None or row["name"] in hidden
+
+
+def _attempt(attempt, last, hidden):
     lines = [f"### Attempt {attempt.get('number', '')}", attempt.get("summary", "")]
     for row in attempt.get("checks") or []:
         outcome = V.check_outcome(row)
@@ -132,7 +142,9 @@ def _attempt(attempt, last):
         lines.append(f"- Check {row['name']}: {outcome}" + (f" ({', '.join(counts)})" if counts else ""))
         # Masked before it is cut: a cut can take away the part that shows what the rest is.
         output = masked((row.get("error", "") + "\n" + row.get("output", "")).strip())
-        if outcome != "Passed" and output:
+        if outcome != "Passed" and output and _withheld(row, hidden):
+            lines.append("  Output withheld: this check is hidden, or its visibility is unknown. The Checks tab has it.")
+        elif outcome != "Passed" and output:
             lines.append(_block(_cut(output, OUTPUT if last else OUTPUT // 4, keep_end=True)))
     review = attempt.get("review")
     if review:
@@ -156,8 +168,9 @@ def _proof(run):
     return "\n".join(lines)
 
 
-def text(record, *, project, patch=None, bundle=""):
-    """The whole run as Markdown. record: a turn as Workspace.view gives it. patch: Workspace.candidate_patch's reading."""
+def text(record, *, project, patch=None, bundle="", hidden=()):
+    """The whole run as Markdown. record: a turn as Workspace.view gives it. patch: Workspace.candidate_patch's reading.
+    hidden: Workspace.hidden_checks, for rows recorded before a check's visibility was."""
     run, status = record.get("run") or {}, record["status"]
     parts = [("", "# RockFlow run details\nContains project code, messages and test output. Text that looks like a "
                   "credential is masked.\n\n"
@@ -188,7 +201,7 @@ def text(record, *, project, patch=None, bundle=""):
         parts.append(("Changes", patch["label"] + "\n" + shown()))
     attempts = run.get("attempts") or []
     if attempts:
-        parts.append(("Checks and review", "\n\n".join(_attempt(item, item is attempts[-1]) for item in attempts)))
+        parts.append(("Checks and review", "\n\n".join(_attempt(item, item is attempts[-1], hidden) for item in attempts)))
     if run.get("proof_of_fix"):
         parts.append(("Proof", _proof(run)))
     earlier = [f"- {item.get('id', '')}: {item.get('status', '')}. {item.get('error') or ''}" for item in record.get("earlier") or []]

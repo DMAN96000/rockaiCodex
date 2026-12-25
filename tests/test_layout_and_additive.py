@@ -34,6 +34,7 @@ from rockflow import ui_observations, ui_requests
 from rockflow.core import Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.onboarding import regression_check
+from rockflow.verification import about_display
 from rockflow.workspace import Workspace, task_status
 from test_verification_workflow import approval
 
@@ -1732,6 +1733,14 @@ class ReworkedDisplay(Board):
                 self.assertEqual(run["status"], "blocked")
                 self.assertNotIn("commit", run)
                 self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_only_words_about_the_display_ask_for_a_display_check(self):
+        for request in (self.REQUEST, "Tidy the layout of the board.", "Reword the export status.", "Fix the wrong label on the page.",
+                        "Improve the user interface.", "Make the caption easier to read; improve its wording."):
+            self.assertTrue(about_display(request), request)
+        for request in ("Fix the export count, which is wrong by one, and improve its accuracy.",
+                        "Improve the performance of the export count.", "Refine the rounding rule.", "Enhance the parser.", None):
+            self.assertFalse(about_display(request), request)
 
     def test_a_display_check_that_reports_nothing_stays_blocked(self):
         silent = self.OBSERVED.replace("        page_driver.report(self, displayed=displayed)\n", "")

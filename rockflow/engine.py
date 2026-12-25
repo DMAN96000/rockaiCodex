@@ -1493,7 +1493,7 @@ class Engine:
         evidence = check_evidence(check, result)
         outcomes = test_outcomes(result.output) if evidence["verification_evidence"] == "unittest" else {}
         outcome = {
-            "name": check.name, "kind": check.kind, "argv": check.argv, "tree": tree,
+            "name": check.name, "kind": check.kind, "visibility": check.visibility, "argv": check.argv, "tree": tree,
             "check_id": self.check_ids[check.name], "runner_invoked": invoked,
             "code": result.code, "output": _tail(result.output), "error": (result.error or evidence["evidence_error"])[:2000],
             "executed_argv": result.executed_argv,
