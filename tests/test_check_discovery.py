@@ -236,6 +236,37 @@ class BeforeWork(DemoProject):
         self.assertIn("original unittest inventory is incomplete", state["error"])
         self.assertNotIn("implement", model.calls)
 
+    def plan(self, role, context):
+        if role == "plan" and context["observations"]:
+            return dict(DemoModel().complete(role, "", context), checks=["regression"])
+
+    def test_zero_collected_beside_an_empty_test_file_is_no_first_suite(self):
+        """Discovery reaches a file, so nothing looks wrong before it runs. It still collects none of the real tests."""
+        config = self.configured("-s", ".")
+        (self.config.repo / "test_nothing_yet.py").write_text("import unittest\n")
+        self.repo.git("add", "-A")
+        self.repo.git("-c", "user.name=Someone", "-c", "user.email=someone@example.com", "commit", "-m", "Add a file")
+        engine, model = self.engine(self.plan, config=config)
+        state = engine.change(REQUEST)
+        self.assertEqual((state["status"], (state.get("blocker") or {}).get("code")), ("blocked", "no_tests_collected"))
+        self.assertNotIn("implement", model.calls)
+
+    def test_a_projects_first_suite_is_said_to_show_nothing_about_the_original(self):
+        """The original has no tests at all and the candidate adds some. That is allowed, and named for what it is."""
+        def first_tests(role, context):
+            if role == "plan" and context["observations"]:
+                return dict(DemoModel().complete(role, "", context), paths=["records.py", "test_records.py"], checks=["regression"])
+            if role == "implement" and context["observations"]:
+                return dict(summary="Require a username.", edits=[
+                    dict(path="test_records.py", old="", new=PASSING)])
+
+        check = Check("regression", ("{python}", "-m", "unittest", "discover", "-s", "."), "behavioral",
+                      visibility="visible", baseline=True)
+        engine, _ = self.engine(first_tests, config=replace(self.config, checks=(check,)))
+        state = engine.change(REQUEST)
+        self.assertEqual(state["baseline_checks"]["regression"]["result"], "no_tests")
+        self.assertEqual(state["first_suite"], ["regression"])
+
     def test_a_command_that_collects_them_goes_on(self):
         engine, model = self.engine(config=self.configured("-s", "tests"))
         engine.change(REQUEST)

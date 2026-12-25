@@ -1289,16 +1289,27 @@ class Engine:
             baseline = state.setdefault("baseline_checks", {})
             if baseline.get(check.name, {}).get("tree") != state["base"]:
                 baseline[check.name] = self._run_check(repo, record, state["base"], check)
-            if baseline[check.name].get("result") != "no_tests":
-                continue
-            hidden = check.visibility == "hidden"
-            raise self._early(state, "verification", "no_tests_collected", check=check.name, reason=(
-                f"{check.name} collected no tests on the original code, although the project has test files"
-                + ("" if hidden else f" ({', '.join(found['unreached'][:4])}). It starts in {found['start']} with the "
-                   f"pattern {found['pattern']}." + "".join(" " + w for w in found["warnings"]))).rstrip("."), action=(
-                "Correct the test command in the project's settings"
-                + (f", for example by starting it with -s {found['suggested_start']}" if found["suggested_start"] and not hidden
-                   else "") + ", then send the request again."), continuable=False)
+            self._collected_none(state, check, found)
+
+    def _collected_none(self, state, check, found):
+        """Stop when this check collected no tests on the original while the project has test files it does not reach.
+
+        Without such a file it is the project's first suite. That is allowed and recorded: an original without tests
+        shows nothing about behavior the candidate has to keep.
+        """
+        if state["baseline_checks"][check.name].get("result") != "no_tests":
+            return
+        if not found or not found["unreached"]:
+            state["first_suite"] = sorted({*state.get("first_suite", ()), check.name})
+            return
+        hidden = check.visibility == "hidden"
+        raise self._early(state, "verification", "no_tests_collected", check=check.name, reason=(
+            f"{check.name} collected no tests on the original code, although the project has test files"
+            + ("" if hidden else f" ({', '.join(found['unreached'][:4])}). It starts in {found['start']} with the "
+               f"pattern {found['pattern']}." + "".join(" " + w for w in found["warnings"]))).rstrip("."), action=(
+            "Correct the test command in the project's settings"
+            + (f", for example by starting it with -s {found['suggested_start']}" if found["suggested_start"] and not hidden
+               else "") + ", then send the request again."), continuable=False)
 
     @staticmethod
     def _original_incomplete(check, original):
@@ -2453,6 +2464,11 @@ class Engine:
                     recovery["checkpoint"] = attempt["tree"]
                 if "blocking_findings" not in state and attempt.get("review", {}).get("verdict") == "block":
                     self._remember_findings(recovery, attempt)
+            if recovery.get("checkpoint") and state.get("checkpoint"):
+                # Collected by Git since: it is rebuilt from the kept patch, or refused with the reason, before a run starts.
+                source = self.repository(self.cfg.repo)
+                if (candidates.find(source, directory, state) or {"sources": ["repository"]})["sources"] != ["repository"]:
+                    candidates.restore(source, directory, state)
             base = state["base"]
             unfinished = state.get("rebased_from") if state.get("restoring") else None
             if unfinished and recovery.get("plan"):
@@ -2550,8 +2566,9 @@ class Engine:
         repo = self.repository(self.cfg.repo)
         moved = self._typed(state) and repo.resolve(self.cfg.base) != state["base"]
         if not state.get("plan") or not state.get("checkpoint") or not Path(state["checkout"]).is_dir():
-            # Nothing staged to carry: a run on the preserved base could not be accepted, so it starts on the target.
-            return "rebase" if moved and not state.get("checkpoint") else "retry"
+            # No checkout to go on in: a run on the preserved base could not be accepted, so it starts on the target,
+            # with the recorded candidate when there is one.
+            return "rebase" if moved else "retry"
         if moved:
             return "rebase"
         if state.get("restoring"):
@@ -2900,6 +2917,8 @@ class Engine:
                 if (measures_inventory(check) and baseline[check.name]["code"] is not None
                         and not baseline[check.name].get("inventory_complete")):
                     raise self._original_incomplete(check, baseline[check.name])
+                if measures_inventory(check) and baseline[check.name].get("result") == "no_tests":
+                    self._collected_none(state, check, check_setup.discovery(check.argv, repo.entries(state["base"])))
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
             staged_tree, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             explorer = self._explorer(repo, record, request, cwd=checkout)
@@ -3548,7 +3567,8 @@ class Engine:
             message = self._commit_message(state)
             commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
-            state["regression_coverage"] = check_setup.coverage(selected, results, repo.entries(tree))
+            state["regression_coverage"] = check_setup.coverage(selected, results, repo.entries(tree),
+                                                                first_suite=state.get("first_suite", ()))
             state.pop("manual_preview", None)
             state["candidate_tree"] = tree
             _, owed = self._acceptance_requirements(state)

@@ -211,6 +211,22 @@ class Conversations(unittest.TestCase):
         self.assertEqual({role for role, _ in scripted.LOG}, {"review"})
         self.assertTrue(self.ws.acceptance("pantry-planner", turn["run"]["id"])["eligible"])
 
+    def test_a_preview_opened_before_the_change_confirms_nothing_afterwards(self):
+        self.ws.send(self.chat, scripted.MOCKUPS)
+        first = self.latest()["run"]
+        preview = self.ws.acceptance("pantry-planner", first["id"], include_diff=True)
+        self.assertTrue(preview["preview_id"])
+        self.edit(limit="77")
+        base = self.repo.head("main")
+        with self.assertRaises(Stop):
+            self.ws.accept("pantry-planner", first["id"], first["commit"], preview_id=preview["preview_id"])
+        self.ws.send(self.chat, "revalidate")
+        fresh = self.latest()["run"]
+        for run in (first, fresh):  # Neither the old run nor the new one is accepted by the earlier confirmation.
+            with self.assertRaises(Stop):
+                self.ws.accept("pantry-planner", run["id"], run["commit"], preview_id=preview["preview_id"])
+        self.assertEqual(self.repo.head("main"), base)
+
     def test_a_refused_revalidation_leaves_the_turn_as_it_was(self):
         self.ws.send(self.chat, scripted.MOCKUPS)
         record = self.latest()["directory"] / "run.json"

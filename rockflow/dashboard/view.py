@@ -217,7 +217,7 @@ def caveats(run):
         if row.get("evidence_error"):
             out.append(f"{row['name']}: {row['evidence_error']}")
     claim = run.get("regression_coverage") or {}
-    if claim.get("claim") in ("partial", "focused", "exit_status"):
+    if claim.get("claim") in ("partial", "focused", "exit_status") or claim.get("first_suite"):
         out.append(claim["statement"])
     if run.get("verification") == "unverified_fix":
         out.append("The checks did not demonstrate this fix on the tested revision.")

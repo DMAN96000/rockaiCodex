@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from hashlib import sha256
 from io import StringIO
 from pathlib import Path
+import json
 import shutil
 import subprocess
 import tempfile
@@ -135,6 +136,23 @@ class Kept(Case):
             tree = self.repo.output("write-tree", env=env)
         self.assertExact(candidates.patch(self.repo, base, tree), {"base": base}, tree)
 
+    def test_deletions_renames_modes_and_links_are_kept_exactly(self):
+        (self.repo.root / "old name.txt").write_text("one\ntwo\nthree\n")
+        (self.repo.root / "gone.txt").write_text("gone\n")
+        self.repo.git("add", "-A")
+        self.repo.git("-c", "user.name=Someone", "-c", "user.email=s@example.com", "commit", "-m", "Add files")
+        base = self.repo.resolve("main")
+        with tempfile.TemporaryDirectory() as temp:
+            env = {"GIT_INDEX_FILE": str(Path(temp) / "index")}
+            self.repo.git("read-tree", base, env=env)
+            text = self.repo.head(base + ":old name.txt")
+            link = self.repo.git("hash-object", "-w", "--stdin", data=b"new name.txt").decode().strip()
+            self.repo.git("rm", "-q", "--cached", "--", "old name.txt", "gone.txt", env=env)
+            for mode, sha, name in (("100755", text, "new name.txt"), ("120000", link, "link"), ("100644", text, "caf\u00e9.txt")):
+                self.repo.git("update-index", "--add", "--cacheinfo", f"{mode},{sha},{name}", env=env)
+            tree = self.repo.output("write-tree", env=env)
+        self.assertExact(candidates.patch(self.repo, base, tree), {"base": base}, tree)
+
     def test_a_failure_to_keep_is_recorded_and_does_not_stop_the_run(self):
         with patch.object(candidates, "_write", side_effect=OSError("no space left")):
             state = self.ready()
@@ -177,6 +195,46 @@ class Compared(Case):
         for path in candidates.find(self.repo, self.run_directory(state), state)["paths"]:
             self.commit(path, self.repo.git("cat-file", "blob", f"{state['checkpoint']}:{path}").decode())
         self.assertEqual(self.compare(state)["status"], "contained")
+
+
+class Continued(Case):
+    """Continue, with unchanged settings, after the checkout and more is gone."""
+
+    def continued(self, state):
+        engine, model = self.engine()
+        mode = engine.recovery_mode(state["id"])
+        return mode, engine.retry(state["id"], rebase=mode == "rebase")
+
+    def test_a_run_whose_checkout_and_branch_are_gone_can_still_be_continued(self):
+        state = self.blocked()
+        self.lose_checkout(state)
+        self.repo.git("branch", "-D", state["branch"])
+        self.collect()
+        mode, fresh = self.continued(state)
+        self.assertEqual(mode, "retry")
+        self.assertNotIn("Git", fresh.get("error", ""))
+        self.assertIn(state["checkpoint"], self.trees(fresh))
+
+    def test_so_can_one_whose_only_copy_is_the_patch(self):
+        state = self.blocked()
+        self.repo.git("update-ref", "-d", candidates.REFS + state["id"])
+        self.lose_checkout(state)
+        self.assertIsNone(candidates.verify(self.repo, state["checkpoint"] + "^{tree}"))
+        self.assertIn(state["checkpoint"], self.trees(self.continued(state)[1]))
+
+    def test_without_its_checkout_it_still_goes_to_the_target_that_moved(self):
+        """On the earlier base nothing it makes could ever be accepted."""
+        state = self.blocked()
+        self.lose_checkout(state)
+        target = self.advance_target()
+        mode, fresh = self.continued(state)
+        self.assertEqual((mode, fresh["base"]), ("rebase", target))
+        self.assertTrue(fresh["rebased_from"]["carried"])
+
+    def trees(self, state):
+        """The candidates the new run really held, staged in its own checkout."""
+        events = map(json.loads, (self.run_directory(state) / "events.jsonl").read_text().splitlines())
+        return [event["tree"] for event in events if event["stage"] == "candidate_kept"]
 
 
 class CommandLine(Case):
