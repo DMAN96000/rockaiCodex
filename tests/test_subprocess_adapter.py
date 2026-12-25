@@ -250,6 +250,9 @@ class SubprocessAdapterTests(unittest.TestCase):
         fields = {"success": False, "error": {"code": "DeploymentNotFound"}}
         _, category, call = self.failure("provider_meta", {"exit": 1, "fields": fields, "stderr": "client-side rate limiting on"})
         self.assertEqual((category, call["provider_error"]), ("process", "unrecognized"))
+        for text, report in (("sdk.RateLimitError: Error code: 429", "named_error"), ("HTTP/1.1 429 Too Many Requests", "http_429")):
+            found = self.failure("provider_meta", {"exit": 1, "fields": {"success": False, "error": "Request failed"}, "stderr": text})
+            self.assertEqual((found[1], found[2]["rate_limit_report"]), ("rate_limit", report))
 
     def test_console_numbers_do_not_establish_a_provider_status_or_cause(self):
         model = self.model("process_failure", {"exit": 1, "stderr": "Scanned 429 records. Check credentials."})

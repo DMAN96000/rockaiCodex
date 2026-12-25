@@ -377,8 +377,9 @@ class SubprocessModel:
                     fail("quota_exhausted", "Model provider quota exhausted. Resume after restoring quota.")
                 if code in (429, "429") or (not success and isinstance(error_info, str) and RATE_LIMIT.search(error_info)):
                     rate_limit((error_info if isinstance(error_info, str) else "") + "\n" + result.output)
-                if (not success and not error and "status_code" not in metadata
-                        and CONSOLE_RATE_LIMIT.search(result.output)):
+                if (not success and "provider_code" not in metadata and "status_code" not in metadata
+                        # Loose words only where the runner reported no error at all, however little that one says.
+                        and (RATE_LIMIT_REPORT if error else CONSOLE_RATE_LIMIT).search(result.output)):
                     rate_limit(result.output, console=True)
                 if not success and metadata.get("provider_code") == "context_length_exceeded":
                     fail("context_limit", "Provider rejected the request for exceeding its context window.")

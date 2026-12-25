@@ -102,6 +102,20 @@ class Released(Recovery):
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual(delivered(self.model.contexts("implement")[-1]), ["web/site.css", "web/notes.txt", A])
 
+    def test_a_smaller_reading_in_place_of_a_released_one_is_remembered(self):
+        """The usual way to narrow a reading. A stopped run and the next stage start with the small one."""
+        class Planner(Steps):
+            def complete(self, role, system, context):
+                if role != "plan":
+                    return super().complete(role, system, context)
+                held_now = [read["start"] for page in context["observations"] for read in page["reads"] if "text" in read]
+                return (reads(A) if not held_now else PLANNED if held_now == [50] else
+                        {"inspect": {"reads": [{"path": A, "start": 50, "lines": 10}], "release": [A]}})
+
+        self.scripted = Planner
+        state = self.start([edits(FONT)])
+        self.assertEqual([(row["path"], row["start"], row["lines"]) for row in state["read_windows"]], [(A, 50, 10)])
+
     def test_a_reviewer_cannot_release_evidence(self):
         state = self.start([reads("web/site.css"), edits(FONT)],
                            review=[reads("web/site.css"), {"inspect": {"reads": [A], "release": ["web/site.css"]}},
@@ -224,6 +238,14 @@ class KnownEvidence(Recovery):
         self.assertEqual(sum(event["pages"] for event in self.events(state, "context_compacted")), 1)
         self.assertNotIn("repeated", json.dumps(last["observations"]))
         self.assertEqual([(read["path"], read["start"]) for read in held(last)], [(A, 1), ("web/site.css", 1), (B, 1)])
+
+    def test_the_widest_of_three_nested_readings_stays_when_the_middle_one_is_left_out(self):
+        self.planned_with({"path": A, "start": 1, "lines": 30}, "web/site.css")
+        state = self.start([reads({"path": A, "lines": 70}), reads({"path": A, "lines": 90}), reads({"path": B, "lines": 60}),
+                            edits(FONT)], budgets={"context_bytes": 15800})
+        self.assertTrue(self.events(state, "context_compacted"))
+        last = self.model.contexts("implement")[-1]
+        self.assertEqual([len(read["text"].splitlines()) for read in held(last) if read["path"] == A], [90])
 
     def test_every_window_the_planner_read_is_supplied_or_named(self):
         self.planned_with(*({"path": A, "start": 1 + 30 * index, "lines": 10} for index in range(6)))

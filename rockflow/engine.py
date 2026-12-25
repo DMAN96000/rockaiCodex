@@ -171,12 +171,13 @@ def _window(read):
     return read["text"], starts
 
 
-def _send_once(observations, latest):
+def _send_once(observations, latest, replaced):
     """Replace each earlier excerpt that one excerpt of the latest observation contains in full, at the same place in
     the file and character for character. Nothing the model has is lost. One that only overlaps is kept whole, and so
     is an input outside the commit, which can differ between two reads.
 
-    Returns (page, place, the excerpt) of each one replaced, to be put back when the latest observation is left out."""
+    replaced holds (the observation that has it, page, place, the excerpt) of each one replaced so far, to be put back when
+    that observation is left out. Returned with the new ones, and with the latest for every excerpt it contains."""
     windows = {}
     for read in latest["reads"]:
         if "text" in read and "origin" not in read:
@@ -191,13 +192,13 @@ def _send_once(observations, latest):
                     return True
         return False
 
-    replaced = []
+    replaced = [(latest if contained(excerpt) else later, page, place, excerpt) for later, page, place, excerpt in replaced]
     for page in observations:
         for index, read in enumerate(page["reads"]):
             if "text" in read and "origin" not in read and contained(read):
                 page["reads"][index] = {"path": read["path"], "start": read["start"], "total_lines": read["total_lines"],
                                         "repeated": "This excerpt is in a later observation."}
-                replaced.append((page, index, read))
+                replaced.append((latest, page, index, read))
     return replaced
 
 
@@ -1114,7 +1115,6 @@ class Engine:
                             return validate(contract.missing_dependency(dependency, read["error"]))
                 requests[key] = observation
                 inspections += 1
-                completed["reads"].extend(asked for asked, read in zip(inspection["reads"], observation["reads"]) if "text" in read)
                 completed["searches"].extend(inspection["queries"] + inspection["path_filters"])
                 if giving_up:
                     files, characters = _release(observations, set(giving_up))
@@ -1126,7 +1126,8 @@ class Engine:
                     replaced = [row for row in replaced if row[3]["path"] not in files]
                     if files:
                         record.note("excerpts_released", role=role, files=len(files), characters=characters)
-                replaced.extend((observation, *row) for row in _send_once(observations, observation))
+                completed["reads"].extend(asked for asked, read in zip(inspection["reads"], observation["reads"]) if "text" in read)
+                replaced = _send_once(observations, observation, replaced)
                 observations.append(observation)
                 error = ""
                 invalid = 0
