@@ -156,6 +156,79 @@ class Admission(TwoProjects):
         free = self.chat("reading-room")
         self.assertFalse(self.ws.view(free, self.runner)["busy_elsewhere"])
 
+    def test_a_project_pointed_at_another_repository_while_it_is_admitted_is_seen_as_what_it_is_then(self):
+        """The settings are written after the message was sent and before it is admitted. No two may share a repository."""
+        self.held()
+        self.runner.start(self.ws, self.chat(), scripted.ASK)
+        other, read, wrote = self.chat("reading-room"), Workspace.uses, threading.Event()
+        config = Path(self.ws.project("reading-room")["config"])
+
+        def write():
+            try:
+                with self.runner.exclusive():
+                    save(config, dict(load(config), repo="pantry-planner"))
+            except Stop:
+                pass  # A task runs: these settings may not be written now.
+            wrote.set()
+
+        def racing(workspace, project):
+            found = read(workspace, project)
+            if project == "reading-room":  # What it uses was just read. Now someone saves its settings.
+                writer = threading.Thread(target=write, daemon=True)
+                writer.start()
+                writer.join(1)
+            return found
+
+        self.gate.set()
+        self.assertTrue(self.runner.wait(60))
+        self.gate.clear()
+        first = self.chat()
+        with patch.object(Workspace, "uses", racing):
+            self.runner.start(self.ws, other, scripted.ASK)
+            wrote.wait(5)
+        try:
+            self.runner.start(self.ws, first, scripted.ASK)
+        except Stop:
+            pass
+        used = [self.ws.uses(job["project"])["repository"] for job in self.runner.jobs()]
+        self.assertEqual(len(used), len(set(used)), used)
+
+    def test_an_accept_and_a_task_never_meet_in_one_repository(self):
+        """A dialog that was already open can still confirm after a task started, and a task can start while it writes."""
+        from rockflow.engine import Engine
+        self.register("linked", repo="pantry-planner", storage="linked.runs")
+        inside, go_on = threading.Event(), threading.Event()
+        self.addCleanup(lambda: (go_on.set(), self.gate.set(), RUNNER.wait(60)))
+
+        def accepting(*_, **__):
+            inside.set()
+            go_on.wait(30)
+            return "Accepted"
+
+        self.held()
+        with patch.object(Engine, "accept", accepting):
+            RUNNER.start(self.ws, self.chat(), scripted.ASK)
+            for project in ("pantry-planner", "linked"):
+                with self.subTest(project), self.assertRaisesRegex(Stop, "working on a task in this project"):
+                    go_on.set()
+                    self.ws.accept(project, "a-run", "0" * 40)
+            self.assertFalse(inside.is_set())
+            self.gate.set()
+            self.assertTrue(RUNNER.wait(60))
+            self.gate.clear()
+            go_on.clear()
+            accept = threading.Thread(target=self.ws.accept, args=("pantry-planner", "a-run", "0" * 40), daemon=True)
+            accept.start()
+            self.assertTrue(inside.wait(30))
+            with self.assertRaisesRegex(Stop, "being accepted"):
+                RUNNER.start(self.ws, self.chat("linked"), scripted.ASK)
+            with self.assertRaises(Stop), RUNNER.exclusive():
+                pass
+            RUNNER.start(self.ws, self.chat("reading-room"), scripted.ASK)  # Another repository is not held up.
+            go_on.set()
+            accept.join(30)
+            RUNNER.start(self.ws, self.chat("linked"), scripted.ASK)
+
     def test_a_third_project_waits_for_its_turn_and_then_runs(self):
         self.fresh("herb-garden")
         arrived = self.held()

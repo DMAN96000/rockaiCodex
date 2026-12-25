@@ -377,6 +377,7 @@ class TaskRunner:
         self._jobs = {}  # Conversation id to {"job", "uses", "work", "running"}, in the order they were sent.
         self._testing = 0
         self._critical = 0
+        self._changing = []  # What each Accept that is running now uses.
         self.closing = False
         self._projects = capacity.DEFAULTS["projects"]
         self.errors = {}
@@ -408,7 +409,26 @@ class TaskRunner:
         with self._guard:
             if self._jobs:
                 raise Stop(self.BUSY, category="busy")
+            if self._changing:
+                raise Stop("A change is being accepted. Try again in a moment.", category="busy")
             yield
+
+    @contextmanager
+    def changing(self, workspace, project_id):
+        """Hold a project's repository and records for an Accept: no task runs, waits or starts in them meanwhile. A page
+        that was open before a task started can still ask, so the button being disabled is not enough."""
+        with self._guard:
+            uses = workspace.uses(project_id)
+            if any(_shares(entry["uses"], uses) for entry in self._jobs.values()):
+                raise Stop("RockFlow is working on a task in this project. Accept the change when it finishes.", category="busy")
+            if any(_shares(held, uses) for held in self._changing):
+                raise Stop("Another change is being accepted in this project.", category="busy")
+            self._changing.append(uses)
+        try:
+            yield
+        finally:
+            with self._guard:
+                self._changing = [held for held in self._changing if held is not uses]
 
     @contextmanager
     def last_tasks(self):
@@ -453,14 +473,17 @@ class TaskRunner:
               scope_confirmation=None):
         """attachment is one PNG screenshot, as bytes. It is handed to the task and is never part of the job."""
         project = workspace.conversation(conversation_id)["project"]
-        uses, limits = workspace.uses(project), workspace.capacity()
         with self._guard:
+            # Read here, where no settings write can come between what a project uses and its admission.
+            uses, limits = workspace.uses(project), workspace.capacity()
             if self.closing:
                 raise Stop("RockFlow is about to restart. Send this again when the page is back.")
             if self._testing:
                 raise Stop("A model test is running. Try again in a moment.")
             if any(_shares(entry["uses"], uses) for entry in self._jobs.values()):
                 raise Stop("RockFlow is already working on a task in this project. One task runs at a time in each project.")
+            if any(_shares(held, uses) for held in self._changing):
+                raise Stop("A change is being accepted in this project. Send this again in a moment.")
             self.errors.pop(conversation_id, None)
             job = {"conversation": conversation_id, "project": project, "message": message, "model": model, "started": now()}
             extra = {}
@@ -891,7 +914,7 @@ class Workspace:
         For RockFlow's own source repository too this changes only the branch. What the installed RockFlow runs is a
         separate decision: see release_proposal() and publish().
         """
-        with RUNNER.uninterrupted():
+        with RUNNER.changing(self, project_id), RUNNER.uninterrupted():
             message = self.engine(project_id).accept(run_key, text(commit, "Commit", 64), preview_id=preview_id)
             for entry in self.conversations(project_id):
                 if run_key in entry.get("runs", []):
