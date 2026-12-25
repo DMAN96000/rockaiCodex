@@ -1,19 +1,8 @@
 diff --git a/rockflow/dashboard/app.py b/rockflow/dashboard/app.py
-index 1e100d3..97a0f19 100644
+index 6700f17..ab147bc 100644
 --- a/rockflow/dashboard/app.py
 +++ b/rockflow/dashboard/app.py
-@@ -201,8 +201,8 @@ def drawer_dismissal():
-         if (startedInside || drawer.contains(target)) return;
-         // These controls already change the drawer or navigate in their own Streamlit callbacks.
-         if (target.closest('.st-key-run-rail, .st-key-toggle-run, .st-key-compact-run, .st-key-open-settings, ' +
--                           '.st-key-new-conversation, .st-key-open-reviews, .st-key-project-picker, ' +
--                           '[class*="st-key-project-tab-"]')) return;
-+                           '.st-key-new-conversation, .st-key-open-reviews, .st-key-project-picker'))
-+          return;
-       }
-       const close = drawer.querySelector('.st-key-close-sheet button, .st-key-close-notes button, .st-key-settings-back button');
-       if (close) close.click();
-@@ -348,31 +348,23 @@ def main():
+@@ -389,31 +389,23 @@ def main():
  
      with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
          st.html('<span class="rf-brand">RockFlow</span>')
