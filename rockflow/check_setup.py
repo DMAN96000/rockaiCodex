@@ -214,7 +214,7 @@ CLAIMS = {
 }
 
 
-def coverage(checks, rows, files, first_suite=(), unread=()):
+def coverage(checks, rows, files, first_suite=()):
     """What these results allow anyone to say about the project's suite: a claim of CLAIMS, never more.
 
     Only a mandatory check that ran unittest discovery and accounted for every test can support a claim about the
@@ -251,7 +251,5 @@ def coverage(checks, rows, files, first_suite=(), unread=()):
             f" and {len(unreached) - 6} more." if len(unreached) > 6 else ".")
     if first_suite and claim != "none":
         statement += " The original collected no tests, so nothing here shows that the behavior it had before is kept."
-        if unread:
-            statement += f" Its test files under {', '.join(sorted(unread)[:6])} could not be tried or loaded."
     return dict(claim=claim, statement=statement, unreached=unreached[:200], checks=[c.name for c, _ in ran],
                 first_suite=sorted(first_suite))

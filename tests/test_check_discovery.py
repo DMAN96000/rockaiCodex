@@ -315,10 +315,20 @@ class BeforeWork(DemoProject):
         self.assertStopped(self.moved("spec/testcounts.py", PASSING, "-s", ".", **{
             "api/test_a.py": function, "api/test_b.py": function}), "-s spec")
 
-    def test_tests_that_cannot_be_loaded_are_named_and_stop_nothing(self):
-        state, model = self.moved("api/test_a.py", "import a_module_that_does_not_exist\n", "-s", ".")
-        self.assertIn("implement", model.calls)
-        self.assertEqual((state["first_suite"], state["first_suite_unread"]), (["regression"], ["api"]))
+    def assertUnresolved(self, found, *said):
+        state, model = found
+        self.assertEqual((state["status"], (state.get("blocker") or {}).get("code"), model.calls, "first_suite" in state),
+                         ("blocked", "original_suite_unresolved", [], False), state.get("error"))
+        for text in said:
+            self.assertIn(text, state["error"])
+
+    def test_tests_that_cannot_be_loaded_are_no_first_suite(self):
+        """They may be the project's suite, and what it pins is then unknown."""
+        self.assertUnresolved(self.moved("api/test_a.py", "import a_module_that_does_not_exist\n", "-s", "."), "api", "-s DIRECTORY")
+
+    def test_starts_past_the_bound_are_no_first_suite(self):
+        empty = {f"spec{n:02}/test_counts.py": "import unittest\n" for n in range(12)}
+        self.assertUnresolved(self.moved("spec12/test_counts.py", FAILING, "-s", ".", **empty), "spec12")
 
     def test_test_files_unittest_cannot_run_do_not_stop_a_first_suite(self):
         """No start directory would collect them, so there is no command to correct."""

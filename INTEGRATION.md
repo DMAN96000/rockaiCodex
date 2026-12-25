@@ -590,10 +590,11 @@ checks support about the whole suite: `full`, `partial`, `focused`,
 When a check collected no tests on the original, the run stops
 (`no_tests_collected`) if another start directory or file pattern does collect
 some. Only a run of the check decides that: the configured pattern is tried
-first, then `test*.py` and `*_test.py`, up to 12 starts. Otherwise it goes on,
-`first_suite` names the check, and the statement says that nothing shows the
-earlier behavior is kept. `first_suite_unread` names directories whose test files
-could not be tried or loaded.
+first, then `test*.py` and `*_test.py`, up to 12 starts. If one of them could not
+be loaded, or more are left, the run stops too (`original_suite_unresolved`).
+Only when every one was tried and collected none does it go on: `first_suite`
+names the check, and the statement says that nothing shows the earlier behavior
+is kept.
 `Engine.validate_checks()` runs the checks on the base branch alone and keeps its
 report under `check-runs/` in the project's storage.
 

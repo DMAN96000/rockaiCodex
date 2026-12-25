@@ -44,7 +44,8 @@ def keep(record, repo, tree):
         earlier = _load(directory)
         ref = REFS + state["id"]
         pinned = verify(repo, ref + "^{commit}")
-        if earlier and earlier["tree"] == tree and earlier["commit"] == pinned and _patch_problem(directory, earlier) == "":
+        if earlier and earlier["tree"] == tree and earlier["commit"] == pinned and _patch_problem(
+                repo, directory, earlier, True) == "":
             return earlier
         content = patch(repo, base, tree)
         parents = ["-p", base] + (["-p", pinned] if pinned else [])

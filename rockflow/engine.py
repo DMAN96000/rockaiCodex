@@ -1373,16 +1373,25 @@ class Engine:
         """Stop when this check collected no tests on the original although another start or pattern does.
 
         Without one it is the project's first suite. That is allowed and recorded: an original without tests
-        shows nothing about behavior the candidate has to keep.
+        shows nothing about behavior the candidate has to keep. Only when every place that could hold its tests was
+        tried and collected none is that known. Otherwise its suite is unresolved, and the run stops.
         """
         state = record.state
-        if state["baseline_checks"][check.name].get("result") != "no_tests" or check.name in state.get("first_suite", ()):
+        if state["baseline_checks"][check.name].get("result") != "no_tests" or (
+                check.name in state.get("first_suite", ()) and not state.pop("first_suite_unread", None)):
             return
         better, unread = self._collecting_start(record, repo, check)
+        if better is None and unread:
+            places = "" if check.visibility == "hidden" else " under " + ", ".join(sorted(unread)[:6]) + (
+                f" and {len(unread) - 6} more" if len(unread) > 6 else "")
+            raise self._early(state, "verification", "original_suite_unresolved", check=check.name, reason=(
+                f"{check.name} collected no tests on the original code, and test files{places} could not be tried or "
+                "loaded, so whether the project already has a suite is not known"), action=(
+                    "Point the test command in the project's settings at the project's tests (-s DIRECTORY, -p PATTERN), or "
+                    "correct what keeps them from loading, then send the request again. Only a project whose test files "
+                    "collect nothing anywhere starts its first suite."), continuable=False)
         if better is None:
             state["first_suite"] = sorted({*state.get("first_suite", ()), check.name})
-            if unread:
-                state["first_suite_unread"] = sorted({*state.get("first_suite_unread", ()), *unread})
             return
         hidden = check.visibility == "hidden"
         found = check_setup.discovery(check.argv, repo.entries(state["base"]))
@@ -3654,8 +3663,7 @@ class Engine:
             commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
             state["regression_coverage"] = check_setup.coverage(selected, results, repo.entries(tree),
-                                                                first_suite=state.get("first_suite", ()),
-                                                                unread=state.get("first_suite_unread", ()))
+                                                                first_suite=state.get("first_suite", ()))
             state.pop("manual_preview", None)
             state["candidate_tree"] = tree
             _, owed = self._acceptance_requirements(state)

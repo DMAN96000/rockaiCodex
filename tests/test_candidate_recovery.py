@@ -17,7 +17,7 @@ from test_early_stops import Base
 
 from rockflow import candidates
 from rockflow.__main__ import main
-from rockflow.core import Stop, load, save
+from rockflow.core import Record, Stop, load, save
 from rockflow.demo import REQUEST
 
 
@@ -112,6 +112,18 @@ class Kept(Case):
             candidates.restore(self.repo, directory, state)
         with self.assertRaisesRegex(Stop, "cannot be recovered"):
             self.engine()[0].candidate_patch_bytes(state["id"])
+
+    def test_keeping_the_same_candidate_again_repairs_its_patch_and_changes_nothing_else(self):
+        state = self.blocked()
+        directory = self.run_directory(state)
+        record = Record(directory, load(directory / "run.json"))
+        before, content = load(directory / candidates.RECORD), (directory / candidates.PATCH).read_bytes()
+        self.assertEqual(candidates.keep(record, self.repo, state["checkpoint"]), before)
+        (directory / candidates.PATCH).write_bytes(b"damaged")
+        again = candidates.keep(record, self.repo, state["checkpoint"])
+        self.assertEqual((again["tree"], (directory / candidates.PATCH).read_bytes()), (before["tree"], content))
+        events = [json.loads(line) for line in (directory / "events.jsonl").read_text().splitlines()]
+        self.assertEqual([event for event in events if event["stage"] == "candidate_not_kept"], [])
 
     def test_a_patch_and_digest_changed_together_are_refused_by_the_recorded_tree(self):
         state = self.blocked()
