@@ -173,7 +173,7 @@ def browser():
 def _guarded(area, function, *args):
     try:
         return function(*args)
-    except (Stop, OSError, ValueError, KeyError) as exc:
+    except Exception as exc:  # Whatever is damaged is one row. The rest is still checked.
         return _row(area, UNAVAILABLE, "This could not be read.", f"{type(exc).__name__}: {exc}")
 
 

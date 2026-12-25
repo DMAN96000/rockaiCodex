@@ -174,7 +174,9 @@ def _window(read):
 def _send_once(observations, latest):
     """Replace each earlier excerpt that one excerpt of the latest observation contains in full, at the same place in
     the file and character for character. Nothing the model has is lost. One that only overlaps is kept whole, and so
-    is an input outside the commit, which can differ between two reads."""
+    is an input outside the commit, which can differ between two reads.
+
+    Returns (page, place, the excerpt) of each one replaced, to be put back when the latest observation is left out."""
     windows = {}
     for read in latest["reads"]:
         if "text" in read and "origin" not in read:
@@ -189,11 +191,14 @@ def _send_once(observations, latest):
                     return True
         return False
 
+    replaced = []
     for page in observations:
-        page["reads"] = [
-            {"path": read["path"], "start": read["start"], "total_lines": read["total_lines"],
-             "repeated": "This excerpt is in a later observation."}
-            if "text" in read and "origin" not in read and contained(read) else read for read in page["reads"]]
+        for index, read in enumerate(page["reads"]):
+            if "text" in read and "origin" not in read and contained(read):
+                page["reads"][index] = {"path": read["path"], "start": read["start"], "total_lines": read["total_lines"],
+                                        "repeated": "This excerpt is in a later observation."}
+                replaced.append((page, index, read))
+    return replaced
 
 
 # Added to the instructions of every role that inspects.
@@ -216,9 +221,9 @@ def _release(observations, paths):
     files, characters = set(), 0
     for page in observations:
         for index, read in enumerate(page["reads"]):
-            if read["path"] in paths and "text" in read:
+            if read["path"] in paths and ("text" in read or "repeated" in read):
                 files.add(read["path"])
-                characters += len(read["text"])
+                characters += len(read.get("text", ""))
                 page["reads"][index] = {
                     "path": read["path"], "start": read["start"], "total_lines": read["total_lines"],
                     "released": "You released this file. Read it again before you rely on it or cite it."}
@@ -699,11 +704,13 @@ class Engine:
         observations = list(carried)
         # What was asked for and delivered, never its text. What the engine asked for itself is delivered too.
         completed = {"reads": list(explorer.supplied_reads) if carried and explorer is not None else [], "searches": []}
-        supplied = {}  # Files the caller read for this request and could not give whole: not yet read again by the model.
+        # A changed file has to be read again whole or by the model itself. A part of one supplied by the caller is neither.
+        supplied = {}
         for page in carried:
             for read in page["reads"]:
-                if "text" in read and (read["excerpt_truncated"] or read["start"] > 1 or "column" in read):
+                if read["path"] in context.get("read_before_answering", ()) and "text" in read and (read["excerpt_truncated"] or read["start"] > 1 or "column" in read):
                     supplied.setdefault(id(page), set()).add(read["path"])
+        replaced = []  # (observation, page, place, excerpt): the page's excerpt is not sent while the observation is.
         sent = {}  # Excerpts an earlier call of this request carried.
         dropped = {}  # Excerpts left out for space, until they are delivered again.
         dependency = None
@@ -775,6 +782,10 @@ class Engine:
                     oldest = next((index for index, page in enumerate(observations[:-1])
                                    if not any(page is kept for kept in explorer.supplied)), 0)
                     page = observations.pop(oldest)
+                    for later, earlier, place, excerpt in replaced:
+                        if later is page:  # Only this one held it: it is sent in its own place again.
+                            earlier["reads"][place] = excerpt
+                    replaced = [row for row in replaced if row[0] is not page]
                     left_out += sum(len(read.get("text", "")) for read in page["reads"])
                     explorer.described -= set(page.get("source_map", ()))
                     omitted += 1
@@ -1112,9 +1123,10 @@ class Engine:
                     # Asking for it again is not a repeated inspection: the page no longer holds it.
                     requests = {name: page for name, page in requests.items()
                                 if not any("released" in read for read in page["reads"])}
+                    replaced = [row for row in replaced if row[3]["path"] not in files]
                     if files:
                         record.note("excerpts_released", role=role, files=len(files), characters=characters)
-                _send_once(observations, observation)
+                replaced.extend((observation, *row) for row in _send_once(observations, observation))
                 observations.append(observation)
                 error = ""
                 invalid = 0
@@ -4300,8 +4312,8 @@ class Engine:
         # it finished. They are given last, where a request that outgrows its context keeps them longest.
         there = explorer.files | explorer.local_files
         about, beside = ([row for path in sorted(group & there) for row in known.get(
-            path, [{"path": path, "start": 1, "lines": 240, "column": 1}])[:4]] for group in (set(paths), known.keys() - set(paths)))
-        pages, room, left_out, wanted = [], self.cfg.budgets.context_bytes // 4, set(), about + beside
+            path, [{"path": path, "start": 1, "lines": 240, "column": 1}])] for group in (set(paths), known.keys() - set(paths)))
+        pages, room, left_out, given = [], self.cfg.budgets.context_bytes // 4, set(), []
         # At most two to a page, so none is cut shorter than when first read.
         for rows in [group[index:index + 2] for group in (about, beside) for index in range(0, len(group), 2)]:
             page = None
@@ -4320,12 +4332,13 @@ class Engine:
                 explorer.described -= set(page.get("source_map", ()))
                 continue
             room -= size
+            given.extend(rows)
             pages.insert(0 if rows[0] in beside else len(pages), page)
         if not pages:
             return (), {}
         explorer.supplied = pages
-        explorer.supplied_reads = [row for row in wanted if row["path"] not in left_out]
-        record.note("reads_supplied", role=role, pages=len(pages), files=len({row["path"] for row in wanted} - left_out),
+        explorer.supplied_reads = given
+        record.note("reads_supplied", role=role, pages=len(pages), files=len({row["path"] for row in given}),
                     left_out=len(left_out))
         return pages, {
             "supplied_reads": "The first observations were read just now from the current source, before this request, "

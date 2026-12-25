@@ -13,7 +13,7 @@ from contextlib import contextmanager
 import threading
 import time
 
-from .core import load, number, object_keys
+from .core import Stop, load, number, object_keys
 from .model import BYTES_PER_TOKEN
 
 # One check at a time by default: two suites at once compete for the same machine and can push each other past their limits.
@@ -27,8 +27,12 @@ def read(path):
     """The limits in capacity.json, or the defaults without one."""
     if not path.exists():
         return dict(DEFAULTS)
-    data = object_keys(load(path), (), tuple(DEFAULTS))
-    return dict(DEFAULTS, **{key: number(value, *RANGES[key], f"capacity.json {key}") for key, value in data.items()})
+    try:
+        data = object_keys(load(path), (), tuple(DEFAULTS))
+    except (OSError, ValueError) as exc:
+        raise Stop(f"capacity.json cannot be read: {exc}. Correct or remove {path}") from exc
+    return dict(DEFAULTS, **{key: None if value is None and DEFAULTS[key] is None else
+                             number(value, *RANGES[key], f"capacity.json {key}") for key, value in data.items()})
 
 
 class _Request:

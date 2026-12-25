@@ -95,6 +95,13 @@ class Released(Recovery):
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual(delivered(self.model.contexts("implement")[-1]), ["web/site.css", A])  # And one copy of each.
 
+    def test_a_released_file_whose_first_page_had_moved_into_a_later_one_can_be_read_again(self):
+        first = reads({"path": A, "start": 41, "lines": 40})
+        state = self.start([first, reads({"path": A, "lines": 140}),
+                            {"inspect": {"reads": ["web/notes.txt"], "release": [A]}}, first, edits(FONT)])
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(delivered(self.model.contexts("implement")[-1]), ["web/site.css", "web/notes.txt", A])
+
     def test_a_reviewer_cannot_release_evidence(self):
         state = self.start([reads("web/site.css"), edits(FONT)],
                            review=[reads("web/site.css"), {"inspect": {"reads": [A], "release": ["web/site.css"]}},
@@ -146,7 +153,7 @@ class SourceMap(Recovery):
     def test_a_file_is_described_again_after_that_page_was_left_out(self):
         self.start([reads({"path": "shop/pricing.py", "lines": 20}), reads({"path": A, "lines": 140}),
                     reads({"path": B, "lines": 140}), reads({"path": "shop/pricing.py", "start": 21, "lines": 20}), edits(FONT)],
-                   budgets={"context_bytes": 24000})
+                           budgets={"context_bytes": 24000})
         last = self.model.contexts("implement")[-1]["observations"]
         self.assertIn("shop/pricing.py", last[-1]["source_map"])
 
@@ -197,6 +204,32 @@ class KnownEvidence(Recovery):
         self.start([edits(FONT)])
         first = self.model.contexts("implement")[0]
         self.assertEqual([(read["path"], read["start"]) for read in held(first)], [(A, 100), ("web/site.css", 1)])
+
+    def planned_with(self, *windows):
+        class Planner(Steps):
+            def complete(self, role, system, context):
+                if role != "plan":
+                    return super().complete(role, system, context)
+                if not context["observations"]:
+                    return reads(*windows)
+                return dict(PLANNED, paths=["web/site.css", A])
+
+        self.scripted = Planner
+
+    def test_a_supplied_excerpt_comes_back_when_the_wider_one_that_held_it_is_left_out(self):
+        self.planned_with({"path": A, "start": 1, "lines": 30}, "web/site.css")
+        state = self.start([reads({"path": A, "lines": 120}), reads({"path": B, "lines": 140}), edits(FONT)],
+                           budgets={"context_bytes": 24000})
+        last = self.model.contexts("implement")[-1]
+        self.assertEqual(sum(event["pages"] for event in self.events(state, "context_compacted")), 1)
+        self.assertNotIn("repeated", json.dumps(last["observations"]))
+        self.assertEqual([(read["path"], read["start"]) for read in held(last)], [(A, 1), ("web/site.css", 1), (B, 1)])
+
+    def test_every_window_the_planner_read_is_supplied_or_named(self):
+        self.planned_with(*({"path": A, "start": 1 + 30 * index, "lines": 10} for index in range(6)))
+        self.start([edits(FONT)])
+        first = self.model.contexts("implement")[0]
+        self.assertEqual([read["start"] for read in held(first) if read["path"] == A], [1, 31, 61, 91, 121, 151])
 
     def test_planned_files_that_do_not_fit_are_left_to_the_model(self):
         class Planner(Steps):

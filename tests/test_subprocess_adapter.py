@@ -239,11 +239,17 @@ class SubprocessAdapterTests(unittest.TestCase):
 
     def test_a_number_on_the_console_is_not_a_rate_limit_and_words_there_are_weak_evidence(self):
         for text, category, report in (("Scanned 429 records", "process", None), ("HTTP 429", "rate_limit", "http_429"),
+                                       ("HTTPError: 429 Client Error: Too Many Requests", "rate_limit", "http_429"),
                                        ("sdk.RateLimitError", "rate_limit", "named_error"),
                                        ("rate limit reached", "rate_limit", "console_text")):
             with self.subTest(text=text):
                 _, found, call = self.failure("process_failure", {"exit": 1, "stderr": text})
                 self.assertEqual((found, call.get("rate_limit_report")), (category, report))
+
+    def test_words_on_the_console_do_not_replace_an_error_the_runner_did_report(self):
+        fields = {"success": False, "error": {"code": "DeploymentNotFound"}}
+        _, category, call = self.failure("provider_meta", {"exit": 1, "fields": fields, "stderr": "client-side rate limiting on"})
+        self.assertEqual((category, call["provider_error"]), ("process", "unrecognized"))
 
     def test_console_numbers_do_not_establish_a_provider_status_or_cause(self):
         model = self.model("process_failure", {"exit": 1, "stderr": "Scanned 429 records. Check credentials."})

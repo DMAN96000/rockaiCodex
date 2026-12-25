@@ -686,7 +686,7 @@ class EngineGuidanceTests(unittest.TestCase):
             retried = Engine(self.config, fresh).retry(blocked["id"])
             self.assertEqual((retried["status"], retried["retry_of"]), ("analyzed", blocked["id"]), retried.get("error"))
             self.assertEqual(([role for role, _, _ in fresh.calls], set(fresh.systems())),
-                             (["analysis", "analysis"], {CURRENT + original}))
+                             (["analysis"], {CURRENT + original}))
             selection = retried["guidance_selection"]
             self.assertEqual((selection["source"], selection["reused_from"], selection["selected"]),
                              ("automatic", blocked["id"], blocked["guidance_selection"]["selected"]))
@@ -791,7 +791,7 @@ class EngineGuidanceTests(unittest.TestCase):
         # Once chosen, a later retry of a stopped run asks no one again.
         _, _, blocked = self.run_analysis("Is the way saves are counted sound?", Scripted(offline, select=named))
         retried = Engine(self.config, again).retry(blocked["id"])
-        self.assertEqual((retried["guidance"], [role for role, _, _ in again.calls]), ([NAME], ["analysis", "analysis"]))
+        self.assertEqual((retried["guidance"], [role for role, _, _ in again.calls]), ([NAME], ["analysis"]))  # What it had read is supplied.
 
 
 if __name__ == "__main__":

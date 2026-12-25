@@ -215,6 +215,14 @@ class Release(Case):
         self.assertIn("1 commit", row["summary"])
         self.assertNotIn("Release", self.rows())  # Not installed as a release: nothing is claimed.
 
+    def test_a_damaged_release_record_is_one_unread_row_and_the_rest_is_still_checked(self):
+        repo = self.add()
+        for text in ("{not json", json.dumps({"host": {"repo": str(repo.root)}, "current": None})):
+            (self.root / "release.json").write_text(text)
+            with self.subTest(text=text), patch.object(maintenance.release, "installed", lambda: self.root):
+                rows = self.rows()
+                self.assertEqual((rows["Release"]["state"], rows["Repository"]["state"]), ("unavailable", "ok"))
+
 
 if __name__ == "__main__":
     unittest.main()

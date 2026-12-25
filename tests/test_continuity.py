@@ -681,6 +681,22 @@ class EngineFollowUpTests(unittest.TestCase):
                 self.assertIn("read just now", only["supplied_reads"])
                 self.assertNotIn("read_before_answering", only)
 
+    def test_a_long_file_supplied_in_part_supports_a_change_as_if_the_model_had_read_it(self):
+        """The model is told not to ask again, so what it was given has to count."""
+        with (self.settings.repo / "tally.py").open("a") as out:
+            out.write(LONG)
+        self.repo.git("commit", "-am", "A longer tally")
+        self.model.reads = ["tally.py", "export.py"]
+        first = self.engine.analyze(REVIEW)
+        self.model.reads = ["tally.py"]
+        state = self.engine.analyze(PHRASES[0], follow_up={"anchor": first["id"], "focus": {
+            "run": first["id"], "items": [{"kind": "finding", "number": 3}]}})
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        def allowed(run):
+            return [item["effective_action"] for item in run["published"]["items"]]
+        self.assertIn("implement_change", allowed(first))
+        self.assertEqual(allowed(state)[0], "implement_change")
+
     def test_a_changed_file_too_long_to_supply_whole_is_named_at_once_and_still_demanded(self):
         self.advance("tally.py", LONG)
         self.model.replies[PHRASES[0]] = lambda context: reply(context)

@@ -20,6 +20,8 @@ from rockflow.core import LocalRunner, Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, TaskRunner, Workspace
 
+INTAKE = scripted.PantryModel._intake  # Before any test holds it.
+
 
 class TwoProjects(unittest.TestCase):
     def setUp(self):
@@ -308,6 +310,11 @@ class Capacity(unittest.TestCase):
             self.assertEqual(capacity.read(path), capacity.DEFAULTS)
             save(path, {"projects": 1, "tokens_per_minute": 40000})
             self.assertEqual(capacity.read(path), dict(capacity.DEFAULTS, projects=1, tokens_per_minute=40000))
+            save(path, {"requests_per_minute": None})  # The default, written down.
+            self.assertEqual(capacity.read(path), capacity.DEFAULTS)
+            path.write_text('{"projects": 2,}')
+            with self.assertRaisesRegex(Stop, "capacity.json"):
+                capacity.read(path)
             for wrong in ({"projects": 3}, {"checks": 0}, {"requests": 4}, {"model_requests": True}):
                 save(path, wrong)
                 with self.subTest(wrong), self.assertRaises(Stop):
@@ -409,6 +416,40 @@ class Page(TwoProjects):
         self.at.run()
         self.assertFalse(self.at.chat_input(key="composer").disabled)
         self.assertNotIn("cancel-wait", self.keys())
+
+    def test_a_message_that_starts_while_the_page_is_drawn_is_not_left_shown_as_waiting(self):
+        first = threading.Event()
+
+        def held(context):
+            (first if "one" in context["message"] else self.gate).wait(60)
+            return INTAKE(context)
+
+        def racing(workspace, conversation, *args):
+            view = drawn(workspace, conversation, *args)
+            if view["waiting"] and not first.is_set():  # It has been read as waiting, and now another project finishes.
+                first.set()
+                self.until(lambda: [job["waiting"] for job in RUNNER.jobs()] == [False, False])
+            return view
+
+        drawn = Workspace.view
+        with patch.object(scripted.PantryModel, "_intake", staticmethod(held)), patch.object(Workspace, "view", racing):
+            RUNNER.start(self.ws, self.chat(), "Look one?")
+            RUNNER.start(self.ws, self.chat("reading-room"), "Look two?")
+            self.open("herb-garden")
+            self.at.chat_input(key="composer").set_value("Look three?").run()
+            self.assertTrue(first.is_set())
+            self.assertIn("working", self.at.chat_input(key="composer").placeholder)
+
+    def test_nothing_can_be_typed_away_while_a_restart_waits_for_the_last_task(self):
+        RUNNER.start(self.ws, self.chat(), "Look?")
+        self.open("herb-garden")
+        with RUNNER.last_tasks():
+            self.at.run()
+            composer = self.at.chat_input(key="composer")
+            self.assertTrue(composer.disabled)
+            self.assertIn("restart", composer.placeholder)
+        self.at.run()
+        self.assertFalse(self.at.chat_input(key="composer").disabled)
 
 
 if __name__ == "__main__":

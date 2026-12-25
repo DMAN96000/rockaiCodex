@@ -272,8 +272,9 @@ def main():
     st.markdown("<style>" + "\n".join(sheets) + "</style>", unsafe_allow_html=True)
 
     def taken():
-        """The task that keeps this project from starting another, or None. Another project's task does not."""
-        return RUNNER.taken(ws, project["id"])
+        """The task that keeps this project from starting another, or None. Another project's task does not.
+        True while a restart waits for the last tasks: nothing new is accepted then, so nothing is offered."""
+        return RUNNER.taken(ws, project["id"]) or RUNNER.closing or None
 
     def start(message, model=None, selection=None, attachment=None, *, scope_confirmation=None):
         """Hand one message to the background runner. One task runs at a time in a project.
@@ -910,7 +911,8 @@ def main():
         if view and view["live"]:
             placeholder = "RockFlow is working…"
         elif busy:
-            placeholder = ("Your message is waiting for its turn…" if view and view["waiting"] else
+            placeholder = ("RockFlow is about to restart. You can write when the page is back…" if busy is True else
+                           "Your message is waiting for its turn…" if view and view["waiting"] else
                            "RockFlow is working in another conversation of this project…")
         elif turn and turn.get("settings_changed"):
             placeholder = "This conversation started under earlier settings. Start a new conversation to continue."
@@ -1538,6 +1540,7 @@ def main():
 
     # --------------------------------------------------------------------- layout
     conversation_id = S.get("conversation")
+    working = RUNNER.jobs()  # Before the conversation is read, so other_work sees whatever changes from here on.
     current = ws.view(conversation_id) if conversation_id else None
     S["_latest_turn"] = current["turns"][-1]["id"] if current and current["turns"] else None
     sheet = S.get("sheet") if S.get("sheet") in ("task", "notes", "reviews") else None
@@ -1576,8 +1579,8 @@ def main():
                         st.error(md(current["error"]))
                     else:
                         header(None)
-                    if any(job["conversation"] != conversation_id or job["waiting"] for job in RUNNER.jobs()):
-                        other_work(conversation_id, [(job["conversation"], job["waiting"]) for job in RUNNER.jobs()])
+                    if any(job["conversation"] != conversation_id or job["waiting"] for job in working):
+                        other_work(conversation_id, [(job["conversation"], job["waiting"]) for job in working])
                 if sheet or S.get("view") == "settings":
                     with st.container(key="drawer"):
                         if S.get("view") == "settings":

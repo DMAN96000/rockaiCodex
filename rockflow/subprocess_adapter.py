@@ -32,10 +32,10 @@ _PROVIDER_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,119}")
 RATE_LIMIT = re.compile(r"\b(?:429|\w*RateLimitError|rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded))?)\b", re.IGNORECASE)
 # A number in arbitrary console output is no evidence of a rate limit, and words there are weak evidence: they count
 # only when the response names no other status or cause, and are recorded as what they are (console_text).
-CONSOLE_RATE_LIMIT = re.compile(r"\bHTTP(?:/\d(?:\.\d)?)?\s+429\b|\b(?:\w*RateLimitError|"
+CONSOLE_RATE_LIMIT = re.compile(r"\bHTTP(?:/\d(?:\.\d)?)?\s+429\b|\b429 (?:Client Error|Too Many Requests)\b|\b(?:\w*RateLimitError|"
                                 r"rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded|reached)))\b", re.IGNORECASE)
 RATE_LIMIT_REPORT = re.compile(
-    r"\b(?:(?P<http>HTTP(?:/\d(?:\.\d)?)?\s+429)|\w*RateLimitError|rate_limit_(?:error|exceeded))\b", re.I)
+    r"\b(?:(?P<http>HTTP(?:/\d(?:\.\d)?)?\s+429|429 (?:Client Error|Too Many Requests))|\w*RateLimitError|rate_limit_(?:error|exceeded))\b", re.I)
 
 
 class SubprocessModel:
@@ -377,7 +377,7 @@ class SubprocessModel:
                     fail("quota_exhausted", "Model provider quota exhausted. Resume after restoring quota.")
                 if code in (429, "429") or (not success and isinstance(error_info, str) and RATE_LIMIT.search(error_info)):
                     rate_limit((error_info if isinstance(error_info, str) else "") + "\n" + result.output)
-                if (not success and "status_code" not in metadata and "provider_code" not in metadata
+                if (not success and not error and "status_code" not in metadata
                         and CONSOLE_RATE_LIMIT.search(result.output)):
                     rate_limit(result.output, console=True)
                 if not success and metadata.get("provider_code") == "context_length_exceeded":
