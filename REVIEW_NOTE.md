@@ -2,7 +2,8 @@
 
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
 - **Tested code commit:** `c418689fdd04eb979e57d69a984a3071286960e0`, tree `d4c2681a2599024b5ccde7529478c01210fbd087`.
-- **Status of the tip: READY FOR REVIEW.** Later commits change only this file and VERIFICATION.md. The independent
+- **Status of the tip: NOT READY.** It adds `9829d19` (the offline smoke, below), whose full run is not finished. What
+  follows is about the tested commit. The independent
   review closed its remaining findings on this commit, on condition of the full run below.
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
@@ -192,6 +193,42 @@ error was ignored.
   holds the repository and its records: it is refused while a task runs or waits there, and no task or settings write
   starts while it runs. The comparison with the reviewed commit is unchanged.
 - **Reported cause.** An error with a code of its own is no longer overruled by a rate limit named on the console.
+
+## The offline smoke did not reach ready, fixed in `9829d19`
+
+- **When:** it last passed on `0ce10df` (6 December) and fails from the next commit, `ef5c24f`, which made a candidate wait for
+  its approval. Five versions sampled after that, up to `c418689`, fail as well. No later change caused it.
+- **Cause:** the smoke project and script, in three parts. Its check named one module instead of using discovery. Its script
+  never answered the approval. Its request, "returns twice the input", states no complete example and its project registered none.
+- **Not the cause:** how numbers are read. A fix is credited through examples its request states in full (text only) or through a
+  project that registered examples. In a registered project `registered_proof` credits a named assertion on any literal.
+
+Same candidate and same unchanged `test_arithmetic.py`, engine of `c418689`, exact approval given, reviewer passes:
+
+| Project | Change | Result |
+| --- | --- | --- |
+| No registered examples | `value * 2` | blocked, `unverified_request_scope`, though the test fails before and passes after |
+| Registered examples | `value * 2` | ready, `assertion_demonstrated`, from `double(5) == 10` |
+| Registered examples | `value * 3`, `value + 5` | blocked |
+
+- **Registering numbers:** the harness **Set up regression testing** writes takes text only, so it cannot do this one. A harness
+  the owner writes can: its rows are text and it converts them. The smoke project now has one (`scripts/smoke.py`).
+- **Approval in the smoke:** offline it approves only the scripted file, byte for byte. Live it shows the diff and waits for a
+  person to type the exact approval.
+- **In the engine:** two messages now say what numbers need. No rule changed.
+- **What the proof covers:** the first assertion is the one seen failing on the original. `double(-3) == -6` ran only on the
+  candidate, where it passed. The run says that coverage is limited to the observed assertion.
+- **Tests:** `tests/test_offline_smoke.py`, five tests: the whole smoke; wrong arithmetic and a skip blocked although approved
+  and passed by the reviewer; the same candidate without the registration; a blocking review and an approval of another tree;
+  what the script approves by itself.
+
+**Should numbers stated in the request count too?** They could, safely, if held to the rule for text: typed literals only, no
+expressions, `True` not equal to `1`, and values measured on both versions. It is not needed here: this request states no numbers,
+and this test has two assertions in one method, which that path does not take. It would widen what counts as proof of a
+fix, so it waits for the owner's decision.
+
+**Settings:** `timeout` above 1,800 is refused, and so are `workers`, `focused` or `reuse_baseline` on a check with
+`regression_cases`. The reason is printed on standard error as `Stopped: ...`; a script that keeps only standard output loses it.
 
 ## Limits
 
