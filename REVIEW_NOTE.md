@@ -3,7 +3,7 @@
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
 - **Tested code commit:** `c418689fdd04eb979e57d69a984a3071286960e0`, tree `d4c2681a2599024b5ccde7529478c01210fbd087`.
 - **Status of the tip: READY FOR REVIEW.** Later commits change only this file and VERIFICATION.md. The independent
-  review closed its remaining findings on this commit, on condition of the full run below.**
+  review closed its remaining findings on this commit, on condition of the full run below.
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
 ## Tests on the tested commit
