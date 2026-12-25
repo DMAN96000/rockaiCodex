@@ -57,10 +57,7 @@ def choose_project(page, project):
     # Until the page of the chosen project is drawn, what is typed or clicked still belongs to the one before.
     expect(menu).to_contain_text(project)
     page.locator('[data-testid="stApp"][data-test-script-state="notRunning"]').wait_for()
-    # A menu that stayed open would, at a narrow width, take the next click elsewhere only to close.
-    if body.count():
-        page.keyboard.press("Escape")
-    expect(body).to_have_count(0)
+    expect(body).to_have_count(0)  # Choosing closes the menu. Nobody has to dismiss it.
 
 
 class BrowserAcceptTest(DashboardBrowserTestCase):

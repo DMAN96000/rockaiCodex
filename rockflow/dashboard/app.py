@@ -185,7 +185,8 @@ def open_release(commit):
 
 
 def drawer_dismissal():
-    """Bridge Escape and outside clicks to the native drawer close button. Each mount owns its listeners."""
+    """Bridge Escape and outside clicks to the native drawer close button, and close a header menu once something in it
+    is chosen: Streamlit leaves it open over the page. Each mount owns its listeners."""
     st.components.v1.html("""
     <script>
     const doc = window.parent.document;
@@ -209,11 +210,20 @@ def drawer_dismissal():
       const close = drawer.querySelector('.st-key-close-sheet button, .st-key-close-notes button, .st-key-settings-back button');
       if (close) close.click();
     }
+    function chosen(event) {
+      if (!event.target.closest('[data-testid="stPopoverBody"]')) return;
+      if (!event.target.closest('[class*="st-key-all-project-"] button, [class*="st-key-conv-"] button, .st-key-open-notes button')) return;
+      // Its own button only opens and closes it in the page: nothing is sent to the server beside the choice.
+      const menu = doc.querySelector('.st-key-topnav [aria-expanded="true"] button[data-testid="stPopoverButton"]');
+      if (menu) menu.click();
+    }
     doc.addEventListener('pointerdown', pointerDown, true);
+    doc.addEventListener('click', chosen);
     doc.addEventListener('click', dismiss);
     doc.addEventListener('keydown', dismiss);
     window.addEventListener('pagehide', () => {
       doc.removeEventListener('pointerdown', pointerDown, true);
+      doc.removeEventListener('click', chosen);
       doc.removeEventListener('click', dismiss);
       doc.removeEventListener('keydown', dismiss);
     });
