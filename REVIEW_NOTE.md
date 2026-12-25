@@ -1,9 +1,10 @@
 # Review note: keep useful work, drop only the evidence that no longer counts
 
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
-- **Tested code commit:** `1b1b87bf6a7decc410cf2fbbd4ed11c7bbfef923`, tree `899b49800e92bf7088df70b7e5116a22a8c22b5f`. Later
-  commits change only this file and `VERIFICATION.md`.
-- **Status: ready for independent review.** Not merged, not deployed. Scripted model and fictional projects only.
+- **Tested code commit:** `1b1b87bf6a7decc410cf2fbbd4ed11c7bbfef923`, tree `899b49800e92bf7088df70b7e5116a22a8c22b5f`. 
+- **Status of the tip: NOT READY.** `b6e8532` and `d1a93c9` came after the tested commit above, and their full test run has
+  not finished. The results below are for the tested commit only.
+- Not merged, not deployed. Scripted model and fictional projects only.
 - Use: README, "Check the test command before relying on it" and "Get a candidate back".
 
 ## Tests on the tested commit
