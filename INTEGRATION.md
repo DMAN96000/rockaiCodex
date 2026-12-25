@@ -1033,6 +1033,15 @@ candidate has only such assertions, RockFlow asks the implementer once,
 before any approval, for a declared check, and says how to write one. Without
 it the candidate still stops as unverified, with its patch kept.
 
+What a declared check observes must also be what the request names: the words
+of its `control` have to be in what the request asks for, not in an aside such
+as "leave Print as it is". Its action and the texts its own code uses may not
+name another button, link or field label of the changed page, and every such
+label the request names needs a declared check. Otherwise RockFlow says so to
+the implementer once and then stops before any approval. A request that names
+nothing ("make it clearer") cannot be verified this way: name the part of the
+page. Labels are read from markup and `label=` or `text=` arguments only.
+
 A project test module can declare what one of its tests observes in the UI as
 a literal that RockFlow reads without importing the module:
 

@@ -1768,6 +1768,86 @@ class ReworkedDisplay(Board):
         self.assertEqual(self.repo.head("main"), self.base)
 
 
+class OtherSubject(Board):
+    """A page with Export and Print. What a declared check observes has to be what the request is about: a faithful check
+    of Print, with a passing suite and review, verifies nothing about Export."""
+    probe = False
+    app = APP.replace("""'<button name="export">Export</button>'""",
+                      """'<button name="export">Export</button><button name="print">Print</button>'""").replace(
+        'if query.get("export") else ""',
+        'if query.get("export") else (\'<p id="status">Printed %d tasks</p>\' % len(tasks) if query.get("print") else "")')
+    REQUEST = ReworkedDisplay.REQUEST
+    EXPORT = app.replace("Exported %d tasks", "%d tasks exported")
+    PRINT = app.replace("Printed %d tasks", "%d tasks printed")
+    BOTH = EXPORT.replace("Printed %d tasks", "%d tasks printed")
+    PRINTS = PRESS.replace("export", "print")
+    PRINT_ROW = declared(PRINTS, {"status": "3 tasks printed"}, "press Print", control="Print")
+    PRINT_TEST = ACTION.replace("export", "print")
+    EXPORT_ROW = declared(PRESS, {"status": "3 tasks exported"}, "press Export")
+    PRINT_ONLY = ui_test(PRINT_ROW, [PRINT_TEST])
+    EXPORT_ONLY = ui_test(EXPORT_ROW, [ACTION])
+
+    def assert_stopped_before_approval(self, run, *shown):
+        self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
+        for text in shown:
+            self.assertIn(text, run["error"])
+        self.assertNotIn("test_review_tree", run)
+        self.assertFalse(any(attempt.get("checks") for attempt in run["attempts"]))
+        self.assertEqual(self.model.reviewed, [])
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_a_check_of_the_requested_subject_verifies_it(self):
+        run = self.run_request(self.REQUEST, [edit(self.app, self.EXPORT), added(self.EXPORT_ONLY)])
+        self.assertEqual(self.model.implement_calls, 1)
+        self.assertEqual(run["proof_of_fix"]["status"], ui_observations.DEMONSTRATED)
+        self.assert_accepted(run, self.EXPORT)
+
+    def test_a_check_of_something_else_never_does(self):
+        run = self.run_request(self.REQUEST, [edit(self.app, self.PRINT), added(self.PRINT_ONLY)], [])
+        self.assert_stopped_before_approval(run, "Print", "not what the request names")
+        self.assertEqual(self.model.implement_calls, 2)  # Told once what the check has to observe.
+        self.assertIn("Print", json.dumps(self.model.feedback[-1]))
+
+    def test_after_being_told_the_right_check_verifies_it(self):
+        run = self.run_request(self.REQUEST, [edit(self.app, self.PRINT), added(self.PRINT_ONLY)],
+                               [edit(self.PRINT, self.EXPORT), edit(self.PRINT_ONLY, self.EXPORT_ONLY, ADDED)])
+        self.assert_accepted(run, self.EXPORT)
+
+    def test_an_unchanged_export_beside_a_changed_print_does_not_count(self):
+        both = ui_test(dict(self.PRINT_ROW, **declared(PRESS, EXPORTED, "press Export", "same")), [ACTION, self.PRINT_TEST])
+        run = self.run_request(self.REQUEST, [edit(self.app, self.PRINT), added(both)], [])
+        self.assert_stopped_before_approval(run, "not what the request names")
+
+    def test_a_check_that_says_export_but_operates_print_does_not_count(self):
+        wrong = declared(PRESS, {"status": "3 tasks printed"}, "press Export")
+        run = self.run_request(self.REQUEST, [edit(self.app, self.PRINT), added(
+            ui_test(wrong, [ACTION.replace('page.press("export")', 'page.press("print")')]))], [])
+        self.assert_stopped_before_approval(run, "Print")
+        run = self.run_request(self.REQUEST, [edit(self.app, self.PRINT), added(
+            ui_test(declared(PRESS, {"status": "3 tasks printed"}, "press Print"), [ACTION]))], [])
+        self.assert_stopped_before_approval(run, "Print")
+
+    def test_every_control_the_request_names_is_observed(self):
+        request = "Improve how the export status and the print status read: put the number of tasks first."
+        run = self.run_request(request, [edit(self.app, self.EXPORT), added(self.EXPORT_ONLY)], [])
+        self.assert_stopped_before_approval(run, "Print")
+        run = self.run_request(request, [edit(self.app, self.BOTH), added(
+            ui_test(dict(self.EXPORT_ROW, **self.PRINT_ROW), [ACTION, self.PRINT_TEST]))])
+        self.assert_accepted(run, self.BOTH)
+
+    def test_what_a_request_only_mentions_is_not_its_subject(self):
+        for aside in ("Improve how the export status reads, but leave Print as it is.", "Improve how the export status reads, without changing Print.",
+                      "Improve how the export status reads. Do not touch Print.", "Improve how the export status reads, unlike the print one."):
+            with self.subTest(aside=aside):
+                run = self.run_request(aside, [edit(self.app, self.PRINT), added(self.PRINT_ONLY)], [])
+                self.assert_stopped_before_approval(run, "not what the request names")
+
+    def test_an_addition_that_changes_existing_code_is_held_to_it_too(self):
+        run = self.run_request("Add a leading count to the export status.", [edit(self.app, self.PRINT), added(self.PRINT_ONLY)], [])
+        self.assert_stopped_before_approval(run, "not what the request names")
+
+
 class NewButton(Board):
     app = BARE
     REQUEST = "Put an Export button under the task table that reports how many tasks were exported."

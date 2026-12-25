@@ -66,7 +66,7 @@ FIELDS = ("fixture", "control", "action", "expected")
 # displayed, so it cannot stand in for this.
 HOW_TO_DECLARE = (
     "In the test module, assign one literal at module level: " + DECLARATION + ' = {"Class.test_method": {"fixture": '
-    '"path of one data file in the project", "control": "what is looked at or operated", "action": "what is done", '
+    '"path of one data file in the project", "control": "what is looked at or operated, in the words the request uses for it", "action": "what is done", '
     '"expected": the displayed result as plain data}}. The named test loads that fixture, renders the page with the '
     "project's own code, asserts that what is displayed equals the expected value, and before asserting reports it as "
     "one line of output: " + MARKER + ' {"test": "Class.test_method", "status": "displayed", "displayed": the actual '

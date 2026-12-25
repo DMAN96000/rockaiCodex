@@ -734,6 +734,74 @@ def on_page(parsed, page):
     return shown[:3]
 
 
+# What a request says about something other than its subject: what stays as it is, and what it is compared with.
+_CLAUSES = re.compile(r"[.;:!?\n]+(?=\s|$)|,|\s+(?:but|and|while)\s+(?=(?:please\s+)?(?:keep|leave|preserve|retain|do not|don't|never|without)\b)", re.I)
+_KEPT = re.compile(r"^\s*(?:please\s+|but\s+|and\s+)*(?:keep|leave|preserve|retain|do not|don't|never)\b", re.I)
+_ASIDE = re.compile(r"\b(?:without|unlike|like|similar to|(?:the )?same (?:\w+ )?as|just as|rather than|instead of|in place of|"
+                    r"except|(?:but|and) not)\b.*$", re.I | re.S)
+
+
+def _asked(request):
+    """The words of what a request asks for, without its asides. All of them where nothing else is left."""
+    clauses = [_ASIDE.sub("", clause) for clause in _CLAUSES.split(request) if not _KEPT.search(clause)]
+    return _tokens(" ".join(clauses)) or _tokens(request)
+
+
+def _own_words(control):
+    """The words that tell one control from another: "Export button" is known by "export"."""
+    words = _tokens(control)
+    return words - {_stem(word) for word in _FILLERS | _TEXT_ROLES} or words
+
+
+def spoken(module, test):
+    """The texts one test's own code names, such as the control it presses. Not the test's name in its declaration."""
+    cls, _, method = test.rpartition(".")
+    found = [fn for node in (module.body if module else ()) if isinstance(node, ast.ClassDef) and node.name == cls
+             for fn in node.body if getattr(fn, "name", None) == method]
+    return [node.value for fn in found for node in ast.walk(fn)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value != test]
+
+
+def unobserved(request, rows, page, paths=(), spoken=None):
+    """Why what the declared checks observe is not what the request asks for, or "". A check of something the request
+    does not name says nothing about it, however faithfully it was made.
+
+    rows: the declared observations that are to show a change, and the others under a true "kept". page: what the
+    original's source shows (page_text). paths: the changed files, whose controls the request can mean. spoken: for each
+    declared test the texts its own code names. Words the request and a declaration share decide, so a declaration that
+    names its control in other words than the request is refused, never guessed."""
+    asked = _asked(request)
+    controls = {}
+    for shown in page["labels"]:
+        if {"button", "a", "label"} & set(shown["roles"]) and shown["path"] in paths:
+            own = _tokens(shown["label"])
+            if own - {_stem(word) for word in _PLACING | _TEXT_ROLES}:
+                controls[frozenset(own)] = shown["label"]
+    observed, seen, others = [], [], []
+    for row in rows:
+        words = _own_words(row["control"])
+        named = {label for own, label in controls.items() if own <= _tokens(row["action"]) and not own <= asked}
+        texts = [frozenset(_tokens(text)) for text in (spoken or {}).get((row["module"], row["test"]), ())]
+        if not any(words <= text for text in texts):
+            named |= {controls[text] for text in texts if text in controls and not text <= asked}
+        seen.append(words)
+        if not row.get("kept") and words and words <= asked and not named:
+            observed.append(words)
+        elif not row.get("kept"):
+            others.append(", ".join(sorted(named)) or row["control"])
+    if not observed:
+        return ("The declared display checks observe " + ", ".join(dict.fromkeys(others or ["nothing that changes"]))
+                + ", which is not what the request names.")
+    missing = [label for own, label in controls.items() if own <= asked and not any(own <= words or words <= own for words in seen)]
+    if missing:
+        return "The request also names " + ", ".join(sorted(missing)) + ", and no declared display check observes it."
+    return ""
+
+
+OBSERVE_REQUESTED = ("Declare a check of what the request names, with \"control\" in the request's own words, and make the change "
+                     "there. If the request does not name what should change, send a new one that does.")
+
+
 # Code as it is written, not prose: anything in backticks, or a name with an underscore, an inner capital, a dot between
 # parts or a path separator, or followed by "()". A plain word is never read as code: "page", "table" or "Export" can
 # name what a page shows as well as a function.

@@ -3937,10 +3937,25 @@ class Engine:
             # Known before anything runs: assertion_evidence credits no ordinary assertion where a comparison is needed.
             display = needs_comparison and about_display(wording)
             if (display and needs_approval and cases and not (bindings or examples or ui_declared or ui_required or expectation)
-                    and not (evolved and evolved.rows) and self._request_case(record, plan, selected, base_files, displayed=True)):
+                    and not (evolved and evolved.rows) and self._request_case(record, plan, selected, base_files, displayed=DISPLAY_TEST)):
                 if attempt["edited"]:
                     state.setdefault("staged_summaries", []).append(reply["summary"])
                 continue
+            # A declared check verifies the request only where it observes what the request names. Decided from the words
+            # and the source before anything runs, and applied to the finished proof below.
+            astray = ""
+            if ui_declared and not (bindings or examples or ui_required or expectation):
+                astray = self._unobserved(repo, state, tree, paths, ui_declared, "\n\n".join(
+                    [request, recommendation] + [str(row.get("answer", "")) for row in state["answers"]]))
+            if astray and needs_approval and (needs_comparison or changes_existing):
+                if self._request_case(record, plan, selected, base_files, displayed=astray + " " + ui_requests.OBSERVE_REQUESTED):
+                    if attempt["edited"]:
+                        state.setdefault("staged_summaries", []).append(reply["summary"])
+                    continue
+                state.update(verification="unverified_fix",
+                             evidence_blocker=dict(code="independent_observation_missing", missing=astray))
+                raise Stop(astray + " RockFlow stopped before asking for any approval, and candidate checks have not run. "
+                           + ui_requests.OBSERVE_REQUESTED, category="verification")
             if needs_approval:
                 if diff != repo.diff(state["base"], tree, complete=True):
                     raise Stop("The displayed diff differs from the candidate. Review this change manually.")
@@ -4127,6 +4142,10 @@ class Engine:
                 ui_observations.apply(proof, ui_observations.assess(repo, state["base"], tree, ui_declared, proof),
                                       binding=dict(base=state["base"], tree=tree), decides=not (bindings or examples),
                                       preserving=proof.get("category") == "refactor", fix=intent == "fix", keep=keep)
+                if astray and proof["status"] == ui_observations.DEMONSTRATED:
+                    proof["ui_behavior"]["blocker"] = dict(issue="other_subject", correct=ui_requests.OBSERVE_REQUESTED)
+                    proof.update(status="not_demonstrated", reason_code="ui_request_not_observed",
+                                 request_coverage="unverified", reason=astray + " To correct: " + ui_requests.OBSERVE_REQUESTED)
             untied = False
             if ui_required:
                 # The requested control, place and action decide, observed by the project's probe on both versions.
@@ -4929,6 +4948,13 @@ class Engine:
                 return True
         return False
 
+    def _unobserved(self, repo, state, tree, paths, declared, request):
+        """Why the declared display checks do not observe what the request names, or "" (see ui_requests.unobserved)."""
+        load = self._reader(repo, tree)[0]
+        spoken = {(row["module"], row["test"]): ui_requests.spoken(load(row["module"]), row["test"]) for row in declared.values()}
+        rows = [dict(row, kept=row.get("original") == "same") for row in declared.values()]
+        return ui_requests.unobserved(request, rows, self._page_text(repo, state["base"]), paths, spoken)
+
     @staticmethod
     def _page_text(repo, base):
         """What the original's own source shows on a page (ui_requests.page_text), read with one bounded git grep of
@@ -4965,7 +4991,7 @@ class Engine:
                                  files=setup["files"], asked=bool(state.get("requested_regression_evidence")))
         return plan
 
-    def _request_case(self, record, plan, selected, base_files, *, optional=False, direct_examples=(), displayed=False):
+    def _request_case(self, record, plan, selected, base_files, *, optional=False, direct_examples=(), displayed=""):
         state = record.state
         if state.get("requested_regression_evidence") or not self._may_correct(state):
             return False
@@ -4978,7 +5004,7 @@ class Engine:
             return True
         if displayed:
             state.update(verify_checkpoint=False, requested_regression_evidence=True,
-                         feedback={"regression_evidence": DISPLAY_TEST})
+                         feedback={"regression_evidence": displayed})
             record.note("verification_incomplete", reason="missing_display_check")
             return True
         files = sorted({c.regression_cases for c in selected if c.regression_cases and measures_inventory(c)
