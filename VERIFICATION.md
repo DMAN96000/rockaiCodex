@@ -1,5 +1,27 @@
 # Verification record
 
+## One RockFlow that updates itself
+
+**READY FOR REVIEW. Not merged, not deployed, no live model, adapter or notebook host used.** Base
+`6f01554524af6772e103578e0bbdaa712241764a`. Branch `review/rockflow-single-release-dec24`. Tested code commit
+`edfa994d66f534782a53a673720e0dbac62b67ee`, tree `eff35b11c60e496f3a80820749da5471aefec26c`, from fresh clones; later
+commits change only `REVIEW_NOTE.md` and this file. Model replies are scripted, projects fictional.
+
+| Command | Environment | Result |
+| --- | --- | --- |
+| Every test `unittest discover -s tests` finds, one process per class, four at a time | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1445 tests, OK, 0 skipped |
+| Same, with `example/self_update/header.patch` applied | Same | 1445 tests, OK, 0 skipped |
+| Same, without the patch | Python 3.13.18, Git 2.43.0, isolated `HOME` | 1445 tests, OK, 162 skipped: 161 need Streamlit, 1 needs setuptools |
+| `python -m unittest browser_release` with `tests` on `PYTHONPATH` | Python 3.9.25, Git 2.25.1, Playwright 1.60.0, Chromium 159 | 5 tests, OK (667 s) |
+| `browser_accept`, `browser_dashboard`, `browser_reviews`, `browser_continuity`, `browser_screenshot`, the same way | Same | 1 test each, OK |
+| `python -m rockflow demo`, `demo --weekly`, `python -m example.conversations.demo`, `./offline_smoke.sh --check`, `./offline_smoke.sh` | Python 3.9.25, Git 2.25.1 | Exit 2, 2, 2, 0 and 1, as on the base. They stop at approval or for a missing comparison. Not a passing demonstration. |
+
+`tests/test_release.py` covers the import, publishing and every refusal: unaccepted, failed verification, wrong tree or
+branch, a manual commit, two publishers, failed starts, and kills at each write of a publish and of an import.
+`tests/test_dashboard_header.py` covers the header request part by part. On `d1dced0` the suites passed and two browser
+scripts failed, because they acted before the page had switched projects; the scripts were corrected. Findings and limits:
+[REVIEW_NOTE.md](REVIEW_NOTE.md).
+
 ## Project tests that change with the behavior they assert
 
 **READY FOR REVIEW. Not merged, not deployed, no live model or adapter used.** Base
