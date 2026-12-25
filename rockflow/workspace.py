@@ -227,6 +227,13 @@ def task_status(view, *, live=False, eligibility=None):
         why = (" Since then " + (changes[0] if len(changes) == 1 else ", ".join(changes[:-1]) + " and " + changes[-1])
                + " changed, so RockFlow cannot continue this work safely.") if changes and changes != [
             "the project settings"] else ""
+        recovery = view.get("recovery") or {}
+        if (recovery.get("source") or {}).get("recoverable"):
+            possible = recovery["revalidation"]["possible"]
+            return result("stopped", "Started under earlier settings for this project." + why + " Its implementation is "
+                          "preserved, but its checks, review and approvals no longer apply. " + (
+                              "Revalidate it using the current settings, or start a new conversation." if possible else
+                              recovery["revalidation"]["reason"]), revalidate=possible)
         return result("stopped", "Started under earlier settings for this project." + why + " You can read it; "
                                  "start a new conversation to continue.")
     if live and status in ("routing", "dispatched", "running", "finalizing", None):
@@ -688,6 +695,8 @@ class Workspace:
         for index, turn in enumerate(turns):
             latest = index == len(turns) - 1
             turn["worker_error"] = error if latest else None
+            if latest and turn["settings_changed"] and has_candidate(turn["run"]):
+                turn["recovery"] = self.candidate_report(conversation["project"], turn["run"]["id"])
             turn["status"] = task_status(turn, live=live and latest)
         return {"conversation": conversation, "turns": turns, "live": live, "job": job, "error": error,
                 "busy_elsewhere": bool(job) and not live}
@@ -854,6 +863,13 @@ class Workspace:
             return patch
         patch.update(state="changes" if diff else "none", diff=diff)
         return patch
+
+    def candidate_report(self, project_id, run_key):
+        """What of a run can still be used under the current settings (Engine.candidate_report), or None. Read-only."""
+        try:
+            return self.engine(project_id).candidate_report(run_key)
+        except (Stop, OSError, ValueError, KeyError):
+            return None
 
     def export_candidate(self, project_id, run_key):
         """The exact patch of a run's candidate as bytes, whatever the settings are now and whether Git still has it."""

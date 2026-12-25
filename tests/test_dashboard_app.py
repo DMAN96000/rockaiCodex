@@ -1212,6 +1212,10 @@ class DashboardAppTests(unittest.TestCase):
         self.click(prefix="review-")
         self.assertIn("RockFlow only fast-forwards", "\n".join(w.value for w in self.at.warning))
         self.assertFalse([b for b in self.at.button if (b.key or "").startswith("accept-open")])
+        # A chosen option is bound to the answer it came from, so it is exported or asked for again, never re-used here.
+        self.assertFalse(self.buttons("revalidate-"))
+        self.assertIn("Refresh that answer", "\n".join(c.value for c in self.at.caption))
+        self.assertTrue(any(item.proto.label == "Export patch" for item in self.at.get("download_button")))
 
     def test_a_mistake_in_the_project_list_is_explained(self):
         save(self.home / "projects.json", {"projects": [{"id": "pantry-planner"}]})
@@ -1360,6 +1364,49 @@ class DashboardAppTests(unittest.TestCase):
             self.assertTrue(RUNNER.wait(60))
         self.click(key="settings-tab-projects")
         self.assertFalse(self.button(key="project-unregister-pantry-planner").disabled)
+
+    def test_the_checks_can_be_run_once_before_the_settings_are_saved(self):
+        """What a command collects is shown before anything relies on it, and nothing is saved by looking."""
+        config = Path(self.ws.project("pantry-planner")["config"])
+        saved = config.read_bytes()
+        self.open_settings("projects")
+        self.click(key="project-edit-pantry-planner")
+        self.at.selectbox(key="pf_checks").set_value("manual").run()
+        self.at.text_input(key="pf_command").input("{python} -m unittest discover -s pantry").run()
+        self.at.text_input(key="pf_limit").input("90").run()
+        self.click(key="project-check")
+        self.assertIn("Starting with -s . would reach more", self.notices().replace("\\", ""))
+        self.click(key="checks-try")
+        self.assertIn("No tests were collected", self.notices())
+        self.assertIn("of 90 s allowed", self.notices())
+        self.assertEqual(config.read_bytes(), saved)
+        self.click(key="project-back")
+        self.at.text_input(key="pf_command").input("{python} -m unittest discover -s tests").run()
+        self.click(key="project-check")
+        self.click(key="checks-try")
+        self.assertTrue(any("Passed" in item.value for item in self.at.success))
+        self.click(key="project-save")
+        self.assertEqual(load(config)["checks"][0]["timeout"], 90)
+
+    def test_a_candidate_under_earlier_settings_offers_its_patch_and_a_new_verification(self):
+        self.say(scripted.MOCKUPS)
+        first = self.latest_turn()["run"]
+        self.assertEqual(first["status"], "ready", first.get("error"))
+        configure.save_edit(self.ws, "pantry-planner", dict(configure.edit_form(self.ws, "pantry-planner"), limit="90"))
+        self.run_app()
+        card = self.reply_text(self.latest_turn()["id"]).replace("\\", "")
+        self.assertIn("Implementation: preserved", card)
+        self.assertIn("Independent review: passed, no longer valid", card)
+        self.assertIn("changed its time limit", card)
+        self.assertTrue(self.at.chat_input(key="composer").disabled)
+        self.assertFalse(self.buttons("continue-") + self.buttons("accept-open"))
+        self.assertTrue(any(item.proto.label == "Export patch" for item in self.at.get("download_button")))
+        self.click(prefix="revalidate-")
+        self.wait()
+        turn = self.latest_turn()
+        self.assertEqual((turn["status"]["key"], turn["run"]["candidate_tree"]), ("ready", first["candidate_tree"]))
+        self.assertNotEqual(turn["run"]["id"], first["id"])
+        self.assertFalse(turn["run"].get("acceptance"))
 
     def test_a_waiting_task_explains_that_it_keeps_a_removed_model(self):
         self.at.selectbox(key="model_pick").set_value("Birch Large").run()

@@ -72,6 +72,18 @@ CONTEXT_GROUPS = (
 )
 
 
+EVIDENCE = ("verification", "review", "approval", "acceptance")
+# Which evidence a settings change bears on. The proposed source is in no list: only its admission is decided again.
+INVALIDATED_BY = {
+    "the base branch": EVIDENCE,
+    "the read or write scope": EVIDENCE,
+    "the checks": EVIDENCE,
+    "the model connection": ("review", "acceptance"),
+    "the correction or model-call limits": ("acceptance",),
+    "the weekly review settings": ("acceptance",),
+}
+
+
 def _digest(value):
     return sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
 
@@ -266,7 +278,25 @@ class Engine:
 
     def recorded_context(self):
         """Fields added to new run and conversation records: the identity and the per-group settings digests."""
-        return {"project_identity": self.identity, "execution_context": dict(self.context)}
+        return {"project_identity": self.identity, "execution_context": dict(self.context),
+                "check_settings": {check.name: dict(definition=_digest(dict(asdict(check), timeout=None))[:16],
+                                                    timeout=check.timeout, ui_probe=check.ui_probe)
+                                   for check in self.cfg.checks}}
+
+    def changed_checks(self, state):
+        """What changed in the checks since a run was recorded, in plain words. Empty when it kept no such detail."""
+        before = state.get("check_settings")
+        if not isinstance(before, dict):
+            return []
+        after = self.recorded_context()["check_settings"]
+        words = [f"{name} was added" for name in after if name not in before]
+        words += [f"{name} was removed" for name in before if name not in after]
+        for name in before:
+            if name in after and before[name] != after[name]:
+                parts = [word for key, word in (("definition", "its command or rules"), ("timeout", "its time limit"))
+                         if before[name].get(key) != after[name][key]]
+                words.append(f"{name} changed {' and '.join(parts) or 'its settings'}")
+        return words
 
     # ------------------------------------------------------------------ a kept candidate, whatever became of its run
     def recorded_run(self, key):
@@ -292,6 +322,142 @@ class Engine:
             return candidates.patch(repo, commit + "^", commit)
         return candidates.export(repo, directory, self.recorded_run(key))
 
+    def candidate_report(self, key):
+        """What of a run can still be used now: its source, and separately everything that was said about it.
+
+        Read-only, and it grants nothing. Source and evidence are different things: a settings change can end what
+        the checks, the review and the approvals said without touching the files they were about.
+        """
+        state, repo, directory = self.recorded_run(key), self.repository(self.cfg.repo), self._run_directory(key)
+        found = candidates.find(repo, directory, state)
+        if not found:
+            raise Stop("This run has no candidate.")
+        changed = self.changed_settings(state)
+        details = self.changed_checks(state) if "the checks" in changed else []
+        report = {"run": key, "status": state["status"], "created": state.get("created"), "request": state["request"],
+                  "source": dict(found, recoverable=bool(found["sources"])), "settings_changed": changed,
+                  "changed_checks": details, "evidence": self._evidence_states(state, found["tree"], changed),
+                  "comparison": None, "changed_by_hand": False, "revalidation": {"possible": True, "reason": ""}}
+        try:
+            report["comparison"] = candidates.compare(repo, directory, state, repo.resolve(self.cfg.base))
+        except (Stop, OSError) as exc:
+            report["comparison"] = dict(status="unknown", message=candidates.COMPARED["unknown"] + " " + str(exc)[:300])
+        try:
+            report["changed_by_hand"] = self._revalidation(state, repo, directory)[1]["revalidated_from"]["changed_by_hand"]
+        except (Stop, OSError, UnicodeError) as exc:
+            report["revalidation"] = {"possible": False, "reason": str(exc)}
+        return report
+
+    @staticmethod
+    def _evidence_states(state, tree, changed):
+        """For each kind of evidence, whether the run holds one for this tree and whether it still counts.
+
+        After any settings change none does: Accept refuses the run as a whole. why names the changes that bear on
+        that kind; one without such a change is still not reused, because a run's evidence is only valid together.
+        """
+        # A tree can be passed over more than once, and a later pass can stop before it checks or reviews anything.
+        passes = [a for a in reversed(state.get("attempts") or []) if a.get("tree") == tree]
+        rows = next((a["checks"] for a in passes if a.get("checks")), [])
+        review = next((a["review"] for a in passes if a.get("review")), {})
+        passed = bool(rows) and all(row.get("code") == 0 and not row.get("error") for row in rows)
+        approved = state.get("approved_test_tree") == tree or bool(state.get("approved_expectation"))
+        held = (("verification", "Check results", "passed" if passed else "did not pass" if rows else ""),
+                ("review", "Independent review", {"pass": "passed", "block": "blocked"}.get(
+                    review.get("verdict"), "")),
+                ("approval", "Your approvals", "given" if approved else ""),
+                ("acceptance", "Permission to accept", "accepted" if state.get("acceptance") else
+                 "ready" if state["status"] == "ready" else ""))
+        found = []
+        for key, label, value in held:
+            because = [group for group in changed if key in INVALIDATED_BY.get(group, EVIDENCE)]
+            counts = "none" if not value else "no longer valid" if because else "not reused" if changed else "valid"
+            found.append(dict(kind=key, label=label, recorded=value, counts=counts, because=because if value else []))
+        return found
+
+    def _revalidation(self, state, repo, directory):
+        """What a new verification cycle of a kept candidate starts from: (base, recovery, dropped). Raises when none
+        can start, and writes nothing.
+
+        Taken over is what was asked and proposed: the request, your answers, the plan, the exact source, and what a
+        reviewer or a required test still demands of it. Check results, reviews that passed, approvals, proofs and
+        the permission to accept are named as dropped and never copied.
+        """
+        if state.get("kind") == "analysis" or not has_candidate(state):
+            raise Stop("This run has no candidate to check again.")
+        if state.get("project_identity") != self.identity:
+            raise Stop("This run was recorded before projects had an identity, so RockFlow cannot confirm that it "
+                       "belongs to this repository. Export its patch and send the request again.", category="identity")
+        if state.get("acceptance"):
+            raise Stop("This candidate was already accepted.")
+        if state["status"] == "abandoned":
+            raise Stop("You abandoned this candidate. Its patch can still be exported.")
+        if state.get("reproduction_request"):
+            raise Stop(REPRODUCTION_DONE, category="evidence")
+        if screenshots.attached(state):
+            raise Stop(screenshots.NOT_KEPT, category="attachment")
+        trigger = state.get("trigger") or {}
+        if state["forced_checks"] or set(trigger) - {"retry_of", "prior_analysis"}:
+            raise Stop("This candidate builds on an earlier unaccepted candidate or belongs to a repair or setup, so it "
+                       "cannot be checked on its own. Export its patch, or send the request again.", category="unsupported")
+        plan = state.get("plan")
+        if not plan:
+            raise Stop("This run recorded no plan for its candidate. Export its patch and send the request again.")
+        by_hand = self._changed_by_hand(repo, state)
+        if by_hand:
+            # The operator's own version, as Continue would check it. No review or correction was about this one.
+            tree, paths = by_hand, repo.names("diff", "--name-only", "--no-renames", "-z", state["base"], by_hand)
+        else:
+            found = candidates.restore(repo, directory, state)
+            tree, paths = found["tree"], found["paths"]
+        target = repo.resolve(self.cfg.base)
+        if target != state["base"] and not self._typed(state):
+            raise Stop("The target moved since the answer this option came from was given. Refresh that answer and "
+                       "choose the option again; this candidate's patch can still be exported.", category="target_moved")
+        outside = [p for p in paths if not scoped(p, self.cfg.write) or not scoped(p, self.cfg.read)
+                   or p in self.cfg.local_read]
+        if outside:
+            raise Stop("The current settings no longer let RockFlow change " + ", ".join(outside[:8]) + ". Nothing was "
+                       "started. Export the candidate's patch, or send a request within the current scope.", category="policy")
+        plan = dict(plan, checks=[name for name in plan["checks"] if name in self.checks],
+                    paths=[p for p in plan["paths"] if p in paths or (
+                        scoped(p, self.cfg.write) and scoped(p, self.cfg.read) and p not in self.cfg.local_read)])
+        owed = {key: value for key, value in (state.get("feedback") or {}).items() if key not in self.CHECK_FEEDBACK}
+        blocked = tree in (state.get("blocked_trees") or ())
+        # A candidate the review blocked, or one still being written, is not passed as it stands: its open work comes
+        # first, as it would without a settings change. Every other one goes straight to the checks.
+        verify = bool(by_hand or state["status"] == "ready" or state.get("verify_checkpoint") or not (blocked or owed))
+        recovery = {field: json.loads(json.dumps(state[field])) for field in (
+            "plan_history", "plan_revised", "blocking_findings", "required_literal_cases", "required_tests") if field in state}
+        recovery["plan"] = plan
+        if owed and not verify:
+            recovery["feedback"] = owed
+        dropped = sorted(field for field in (*self.CANDIDATE_GRANTS, "baseline_checks", "original_checks", "proof_of_fix",
+                                             "regression_coverage", "manual_preview", "intentional_tests", "commit")
+                         if state.get(field))
+        if target != state["base"]:
+            recovery["rebased_from"] = dict(run=state["id"], base=state["base"], tree=tree, verify=verify, blocked=blocked)
+        else:
+            recovery.update(checkpoint=tree, verify_checkpoint=verify)
+            if state.get("staged_edits", {}).get("tree") == tree:
+                recovery["staged_edits"] = state["staged_edits"]
+            if blocked:
+                recovery["blocked_trees"] = [tree]
+        recovery["revalidated_from"] = dict(run=state["id"], base=state["base"], tree=tree, dropped=dropped,
+                                            changed_by_hand=bool(by_hand),
+                                            settings_changed=self.changed_settings(state),
+                                            changed_checks=self.changed_checks(state))
+        return target, recovery
+
+    def _changed_by_hand(self, repo, state):
+        """The tree the operator staged in a stopped run's kept checkout, or None. Raises when it is no candidate."""
+        if state["status"] in ("ready", "finalizing") or not state.get("plan"):
+            return None
+        return self._staged_by_hand(repo, state, candidates.recorded_tree(state))
+
+    def candidate_can_be_revalidated(self, key):
+        """Raise with the reason when a run's candidate cannot be checked again under the current settings."""
+        self._revalidation(self.recorded_run(key), self.repository(self.cfg.repo), self._run_directory(key))
+
     def kept_candidates(self):
         """Every candidate of this project that can still be named, newest first, also without its run's record."""
         repo, rows = self.repository(self.cfg.repo), []
@@ -315,6 +481,33 @@ class Engine:
                              tree=repo.head(commit + "^{tree}"), base=repo.head(commit + "^"), problems=[], paths=[],
                              settings_changed=[], accepted=False))
         return rows
+
+    # Feedback that only repeats what a check run showed. Under other settings it is not known to be true.
+    CHECK_FEEDBACK = ("failed_checks", "missing_required_tests", "regression_evidence")
+
+    def revalidate(self, key, *, new_key=None):
+        """Check a kept candidate again, from the beginning, under the project's current settings and target.
+
+        A new run holds the exact same source and starts with no evidence at all: the current protections and checks
+        decide, a fresh independent review reads it, and every approval is asked for again. The implementer is asked
+        only when work was still open. The earlier run is read and never changed, and nothing is applied to the target.
+        """
+        directory = self._run_directory(key)
+        if not directory.is_dir():
+            raise Stop(f"Unknown run {key}")
+        with lock(directory / "run.lock"):
+            state = self.recorded_run(key)
+            base, recovery = self._revalidation(state, self.repository(self.cfg.repo), directory)
+            selection = state.get("model_selection")
+            if selection:
+                try:
+                    bind_model(self.model, selection)
+                except Stop:  # The model it used is not available through the current connection. The project's is.
+                    recovery["revalidated_from"]["model_not_available"] = selection.get("name", "")
+                    selection = None
+            return self._start(state["request"], base, key=new_key, forced=(), answers=state["answers"],
+                               trigger={**(state.get("trigger") or {}), "retry_of": key}, recovery=recovery,
+                               selection=selection)
 
     def _explorer(self, repo, record, request, **revision):
         return Explorer(repo, record, self.cfg.read, request, excluded=self.hidden_paths,
@@ -1946,6 +2139,8 @@ class Engine:
                     record.state["restoring"] = True
             repo = self.repository(self.cfg.repo, record)
             record.note("started", branch=record.state["branch"], base=base, model=self.model.label)
+            if recovery and recovery.get("revalidated_from"):
+                record.note("revalidation_started", **recovery["revalidated_from"])
             if recovery and recovery.get("replanned_from"):
                 earlier = recovery["replanned_from"]
                 record.note("resume_invalidated", reason="baseline_moved", previous_base=earlier["base"], base=base,

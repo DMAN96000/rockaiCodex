@@ -642,6 +642,9 @@ def check_edit(ws, project_id, form):
                 if ready:
                     impact.append(f"{_plural(ready, 'reviewed candidate')} will no longer be accepted, because "
                                   f"{'it was' if ready == 1 else 'they were'} checked under the current settings.")
+                if waiting or ready:
+                    impact.append("Their implementations are kept. Revalidate in the conversation checks one again under "
+                                  "the new settings, with fresh checks, review and approvals.")
     impact += replaced
     if not problems and not changes:
         problems.append("Nothing has changed.")

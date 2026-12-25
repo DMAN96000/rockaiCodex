@@ -233,3 +233,30 @@ def listed(repo):
     """{run id: kept commit} of every candidate the repository keeps, also when a run's records are gone."""
     rows = repo.output("for-each-ref", "--format=%(refname) %(objectname)", REFS).splitlines()
     return {name[len(REFS):]: commit for name, commit in (row.split(" ") for row in rows)}
+
+
+def describe(report):
+    """What of a candidate still counts, one line each: its source, then every kind of evidence it had."""
+    source = report["source"]
+    files = f"{len(source['paths'])} file" + "s" * (len(source["paths"]) != 1)
+    lines = [f"Implementation: preserved ({files})" if source["recoverable"] else
+             "Implementation: cannot be recovered. " + " ".join(source["problems"])]
+    for row in report["evidence"]:
+        if row["counts"] == "none":
+            continue
+        because = " and ".join(row["because"])
+        if row["because"] == ["the checks"] and report["changed_checks"]:
+            because = "; ".join(report["changed_checks"])
+            why = f" ({because})"
+        else:
+            why = f" (after {because} changed)" if because else ""
+        lines.append(f"{row['label']}: {row['recorded']}, {row['counts']}{why}")
+    if report.get("changed_by_hand"):
+        lines.append("Its kept checkout holds changes staged by hand. Checking it again starts from those; the exported "
+                     "patch is the recorded candidate")
+    comparison = report.get("comparison")
+    if comparison:
+        lines.append("Target branch: " + comparison["message"] + (
+            " Changed in both: " + ", ".join(comparison["changed_in_both"][:6]) + "."
+            if comparison["status"] == "conflicts" and comparison.get("changed_in_both") else ""))
+    return lines

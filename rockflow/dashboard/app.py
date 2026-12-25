@@ -18,7 +18,7 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import protected_expectations, release, requested_checks, reviews
+from rockflow import candidates, protected_expectations, release, requested_checks, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import settings_page, theme
@@ -670,6 +670,31 @@ def main():
         else:
             st.warning("The recorded review diff is unavailable. Start a fresh request.")
 
+    def recovery(turn, run, report):
+        """What is kept of a candidate whose evidence no longer counts, and the explicit ways on. Nothing starts."""
+        st.markdown("\n".join(f"- {md(line)}" for line in candidates.describe(report)))
+        possible = report["revalidation"]["possible"]
+        with st.container(horizontal=True, key=f"recovery-{turn['id']}", gap="small"):
+            if possible:
+                st.button("Revalidate using current settings", key=f"revalidate-{turn['id']}", type="primary",
+                          disabled=bool(RUNNER.active()), on_click=start, args=("revalidate",),
+                          help="Starts a new run with this exact implementation. Every check, the independent review and "
+                               "each approval are made again. Nothing is accepted by it.")
+            if report["source"]["recoverable"]:
+                kept_patch(run, "recovery")
+        if not possible and turn["status"]["key"] != "stopped":  # A stopped turn's status already says it.
+            st.caption(md(report["revalidation"]["reason"]))
+
+    def kept_patch(run, where):
+        try:
+            content = ws.export_candidate(project["id"], run["id"])
+        except (Stop, OSError, ValueError) as exc:
+            st.caption(md(str(exc)))
+            return
+        st.download_button("Export patch", content, mime="text/x-diff", file_name=f"{run['id']}.patch",
+                           key=f"export-patch-{where}-{run['id']}", on_click="ignore",
+                           help="The complete change of this candidate, for git apply. It carries no approval.")
+
     def reply(turn, latest, live, current=None):
         """RockFlow's side of one task, from its records."""
         run, status = turn.get("run") or {}, turn["status"]
@@ -755,6 +780,8 @@ def main():
                 st.markdown("**What you can do**  \n" + md(blocker["action"]))
             else:
                 st.markdown(md(status["detail"]))
+            if latest and turn.get("recovery"):
+                recovery(turn, run, turn["recovery"])
             if latest and status.get("continuable"):
                 st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(RUNNER.active()),
                           on_click=start, args=("continue",))
@@ -978,6 +1005,10 @@ def main():
             elif patch["state"] == "unavailable":
                 st.warning("**Exact patch unavailable**  \n" + md(patch["reason"]) + "  \nNo patch is offered, "
                            "because anything shown here would not be the exact candidate.")
+                report = ws.candidate_report(project["id"], run["id"])
+                if report and report["source"]["recoverable"]:
+                    st.caption("The complete patch was kept with the run and matches its digest.")
+                    kept_patch(run, "changes")
             else:
                 files = V.diff_files(patch["diff"])
                 st.markdown(f"{V.plural(len(files), 'file')}, +{sum(f[1] for f in files)} −{sum(f[2] for f in files)}")
@@ -1205,7 +1236,7 @@ def main():
                 flash(f"Accepted {commit[:12]} into {target}. {published(ws.deployment(project_id, commit))}".strip())
             st.rerun()
 
-    def detail_decision(turn, run):
+    def detail_decision(turn, run, latest):
         eligibility = ws.acceptance(project["id"], run["id"])
         st.markdown(f"Candidate `{run['commit']}` on `{run['branch']}`  \n"
                     f"Built on `{run['base'][:12]}` · target branch `{eligibility.get('target', '')}`")
@@ -1233,6 +1264,11 @@ def main():
                     message = (f"{eligibility.get('target')} has moved to {(eligibility.get('target_head') or '')[:12]} "
                                "since this was reviewed. RockFlow only fast-forwards, so this candidate cannot be "
                                "accepted as it is. Ask for the change again on the current branch.")
+                    report = ws.candidate_report(project["id"], run["id"]) if latest else None
+                    if report:
+                        st.warning(message)
+                        recovery(turn, run, report)
+                        continue
                 st.warning(message)
             if V.manual_preview(run):
                 ui_evidence(run, run.get("proof_of_fix") or {})
@@ -1383,7 +1419,7 @@ def main():
             elif chosen == "previews":
                 detail_previews(turn, run)
             elif chosen == "decision":
-                detail_decision(turn, run)
+                detail_decision(turn, run, latest)
             elif chosen == "process":
                 detail_process(turn)
 

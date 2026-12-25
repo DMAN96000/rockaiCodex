@@ -42,6 +42,9 @@ def options(analysis):
     return [analysis["recommendation"], *analysis.get("alternatives", [])]
 
 
+REVALIDATE = "revalidate"
+
+
 def changed(engine, state):
     """' (the base branch and the checks changed)' for a refusal message, or '' when nothing can be named."""
     names = engine.changed_settings(state)
@@ -49,6 +52,15 @@ def changed(engine, state):
         return ""
     words = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
     return f" ({words} changed since it was recorded, so it cannot continue under the current settings)"
+
+
+def kept(engine, state):
+    """The way on to name in a refusal when the turn's candidate can be checked again, or ''."""
+    try:
+        engine.candidate_can_be_revalidated(state["run"])
+    except (Stop, OSError, ValueError, KeyError):
+        return ""
+    return " Its implementation is kept: talk revalidate checks it again, from the beginning, under the current settings."
 
 
 # A request that holds implementation for this turn ("Analysis only.", "Do not implement yet.", "No implementation
@@ -421,7 +433,7 @@ class Conversation:
                 raise Stop("The current turn belongs to " + record.state["config"])
             if not engine.matches_policy(record.state):
                 raise Stop("The stored project configuration changed" + changed(engine, record.state)
-                           + ". Select the intended config and use talk --new.")
+                           + ". Select the intended config and use talk --new." + kept(engine, record.state))
             return engine, self._result(record, engine)
         message = text(message, "Message", 8000)
         explicit_config = config is not None
@@ -455,6 +467,8 @@ class Conversation:
                 engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
                 return engine, self._continue(previous, engine, config, message, status, explicit_config)
             command = message.strip()
+            if previous and not fresh and attachment is None and selection is None and command.lower() == REVALIDATE:
+                return engine, self._revalidate(previous, engine, config)
             if previous and not fresh and attachment is None and selection is None and (
                     command.lower() == "abandon" or command.lower().startswith("revise:")):
                 stopped = self._stopped_candidate(previous)
@@ -487,7 +501,7 @@ class Conversation:
                 old_engine = project(Path(old["config"]))
                 if not old_engine.matches_policy(old):
                     raise Stop("The previous project's configuration changed" + changed(old_engine, old)
-                               + ". Use talk --new for a separate request.")
+                               + ". Use talk --new for a separate request." + kept(old_engine, old))
                 result = self._result(previous, old_engine)
                 status = result["status"]
                 if status == "blocked":
@@ -625,6 +639,45 @@ class Conversation:
             record.finish("handoff_stopped", error=screenshots.SEPARATE_REQUEST, failure_category="unsupported")
             raise Stop(screenshots.SEPARATE_REQUEST, category="unsupported")
 
+    def _revalidate(self, record, engine, config):
+        """Check the turn's candidate again, from the beginning, under the project's current settings and target.
+
+        The one way on for a turn whose settings changed, and always an explicit request. The turn then belongs to
+        the current settings and names a new run; the earlier run keeps its record. When none can start, the turn
+        stays exactly as it was.
+        """
+        state = record.state
+        if str(config) != state["config"]:
+            raise Stop("This conversation's candidate belongs to " + state["config"] + ". Nothing was checked again.")
+        if state["status"] != "dispatched" or "review_preset" in state or not engine.status_path(state["run"]).exists():
+            raise Stop("This conversation has no candidate to check again.")
+        engine.candidate_can_be_revalidated(state["run"])
+        engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
+        fields = ("policy", "recovery_policy", "source", "previous_change", "run", "retry_of", "retry_rebase", *engine.recorded_context())
+        before = {field: state[field] for field in fields if field in state}
+        # Journaled with the new run's name first, so an interrupted request goes on with this one instead of another.
+        # The answer the turn came from belongs to the earlier settings, so it is no source for what follows.
+        state.update(policy=engine.policy, recovery_policy=engine.recovery_policy, source=None, previous_change=None,
+                     retry_of=state["run"], run=run_id(), revalidates=before, **engine.recorded_context())
+        state.pop("retry_rebase", None)
+        record.finish("dispatched", error="")
+        return self._start_revalidation(engine, record)
+
+    @staticmethod
+    def _start_revalidation(engine, record):
+        state = record.state
+        try:
+            result = engine.revalidate(state["retry_of"], new_key=state["run"])
+        except (Stop, OSError):
+            if not engine.status_path(state["run"]).exists():
+                before = state.pop("revalidates")
+                for field in ("retry_of", "retry_rebase"):
+                    state.pop(field, None)
+                state.update(before)
+                record.finish("dispatched")
+            raise
+        return result
+
     def _stopped_candidate(self, previous):
         """(engine, run) when the previous turn is a candidate that stopped or waits for an approval. Else None."""
         old = previous.state
@@ -685,6 +738,7 @@ class Conversation:
             # the target as it is now when it moved under this candidate.
             state["retry_of"] = state["run"]
             state["run"] = run_id()
+            state.pop("revalidates", None)
             state.pop("retry_rebase", None)
             if mode == "rebase":
                 state["retry_rebase"] = True
@@ -830,6 +884,8 @@ class Conversation:
     def _dispatch(self, engine, record, attachment=None):
         state = record.state
         self._authorize(record)  # A saved decision is checked again here, whichever way the turn got here.
+        if state.get("revalidates"):
+            return self._start_revalidation(engine, record)
         if state.get("retry_of"):
             old_key = state["retry_of"]
             try:
