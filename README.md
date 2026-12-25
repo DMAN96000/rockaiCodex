@@ -432,7 +432,7 @@ read-only.
 
 The gear at the end of the top bar opens Settings in place of the
 conversation; **Back to conversation** returns to the same conversation, panel
-and model choice. Settings has three sections:
+and model choice. Settings has four sections:
 
 - **Appearance**: Light (the Concept A theme), Dark, Grey and Red background,
   and an accent color. A choice applies at once and is kept in
@@ -457,7 +457,14 @@ and model choice. Settings has three sections:
   selected project's connection and reports what came back. **Set default**,
   **Configure** (which models Automatic uses for questions and for changes),
   **Edit** and **Remove** are there too. An optional **Advanced** part sets an
-  output capacity or timeout override for one model.
+  output capacity, timeout or context window for one model.
+- **Maintenance**: **Run health check** looks at every registered project and at
+  this installation: registration, repository, branch, working tree, remote,
+  upstream, regression checks, test discovery, dependencies, UI check, release
+  and browser. It only reads. It repairs nothing, runs no check, calls no model
+  and uses no network, so it says "not run" where only a run would tell. The
+  download holds fixed words and counts, without names, paths or branches. The
+  same in a terminal: `python -m rockflow.maintenance [--share] [--json]`.
 
 A project keeps its identity, notes and conversations when its settings change.
 A conversation continues only while the project's execution settings are the
@@ -466,10 +473,32 @@ another execution setting it stays readable, says which setting changed, and a
 new conversation continues the work. A task keeps the model and model settings
 it started with, even after that model is edited or removed in Settings.
 
-Project and model changes wait while a task runs, so the running task keeps the
+Project and model changes wait while any task runs, so a running task keeps the
 settings it started with. Every change keeps the previous file in `backups/` in
 the dashboard home (the newest 20 per file) and replaces the file atomically.
 A list with a mistake in it is reported, never rewritten.
+
+### Two projects at the same time
+
+A task in one project no longer keeps the next one waiting: open another project
+and send. Each keeps its own chat, candidate, checks, log and approvals. Two
+chats of one project, or two registrations of one repository, still take turns,
+because their changes could collide. A third project waits in line and starts by
+itself. A line under the top bar says what runs elsewhere.
+
+Tasks share two places for model requests and one for checks, so two suites do
+not push each other past their time limits. A task that waits for one says so,
+and holds none while it waits for you. The owner can change this in
+`capacity.json` in the dashboard home:
+
+```json
+{"projects": 2, "model_requests": 2, "checks": 1, "requests_per_minute": 30, "tokens_per_minute": 200000}
+```
+
+`projects` is 1 or 2. The two limits a minute are off unless stated: RockFlow
+does not guess a provider's limits. Tokens a minute are counted as the runner
+reports them, or estimated from the request's size. Only this RockFlow process is
+counted. A task in a terminal or a second dashboard has places of its own.
 
 ## Run against a project
 

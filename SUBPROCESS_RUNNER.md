@@ -79,6 +79,7 @@ environment. The live template requires the hook explicitly.
 | `timeout` | 240 seconds, for every role without its own |
 | `role_timeouts` | Omitted by default. Optional map of role to seconds, 1 to 900: see [Deadlines per stage](#deadlines-per-stage). |
 | `max_output_tokens` | Omitted by default. Optional integer or per-role map. |
+| `context_window` | Omitted by default. The context window of the configured models, in tokens, 1,000 to 100,000,000. Requests are then kept small enough to leave room for the answer: the role's `max_output_tokens`, or a quarter of the window without one. Sizes are estimated at 3 bytes a token. RockFlow never guesses a window from a model's name or from a failure. A [named model](#named-models) states its own. |
 | `api_types` | Omitted by default. The API types the runner accepts for a [named model](#named-models). |
 | `png_attachments` | `false`. Set to `true` only for a runner that reads a [PNG screenshot](#png-screenshot). |
 | `max_context_bytes` | 340,000 bytes in the serialized main file |
@@ -131,6 +132,17 @@ The runner writes one JSON object to the response file. Rename any field with
 | `usage` | Optional token counts: an object, or a JSON string holding one. Read as input tokens: `input_tokens`, `prompt_tokens`, `inputTokens`, `promptTokens`, `promptTokenCount`. Read as output tokens: `output_tokens`, `completion_tokens`, `outputTokens`, `completionTokens`, `candidatesTokenCount`. Read as total tokens: `total_tokens`, `totalTokens`, `totalTokenCount`. Values are whole numbers, digit strings or whole floats. |
 | `error`, `status_code`, `retry_after` | Optional failure details, used for rate limits, quota and context-window errors. |
 | `provider_model` | Optional. The model name the provider reports, shown by Model Test. |
+
+**A runner that fails** should still write this object before it exits: `success`
+`false`, `complete` `false`, `error` with the provider's own error code (such as
+`rate_limit_exceeded` or `context_length_exceeded`), `status_code`, and `usage`
+and `finish_reason` when the provider gave them. Without that, all RockFlow can
+know is the exit code. A failed call records `response_state` (`readable`,
+`missing`, `empty`, `malformed`, `too_large`, `not_regular` or `unreadable`),
+`provider_error` (`recognized`, `unrecognized` or `absent`) and the size of the
+request. A rate limit found only in the runner's console output is marked
+`console_text`, and counts only when the response names no other status or cause.
+Exit code 1 alone stays an unknown cause.
 
 Anything RockFlow cannot read is reported rather than dropped. The run's
 model diagnostics and `talk show` list:
@@ -197,6 +209,7 @@ stays a separate, fresh call with the actual diff and check results.
 | `model_label` | The entry's model identifier (stored as `deployment` in `models.json`), unchanged. |
 | `api_type` | The entry's API type, such as `messages`, `responses` or `chatcompletions`. Sent only for a named model. |
 | `max_output_tokens` | The entry's output capacity override, for every role. Without one, the adapter's configured `max_output_tokens` applies as before, or the field is omitted. |
+| `context_window` | Not sent. The entry's context window, used as described [above](#configure-the-portable-adapter). Without one it is unknown for this model: the configured window belongs to the configured models. |
 | `prompt`, `main_file` | As for any call. `main_file` holds `{"role": ..., "context": ...}`; the role tells the runner which call this is. |
 
 The entry's timeout override replaces the adapter's `timeout` and `role_timeouts` for that task's

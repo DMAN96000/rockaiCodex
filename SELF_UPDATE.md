@@ -62,7 +62,8 @@ start loads stay the same. The chat says **Accepted, not released**. Several acc
 together.
 
 **Review release…** on that chat shows the installed commit, the commit and tree that would replace it, and every
-accepted change in between. Looking changes nothing. **Release** approves exactly that step, once: after any other
+accepted change in between with what its checks passed. Looking changes nothing. The release record keeps the run,
+tree and check result of each. **Release** approves exactly that step, once: after any other
 release, start, failure or rollback it has to be reviewed again. Then RockFlow does the following.
 
 1. It checks that the approval names this step, from the release that is deployed now.

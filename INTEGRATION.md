@@ -1304,8 +1304,21 @@ saved is ever shown as source:
 - Nothing about approval changes: an approval names one exact tree, and a
   recovered implementation makes a new one.
 
-A deadline during planning or analysis has no such record: Continue asks
-again. A review stopped at its deadline is asked again alone, on the same tree.
+A review stopped at its deadline is asked again alone, on the same tree.
+
+#### A plan or answer that stopped
+
+`state["read_windows"]` and `state["searches_made"]` record which parts of which
+files the request had read and what it had searched for, never the text. Continue
+reads those parts again from the source as it is then, also on a moved target,
+within a quarter of the context. The model gets them with its first request and is
+told which searches were made. Files the request is about come before others when
+room is short; what was left out is named. The same record gives an implementation
+what its plan had read, and a follow-up the sources of the findings it is about.
+A file that changed is delivered as it is now; one that is gone is named.
+
+RockFlow makes these reads itself, so a temporary failure of one must not stop the
+work: it is tried once more, then left to the model to ask for.
 
 ## What to validate in the host environment
 
@@ -1315,6 +1328,33 @@ exported data, SDK model calls, check environment, redaction and retention,
 task-ref handling, and branch naming. Then verify the scheduler trigger and any
 authorized push or PR interaction through the actual host systems. Keep
 verification statuses and logs available for human review.
+
+### What a request carries
+
+- **Source once.** A page wholly inside another page of the same request, from the
+  same source tree, is not sent twice. Nothing is dropped that is not there in
+  full elsewhere. A model that remembers nothing between calls still gets, in
+  every request, all the source it has not given up.
+- **Giving up a file.** An inspection may name `release`: files the model is done
+  with. Their text is no longer sent, and they no longer count as read: they
+  cannot be cited or edited until they are read again.
+- **`source_map`** names files and tests whose import lines mention a delivered
+  file. It is a text search, so a lead and never evidence.
+- **Room.** The limit is `context_bytes`, or less when the adapter can say so:
+  an optional `input_capacity(role, system_bytes)` returns the bytes there is room
+  for beside the instructions and the reserved answer, or `None` for unknown.
+  Oldest pages go first, and the request names what was left out. An answer that
+  needs a file it no longer has is told to read it again
+  (`read_before_answering`).
+- **Repair.** Where an answer is valid except for a finding's qualification, or a
+  summary, title, description, tradeoff or question that is too long, only those
+  texts are asked for, once, and the whole answer is validated again. A claim, a
+  basis, a citation, a target, a blocker, a required result or an intent decides
+  what an option permits: a mistake there asks for the whole answer.
+  The `invalid_response` event has the reason and `correction_scope`.
+
+[`example/performance`](example/performance/README.md) measures all of this on
+fixed tasks.
 
 ### Reading a slow or stopped run
 
