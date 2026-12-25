@@ -76,8 +76,12 @@ class AppearanceTests(Base):
                          (theme.THEME["backgroundColor"], theme.THEME["secondaryBackgroundColor"],
                           theme.THEME["textColor"], theme.THEME["borderColor"], theme.THEME["primaryColor"]))
         self.assertTrue(theme.is_native("light", "teal"))
-        self.assertEqual([p["label"] for p in theme.PRESETS.values()], ["Light", "Dark", "Grey", "Red background"])
-        self.assertIn("red", theme.ACCENTS)
+        self.assertEqual([p["label"] for p in theme.PRESETS.values()][:4], ["Light", "Dark", "Grey", "Red background"])
+        self.assertGreaterEqual(sum(not p["dark"] for p in theme.PRESETS.values()), 10)
+        self.assertGreaterEqual(sum(p["dark"] for p in theme.PRESETS.values()), 10)
+        self.assertGreaterEqual(len(theme.ACCENTS), 16)
+        for choices in (theme.PRESETS, theme.ACCENTS):
+            self.assertEqual(len({c["label"] for c in choices.values()}), len(choices))
         used = set()
         for sheet in ("style.css", "appearance.css"):
             used |= set(re.findall(r"var\(--rf-([a-z0-9-]+)", (DASHBOARD / sheet).read_text(encoding="utf-8")))
@@ -99,8 +103,9 @@ class AppearanceTests(Base):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_text_controls_and_focus_stay_readable_in_every_preset(self):
-        for preset in theme.PRESETS:
-            for accent in theme.ACCENTS:
+        own = ["#000000", "#ffffff", "#808080", "#767676", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#7f3f00", "#3a7d44"]
+        for preset in list(theme.PRESETS) + own:  # Also colors a person picks, whatever they are.
+            for accent in list(theme.ACCENTS) + own:
                 with self.subTest(preset=preset, accent=accent):
                     colors = theme.palette(preset, accent)
                     for background in ("paper", "paper2", "surface"):
@@ -115,6 +120,16 @@ class AppearanceTests(Base):
                         self.assertGreaterEqual(theme.contrast(colors["ink3"], colors[background]), 4.5)
                     self.assertGreater(theme.contrast(colors["ink2"], colors["paper"]),
                                        theme.contrast(colors["ink3"], colors["paper"]))  # Still the quieter tone.
+
+    def test_a_color_of_ones_own_is_saved_and_anything_else_is_refused(self):
+        configure.save_appearance(self.home, "#123456", "#ABCDEF")
+        self.assertEqual(configure.appearance(self.home), {"preset": "#123456", "accent": "#abcdef", "error": None})
+        self.assertEqual(theme.palette("#123456", "#abcdef")["paper"], "#123456")  # Used as picked when it can be read.
+        for wrong in ("#12345", "123456", "#12345g", "#1234567", "#123456; }", "", None, 3):
+            for choice in ((wrong, "teal"), ("light", wrong)):
+                with self.subTest(choice=choice), self.assertRaises(configure.Invalid):
+                    configure.save_appearance(self.home, *choice)
+        self.assertEqual(configure.appearance(self.home)["preset"], "#123456")
 
     def test_choice_persists_across_restarts_and_never_touches_streamlit_config(self):
         self.assertEqual(configure.appearance(self.home), {"preset": "light", "accent": "teal", "error": None})
@@ -131,7 +146,7 @@ class AppearanceTests(Base):
         self.assertEqual(load(self.home / "appearance.json"), {"preset": "dark", "accent": "red"})
         self.assertEqual(len(self.backups("appearance.json")), 1)  # The first save had nothing to back up.
         with self.assertRaises(configure.Invalid) as caught:
-            configure.save_appearance(self.home, "neon", "pink")
+            configure.save_appearance(self.home, "neon", "glow")
         self.assertEqual(len(caught.exception.problems), 2)
         save(self.home / "appearance.json", {"preset": "neon", "accent": "teal"})
         fallback = configure.appearance(self.home)

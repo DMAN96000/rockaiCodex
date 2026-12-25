@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from rockflow import attachments, configure
 from rockflow.core import Stop, load, save
 from rockflow.dashboard import theme
 from rockflow.dashboard import view as V
+from rockflow.dashboard.copy_button import copy_button
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, Workspace
@@ -120,8 +122,11 @@ class DashboardAppTests(unittest.TestCase):
         """Keyed containers carry their key at the end of their element id."""
         return [b for b in self.blocks() if getattr(getattr(b, "proto", None), "id", "").endswith("-" + key)]
 
+    def menus(self):
+        return [p.proto.popover.label.replace("\\", "") for p in self.at.get("popover")]
+
     def popover(self, name):
-        found = [b for b in self.at.get("popover") if b.proto.popover.label == name]
+        found = [b for b in self.at.get("popover") if b.proto.popover.label.replace("\\", "") == name]
         self.assertEqual(len(found), 1, f"popover {name}")
         return found[0]
 
@@ -136,15 +141,17 @@ class DashboardAppTests(unittest.TestCase):
     def test_top_navigation_replaces_the_sidebar(self):
         self.assertEqual(self.at.sidebar.children, {})
         self.assertEqual(len(self.keyed("topnav")), 1)
-        self.assertEqual([p.proto.popover.label for p in self.at.get("popover")], ["All projects", "History", "Chats"])
-        # Every control once, in this order. Which of the two rows holds the first ones is not decided here: the UI
-        # probe (tests/ui_probe_dashboard.py) shows it, and a request may change it.
-        bars = [self.keyed("topnav")[0], self.keyed("conversation-bar")[0]]
-        controls = [b.key if b.type == "button" else b.proto.popover.label
-                    for bar in bars for b in bar.children.values() if b.type in ("popover", "button")]
-        self.assertEqual(controls, ["open-settings", "History", "Chats", "new-conversation", "toggle-run", "compact-run"])
-        self.assertEqual(sum(self.popover("All projects") in self.blocks(bar) for bar in bars), 1)
-        self.assertTrue(self.in_popover("History", "open-notes"))
+        self.assertEqual(self.menus(), ["pantry-planner", "Chats"])
+        # One row, in this order.
+        bar = self.keyed("topnav")[0]
+        controls = [b.key if b.type == "button" else b.proto.popover.label.replace("\\", "")
+                    for b in self.blocks(bar) if b.type in ("popover", "button") and not (b.type == "button" and any(
+                        b in self.blocks(menu) for menu in self.at.get("popover")))]
+        self.assertEqual(controls, ["pantry-planner", "Chats", "new-conversation", "toggle-run", "compact-run", "open-settings"])
+        self.assertEqual(self.keyed("conversation-bar") + self.keyed("project-tabs"), [])
+        self.assertTrue(self.in_popover("pantry-planner", "open-notes"))
+        self.click(key="all-project-reading-room")  # The menu is named after the project that is open.
+        self.assertEqual(self.menus(), ["reading-room", "Chats"])
 
     def test_settings_add_actions_precede_the_lists(self):
         for section, add, edit in (("projects", "project-add", "project-edit-pantry-planner"),
@@ -178,7 +185,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("**Option ", self.page())
 
     def project_names(self):
-        return [b.label.replace("\\", "") for b in self.in_popover("All projects", "all-project-")]
+        return [b.label.replace("\\", "") for b in self.buttons("all-project-")]
 
     def test_project_selection_and_conversations_resume(self):
         self.assertEqual(self.project_names(), ["pantry-planner", "reading-room"])
@@ -226,29 +233,51 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(len(self.chats()), 2)
         self.assertIn("**Candidate ready**", self.header())
 
-    def test_history_lists_tasks_and_opens_one_in_its_conversation(self):
+    def test_every_earlier_task_is_reached_through_its_chat(self):
         self.say(scripted.ASK)
         self.click("Implement option 2")
         self.wait()
         self.click(key="new-conversation")
         self.say(scripted.MOCKUPS)
-        history = self.in_popover("History", "history-")
-        self.assertEqual(len(history), 3)
-        captions = [c.value for c in self.popover("History").children.values() if getattr(c, "type", "") == "caption"]
-        self.assertTrue(all("·" in c for c in captions) and any("Candidate ready" in c for c in captions), captions)
-        self.assertTrue(any("How could I scale a recipe" in c for c in captions))  # The conversation it belongs to.
-        oldest = history[-1]
-        oldest.click().run()  # The first task of the other conversation opens, with its panel.
-        self.assertEqual(self.at.session_state["sheet"], "task")
-        self.assertIn("How could I scale a recipe to a different number of servings?",
-                      [c.value.replace("\\", "") for c in self.at.caption])
-        self.assertIn("**Candidate ready**", self.header())  # The header follows that conversation's latest task.
+        self.assertEqual(self.buttons("history-"), [])
+        self.chats()[-1].click().run()
+        self.assertIn("**Candidate ready**", self.header())
+        self.assertEqual(len(self.keyed("workspace")), 1)
+        self.click(key=self.buttons("answer-details-")[0].key)  # The first task of that chat, not its latest one.
         self.assertEqual(self.at.session_state["detail"], "answer")
+
+    def copied(self):
+        """The text the Run panel's Copy all button copies."""
+        found = [frame.proto.srcdoc for frame in self.at.get("iframe") if 'id="copy-all"' in frame.proto.srcdoc]
+        return [json.loads(re.search(r"const text = (.*);\n", source)[1]) for source in found]
+
+    def test_copy_all_holds_the_run_and_its_bundle(self):
+        self.assertEqual(self.copied(), [])  # Nothing has run yet.
+        self.say(scripted.ASK)
+        self.assertIn("Findings:", self.copied()[0])
+        self.click("Implement option 2")
+        self.wait()
+        text, = self.copied()
+        run = self.latest_turn()["run"]
+        for part in (run["request"], run["plan"]["summary"], "diff --git", "Check regression: Passed", "Independent review: passed",
+                     "RockFlow troubleshooting bundle v1", run["id"], "Project: pantry-planner"):
+            self.assertIn(part, text)
+        self.assertIn("Holds project code", self.at.get("iframe")[0].proto.srcdoc)
+        before = text
+        self.click(key="toggle-details")
+        self.assertEqual(set(self.copied()), {before})  # Also in Details, for a page too narrow for the panel.
+
+    def test_copied_text_cannot_leave_its_script(self):
+        path = "</script><script>alert(1)</script>\u2028<!--"
+        source = copy_button(path, theme.palette())
+        self.assertNotIn(path, source)
+        self.assertEqual(source.count("<script>"), 1)
+        self.assertEqual(json.loads(re.search(r"const text = (.*);\n", source)[1]), path)
 
     def test_notes_open_and_close_over_the_same_conversation(self):
         self.say(scripted.REPEATS)
         self.say("Only the same recipe counts.")
-        self.click("Notes", key="open-notes")
+        self.click("Project notes", key="open-notes")
         self.assertIn("Project notes · pantry-planner", self.titles())
         self.assertIn("**Decisions**", self.page())
         self.assertIn("Only the same recipe counts", self.page())
@@ -745,8 +774,8 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="tab-answer")
         self.assertEqual({box.key for box in self.at.selectbox}, {"model_pick"})
         self.assertEqual((len(self.at.radio), len(self.at.toggle), len(self.at.multiselect), len(self.at.checkbox)), (0, 0, 0, 0))
-        self.assertEqual([p.proto.popover.label for p in self.at.get("popover")],
-                         ["All projects", "History", "Chats", "Copy troubleshooting bundle"])
+        self.assertEqual(self.menus(),
+                         ["pantry-planner", "Chats", "Copy troubleshooting bundle"])
         self.assertEqual(self.at.sidebar.children, {})
         self.assertEqual([b.key for b in self.buttons("tab-")], ["tab-answer"])  # The same detail tabs as before.
         shown = " ".join(b.label for b in self.at.button).lower()
@@ -1284,6 +1313,13 @@ class DashboardAppTests(unittest.TestCase):
         restarted = self.make_app()
         restarted.run()
         self.assertIn("--rf-paper: #62181c;", "\n".join(m.value for m in restarted.markdown))
+        self.click(key="preset-midnight")
+        self.assertIn(f"--rf-paper: {theme.PRESETS['midnight']['paper']};", self.styles())
+        next(w for w in self.at.color_picker if w.label == "Background").pick("#204060").run()
+        self.assertEqual(load(self.home / "appearance.json"), {"preset": "#204060", "accent": "amber"})
+        self.assertIn("--rf-paper: #204060;", self.styles())
+        next(w for w in self.at.color_picker if w.label == "Accent").pick("#ff00ff").run()
+        self.assertEqual(load(self.home / "appearance.json"), {"preset": "#204060", "accent": "#ff00ff"})
         self.click(key="preset-light")
         self.click(key="accent-teal")
         self.assertNotIn("Live appearance", self.styles())

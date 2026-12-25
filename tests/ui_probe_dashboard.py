@@ -31,9 +31,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 FIXTURE = "tests/fixtures/dashboard_header.json"
 APP = ROOT / "rockflow" / "dashboard" / "app.py"
-CONTROLS = (("all-projects", "All projects"), ("settings", "Settings"), ("history", "History"), ("chats", "Chats"),
-            ("new-chat", "New Chat"), ("run-panel-toggle", "Run panel"))
+CONTROLS = (("chats", "Chats"), ("new-chat", "New Chat"), ("run-panel-toggle", "Run panel"), ("settings", "Settings"),
+            ("reviews", "Reviews"))
 SECTIONS = ("Projects", "Models", "Appearance", "Maintenance")
+PROJECTS = "projects"  # The projects menu. Its label is the open project's name.
 SHORTCUTS = "Project shortcuts"
 
 
@@ -199,7 +200,7 @@ class Browser:
         body = self.page.locator('[data-testid="stPopoverBody"]:visible')
         self.click(label)
         body.get_by_role("button").first.wait_for()  # The menu is shown a moment before its entries.
-        if label == "All projects":
+        if label in self.names:
             body.locator('[data-testid="stCaptionContainer"]').wait_for()
         return body
 
@@ -275,13 +276,13 @@ def observe(make, fixture, names):
         return one([text for kind, text, _ in page.shown() if kind == "text" and text in titles],
                    "The chat title")
 
-    def projects(page):
-        entries = page.menu("All projects")
+    def projects(page, opened):
+        entries = page.menu(opened)
         current = one([text for kind, text in entries if kind == "caption"], "The current project")
         return {"current": current, "offered": [text for kind, text in entries if kind == "button"]}
 
     def elements(page):
-        shown, found, ids = page.shown(), [], dict((label, name) for name, label in CONTROLS)
+        shown, found, ids = page.shown(), [], dict([(label, name) for name, label in CONTROLS] + [(fixture["open"], PROJECTS)])
         for kind, text, row in shown:
             if kind == "text" and text == "RockFlow":
                 found.append(dict(id="rockflow-title", role="title", label=text, region="", row=row))
@@ -300,9 +301,9 @@ def observe(make, fixture, names):
         return found
 
     def switch(page):
-        before = projects(page)
-        page.press(fixture["switch_to"], "All projects")
-        return dict(before=before, after=projects(page))
+        before = projects(page, fixture["open"])
+        page.press(fixture["switch_to"], fixture["open"])
+        return dict(before=before, after=projects(page, fixture["switch_to"]))
 
     def settings(page):
         before = page.settings()
@@ -311,14 +312,19 @@ def observe(make, fixture, names):
         sections = {name: page.section(name) for name in SECTIONS if opened and page.offers(name)}
         return dict(before={"settings": before}, after={"settings": opened, "sections": sections})
 
-    def leave(menu):
-        def action(page):
-            before = chat(page)
-            other = next(title for title in fixture["chats"] if title != before)
-            entries = [text for kind, text in page.menu(menu) if kind == "button"]
-            page.press(other if menu == "Chats" else entries[-2], menu)  # History lists tasks, then Notes.
-            return dict(before={"chat": before}, after={"chat": chat(page), "listed": len(entries)})
-        return action
+    def leave(page):
+        before = chat(page)
+        entries = [text for kind, text in page.menu("Chats") if kind == "button"]
+        page.press(next(title for title in fixture["chats"] if title != before), "Chats")
+        return dict(before={"chat": before}, after={"chat": chat(page), "listed": len(entries)})
+
+    def reviews(page):
+        def opened():
+            return page.page.get_by_role("heading", name="Reviews", exact=True).is_visible()
+
+        before = opened()
+        page.press("Reviews")
+        return dict(before={"reviews": before}, after={"reviews": opened()})
 
     def fresh(page):
         before = chat(page)
@@ -335,8 +341,8 @@ def observe(make, fixture, names):
     listed = on(elements)
     present = {row["id"] for row in listed}
     actions = {name: on(action) for name, action in (
-        ("all-projects", switch), ("settings", settings), ("history", leave("History")), ("chats", leave("Chats")),
-        ("new-chat", fresh), ("run-panel-toggle", panel)) if name in present}
+        (PROJECTS, switch), ("chats", leave), ("new-chat", fresh), ("run-panel-toggle", panel), ("settings", settings),
+        ("reviews", reviews)) if name in present}
     return dict(fixture=FIXTURE, elements=listed, actions=actions)
 
 

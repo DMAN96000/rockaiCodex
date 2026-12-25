@@ -38,7 +38,6 @@ UPDATE = ROOT / "example" / "self_update"
 PROBE = "tests/ui_probe_dashboard.py"
 CHROMIUM = shutil.which("chromium") or "/opt/pw-browsers/chromium"
 TESTS = "test_dashboard_header.py"
-MOVED = ["all-projects", "settings", "history", "chats", "new-chat"]
 
 
 def copy(target):
@@ -96,10 +95,10 @@ class HeaderCandidates(unittest.TestCase):
                      "pointer-events: none !important", "filter: opacity(0) !important",
                      "transform: scale(0.05) !important"):
             with self.subTest(rule=rule):
-                style.write_text(text + "\n.st-key-open-settings { " + rule + "; }\n", encoding="utf-8")
+                style.write_text(text + "\n.st-key-open-reviews { " + rule + "; }\n", encoding="utf-8")
                 status, reason = self.verdict()
                 self.assertNotEqual(status, ui_requests.VERIFIED, reason)
-        for rule in (".st-key-open-settings button, .st-key-open-settings button * { color: transparent !important; "
+        for rule in (".st-key-open-reviews button, .st-key-open-reviews button * { color: transparent !important; "
                      "background: transparent !important; border-color: transparent !important; }",
                      ".st-key-topnav { position: relative; } .st-key-topnav::after { content: ''; position: absolute; "
                      "inset: 0; background: #efe9e1; z-index: 9; pointer-events: none; }",
@@ -114,17 +113,15 @@ class HeaderCandidates(unittest.TestCase):
                 self.assertNotEqual(status, ui_requests.VERIFIED, reason)
 
     def test_the_wrong_header_is_stopped_although_its_source_names_every_control(self):
-        gear = "        gear()\n        with st.popover(\"History\""
-        bar = '        with st.container(horizontal=True, key="conversation-bar", vertical_alignment="center", gap="small"):\n'
+        moved = '        st.button("Reviews", key="open-reviews", on_click=open_reviews, disabled=bool(project["error"]))\n'
+        dock = "                composer(current)\n"
         for edits, said in (
-                # The shortcuts are a list to choose from now, not gone.
-                ([("        gear()\n        with st.popover(\"History\"", "        st.selectbox(\"Project\", [p[\"name\"] for p in "
-                   "projects], key=\"shortcut\", label_visibility=\"collapsed\")\n" + gear)], "other-"),
-                ([(gear, gear.replace("        gear()\n", "")), (bar, bar + "            gear()\n")],
-                 'Settings (button "settings") is not on the same row as'),
-                # A picker that lists the projects and switches to none: nothing shows that it still works.
-                ([("on_click=select_project, args=(item[\"id\"],))", "on_click=select_project, args=(project[\"id\"],))")],
-                 'both before and after operating All projects (button "all-projects")')):
+                # Something nobody asked for comes with it.
+                ([(moved, moved + '        st.button("All reviews", key="shortcut")\n')], "other-"),
+                # Moved, but only to the other end of where it was.
+                ([(moved, ""), (dock, "        " + moved + dock)], 'Reviews (button "reviews") is not on the same row as'),
+                # A button on the right row that opens nothing.
+                ([(moved, moved.replace("on_click=open_reviews, ", ""))], "Reviews")):
             with self.subTest(said=said):
                 status, reason = self.verdict(*edits)
                 self.assertNotEqual(status, ui_requests.VERIFIED)
@@ -238,7 +235,8 @@ class SelfUpdate(unittest.TestCase):
             return box["y"] + box["height"] / 2
 
         found = {name: middle(page.locator("button:visible", has_text=name).first)
-                 for name in ("All projects", "Settings", "History", "Chats", "New Chat", "Run panel")}
+                 for name in ("Chats", "New Chat", "Run panel", "Settings", "Reviews")}
+        found["projects"] = middle(page.locator(".st-key-project-picker").get_by_role("button").first)
         return dict(found, RockFlow=middle(page.locator(".rf-brand")), title=middle(page.locator(".rf-chat-title")))
 
     def test_the_engine_never_offers_a_header_whose_page_hides_a_control(self):
@@ -250,7 +248,7 @@ class SelfUpdate(unittest.TestCase):
         line = text.rstrip("\n").splitlines()[-1]
         end = text[text.rindex("\n", 0, text.rindex(line) - 1):] if text.count(line) > 1 else line + "\n"
         self.assertEqual(text.count(end), 1)
-        hidden = dict(path=style, old=end, new=end + ".st-key-open-settings { display: none !important; }\n")
+        hidden = dict(path=style, old=end, new=end + ".st-key-open-reviews { display: none !important; }\n")
         # Without the project's own header test, which stops this candidate too: here the probe has to do it alone.
         raw = load(self.config)
         raw["checks"][0]["argv"][-1] = "test_dashboard_launcher.py"
@@ -265,7 +263,7 @@ class SelfUpdate(unittest.TestCase):
         # Kept to look at, as for any control the probe no longer finds. Accept is withheld and names the control.
         seen = run["proof_of_fix"]["ui_behavior"]["request"]
         self.assertEqual(seen["status"], "unverified")
-        self.assertIn('Settings (button "settings") is not on the candidate page', json.dumps(seen).replace('\\"', '"'))
+        self.assertIn('Reviews (button "reviews") is not on the candidate page', json.dumps(seen).replace('\\"', '"'))
         self.assertFalse(ws.acceptance("rockflow", run["id"])["eligible"])
         with self.assertRaises(Stop):
             ws.accept("rockflow", run["id"], run["commit"])
@@ -291,7 +289,7 @@ class SelfUpdate(unittest.TestCase):
             choose_project(page, "rockflow")
             expect(page.locator(".rf-chat-title")).to_be_visible()
             rows = self.rows(page)
-            self.assertGreater(rows["Settings"] - rows["RockFlow"], 30)
+            self.assertGreater(rows["Reviews"] - rows["RockFlow"], 30)
             self.picture(page, "before")
 
             review = self.ask(page, HEADER)
@@ -315,7 +313,7 @@ class SelfUpdate(unittest.TestCase):
             self.assertEqual(same["loaded"]["process"], before["loaded"]["process"])
             self.assertFalse((self.home / "releases" / run["commit"]).exists())
             rows = self.rows(page)
-            self.assertGreater(rows["Settings"] - rows["RockFlow"], 30)
+            self.assertGreater(rows["Reviews"] - rows["RockFlow"], 30)
             self.picture(page, "accepted")
 
             confirm = self.release(page)
@@ -337,16 +335,13 @@ class SelfUpdate(unittest.TestCase):
             self.assertNotIn(after["checked"]["process"][0], (self.server.pid, os.getpid()))
 
             # The page the person had open is now the new release.
-            expect(page.locator(".st-key-topnav .st-key-project-picker")).to_be_visible(timeout=60000)
+            expect(page.locator(".st-key-topnav .st-key-open-reviews")).to_be_visible(timeout=60000)
             expect(card).to_contain_text("Deployed")  # On the chat it was accepted in.
             expect(card).to_contain_text("loaded exactly this commit")
             rows = self.rows(page)
-            for name in ("All projects", "Settings", "History", "Chats", "New Chat"):
-                self.assertLess(abs(rows[name] - rows["RockFlow"]), 6, rows)
-            for name in ("title", "Run panel"):
-                self.assertGreater(rows[name] - rows["RockFlow"], 30, rows)
+            self.assertLess(max(rows.values()) - min(rows.values()), 6, rows)
             self.picture(page, "after")
-            page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
+            page.locator(".st-key-project-picker").get_by_role("button").first.click()
             for name in ("pantry-planner", "reading-room", "rockflow"):
                 expect(page.locator(f".st-key-all-project-{name}").get_by_role("button")).to_be_visible()
             self.picture(page, "picker")

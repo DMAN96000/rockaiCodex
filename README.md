@@ -219,11 +219,23 @@ off. The page uses system fonts and made no requests beyond the local server in
 testing. Keep the address local: the dashboard has no sign-in and can move the
 target branch.
 
-The RockFlow title and quick project tabs sit above the conversation toolbar.
-The toolbar starts with **All projects** at the left edge, followed by
-**Settings**, **History**, **Chats** and **New Chat**, with **Run panel** to the
-right. History opens earlier tasks and read-only project notes, and Chats lists
-the selected project's conversations. Settings puts **Add project** and
+The page has one row of controls: the RockFlow title, the projects menu, which
+shows the open project's name, **Chats** and **New Chat**, with **Run panel** and
+the Settings gear to the right. The projects menu also opens the read-only
+project notes. Chats lists the selected project's conversations, and every
+earlier task is in its chat.
+
+**Copy all** in the Run panel copies the whole run in one click, to paste into
+another assistant for help: the request, questions and answers, plan, complete
+patch, check results with the output of what failed, review, proof, why it
+stopped and the troubleshooting bundle. It holds project code and test output.
+Text that looks like a credential is masked, but that is a pattern match, so
+paste it only where the project's code is allowed. Very long parts are cut and
+say so. Where the page may not copy, the text is shown selected for Ctrl+C.
+
+**Settings > Appearance** has light and dark themes, accents and a color picker
+for a background and an accent of your own. Text stays readable: a picked color
+that would prevent it is made a little lighter or darker. Settings puts **Add project** and
 **Add model** before their respective lists. The composer shows the recorded
 model and step while work is running, once that information is available.
 

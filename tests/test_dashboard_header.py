@@ -22,7 +22,11 @@ from rockflow.workspace import RUNNER
 
 ROOT = Path(__file__).resolve().parents[1]
 UPDATE = ROOT / "example" / "self_update"
-REQUEST = (UPDATE / "request.txt").read_text(encoding="utf-8").strip()
+SAMPLE = (UPDATE / "request.txt").read_text(encoding="utf-8").strip()
+# The rules are tested on a page written by hand, with a request that has every part: five controls to one row, two
+# things kept and one kind removed. The dashboard's own header was once such a page.
+REQUEST = ("Move All projects, Settings, History, Chats and New Chat onto the same row as the RockFlow title. Keep the chat "
+           "title and the Run panel toggle. Remove the standalone project shortcuts, not the registered projects.")
 PROBE = "tests/ui_probe_dashboard.py"
 MOVED = ["all-projects", "settings", "history", "chats", "new-chat"]
 
@@ -251,6 +255,15 @@ class Registration(unittest.TestCase):
         self.assertLessEqual({PROBE, "tests/fixtures/dashboard_header.json"}, set(check.protected_paths))
 
 
+class SampleChange(unittest.TestCase):
+    def test_the_rehearsed_change_applies_to_this_dashboard_or_is_in_it(self):
+        """A change to the page's own files can leave the sample behind. Its rehearsal is not part of the usual suite."""
+        from example.self_update.model import edits
+        for edit in edits((UPDATE / "header.patch").read_text(encoding="utf-8")):
+            text = (ROOT / edit["path"]).read_text(encoding="utf-8")
+            self.assertTrue(text.count(edit["old"]) == 1 or edit["new"] in text, edit["path"] + "\n" + edit["old"])
+
+
 @unittest.skipUnless(importlib.util.find_spec("streamlit"), "Streamlit is not installed")
 class RegisteredProbe(unittest.TestCase):
     def test_it_observes_this_dashboard_whatever_row_its_controls_are_on(self):
@@ -263,15 +276,19 @@ class RegisteredProbe(unittest.TestCase):
             self.skipTest(report["error"])
         self.assertNotIn("error", report)
         rows = {row["id"]: row.get("row") for row in report["elements"]}
-        self.assertLessEqual({"rockflow-title", "chat-title", "run-panel-toggle", *MOVED}, set(rows))
+        controls = {"projects", "chats", "new-chat", "run-panel-toggle", "settings", "reviews"}
+        self.assertLessEqual({"rockflow-title", "chat-title", *controls}, set(rows))
         self.assertTrue(all(isinstance(row, int) for row in rows.values()), rows)
-        self.assertEqual(report["actions"]["all-projects"], {
-            "before": {"current": "Current project: pantry-planner", "offered": ["pantry-planner", "reading-room"]},
-            "after": {"current": "Current project: reading-room", "offered": ["pantry-planner", "reading-room"]}})
+        offered = ["pantry-planner", "reading-room", "Project notes"]
+        self.assertEqual(report["actions"]["projects"], {
+            "before": {"current": "Current project: pantry-planner", "offered": offered},
+            "after": {"current": "Current project: reading-room", "offered": offered}})
         self.assertEqual(report["actions"]["run-panel-toggle"],
                          {"before": {"run panel": True}, "after": {"run panel": False, "pressed again": True}})
-        self.assertEqual(set(report["actions"]), {*MOVED, "run-panel-toggle"})
+        self.assertEqual(set(report["actions"]), controls)
         self.assertTrue(all(seen["before"] != seen["after"] for seen in report["actions"].values()))
+        asked = ui_requests.resolve(ui_requests.parse(SAMPLE), report)  # The rehearsal's request names what is here.
+        self.assertEqual(([row["id"] for row in asked["controls"]], ui_requests.unchecked(asked)), (["reviews"], ""))
 
 
 @unittest.skipUnless(importlib.util.find_spec("streamlit"), "Streamlit is not installed")

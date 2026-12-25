@@ -1,10 +1,14 @@
 """Real Streamlit C2 navigation smoke. Set ROCKFLOW_SCREENSHOTS to capture the synthetic fixture."""
-from pathlib import Path
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
 import os
+from pathlib import Path
 import shutil
 import sys
 import tempfile
+import threading
 
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from browser_accept import DashboardBrowserTestCase, approve, choose_project
@@ -41,6 +45,62 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
                         page = browser.new_page(viewport={"width": width, "height": 900})
                         page.goto(url)
                         self.exercise(page, width)
+                        page.close()
+                browser.close()
+
+    def embed(self, url):
+        """The address of a page of another origin that shows url in a frame."""
+        body = (f'<!doctype html><textarea id="paste"></textarea><iframe src="{url}" allow="clipboard-write \'none\'" '
+                'style="width:1400px;height:820px"></iframe>').encode()
+
+        class Host(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Host)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://localhost:{server.server_port}/"
+
+    def test_copy_all_copies_in_a_page_embedded_without_clipboard_access(self):
+        """The way a notebook's preview shows the dashboard: in a frame of another site that grants it no clipboard."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Workspace(fixture.create(Path(tmp) / "demo"))
+            conversation = ws.create_conversation("pantry-planner")["id"]
+            ws.send(conversation, scripted.ASK)
+            ws.send(conversation, "Implement option 2")
+            approve(ws, conversation)
+            run = ws.view(conversation)["turns"][-1]["run"]
+            host = self.embed(self.start_dashboard(ws.home))
+            with sync_playwright() as driver:
+                browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
+                for refused in (False, True):
+                    with self.subTest(refused=refused):
+                        page = browser.new_page(viewport={"width": 1440, "height": 900})
+                        if refused:  # A host that blocks the copy command as well.
+                            page.add_init_script("Document.prototype.execCommand = () => false;")
+                        page.goto(host)
+                        rail = page.frame_locator("iframe").locator(".st-key-run-rail").frame_locator("iframe")
+                        rail.get_by_role("button", name="Copy all").click(timeout=30000)
+                        said = rail.get_by_role("status")
+                        if refused:
+                            expect(said).to_contain_text("press Ctrl+C")
+                            expect(rail.get_by_role("textbox", name="Run details")).to_be_focused()
+                            page.keyboard.press("Control+c")
+                        else:
+                            expect(said).to_contain_text("Copied")
+                        page.locator("#paste").click()
+                        page.keyboard.press("Control+v")
+                        text = page.locator("#paste").input_value()
+                        for part in (run["id"], run["request"], "diff --git", "RockFlow troubleshooting bundle v1"):
+                            self.assertIn(part, text)
                         page.close()
                 browser.close()
 
@@ -125,16 +185,30 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         button("settings-back").click()
         expect(drawer).to_have_count(0)
 
-        # Which row the picker is on is for tests/ui_probe_dashboard.py to say. Here it works wherever it is.
-        picker = page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True)
-        expect(picker).to_be_visible()
-        self.assertLess(picker.bounding_box()["x"], button("open-settings").bounding_box()["x"])
-        self.assertLessEqual(abs(picker.bounding_box()["y"] - button("open-settings").bounding_box()["y"]), 2)
-        if not page.locator(".st-key-topnav .st-key-project-picker").count():  # A host bar that covers the title row.
-            page.add_style_tag(content="""
-            .st-key-topnav::after { content: ""; position: fixed; inset: 0 0 auto;
-                z-index: 1000; height: 54px; background: var(--rf-surface); pointer-events: auto; }
-        """)
+        # One row, in this order, drawn and not covered: also in a theme other than the page's native one.
+        def header():
+            boxes = [page.locator(key).first.bounding_box() for key in (
+                ".rf-brand", ".st-key-project-picker button", ".st-key-topnav [data-testid=stPopover] >> nth=1",
+                ".st-key-new-conversation button", ".st-key-" + ("toggle-run" if width == 1440 else "compact-run") + " button",
+                ".st-key-open-settings button")]
+            middles = [box["y"] + box["height"] / 2 for box in boxes]
+            self.assertLess(max(middles) - min(middles), 6)
+            self.assertEqual([box["x"] for box in boxes], sorted(box["x"] for box in boxes))
+            self.assertLessEqual(boxes[-1]["x"] + boxes[-1]["width"], width)
+            return page.locator(".rf-brand").screenshot()
+
+        self.assertGreater(len(set(Image.open(io.BytesIO(header())).convert("L").getdata())), 20)
+        button("open-settings").click()
+        button("settings-tab-appearance").click()
+        button("preset-ocean").click()
+        expect(button("preset-ocean")).to_have_attribute("kind", "primary")
+        page.wait_for_timeout(500)
+        self.assertGreater(len(set(Image.open(io.BytesIO(header())).convert("L").getdata())), 20)
+        capture("ocean")
+        button("preset-light").click()
+        expect(button("preset-light")).to_have_attribute("kind", "primary")
+        button("settings-back").click()
+        expect(drawer).to_have_count(0)
 
         def switch(project):
             choose_project(page, project)

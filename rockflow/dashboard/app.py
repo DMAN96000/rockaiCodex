@@ -21,7 +21,8 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 from rockflow import candidates, protected_expectations, release, requested_checks, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
-from rockflow.dashboard import settings_page, theme
+from rockflow.dashboard import run_details, settings_page, theme
+from rockflow.dashboard.copy_button import HEIGHT as COPY_HEIGHT, copy_button
 from rockflow.dashboard.setup_panel import setup_panel
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
@@ -181,11 +182,6 @@ def close_accept():
 def open_release(commit):
     close_accept()
     S["releasing"] = commit
-
-
-def go_to(conversation, task):
-    S["conversation"] = conversation
-    open_sheet("task", task)
 
 
 def drawer_dismissal():
@@ -376,50 +372,26 @@ def main():
             st.button(nav_title(entry["title"]), key=f"conv-{entry['id']}", width="stretch",
                       type="secondary" if current else "tertiary", on_click=choose_conversation, args=(entry["id"],))
 
-    def history_menu():
-        tasks = ws.history(project["id"])
-        if not tasks:
-            st.caption("No tasks yet.")
-        for task in tasks:
-            status = task["status"]
-            st.button(nav_title(task["title"]), key=f"history-{task['id']}", type="tertiary", width="stretch",
-                      on_click=go_to, args=(task["conversation"]["id"], task["id"]))
-            st.caption(f":{V.TONES[status['key']]}[●] {status['label']} · {when(task['turn'].get('updated', ''))} · "
-                       f"{md(nav_title(task['conversation']['title'], 40))}")
-
     with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
         st.html('<span class="rf-brand">RockFlow</span>')
-        tabs = projects[:3]
-        if project not in tabs:
-            tabs[-1] = project
-        with st.container(horizontal=True, key="project-tabs", gap="small"):
-            for item in tabs:
-                st.button(md(nav_title(item["name"], 32)), key=f"project-tab-{item['id']}",
-                          type="secondary" if item == project else "tertiary", on_click=select_project, args=(item["id"],))
-
-    def conversation_bar():
-        with st.container(horizontal=True, key="conversation-bar", vertical_alignment="center", gap="small"):
-            with st.container(key="project-picker", gap=None):
-                with st.popover("All projects", help=f"Current project: {md(project['name'])}"):
-                    st.caption(f"Current project: **{md(project['name'])}**")
-                    for item in projects:
-                        st.button(md(item["name"]), key=f"all-project-{item['id']}", width="stretch",
-                                  type="secondary" if item == project else "tertiary",
-                                  on_click=select_project, args=(item["id"],))
-            gear()
-            with st.popover("History", icon=":material/history:"):
-                history_menu()
-                st.button("Notes", key="open-notes", type="tertiary", on_click=open_sheet, args=("notes",))
-            with st.popover("Chats", icon=":material/chat_bubble_outline:"):
-                chats_menu()
-            st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary",
-                      on_click=new_conversation)
-            title = next((c["title"] for c in conversations if c["id"] == S.get("conversation")), "New chat")
-            st.html(f'<div class="rf-chat-title" title="{escape(title)}">{escape(title)}</div>')
-            st.button("Run panel", key="toggle-run", icon=":material/right_panel_open:", on_click=toggle_rail)
-            # At compact widths the same control opens Details directly, without an intervening rail.
-            st.button("Run panel", key="compact-run", icon=":material/right_panel_open:", on_click=toggle_details,
-                      args=(None,))
+        with st.container(key="project-picker", gap=None):
+            with st.popover(md(nav_title(project["name"], 32)), help="Projects"):
+                st.caption(f"Current project: **{md(project['name'])}**")
+                for item in projects:
+                    st.button(md(item["name"]), key=f"all-project-{item['id']}", width="stretch",
+                              type="secondary" if item == project else "tertiary",
+                              on_click=select_project, args=(item["id"],))
+                st.button("Project notes", key="open-notes", type="tertiary",
+                          on_click=open_sheet, args=("notes",))
+        with st.popover("Chats", icon=":material/chat_bubble_outline:"):
+            chats_menu()
+        st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary", on_click=new_conversation)
+        title = next((c["title"] for c in conversations if c["id"] == S.get("conversation")), "New chat")
+        st.html(f'<div class="rf-chat-title" title="{escape(title)}">{escape(title)}</div>')
+        st.button("Run panel", key="toggle-run", icon=":material/right_panel_open:", on_click=toggle_rail)
+        # At compact widths the same control opens Details directly, without an intervening rail.
+        st.button("Run panel", key="compact-run", icon=":material/right_panel_open:", on_click=toggle_details, args=(None,))
+        gear()
 
     if S.get("flash"):
         st.toast(S.pop("flash"))
@@ -1431,6 +1403,15 @@ def main():
             top[0].subheader(title, anchor=False)
             top[1].button("Close", key=close_key, type="tertiary", on_click=open_sheet, args=(None,))
 
+    def copy_all(turn, record):
+        """One click copies the whole run, to paste into another assistant. A running task has no final record yet."""
+        if turn["status"].get("live"):
+            st.caption("Copy all is offered when this run stops or finishes.")
+            return
+        report = bundle(record, turn_directory=turn["directory"], run_directory=turn["run_directory"]) if record else ""
+        text = run_details.text(turn, project=project["name"], patch=patch, bundle=report)
+        st.components.v1.html(copy_button(text, theme.palette(look["preset"], look["accent"])), height=COPY_HEIGHT)
+
     def artifact_panel(view):
         if not selected:
             panel_head("Details", "close-sheet")
@@ -1454,6 +1435,8 @@ def main():
         st.caption(md(turn["title"]))
         if turn["status"]["key"] == "stopped":
             st.markdown(status_line(turn["status"]))
+        with st.container(key="drawer-copy", gap="small"):  # Where the page is too narrow for the Run panel.
+            copy_all(turn, run)
         if run.get("status") in COMPLETED and not turn["status"].get("live"):
             with st.popover("Copy troubleshooting bundle"):
                 st.code(bundle(run, turn_directory=turn["directory"], run_directory=turn["run_directory"]), language=None)
@@ -1529,6 +1512,7 @@ def main():
                                   on_click=open_sheet, args=("task", selected["id"], "decision"))
                 else:
                     st.caption(md(selected["title"]))
+                copy_all(selected, run)
                 for key, name, text in rows:
                     if key in ("answer", "plan", "changes", "checks", "review", "decision"):
                         st.button(f"**{name}**\n\n{md(text)}", key=f"rail-entry-{name.lower()}",
@@ -1557,7 +1541,6 @@ def main():
     rows = V.summary_rows(selected, diff, eligibility, patch) if selected else []
     with st.container(horizontal=True, key="workspace", gap=None):
         with st.container(key="chat-lane"):
-            conversation_bar()
             timeline_shell = st.container(key="timeline-shell")
             dock = st.container(key="dock")
             with timeline_shell:

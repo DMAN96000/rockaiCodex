@@ -97,16 +97,29 @@ def appearance_section(ws):
         except (Stop, OSError) as exc:
             notice(str(exc), "error")
 
-    st.markdown("#### Theme")
-    with st.container(horizontal=True, key="presets"):
-        for key, preset in theme.PRESETS.items():
-            st.button(preset["label"], key=f"preset-{key}", on_click=choose, kwargs={"preset": key},
-                      type="primary" if key == current["preset"] else "secondary")
+    # A color of one's own applies as soon as it is picked. It shows the current color, so picking starts from there.
+    shown = theme.palette(current["preset"], current["accent"])
+
+    def pick(kind, color, name):
+        st.color_picker(name, color, key=f"own-{kind}-{color}", on_change=lambda: choose(**{kind: S[f"own-{kind}-{color}"]}))
+
+    for dark, title in ((False, "Light themes"), (True, "Dark themes")):
+        st.markdown(f"#### {title}")
+        with st.container(horizontal=True, key="presets-dark" if dark else "presets-light"):
+            for key, preset in theme.PRESETS.items():
+                if preset["dark"] == dark:
+                    st.button(preset["label"], key=f"preset-{key}", on_click=choose, kwargs={"preset": key},
+                              type="primary" if key == current["preset"] else "secondary")
     st.markdown("#### Accent")
     with st.container(horizontal=True, key="accents"):
         for key, accent in theme.ACCENTS.items():
             st.button(accent["label"], key=f"accent-{key}", on_click=choose, kwargs={"accent": key},
                       type="primary" if key == current["accent"] else "secondary")
+    st.markdown("#### Your own colors")
+    with st.container(horizontal=True, key="own-colors"):
+        pick("preset", shown["paper"], "Background")
+        pick("accent", shown["accent"], "Accent")
+    st.caption("A color that would make text hard to read is made a little lighter or darker.")
     st.caption(f"Changes apply right away and are kept in {C.APPEARANCE} in the dashboard home. Streamlit's own "
                "configuration is not changed.", help=md(ws.home / C.APPEARANCE))
 

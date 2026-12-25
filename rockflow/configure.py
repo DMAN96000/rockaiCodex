@@ -163,6 +163,11 @@ def _plural(count, one, many=None):
 
 
 # ----------------------------------------------------------------------------- appearance
+def _known(choice, named):
+    """A named color set, or a color of one's own (#rrggbb)."""
+    return isinstance(choice, str) and (choice in named or theme.own_color(choice) == choice)
+
+
 def appearance(home):
     """The saved preset and accent, or the default with the reason a saved file could not be used."""
     path = Path(home) / APPEARANCE
@@ -172,7 +177,7 @@ def appearance(home):
     try:
         data = load(path)
         object_keys(data, ("preset", "accent"))
-        if data["preset"] not in theme.PRESETS or data["accent"] not in theme.ACCENTS:
+        if not _known(data["preset"], theme.PRESETS) or not _known(data["accent"], theme.ACCENTS):
             raise Stop("unknown preset or accent")
     except (Stop, OSError, ValueError) as exc:
         return dict(result, error=f"{path} could not be used ({exc}), so the default appearance is shown.")
@@ -181,10 +186,10 @@ def appearance(home):
 
 def save_appearance(home, preset, accent):
     """Save the appearance. It changes only how the dashboard looks, never what a task does."""
-    problems = []
-    if preset not in theme.PRESETS:
+    preset, accent, problems = theme.own_color(preset) or preset, theme.own_color(accent) or accent, []
+    if not _known(preset, theme.PRESETS):
         problems.append(f"Unknown preset {preset}.")
-    if accent not in theme.ACCENTS:
+    if not _known(accent, theme.ACCENTS):
         problems.append(f"Unknown accent {accent}.")
     if problems:
         raise Invalid(problems)

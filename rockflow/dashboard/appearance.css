@@ -7,7 +7,7 @@
 :root { color-scheme: var(--rf-scheme); }
 
 /* Page, header and the bottom area. */
-.stApp, [data-testid="stApp"], [data-testid="stHeader"], [data-testid="stMain"], [data-testid="stBottom"],
+.stApp, [data-testid="stApp"], [data-testid="stMain"], [data-testid="stBottom"],
 [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] { background: var(--rf-paper); color: var(--rf-ink); }
 [data-testid="stSidebar"] { background: var(--rf-paper2); }
 [data-testid="stHeader"] button, [data-testid="stToolbar"] button { color: var(--rf-ink2); }
@@ -103,7 +103,7 @@ li[role="option"]:hover, li[role="option"][aria-selected="true"] { background: v
 [data-testid="stToast"] { background: var(--rf-ink); color: var(--rf-paper); }
 [data-testid="stToast"] p, [data-testid="stToast"] button { color: var(--rf-paper); }
 [data-testid="stSpinner"], [data-testid="stSpinner"] p { color: var(--rf-ink2); }
-[data-testid="stTooltipIcon"] svg, [data-testid="stTooltipHoverTarget"] svg { color: var(--rf-ink2); stroke: var(--rf-ink2) !important; }
+[data-testid="stTooltipIcon"] svg, [data-testid="stTooltipHoverTarget"]:not(:has(button)) svg { color: var(--rf-ink2); stroke: var(--rf-ink2) !important; }
 
 /* Colored text (:green[●], :gray[...] and so on) carries an inline color from Streamlit's light palette.
    The values below are Streamlit 1.50.0's text colors for its light base; each maps to this preset's own

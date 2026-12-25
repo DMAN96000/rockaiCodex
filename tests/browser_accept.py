@@ -48,19 +48,19 @@ class DashboardBrowserTestCase(unittest.TestCase):
 
 
 def choose_project(page, project):
-    """Switch projects through All projects, as a person does."""
-    choice = page.locator(f".st-key-all-project-{project}").get_by_role("button").first
-    if not choice.is_visible():
-        page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
-    choice.click()
+    """Switch projects through the projects menu, as a person does. It carries the open project's name."""
+    menu = page.locator(".st-key-project-picker").get_by_role("button").first
+    body = page.locator('[data-testid="stPopoverBody"]:visible')
+    if not body.count():
+        menu.click()
+    page.locator(f".st-key-all-project-{project}").get_by_role("button").first.click()
     # Until the page of the chosen project is drawn, what is typed or clicked still belongs to the one before.
-    menu = page.locator('[data-testid="stPopoverBody"]:visible')
-    expect(menu).to_contain_text("Current project: " + project)
+    expect(menu).to_contain_text(project)
     page.locator('[data-testid="stApp"][data-test-script-state="notRunning"]').wait_for()
-    # The menu stays open, and at a narrow width the next click elsewhere would only close it.
-    page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True).click()
-    expect(menu).to_have_count(0)
-    expect(page.locator(".st-key-project-picker").get_by_role("button", name="All projects", exact=True)).to_be_visible()
+    # A menu that stayed open would, at a narrow width, take the next click elsewhere only to close.
+    if body.count():
+        page.keyboard.press("Escape")
+    expect(body).to_have_count(0)
 
 
 class BrowserAcceptTest(DashboardBrowserTestCase):

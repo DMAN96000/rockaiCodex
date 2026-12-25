@@ -1,82 +1,20 @@
 diff --git a/rockflow/dashboard/app.py b/rockflow/dashboard/app.py
-index 6700f17..ab147bc 100644
 --- a/rockflow/dashboard/app.py
 +++ b/rockflow/dashboard/app.py
-@@ -389,31 +389,23 @@ def main():
+@@ -386,6 +386,7 @@
+         with st.popover("Chats", icon=":material/chat_bubble_outline:"):
+             chats_menu()
+         st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary", on_click=new_conversation)
++        st.button("Reviews", key="open-reviews", on_click=open_reviews, disabled=bool(project["error"]))
+         title = next((c["title"] for c in conversations if c["id"] == S.get("conversation")), "New chat")
+         st.html(f'<div class="rf-chat-title" title="{escape(title)}">{escape(title)}</div>')
+         st.button("Run panel", key="toggle-run", icon=":material/right_panel_open:", on_click=toggle_rail)
+@@ -1577,8 +1578,6 @@
+                 if turns and not current["live"]:
+                     header(current)
+                 composer(current)
+-                st.button("Reviews", key="open-reviews", on_click=open_reviews,
+-                          disabled=bool(project["error"]))
+         if S.get("rail_open", True):
+             run_rail()
  
-     with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
-         st.html('<span class="rf-brand">RockFlow</span>')
--        tabs = projects[:3]
--        if project not in tabs:
--            tabs[-1] = project
--        with st.container(horizontal=True, key="project-tabs", gap="small"):
--            for item in tabs:
--                st.button(md(nav_title(item["name"], 32)), key=f"project-tab-{item['id']}",
--                          type="secondary" if item == project else "tertiary", on_click=select_project, args=(item["id"],))
-+        with st.container(key="project-picker", gap=None):
-+            with st.popover("All projects", help=f"Current project: {md(project['name'])}"):
-+                st.caption(f"Current project: **{md(project['name'])}**")
-+                for item in projects:
-+                    st.button(md(item["name"]), key=f"all-project-{item['id']}", width="stretch",
-+                              type="secondary" if item == project else "tertiary",
-+                              on_click=select_project, args=(item["id"],))
-+        gear()
-+        with st.popover("History", icon=":material/history:"):
-+            history_menu()
-+            st.button("Notes", key="open-notes", type="tertiary", on_click=open_sheet, args=("notes",))
-+        with st.popover("Chats", icon=":material/chat_bubble_outline:"):
-+            chats_menu()
-+        st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary", on_click=new_conversation)
- 
-     def conversation_bar():
-         with st.container(horizontal=True, key="conversation-bar", vertical_alignment="center", gap="small"):
--            with st.container(key="project-picker", gap=None):
--                with st.popover("All projects", help=f"Current project: {md(project['name'])}"):
--                    st.caption(f"Current project: **{md(project['name'])}**")
--                    for item in projects:
--                        st.button(md(item["name"]), key=f"all-project-{item['id']}", width="stretch",
--                                  type="secondary" if item == project else "tertiary",
--                                  on_click=select_project, args=(item["id"],))
--            gear()
--            with st.popover("History", icon=":material/history:"):
--                history_menu()
--                st.button("Notes", key="open-notes", type="tertiary", on_click=open_sheet, args=("notes",))
--            with st.popover("Chats", icon=":material/chat_bubble_outline:"):
--                chats_menu()
--            st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary",
--                      on_click=new_conversation)
-             title = next((c["title"] for c in conversations if c["id"] == S.get("conversation")), "New chat")
-             st.html(f'<div class="rf-chat-title" title="{escape(title)}">{escape(title)}</div>')
-             st.button("Run panel", key="toggle-run", icon=":material/right_panel_open:", on_click=toggle_rail)
-diff --git a/rockflow/dashboard/style.css b/rockflow/dashboard/style.css
-index 394e918..c92f98f 100644
---- a/rockflow/dashboard/style.css
-+++ b/rockflow/dashboard/style.css
-@@ -72,8 +72,6 @@
- .st-key-topnav button, .st-key-conversation-bar button, .st-key-rail-head button,
- .st-key-settings-head button, .st-key-tab-row button { min-height: 30px; padding: 2px 8px; }
- .st-key-topnav [data-testid="stHtml"], .st-key-rail-head [data-testid="stHeading"] { width: auto; }
--.st-key-topnav [class*="st-key-project-tab-"] button { border: 0; border-radius: 0; }
--.st-key-topnav [data-testid="stBaseButton-secondary"] { background: transparent; box-shadow: inset 0 -2px var(--rf-accent); }
- .st-key-workspace { height: calc(100dvh - 54px); flex-wrap: nowrap; align-items: stretch; overflow: hidden; }
- .st-key-chat-lane { flex: 1 1 0; height: 100%; min-width: 0; gap: 0; }
- .st-key-conversation-bar { min-height: 50px; flex-wrap: nowrap; gap: 6px; padding: 6px 12px 6px 18px;
-@@ -125,9 +123,9 @@
-   .st-key-topnav { overflow-x: auto; }
- }
- @media (max-width: 760px) {
--  .st-key-conversation-bar { gap: 3px; }
--  .st-key-conversation-bar button { padding: 2px 4px; }
--  .st-key-conversation-bar button [data-testid="stIconMaterial"] { display: none; }
-+  .st-key-topnav { gap: 3px; padding: 0 10px; }
-+  .st-key-topnav button { padding: 2px 4px; }
-+  .st-key-topnav button [data-testid="stIconMaterial"] { display: none; }
- }
- @media (max-width: 560px) {
-   .st-key-conversation-bar { flex-wrap: wrap; }
-@@ -145,5 +143,4 @@
- @media (max-width: 859px) {
-   .st-key-workspace > :has(> .st-key-run-rail) { display: none; }
- }
--.st-key-project-tabs { flex-wrap: nowrap; gap: 6px; }
- .st-key-dock .st-key-task-head p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

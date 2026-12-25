@@ -1,1 +1,1 @@
-Move All projects, Settings, History, Chats and New Chat onto the same row as the RockFlow title. Keep the chat title and the Run panel toggle. Remove the standalone project shortcuts, not the registered projects.
+Move Reviews onto the same row as the RockFlow title. Keep the chat title and the Run panel toggle.
