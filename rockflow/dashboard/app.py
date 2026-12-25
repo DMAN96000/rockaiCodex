@@ -175,6 +175,12 @@ def close_accept():
     S.pop("accepting", None)
     S.pop("accept_binding", None)
     S.pop("accept_error", None)
+    S.pop("releasing", None)
+
+
+def open_release(commit):
+    close_accept()
+    S["releasing"] = commit
 
 
 def go_to(conversation, task):
@@ -586,7 +592,7 @@ def main():
             f"<li>{stage}</li>" for stage in stages) + "</ul>")
 
     def published(found):
-        """What to say once an accepted commit was published, after starting the new process where the host allows it."""
+        """What to say once an accepted commit was released, after starting the new process where the host allows it."""
         if found and found["key"] == "starting" and release.restart(RUNNER):
             S["restarting"] = S.get("conversation") or ""
             return f"{found['label']}. RockFlow restarts by itself now."
@@ -603,12 +609,30 @@ def main():
             if found["key"] == "starting" and not release.command_line():
                 st.caption("This host does not let RockFlow restart itself. Restart the dashboard where you started it.")
             if found["key"] in ("accepted", "deployment_failed"):
-                if st.button("Try publishing again" if found["key"] == "deployment_failed" else "Publish",
-                             key=f"publish-{turn['id']}", disabled=bool(RUNNER.active()),
-                             help="Publishes this accepted commit. It was already approved."):
-                    with st.spinner("Starting the accepted release once to check it…"):
-                        flash(published(ws.publish(project["id"], commit)))
-                    st.rerun()
+                st.button("Review the release again…" if found["key"] == "deployment_failed" else "Review release…",
+                          key=f"release-open-{turn['id']}", disabled=bool(RUNNER.active()), on_click=open_release,
+                          args=(commit,), help="Shows what would replace the RockFlow you are using. Nothing is released yet.")
+
+    @st.dialog("Release to the installed RockFlow", width="large", on_dismiss=close_accept)
+    def release_dialog(project_id, commit):
+        shown = ws.release_proposal(project_id, commit)
+        if shown.get("problem"):
+            st.error("This commit cannot be released. " + md(shown["problem"]))
+            return
+        st.markdown("This replaces the RockFlow you are using. It is started once to check it, and then the dashboard "
+                    "restarts into it. If it does not start, the installed release stays.")
+        st.markdown(f"Installed `{shown['installed']['commit']}`  \nRelease `{shown['release']['commit']}`  \n"
+                    f"Tree `{shown['release']['tree']}`")
+        label("Accepted changes it brings")
+        st.markdown("\n".join(f"- `{row['commit'][:12]}` {md(row['summary'])}" for row in shown["accepted"]))
+        # The key names the decision, so that a click on an earlier page never confirms another one.
+        if st.button(f"Release {commit[:12]}", type="primary", key=f"release-confirm-{shown['id']}",
+                     disabled=bool(RUNNER.active())):
+            with st.spinner("Starting the release once to check it…"):
+                found = ws.publish(project_id, commit, approval=shown["id"])
+            close_accept()
+            flash(published(found))
+            st.rerun()
 
     def candidate_review(turn, run, latest, status):
         decision, stages = candidate_state(run, latest, status)
@@ -1233,7 +1257,8 @@ def main():
                 S["accept_error"] = f"{exc} Review the refreshed preview before confirming."
             else:
                 close_accept()
-                flash(f"Accepted {commit[:12]} into {target}. {published(ws.deployment(project_id, commit))}".strip())
+                found = ws.deployment(project_id, commit)
+                flash(f"Accepted {commit[:12]} into {target}." + (f" {found['label']}. {found['detail']}" if found else ""))
             st.rerun()
 
     def detail_decision(turn, run, latest):
@@ -1543,6 +1568,8 @@ def main():
     # The confirmation dialog stays open across reruns until it is accepted or dismissed.
     if S.get("accepting"):
         accept_dialog(project["id"], S["accepting"])
+    elif S.get("releasing"):
+        release_dialog(project["id"], S["releasing"])
 
 
 if __name__ == "__main__":  # `streamlit run` and the module launcher run this file as __main__.

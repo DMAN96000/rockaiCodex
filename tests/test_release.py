@@ -153,6 +153,7 @@ class Release(unittest.TestCase):
 
     def publish(self, commit, **options):
         options.setdefault("check", self.check)
+        options.setdefault("approval", release.approval_id(launcher.read(self.home), dict(commit=commit, tree=self.tree(commit))))
         return release.publish(self.home, self.entry(), commit, **options)
 
     def assert_kept(self, commit, said, *, version="one"):
@@ -170,7 +171,7 @@ class Publishing(Release):
     def test_an_accepted_commit_is_what_the_next_process_loads(self):
         self.deployed()
         commit = self.update(2)
-        self.assertEqual(release.describe(self.home, commit)["label"], "Accepted, not deployed")
+        self.assertEqual(release.describe(self.home, commit)["label"], "Accepted, not released")
         state = self.publish(commit)
         self.assertEqual((state["status"], state["current"], state["previous"]["commit"]),
                          ("starting", {"commit": commit, "tree": self.tree(commit)}, self.first))
@@ -222,6 +223,44 @@ class Publishing(Release):
         self.accepted(third, acceptance=dict(status="accepted", commit=third, branch="refs/heads/main", previous=self.first))
         self.publish(third)
         self.assertEqual(launcher.read(self.home)["history"][-1]["accepted"], [third])
+
+
+class Approval(Release):
+    """What one approval is good for: this step, from this deployed release, once."""
+
+    def setUp(self):
+        super().setUp()
+        self.deployed()
+
+    def proposed(self, commit):
+        return release.proposal(self.home, self.entry(), commit)
+
+    def test_it_is_not_good_for_another_commit_or_after_another_release(self):
+        second, third = self.update(2), self.update(3)
+        ids = self.proposed(second)["id"], self.proposed(third)["id"]
+        self.assertEqual([row["summary"] for row in self.proposed(third)["accepted"]], ["Update 2", "Update 3"])
+        with self.assertRaisesRegex(Stop, "Review the release again"):
+            self.publish(third, approval=ids[0])
+        self.publish(second, approval=ids[0])
+        self.start()
+        with self.assertRaisesRegex(Stop, "Review the release again"):
+            self.publish(third, approval=ids[1])  # Shown as a step from the first release, not from the second.
+        self.assertEqual(launcher.read(self.home)["current"]["commit"], second)
+
+    def test_it_is_not_good_again_after_going_back(self):
+        commit = self.update(2)
+        approval = self.proposed(commit)["id"]
+        self.publish(commit, approval=approval)
+        self.start()
+        release.rollback(self.home)
+        self.start()
+        with self.assertRaisesRegex(Stop, "Review the release again"):
+            self.publish(commit, approval=approval)
+
+    def test_what_cannot_be_released_cannot_be_approved(self):
+        with self.assertRaisesRegex(Stop, "no recorded acceptance"):
+            self.proposed(self.app(APP.replace("one", "2")))
+        self.assertEqual(launcher.read(self.home)["status"], "deployed")  # Looking records nothing.
 
 
 class Refused(Release):
@@ -448,13 +487,14 @@ def replaced(*names, **options):
     if not left:
         os._exit(77)
 os.replace = replaced
-release.publish(sys.argv[3], dict(id="rockflow", repo=sys.argv[4], config=pathlib.Path(sys.argv[5])), sys.argv[6], check=lambda *_: dict(process=[0, ""]))
+release.publish(sys.argv[3], dict(id="rockflow", repo=sys.argv[4], config=pathlib.Path(sys.argv[5])), sys.argv[6], approval=sys.argv[7], check=lambda *_: dict(process=[0, ""]))
 """)
+        approval = release.approval_id(launcher.read(self.home), dict(commit=commit, tree=self.tree(commit)))
         before = (self.home / "release.json").read_text()
         for writes in range(1, 20):
             (self.home / "release.json").write_text(before)
             done = subprocess.run([sys.executable, str(script), str(ROOT), str(writes), str(self.home), str(self.source),
-                                   str(self.config), commit], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                   str(self.config), commit, approval], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertIn(done.returncode, (0, 77), done.stdout.decode())
             with self.subTest(writes=writes):
                 self.assertEqual(installed.read_bytes(), original)
@@ -815,8 +855,8 @@ class Restart(unittest.TestCase):
         self.assertFalse(release.restart(RUNNER, replace=lambda *_: self.fail("replaced")))
 
 
-class AcceptPublishes(Release):
-    """The whole engine path with the scripted model: request, checks, review, Accept, and what the record then says."""
+class AcceptThenRelease(Release):
+    """The whole engine path with the scripted model: request, checks, review, Accept, and then the separate release."""
 
     def setUp(self):
         super().setUp()
@@ -845,13 +885,39 @@ class AcceptPublishes(Release):
         with patch.dict(os.environ, {launcher.HOME_VARIABLE: str(self.home)}), patch.object(release, "_check", check):
             yield
 
-    def test_accept_is_the_only_decision(self):
+    def test_accept_moves_the_branch_and_leaves_the_installed_release_alone(self):
+        """Neither now nor at a later start: the release record itself must not change."""
+        run = self.candidate()
+        before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
+
+        def never(*_, **__):
+            raise AssertionError("Accept published")
+
+        with self.from_release(self.check), patch.object(release, "publish", never):
+            said = self.ws.accept("rockflow", run["id"], run["commit"])
+        self.assertIn("Accepted, not released", said)
+        self.assertEqual(self.repo.head("main"), run["commit"])
+        self.assertEqual({path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}, before)
+        self.assertEqual(self.checks, [])  # Not even started once to try it.
+        self.assertEqual(self.start(), f"dashboard one\n{self.first}\n")  # An ordinary later start.
+        self.assertEqual(release.describe(self.home, run["commit"])["key"], "accepted")
+
+    def test_the_release_is_a_second_decision_about_the_exact_step(self):
         run = self.candidate()
         with self.from_release(self.check):
-            self.assertEqual(launcher.read(self.home)["current"]["commit"], self.first)  # Ready is not accepted.
-            said = self.ws.accept("rockflow", run["id"], run["commit"])
-            self.assertIn("Published, waiting for a restart", said)
-            self.assertEqual(self.ws.deployment("rockflow", run["commit"])["key"], "starting")
+            self.assertIn("problem", self.ws.release_proposal("rockflow", run["commit"]))  # Ready is not accepted.
+            self.ws.accept("rockflow", run["id"], run["commit"])
+            shown = self.ws.release_proposal("rockflow", run["commit"])
+            self.assertEqual((shown["installed"]["commit"], shown["release"]), (
+                self.first, dict(commit=run["commit"], tree=run["candidate_tree"])))
+            self.assertEqual([row["commit"] for row in shown["accepted"]], [run["commit"]])
+            for approval in (None, "", "0" * 64, run["commit"]):
+                found = self.ws.publish("rockflow", run["commit"], approval=approval)
+                self.assertEqual(found["key"], "accepted")
+                self.assertIn("Review the release again", found["detail"])
+            self.assertEqual((self.checks, launcher.read(self.home)["current"]["commit"]), ([], self.first))
+            self.assertEqual(self.ws.publish("rockflow", run["commit"], approval=shown["id"])["key"], "starting")
+        self.assertEqual(launcher.read(self.home)["history"][-1]["approval"], shown["id"])
         self.assertEqual(self.start(), f"dashboard one\n{run['commit']}\n")
         self.assertTrue((self.home / "releases" / run["commit"] / "design/recipe-card/a-classic.html").is_file())
         self.assertEqual(release.describe(self.home, run["commit"])["label"], "Deployed, not running now")
@@ -863,9 +929,14 @@ class AcceptPublishes(Release):
             raise Stop("The new release's page did not finish")
 
         with self.from_release(fails):
-            self.assertIn("Accepted, deployment failed", self.ws.accept("rockflow", run["id"], run["commit"]))
-        self.assertEqual(self.repo.head("main"), run["commit"])  # The accepted work is not undone.
-        self.assert_kept(run["commit"], "The new release's page did not finish")
+            self.ws.accept("rockflow", run["id"], run["commit"])
+            first = self.ws.release_proposal("rockflow", run["commit"])["id"]
+            self.assertEqual(self.ws.publish("rockflow", run["commit"], approval=first)["label"], "Accepted, deployment failed")
+            self.assertEqual(self.repo.head("main"), run["commit"])  # The accepted work is not undone.
+            self.assert_kept(run["commit"], "The new release's page did not finish")
+            # Trying again is a decision of its own, made knowing that it failed.
+            self.assertNotEqual(self.ws.release_proposal("rockflow", run["commit"])["id"], first)
+            self.assertIn("Review the release again", self.ws.publish("rockflow", run["commit"], approval=first)["detail"])
 
     def test_other_projects_and_uninstalled_dashboards_publish_nothing(self):
         run = self.candidate()

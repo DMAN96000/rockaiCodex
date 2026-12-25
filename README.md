@@ -331,8 +331,9 @@ not attached to it as prior analysis.
 
 ### Let RockFlow update itself
 
-[SELF_UPDATE.md](SELF_UPDATE.md) installs RockFlow as one release that an accepted change to its own repository
-replaces, with one launcher and one import command.
+[SELF_UPDATE.md](SELF_UPDATE.md) installs RockFlow as one release, with one launcher and one import command.
+Accepting a change to its own repository moves only the branch. Replacing the
+installed release is a separate step that you review and confirm.
 
 ### Other ways to start the dashboard
 

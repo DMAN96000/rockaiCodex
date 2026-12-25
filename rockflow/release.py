@@ -1,21 +1,23 @@
-"""One installed RockFlow, updated by accepted changes to its own repository.
+"""One installed RockFlow, updated by releasing accepted changes to its own repository.
 
     python -m rockflow.release import --home DIR --repo DIR --commit SHA --tree TREE --dashboard-home DIR
     python -m rockflow.release status --home DIR
     python -m rockflow.release rollback --home DIR
 
 A release is the complete tree of one commit, exported from the source repository and never changed afterwards. Accept
-is the only decision: once a candidate of the source repository is accepted, publish() checks that the way from the
-deployed commit to the accepted one consists of recorded acceptances and nothing else, exports the accepted tree,
-starts it once in a fresh process of the same dashboard runtime, and only then switches release.json to it. The
-running process keeps the release it loaded. rockflow.launcher decides what the next process loads, and puts the
-previous release back when the new one does not start.
+moves only the source repository's branch. Releasing is a second decision: proposal() says what would replace what, and
+publish() needs the approval of exactly that step. It checks that the way from the deployed commit to the accepted one
+consists of recorded acceptances and nothing else, exports the accepted tree, starts it once in a fresh process of the
+same dashboard runtime, and only then switches release.json to it. The running process keeps the release it loaded.
+rockflow.launcher decides what the next process loads, and puts the previous release back when the new one does not
+start.
 
 Host settings, project registrations, adapters, conversations and run records live outside the releases and are not
 touched here, except for a registration the import is explicitly asked to add.
 """
 import argparse
 from contextlib import contextmanager
+import hashlib
 import importlib.util
 import json
 import os
@@ -33,8 +35,8 @@ from .launcher import LaunchError, identity, intact, now, process, read, state_l
 
 MAX_CHAIN = 200
 # What the operator reads for each state of an accepted commit.
-LABELS = {"accepted": "Accepted, not deployed", "publishing": "Accepted, being published",
-          "starting": "Published, waiting for a restart", "deployed": "Deployed",
+LABELS = {"accepted": "Accepted, not released", "publishing": "Accepted, being released",
+          "starting": "Released, waiting for a restart", "deployed": "Deployed",
           "unconfirmed": "Deployed, not running now",
           "included": "Deployed as part of a later release", "replaced": "Deployed, since replaced", "deployment_failed": "Accepted, deployment failed"}
 
@@ -170,10 +172,47 @@ def _check(home, host, release, script=None):
     return startup_check(home, host, release, script=script)
 
 
-def publish(home, entry, commit, *, check=None):
-    """Publish an accepted commit of the source repository. Returns the recorded release state.
+def approval_id(state, release):
+    """The name of one decision: put exactly this release in place of the deployed one, as the record stands now.
 
-    Nothing here asks for another approval, and nothing before the final switch changes what the next start loads.
+    Every publication, start, failure and way back is an event in the record, so an approval is good for one attempt.
+    """
+    last = (state.get("history") or [{}])[-1]
+    return hashlib.sha256(json.dumps([baseline(state), identity(release), last.get("event"), last.get("time"),
+                                      last.get("commit"), len(state.get("history") or ())]).encode()).hexdigest()
+
+
+def _accepted_way(home, host, repo, entry, deployed, commit):
+    """The accepted commits a release of this one brings, oldest first. Raises when it may not be released from here."""
+    loaded = running()
+    if loaded and loaded != deployed:
+        raise Stop(f"This page runs release {_short(loaded['commit'])}, but {_short(deployed['commit'])} is "
+                   "deployed. Reopen the dashboard, then release again")
+    settings = Settings.parse(load(entry["config"]), Path(entry["config"]).parent)
+    ref = settings.base if settings.base.startswith("refs/heads/") else "refs/heads/" + settings.base
+    if not is_source(home, dict(repo=settings.repo)) or ref != host["ref"]:
+        raise Stop("This project is not the source repository of the installed release")
+    chain = transitions(repo, settings.storage, ref, deployed["commit"], commit)
+    intact(home, deployed)  # There must be something to go back to.
+    return chain
+
+
+def proposal(home, entry, commit):
+    """What releasing an accepted commit would do, for the person who decides it. Records and starts nothing."""
+    state = read(home)
+    repo = GitRepo(state["host"]["repo"])
+    release = {"commit": commit, "tree": repo.output("rev-parse", "--verify", commit + "^{tree}")}
+    deployed = baseline(state)
+    chain = _accepted_way(home, state["host"], repo, entry, deployed, commit)
+    return dict(id=approval_id(state, release), installed=deployed, release=release, accepted=[
+        dict(commit=at, summary=repo.output("log", "-1", "--format=%s", at)) for at in chain])
+
+
+def publish(home, entry, commit, *, approval, check=None):
+    """Release an accepted commit of the source repository. Returns the recorded release state.
+
+    approval is the id of the proposal() the operator confirmed. Accepting the commit is not that decision. Nothing
+    before the final switch changes what the next start loads.
     A failure is recorded with its reason and leaves the deployed release current.
     """
     home, check = Path(home), check or _check
@@ -186,19 +225,12 @@ def publish(home, entry, commit, *, check=None):
             deployed = baseline(state)
             if state.get("current") == release or _contained(repo, commit, deployed["commit"]):
                 return state  # Published already, by itself or as part of what is deployed.
+            if approval != approval_id(state, release):
+                raise Stop("Releasing needs its own approval for exactly this step. Review the release again.")
             state["publishing"] = dict(release, process=process(), image=launcher._image)
             write(home, state)
         try:
-            loaded = running()
-            if loaded and loaded != deployed:
-                raise Stop(f"This page runs release {_short(loaded['commit'])}, but {_short(deployed['commit'])} is "
-                           "deployed. Reopen the dashboard, then publish again")
-            settings = Settings.parse(load(entry["config"]), Path(entry["config"]).parent)
-            ref = settings.base if settings.base.startswith("refs/heads/") else "refs/heads/" + settings.base
-            if not is_source(home, dict(repo=settings.repo)) or ref != host["ref"]:
-                raise Stop("This project is not the source repository of the installed release")
-            chain = transitions(repo, settings.storage, ref, deployed["commit"], commit)
-            intact(home, deployed)  # There must be something to go back to.
+            chain = _accepted_way(home, host, repo, entry, deployed, commit)
             stage(home, repo, release)
             receipt = check(home, host, release)
             with state_lock(home):
@@ -210,7 +242,8 @@ def publish(home, entry, commit, *, check=None):
                 state.update(current=release, previous=deployed, status="starting", attempt=None, target=release,
                              reason="", checked=receipt)
                 state.pop("publishing", None)
-                launcher.event(state, "published", release, previous=deployed["commit"], accepted=chain)
+                launcher.event(state, "published", release, previous=deployed["commit"], accepted=chain,
+                               approval=approval)
                 write(home, state)
                 return state
         except Exception as exc:  # Whatever it was, the publication is over and says so.
@@ -280,7 +313,7 @@ def describe(home, commit):
     if failed and failed["event"] == "deployed" or any(
             row["event"] == "deployed" and row["commit"] in later for row in events):
         return found("replaced", f"Release {kept} is the deployed one now.")
-    return found("accepted", f"Release {kept} is the deployed one.")
+    return found("accepted", f"RockFlow keeps running release {kept} until you release this one.")
 
 
 # ------------------------------------------------------------------ the running process

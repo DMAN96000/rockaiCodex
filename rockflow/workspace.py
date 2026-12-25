@@ -758,13 +758,17 @@ class Workspace:
                 {"code": "unavailable", "message": str(exc)}]}
 
     def accept(self, project_id, run_key, commit, *, preview_id=None):
-        """Fast-forward the target branch to exactly commit. The engine revalidates everything first."""
+        """Fast-forward the target branch to exactly commit. The engine revalidates everything first.
+
+        For RockFlow's own source repository too this changes only the branch. What the installed RockFlow runs is a
+        separate decision: see release_proposal() and publish().
+        """
         with RUNNER.uninterrupted():
             message = self.engine(project_id).accept(run_key, text(commit, "Commit", 64), preview_id=preview_id)
             for entry in self.conversations(project_id):
                 if run_key in entry.get("runs", []):
                     self.refresh_index(entry["id"])
-            outcome = self.publish(project_id, commit)
+            outcome = self.deployment(project_id, commit)
         return message + (f"\n{outcome['label']}. {outcome['detail']}" if outcome else "")
 
     # ---------------------------------------------------------------- the installed release of RockFlow itself
@@ -780,17 +784,28 @@ class Workspace:
                         detail=f"The release record is unavailable: {exc}")
         return None
 
-    def publish(self, project_id, commit):
-        """Publish an accepted commit of RockFlow's own source repository. Accept was the decision; a failure here
-        never undoes it and never raises: it is recorded, and the deployed release stays."""
+    def release_proposal(self, project_id, commit):
+        """What releasing an accepted commit of RockFlow's own source repository would replace and bring, with the id
+        that approves exactly that, or {"problem"}. Changes nothing."""
+        home = release.installed()
+        try:
+            if not home or not release.is_source(home, self.project(project_id)):
+                return {"problem": "This project is not the source repository of an installed RockFlow."}
+            return release.proposal(home, self.project(project_id), commit)
+        except (Stop, release.LaunchError, OSError, ValueError, KeyError) as exc:
+            return {"problem": str(exc)}
+
+    def publish(self, project_id, commit, *, approval):
+        """Release an accepted commit of RockFlow's own source repository. approval is the id of the release_proposal()
+        the operator confirmed. A failure never undoes the acceptance and never raises: the deployed release stays."""
         found = self.deployment(project_id, commit)
         if found and found["key"] in ("accepted", "deployment_failed"):
             try:
                 with RUNNER.uninterrupted():
-                    release.publish(release.installed(), self.project(project_id), commit)
+                    release.publish(release.installed(), self.project(project_id), commit, approval=approval)
             except (Stop, release.LaunchError, OSError, ValueError, KeyError) as exc:
                 found = self.deployment(project_id, commit)
-                if found["key"] != "deployment_failed":  # Refused before anything was recorded.
+                if str(exc).rstrip(".") not in found["detail"]:  # Refused before anything was recorded.
                     return dict(found, detail=f"{exc} {found['detail']}")
             return self.deployment(project_id, commit)
         return found

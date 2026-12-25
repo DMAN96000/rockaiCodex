@@ -593,5 +593,5 @@ def render(ws, projects, project, back):
         loaded = release.running()
         if loaded:
             st.caption(f"This page runs release `{loaded['commit'][:12]}`. " + (
-                "RockFlow can restart itself here after an accepted update." if release.command_line() else
-                "This host does not let RockFlow restart itself: restart the dashboard after an accepted update."))
+                "RockFlow can restart itself here after a release you approve." if release.command_line() else
+                "This host does not let RockFlow restart itself: restart the dashboard after a release you approve."))

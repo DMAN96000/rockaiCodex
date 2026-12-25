@@ -3,8 +3,9 @@
     python -m unittest tests/browser_release.py        (Streamlit, Playwright and Chromium installed)
 
 The repository is this checkout's files in a disposable clone, imported with the documented command and opened through
-the installed launcher. The header request goes through the chat, the registered checks and probe, the review and the
-one Accept. Nothing is typed in a terminal afterwards: the same server process has to come back running the accepted
+the installed launcher. The header request goes through the chat, the registered checks and probe, the review and
+Accept, which changes nothing that runs, also after a reload. Then the release is reviewed and confirmed on its own.
+Nothing is typed in a terminal: the same server process has to come back running the accepted
 commit. The model is scripted (example/self_update); everything else is real. Set ROCKFLOW_SCREENSHOTS to a directory
 to keep pictures of each step.
 """
@@ -226,6 +227,10 @@ class SelfUpdate(unittest.TestCase):
         self.picture(page, "accept")
         confirm.click()
 
+    def release(self, page):
+        page.locator('[class*="st-key-release-open-"]').get_by_role("button").click()
+        return page.locator('[class*="st-key-release-confirm-"]').get_by_role("button")
+
     def rows(self, page):
         """The vertical middle of each header control, as drawn."""
         def middle(locator):
@@ -296,6 +301,32 @@ class SelfUpdate(unittest.TestCase):
             self.picture(page, "ready")
             self.accept(page, review)
 
+            # Accept moved the branch. What is installed, what runs and what a reopened page loads stay as they were.
+            card = page.locator('[class*="st-key-deployment-"]')
+            expect(card).to_contain_text("Accepted, not released", timeout=60000)
+            self.assertEqual(self.repo.head("main"), run["commit"])
+            page.reload()
+            choose_project(page, "rockflow")
+            expect(card).to_contain_text("Accepted, not released", timeout=60000)
+            time.sleep(5)  # Longer than an approved restart waits.
+            same = launcher.read(self.home)
+            self.assertEqual({key: same[key] for key in ("current", "status", "history")},
+                             {key: before[key] for key in ("current", "status", "history")})
+            self.assertEqual(same["loaded"]["process"], before["loaded"]["process"])
+            self.assertFalse((self.home / "releases" / run["commit"]).exists())
+            rows = self.rows(page)
+            self.assertGreater(rows["Settings"] - rows["RockFlow"], 30)
+            self.picture(page, "accepted")
+
+            confirm = self.release(page)
+            confirm.wait_for(timeout=30000)
+            dialog = page.get_by_role("dialog")
+            for text in (self.first, run["commit"], run["candidate_tree"]):
+                expect(dialog).to_contain_text(text)
+            self.picture(page, "release")
+            self.assertEqual(launcher.read(self.home)["current"]["commit"], self.first)  # Looking is not releasing.
+            confirm.click()
+
             state = self.until(lambda state: state["current"]["commit"] != self.first)
             self.assertEqual(state["checked"]["tree"], run["candidate_tree"])
             after = self.until(lambda state: state["status"] == "deployed")
@@ -307,8 +338,7 @@ class SelfUpdate(unittest.TestCase):
 
             # The page the person had open is now the new release.
             expect(page.locator(".st-key-topnav .st-key-project-picker")).to_be_visible(timeout=60000)
-            card = page.locator('[class*="st-key-deployment-"]')  # On the chat it was accepted in.
-            expect(card).to_contain_text("Deployed")
+            expect(card).to_contain_text("Deployed")  # On the chat it was accepted in.
             expect(card).to_contain_text("loaded exactly this commit")
             rows = self.rows(page)
             for name in ("All projects", "Settings", "History", "Chats", "New Chat"):
@@ -336,12 +366,13 @@ class SelfUpdate(unittest.TestCase):
             page.locator("button:visible", has_text="New Chat").first.click()
             page.wait_for_timeout(1000)
             self.accept(page, self.ask(page, NOTE))
-            failed = self.until(lambda state: state["status"] == "deployment_failed", 120)
-            self.assertIn(f"Commit {manual[:12]} is not an accepted candidate", failed["reason"])
-            self.assertEqual(failed["current"], after["current"])
-            self.assertTrue((self.source / NOTE_PATH).is_file())  # Accepted, and said not to be deployed.
-            expect(page.locator('[class*="st-key-deployment-"]')).to_contain_text("Accepted, deployment failed")
-            self.picture(page, "failed")
+            expect(card).to_contain_text("Accepted, not released", timeout=60000)
+            self.assertTrue((self.source / NOTE_PATH).is_file())
+            confirm = self.release(page)
+            expect(page.get_by_role("dialog")).to_contain_text(f"Commit {manual[:12]} is not an accepted candidate")
+            expect(confirm).to_have_count(0)  # It cannot be approved at all.
+            self.picture(page, "refused")
+            self.assertEqual(launcher.read(self.home)["current"], after["current"])
             browser.close()
         self.assertEqual(release.describe(self.home, run["commit"])["label"], "Deployed")
 

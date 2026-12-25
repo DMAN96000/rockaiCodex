@@ -1,14 +1,15 @@
 # One RockFlow that updates itself
 
 One repository, one launcher, one way to deploy. After the import, accepting a verified change to RockFlow's own
-repository publishes it and restarts the dashboard into it. No second approval and no terminal.
+repository moves its development branch and nothing else. Releasing it into the RockFlow you use is a second, separate
+approval in the same chat. No terminal.
 
 ## What is where
 
 | Place | Holds | Who changes it |
 | --- | --- | --- |
 | Source checkout | RockFlow's Git repository. The registered project, and the only source of releases | Accept |
-| Release home | `rockflow_launcher.py`, the notebook, `release.json`, `releases/COMMIT/` | The import and publishing |
+| Release home | `rockflow_launcher.py`, the notebook, `release.json`, `releases/COMMIT/` | The import and a release you approve |
 | Dashboard home | `projects.json`, models, chats, appearance | You, through Settings |
 | Project configurations, run history, private adapters | Wherever they are now | You |
 
@@ -49,9 +50,17 @@ Importing over an installed release keeps that release as the way back, with its
 could not start it is refused: then import into a new release home. An installed release whose files are
 damaged is replaced and not kept, and the import says so. To undo an import, put the saved notebook back: everything it used is unchanged.
 
-## What Accept does
+## Accept, then release
 
-1. It moves the target branch, as before.
+**Accept** moves the target branch, as for every project. The release record, the running dashboard and what a later
+start loads stay the same. The chat says **Accepted, not released**. Several accepted changes can wait and be released
+together.
+
+**Review release…** on that chat shows the installed commit, the commit and tree that would replace it, and every
+accepted change in between. Looking changes nothing. **Release** approves exactly that step, once: after any other
+release, start, failure or rollback it has to be reviewed again. Then RockFlow does the following.
+
+1. It checks that the approval names this step, from the release that is deployed now.
 2. It checks that the way from the deployed commit to this one consists only of recorded acceptances with the reviewed
    trees. A manual commit in between, or a candidate nobody accepted, stops it.
 3. It exports the accepted tree beside the running one and compares its Git tree id.
@@ -62,8 +71,8 @@ damaged is replaced and not kept, and the import says so. To undo an import, put
    long as such a process runs. Every process reports for itself: after a restart an older report no longer counts.
 
 A failure before step 5 changes nothing that runs. A failure after it puts the previous release back, in the same
-process where possible. The chat then says **Accepted, deployment failed** with the reason and offers **Try publishing
-again**. The acceptance stays: the branch has the commit, the dashboard does not run it. `rollback --home RELEASE_HOME`
+process where possible. The chat then says **Accepted, deployment failed** with the reason and offers **Review the
+release again…**. The acceptance stays: the branch has the commit, the dashboard does not run it. `rollback --home RELEASE_HOME`
 returns to the previous release for one that starts but should not stay.
 
 The installed launcher is not replaced by an update, so that it can always start the previous release too. The check in
@@ -84,7 +93,8 @@ A manual commit stays in the way of later updates on purpose. Review that commit
 
 **The one integration check.** Open Settings: the last line names the running release and says whether RockFlow can
 restart itself here. Then send the request in [`example/self_update/request.txt`](example/self_update/request.txt),
-approve its checks and accept it. Expect the controls on the title's row and "Deployed" without touching a terminal. If
+approve its checks and accept it. Expect "Accepted, not released" and an unchanged page. Then review and confirm the
+release. Expect the controls on the title's row and "Deployed" without touching a terminal. If
 the page does not come back within a minute, restart the Preview: `status` then shows whether the process loaded it.
 
 ## Rehearsing it
