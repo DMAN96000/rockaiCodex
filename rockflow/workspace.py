@@ -10,6 +10,7 @@ Layout of the home directory (default ~/.rockflow/dashboard, or ROCKFLOW_DASHBOA
     projects.json        {"projects": [{"id", "config", "name"?}]}        config relative to home or absolute
     models.json          {"models": [{"name", "api_type", "deployment", "max_output_tokens"?, "timeout"?}],
                           "automatic": {"questions": name, "changes": name}?, "default": "Automatic" | name?}
+    capacity.json        what tasks running at once share; see rockflow.capacity. Optional.
     conversations.json   index written by this module
     sessions/<id>/       one engine conversation session per dashboard conversation
 
@@ -18,7 +19,7 @@ configs it registers and backups/ for the previous version of every file it repl
 
 This module never imports Streamlit.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import json
 import os
@@ -27,7 +28,8 @@ import re
 import threading
 import time
 
-from . import attachments as screenshots, release, ui_observations
+from . import attachments as screenshots, capacity, release, ui_observations
+from .capacity import SHARED
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
                            separate, smaller_step, started)
 from .engine import has_candidate  # noqa: F401  (the dashboard asks it of a run)
@@ -131,7 +133,9 @@ def _tail_events(directory, limit=65536):
 
 def _model_wait(events):
     """A retry records temporary_failure, optional transport metadata, then a fresh model_call."""
-    recent = (event for event in reversed(events) if event.get("stage") != "context_compacted")
+    # A call that first waited for another task's request began when it went on.
+    began = events[-1].get("time") if events and events[-1].get("stage") == "waited" else None
+    recent = (event for event in reversed(events) if event.get("stage") not in ("context_compacted", "waiting", "waited"))
     latest = next(recent, {})
     call = latest.get("stage") == "model_call"
     failure = next(recent, {}) if call else latest
@@ -152,7 +156,7 @@ def _model_wait(events):
               "Retrying after a timeout" if retry else "Waiting on the model")
     if call:
         try:
-            elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(latest["time"])
+            elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(began or latest["time"])
         except (KeyError, TypeError, ValueError):
             pass  # Older or incomplete timestamps still identify the phase.
         else:
@@ -177,6 +181,12 @@ def _check_progress(event):
     return " · ".join(parts)
 
 
+WAITING = {"checks": "Waiting for another project's checks to finish",
+           "model_requests": "Waiting for another project's model requests",
+           "requests_per_minute": "Waiting for the model requests allowed each minute",
+           "tokens_per_minute": "Waiting for the tokens allowed each minute"}
+
+
 def live_stage(run, run_directory, turn_directory=None):
     """Which plain-English stage a running task is in, from its newest recorded events."""
     directory = run_directory or turn_directory
@@ -185,6 +195,10 @@ def live_stage(run, run_directory, turn_directory=None):
     attempt = len((run or {}).get("attempts", []))
     for event in reversed(events):
         stage = event.get("stage")
+        if stage == "waiting" and event is events[-1]:
+            key = "checking" if event.get("waiting_for") == "checks" else {"implement": "implementing", "review": "checking"}.get(
+                event.get("role"), "investigating")
+            return key, WAITING.get(event.get("waiting_for"), "Waiting for another task")
         if stage == "inspection" or ((run or {}).get("kind") == "analysis" and stage in ("git", "git_result")):
             return "investigating", "Reading locally"
         if stage == "model_call":
@@ -346,10 +360,12 @@ def task_status(view, *, live=False, eligibility=None):
 
 
 class TaskRunner:
-    """Runs one task at a time in a background thread so the dashboard stays responsive.
+    """Runs tasks in background threads so the dashboard stays responsive: one at a time in a repository, and as many
+    projects at once as capacity.json allows (two by default).
 
     The engine writes its records as it goes, so the dashboard shows progress by reading them.
-    Continue uses the saved records. An interrupted analysis can repeat inspections.
+    Continue uses the saved records. An interrupted analysis can repeat inspections. A message for one project more waits
+    here, in memory only, until a project finishes; it is recorded when it starts.
     """
 
     BUSY = ("RockFlow is working on a task. Project and model settings can be saved when it finishes, so the "
@@ -357,23 +373,53 @@ class TaskRunner:
 
     def __init__(self):
         self._guard = threading.Lock()
-        self._thread = None
-        self._job = None
+        self._changed = threading.Condition(self._guard)
+        self._jobs = {}  # Conversation id to {"job", "uses", "work", "running"}, in the order they were sent.
         self._testing = 0
         self._critical = 0
+        self.closing = False
+        self._projects = capacity.DEFAULTS["projects"]
         self.errors = {}
 
+    def jobs(self, *, locked=False):
+        """Every task running or waiting for its turn, oldest first. locked: the caller is inside exclusive()."""
+        with nullcontext() if locked else self._guard:
+            return [dict(entry["job"], waiting=not entry["running"]) for entry in self._jobs.values()]
+
     def active(self):
+        """The task that has run longest, or None. For what no task may be running beside, such as a settings write."""
+        return next(iter(self.jobs()), None)
+
+    def taken(self, workspace, project_id):
+        """The task that keeps a new one from starting in this project, because it uses the same repository or records."""
+        jobs = self.jobs()
+        if not jobs:
+            return None
+        found = next((job for job in jobs if job["project"] == project_id), None)
+        if found:
+            return found
+        uses = workspace.uses(project_id)
         with self._guard:
-            return dict(self._job) if self._thread and self._thread.is_alive() else None
+            return next((dict(entry["job"]) for entry in self._jobs.values() if _shares(entry["uses"], uses)), None)
 
     @contextmanager
     def exclusive(self):
-        """Hold off new tasks during a settings write, and refuse the write while a task runs."""
+        """Hold off new tasks during a settings write, and refuse the write while a task runs or waits."""
         with self._guard:
-            if self._thread and self._thread.is_alive():
+            if self._jobs:
                 raise Stop(self.BUSY, category="busy")
             yield
+
+    @contextmanager
+    def last_tasks(self):
+        """From here on no new task is accepted: this process is about to be replaced. What was accepted still runs."""
+        with self._guard:
+            self.closing = True
+        try:
+            yield
+        finally:
+            with self._guard:
+                self.closing = False
 
     @contextmanager
     def uninterrupted(self):
@@ -394,7 +440,7 @@ class TaskRunner:
     def testing(self, what="Test the model"):
         """Mark a model or check test as running: no task starts meanwhile, and none may be running now."""
         with self._guard:
-            if self._thread and self._thread.is_alive():
+            if self._jobs:
                 raise Stop(f"RockFlow is working on a task. {what} when it finishes.", category="busy")
             self._testing += 1
         try:
@@ -406,13 +452,17 @@ class TaskRunner:
     def start(self, workspace, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None, *, review=None,
               scope_confirmation=None):
         """attachment is one PNG screenshot, as bytes. It is handed to the task and is never part of the job."""
+        project = workspace.conversation(conversation_id)["project"]
+        uses, limits = workspace.uses(project), workspace.capacity()
         with self._guard:
+            if self.closing:
+                raise Stop("RockFlow is about to restart. Send this again when the page is back.")
             if self._testing:
                 raise Stop("A model test is running. Try again in a moment.")
-            if self._thread and self._thread.is_alive():
-                raise Stop("RockFlow is already working on a task. One task runs at a time.")
+            if any(_shares(entry["uses"], uses) for entry in self._jobs.values()):
+                raise Stop("RockFlow is already working on a task in this project. One task runs at a time in each project.")
             self.errors.pop(conversation_id, None)
-            job = {"conversation": conversation_id, "message": message, "model": model, "started": now()}
+            job = {"conversation": conversation_id, "project": project, "message": message, "model": model, "started": now()}
             extra = {}
             if scope_confirmation is not None:
                 extra["scope_confirmation"] = scope_confirmation
@@ -426,17 +476,53 @@ class TaskRunner:
                     workspace.send(conversation_id, message, model, selection=selection, **extra)
                 except Exception as exc:  # Report it to the dashboard; never take the server down.
                     self.errors[conversation_id] = str(exc) or type(exc).__name__
+                finally:
+                    with self._guard:
+                        self._jobs.pop(conversation_id, None)
+                        self._start_next()
+                        self._changed.notify_all()
 
-            self._job = job
-            self._thread = threading.Thread(target=work, name="rockflow-task", daemon=True)
-            self._thread.start()
+            SHARED.configure(limits)
+            self._projects = limits["projects"]
+            self._jobs[conversation_id] = {"job": job, "uses": uses, "work": work, "running": False}
+            self._start_next()
             return job
 
+    def _start_next(self):
+        """Start what waits, oldest first, while there is room. Holds the guard. No two entries share a repository."""
+        for conversation_id, entry in list(self._jobs.items()):
+            if sum(other["running"] for other in self._jobs.values()) >= self._projects:
+                return
+            if entry["running"]:
+                continue
+            thread = threading.Thread(target=entry["work"], name="rockflow-task", daemon=True)
+            entry["running"] = True
+            try:
+                thread.start()
+            except RuntimeError as exc:  # The system gave no thread: the place must not stay taken.
+                del self._jobs[conversation_id]
+                self.errors[conversation_id] = f"The task could not start: {exc}"
+
+    def cancel(self, conversation_id):
+        """Take back a message that still waits for its turn. False when it already started or is gone."""
+        with self._guard:
+            entry = self._jobs.get(conversation_id)
+            if not entry or entry["running"]:
+                return False
+            del self._jobs[conversation_id]
+            self._changed.notify_all()
+            return True
+
     def wait(self, timeout=None):
-        thread = self._thread
-        if thread:
-            thread.join(timeout)
-        return not (thread and thread.is_alive())
+        """Wait until nothing runs or waits any more."""
+        with self._guard:
+            return self._changed.wait_for(lambda: not self._jobs, timeout)
+
+
+def _shares(one, other):
+    """Whether two projects use the same repository, or records of which one holds the other's."""
+    return one["repository"] == other["repository"] or any(
+        a == b or a in b.parents or b in a.parents for a, b in ((one["storage"], other["storage"]),))
 
 
 RUNNER = TaskRunner()
@@ -516,6 +602,28 @@ class Workspace:
         if entry["error"]:
             raise Stop(entry["error"])
         return open_project(entry["config"])
+
+    def capacity(self):
+        """What tasks running at once may use together: capacity.json, or the defaults."""
+        return capacity.read(self.home / "capacity.json")
+
+    def uses(self, project_id):
+        """The physical repository and the run storage of a project, however its settings name them.
+
+        A symlink and a linked worktree lead to the same Git directory as the checkout they belong to. A project whose
+        settings cannot be read starts nothing, so it stands for itself.
+        """
+        entry = self.project(project_id)
+        if entry["error"]:
+            alone = self.home / "projects" / ("unreadable-" + project_id)
+            return {"repository": alone, "storage": alone}
+        storage = Path(entry["storage"]).resolve()
+        repo = Path(entry["repo"])
+        try:
+            repository = (repo / GitRepo(repo).output("rev-parse", "--git-common-dir")).resolve()
+        except (Stop, OSError):
+            repository = repo.resolve()
+        return {"repository": repository, "storage": storage}
 
     # ---------------------------------------------------------------- models
     def models(self):
@@ -711,8 +819,8 @@ class Workspace:
     def view(self, conversation_id, runner=RUNNER):
         """Everything the dashboard needs for one conversation, in one read."""
         conversation = self.conversation(conversation_id)
-        job = runner.active()
-        live = bool(job and job["conversation"] == conversation_id)
+        job = next((job for job in runner.jobs() if job["conversation"] == conversation_id), None)
+        live = bool(job and not job["waiting"])
         turns = self.turns(conversation_id, live=live)
         error = runner.errors.get(conversation_id)
         for index, turn in enumerate(turns):
@@ -722,7 +830,8 @@ class Workspace:
                 turn["recovery"] = self.candidate_report(conversation["project"], turn["run"]["id"])
             turn["status"] = task_status(turn, live=live and latest)
         return {"conversation": conversation, "turns": turns, "live": live, "job": job, "error": error,
-                "busy_elsewhere": bool(job) and not live}
+                "waiting": bool(job) and not live,
+                "busy_elsewhere": not job and bool(runner.taken(self, conversation["project"]))}
 
     # ---------------------------------------------------------------- acting
     def send(self, conversation_id, message, model=AUTOMATIC, selection=None, attachment=None, *, review=None,

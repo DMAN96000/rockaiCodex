@@ -271,8 +271,12 @@ def main():
         sheets.append(theme.swatch_css())
     st.markdown("<style>" + "\n".join(sheets) + "</style>", unsafe_allow_html=True)
 
+    def taken():
+        """The task that keeps this project from starting another, or None. Another project's task does not."""
+        return RUNNER.taken(ws, project["id"])
+
     def start(message, model=None, selection=None, attachment=None, *, scope_confirmation=None):
-        """Hand one message to the background runner. One task runs at a time.
+        """Hand one message to the background runner. One task runs at a time in a project.
 
         selection is the binding of the option a button showed (rockflow.items.binding). The engine checks it like
         a typed choice; a binding from an answer that is no longer the latest one starts nothing.
@@ -476,7 +480,7 @@ def main():
     def option_action(item, turn, latest, key_prefix):
         if latest and item["button"]:
             prefix = key_prefix if item["kind"] == V.actions.IMPLEMENT else key_prefix.replace("do", "plan")
-            st.button(item["button"], key=f"{prefix}-{turn['id']}-{item['number']}", disabled=bool(RUNNER.active()),
+            st.button(item["button"], key=f"{prefix}-{turn['id']}-{item['number']}", disabled=bool(taken()),
                       on_click=start, args=(item["message"],), kwargs={"selection": item["selection"]})
 
     def change_preview(turn, item):
@@ -564,7 +568,7 @@ def main():
         if latest and hint and (shown or V.needs_refresh(turn) or hint == V.SCREENSHOT_HINT):
             st.caption(md(hint))
         if latest and V.needs_refresh(turn):
-            st.button("Refresh this answer", key=f"{key_prefix.replace('do', 'refresh')}-{turn['id']}", disabled=bool(RUNNER.active()),
+            st.button("Refresh this answer", key=f"{key_prefix.replace('do', 'refresh')}-{turn['id']}", disabled=bool(taken()),
                       on_click=start, args=("refresh",))
 
     def candidate_state(run, latest, status):
@@ -654,7 +658,7 @@ def main():
             if (blocked or (accepted and latest)) and status["detail"]:
                 st.caption(md(status["detail"]))
             if latest and status.get("recheck_request"):
-                st.button("Recheck original request", key=f"recheck-{turn['id']}", disabled=bool(RUNNER.active()),
+                st.button("Recheck original request", key=f"recheck-{turn['id']}", disabled=bool(taken()),
                           on_click=start, args=("--new " + run["request"],))
             if previews:
                 st.markdown(f"{V.plural(previews, 'HTML preview')} to look at. Say which one to continue with.")
@@ -689,7 +693,7 @@ def main():
         if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
             st.code(diff, language="diff")
             st.button("Approve this expectation change and run checks",
-                      key=f"expectation-review-{run['id']}-{decision['digest'][:16]}", disabled=bool(RUNNER.active()),
+                      key=f"expectation-review-{run['id']}-{decision['digest'][:16]}", disabled=bool(taken()),
                       on_click=start, args=(protected_expectations.reply(decision),))
         else:
             st.warning("The recorded review diff is unavailable. Start a fresh request.")
@@ -701,7 +705,7 @@ def main():
         with st.container(horizontal=True, key=f"recovery-{turn['id']}", gap="small"):
             if possible:
                 st.button("Revalidate using current settings", key=f"revalidate-{turn['id']}", type="primary",
-                          disabled=bool(RUNNER.active()), on_click=start, args=("revalidate",),
+                          disabled=bool(taken()), on_click=start, args=("revalidate",),
                           help="Starts a new run with this exact implementation. Every check, the independent review and "
                                "each approval are made again. Nothing is accepted by it.")
             if report["source"]["recoverable"]:
@@ -759,7 +763,7 @@ def main():
                 if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
                     st.code(diff, language="diff")
                     st.button("Approve this candidate to run checks", key=f"test-review-{run['id']}-{tree}",
-                              disabled=bool(RUNNER.active()), on_click=start,
+                              disabled=bool(taken()), on_click=start,
                               args=(f"Run reviewed tests {run['id']} {tree}",))
                 else:
                     st.warning("The recorded review diff is unavailable. Start a fresh request.")
@@ -773,7 +777,7 @@ def main():
                     rows = requested_checks.requested_examples(turn["message"])
                     st.code("\n".join(map(requested_checks.describe, rows)), language="text", wrap_lines=True)
                     st.button("Use these exact examples in this project", key=f"confirm-scope-{turn['id']}",
-                              disabled=bool(RUNNER.active()), on_click=start, args=(requested_checks.PROJECT_SCOPE_REPLY,),
+                              disabled=bool(taken()), on_click=start, args=(requested_checks.PROJECT_SCOPE_REPLY,),
                               kwargs={"scope_confirmation": choice})
                 else:
                     st.caption("Answer in the box below.")
@@ -786,7 +790,7 @@ def main():
                 for finding in V.open_findings(run):
                     st.markdown(f"**{md(finding.get('id', ''))}** `{finding['path']}`  \n{md(finding['issue'])}")
                 if latest:
-                    st.button("Continue", key=f"continue-{turn['id']}", type="primary", disabled=bool(RUNNER.active()),
+                    st.button("Continue", key=f"continue-{turn['id']}", type="primary", disabled=bool(taken()),
                               on_click=start, args=("continue",), help="Restores this candidate, corrects the open "
                                                                      "findings and has it reviewed again.")
         elif key == "stopped":
@@ -807,12 +811,12 @@ def main():
             if latest and turn.get("recovery"):
                 recovery(turn, run, turn["recovery"])
             if latest and status.get("continuable"):
-                st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(RUNNER.active()),
+                st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(taken()),
                           on_click=start, args=("continue",))
             if latest and blocker:
                 made = has_candidate(run)
                 st.button("Abandon this candidate" if made else "Close this request", key=f"abandon-{turn['id']}",
-                          type="tertiary", disabled=bool(RUNNER.active()), on_click=start, args=("abandon",),
+                          type="tertiary", disabled=bool(taken()), on_click=start, args=("abandon",),
                           help=("Ends this candidate. " if made else "Ends this request. ")
                           + "Its record is kept and nothing is written to the target branch.")
         elif key in ("ready", "accepted"):
@@ -864,6 +868,31 @@ def main():
         if not view["live"]:
             st.rerun()
 
+    @st.fragment(run_every=2)
+    def other_work(conversation_id, shown):
+        """What RockFlow is doing beside this conversation, one line each, with the way there."""
+        jobs = RUNNER.jobs()
+        if [(job["conversation"], job["waiting"]) for job in jobs] != shown:
+            st.rerun()  # One started or finished: what this page may start has changed.
+        names = {item["id"]: item["name"] for item in projects}
+        for job in jobs:
+            if job["conversation"] == conversation_id:
+                if job["waiting"]:
+                    with st.container(horizontal=True, key="own-wait", vertical_alignment="center", gap="small"):
+                        st.caption("Your message waits: other projects are being worked on. It starts by itself "
+                                   "while RockFlow stays open.")
+                        st.button("Take it back", key="cancel-wait", type="tertiary",
+                                  on_click=RUNNER.cancel, args=(conversation_id,))
+                continue
+            st.button(f"{'Waiting' if job['waiting'] else 'Working'} in {md(names.get(job['project'], job['project']))}: "
+                      + md(nav_title(job["message"] or "Review", 60)), key=f"other-{job['conversation']}", type="tertiary",
+                      on_click=go_to_job, args=(job["project"], job["conversation"]))
+
+    def go_to_job(project_id, conversation):
+        if project_id != S.get("project"):
+            select_project(project_id)
+        choose_conversation(conversation)
+
     def composer(view):
         labels, default = ws.model_options()
         # Streamlit drops a widget's state on runs where it is not shown, so the choice lives in its own key.
@@ -877,11 +906,12 @@ def main():
         status = turn["status"] if turn else None
         pending = (status and status["key"] in ("needs_answer", "review_blocked", "stopped") and not view["live"]
                    and not status.get("abandoned"))
-        busy = RUNNER.active()
+        busy = taken()
         if view and view["live"]:
             placeholder = "RockFlow is working…"
         elif busy:
-            placeholder = "RockFlow is working in another conversation…"
+            placeholder = ("Your message is waiting for its turn…" if view and view["waiting"] else
+                           "RockFlow is working in another conversation of this project…")
         elif turn and turn.get("settings_changed"):
             placeholder = "This conversation started under earlier settings. Start a new conversation to continue."
         elif not turn:
@@ -987,7 +1017,7 @@ def main():
             st.text_area(reviews.PRESETS[preset].focus_label + " (optional)", key="review_focus", max_chars=2000)
         st.caption("Run reviews the selected project’s source in a new read-only chat. "
                    "Findings and evidence appear in Details.")
-        attaching, busy = S.get("attach_open"), RUNNER.active()
+        attaching, busy = S.get("attach_open"), taken()
         if attaching:
             st.info("Finish or remove the staged screenshot in the composer before starting a review.")
         elif busy:
@@ -1200,7 +1230,7 @@ def main():
                        "Shown without scripts, forms or network access.")
         latest = turn["id"] == S.get("_latest_turn")
         st.button(f"Continue with {chosen['path'].rsplit('/', 1)[-1]}", key=f"pick-{turn['id']}",
-                  disabled=not latest or bool(RUNNER.active()), on_click=start,
+                  disabled=not latest or bool(taken()), on_click=start,
                   args=(f"Continue with {chosen['path']}",),
                   help=None if latest else "Only the latest task in a conversation can continue.")
 
@@ -1285,7 +1315,7 @@ def main():
         if eligibility["eligible"]:
             st.markdown("Eligible for acceptance now.")
             st.button("Review and accept…", type="primary", key=f"accept-open-{turn['id']}",
-                      disabled=bool(RUNNER.active()), on_click=open_accept, args=(run["id"],))
+                      disabled=bool(taken()), on_click=open_accept, args=(run["id"],))
         else:
             for blocker in eligibility.get("blockers", []):
                 message = blocker["message"]
@@ -1374,7 +1404,7 @@ def main():
                 st.markdown(f"- {md(wording['open item', item['number']])} :gray[· {item['tag']}]")
                 if latest and item["button"]:
                     st.button(item["button"], key=f"panel-experiment-{turn['id']}-{item['number']}", type="tertiary",
-                              disabled=bool(RUNNER.active()), on_click=start, args=(item["message"],))
+                              disabled=bool(taken()), on_click=start, args=(item["message"],))
         if verification and verification != "No report-wide check was suggested.":
             label("Suggested verification")
             st.markdown(md(verification))
@@ -1546,8 +1576,8 @@ def main():
                         st.error(md(current["error"]))
                     else:
                         header(None)
-                    if RUNNER.active() and not (current and current["live"]):
-                        st.caption("RockFlow is working in another conversation. One task runs at a time.")
+                    if any(job["conversation"] != conversation_id or job["waiting"] for job in RUNNER.jobs()):
+                        other_work(conversation_id, [(job["conversation"], job["waiting"]) for job in RUNNER.jobs()])
                 if sheet or S.get("view") == "settings":
                     with st.container(key="drawer"):
                         if S.get("view") == "settings":

@@ -31,6 +31,7 @@ from .verification import (assets_blocker, change_intent, changed_baseline_asset
                            inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, partial_run, partial_statement, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
 from .verification import characterization, characterization_intent, characterized, characterizes, tests_only
 from .verification import _BLOCK, _test_id, assertion_values, reproduction
+from .capacity import SHARED
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
                     finish_reason, input_capacity, model_object, model_selection, response_shape, usage_counts)
 
@@ -843,7 +844,8 @@ class Engine:
             sent.update(carrying)
             attempt = record.state.get("attempts")
             attempt = len(attempt) + (role == "implement") if role in ("implement", "review") and isinstance(attempt, list) else 0
-            record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
+            sent_bytes = len(json.dumps(payload, ensure_ascii=True))
+            record.note("model_call", role=role, adapter=self.model.label, context_bytes=sent_bytes,
                         observation_pages=len(pages), observation_bytes=len(json.dumps(pages, ensure_ascii=True)) if pages else 0,
                         instruction_bytes=len(system.encode("utf-8")), source_characters=sum(size[1] for size in carrying.values()),
                         source_characters_again=again, request_call=call, retry=temporary_tries, correction=invalid, **({"attempt": attempt} if attempt else {}),
@@ -853,9 +855,14 @@ class Engine:
             record.state.pop("model_diagnostic", None)
             started = time.monotonic()
             try:
-                # Every other call keeps the three-argument form every adapter has always been given.
-                reply = (self.model.complete(role, system, payload, attachments=images) if images
-                         else self.model.complete(role, system, payload))
+                with SHARED.model(len(system.encode("utf-8")) + sent_bytes, self._waiting(record, role)) as place:
+                    started = time.monotonic()  # Waiting for a place is no part of the call.
+                    # Every other call keeps the three-argument form every adapter has always been given.
+                    reply = (self.model.complete(role, system, payload, attachments=images) if images
+                             else self.model.complete(role, system, payload))
+                    counts, _ = usage_counts((getattr(self.model, "last_call", None) or {}).get("usage"))
+                    if "total" in counts:
+                        place.used(counts["total"])
             except TemporaryFailure as exc:
                 if review_call is not None:
                     review_call["result"] = "temporary failure"
@@ -1375,7 +1382,8 @@ class Engine:
                 examples = literal_cases(repo, tree, check.regression_cases)
             if suite:
                 groups, listed, whole = self._groups(repo, record, tree, admission, coverage)
-            with (nullcontext() if groups else repo.snapshot(tree, record.directory)) as snapshot:
+            with SHARED.check(self._waiting(record)), (
+                    nullcontext() if groups else repo.snapshot(tree, record.directory)) as snapshot:
                 invoked = True
                 started = time.monotonic()
                 if groups:
@@ -1434,6 +1442,12 @@ class Engine:
             kept[kept_as] = outcome
             save(record.directory / self.KEPT_CHECKS, kept)
         return outcome
+
+    @staticmethod
+    def _waiting(record, role=None):
+        """Records that this task waits for a place another one holds, for which, and that it goes on."""
+        who = {"role": role} if role else {}
+        return lambda limit: record.note("waiting", waiting_for=limit, **who) if limit else record.note("waited", **who)
 
     def _runner_result(self, check, snapshot, progress):
         # Only RockFlow's own runner reports what a check printed so far. An adapter's runner keeps its own contract.

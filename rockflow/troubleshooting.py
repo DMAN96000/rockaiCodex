@@ -259,6 +259,8 @@ _LOCAL_STEPS = {
     "environment_changed": "Checks run with something else now: earlier results dropped",
     "baseline_not_reusable": "Earlier result of the original not usable",
     "check_progress": "Local check running", "verification_unfinished": "Local check ran out of time",
+    "excerpts_released": "Excerpts the model no longer needs left out", "reads_supplied": "Known evidence supplied",
+    "waiting": "Waiting for a place another task holds", "waited": "The place was free: going on",
     "check_start": "Local check started", "check_result": "Local check finished",
     "reviewed": "Review recorded", "finalizing": "Saving reviewed candidate",
 }
@@ -368,7 +370,7 @@ def _activity(directory):
                     if stage in _LOCAL_STEPS and stage not in ("git", "git_result"):
                         lines.append(f"- {last}")
                 # The engine may log the exception immediately before the adapter's finally block.
-                if stage not in ("model_call", "model_failed", "temporary_failure"):
+                if stage not in ("model_call", "model_failed", "temporary_failure", "waiting", "waited"):
                     pending = None
     except (OSError, ValueError, RecursionError):
         lines.append("Event history incomplete or unavailable.")

@@ -340,18 +340,19 @@ def restart(runner, *, delay=3, replace=os.execv, wait=time.sleep):
 
     def work():
         wait(delay)  # The page shows the outcome of Accept first.
-        while True:
-            try:
-                # No task, settings write, Accept or publication may be cut off, and none may start now.
-                with runner.exclusive():
-                    if not runner.uninterruptible():
-                        sys.stdout.flush()
-                        sys.stderr.flush()
-                        replace(sys.executable, argv)
-                        return
-            except Stop:
-                pass
-            wait(1)
+        with runner.last_tasks():  # Nothing new is accepted now, or a second project could keep this waiting for ever.
+            while True:
+                try:
+                    # No task, settings write, Accept or publication may be cut off, and none may start now.
+                    with runner.exclusive():
+                        if not runner.uninterruptible():
+                            sys.stdout.flush()
+                            sys.stderr.flush()
+                            replace(sys.executable, argv)
+                            return
+                except Stop:
+                    pass
+                wait(1)
 
     threading.Thread(target=work, name="rockflow-restart", daemon=True).start()
     return True
