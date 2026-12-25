@@ -996,11 +996,11 @@ def main():
         if not attempts:
             st.markdown("No checks have run yet.")
             return
-        rows = ["| Check | Result | Tests | Tested revision |", "| --- | --- | --- | --- |"]
+        rows = ["| Check | Result | Tests | Time | Tested revision |", "| --- | --- | --- | --- | --- |"]
         for row in attempts[-1]["checks"]:
             count = "–" if row.get("tests_run") is None else V.plural(row["tests_run"], "test") + (
                 f", {row['tests_skipped']} skipped" if row.get("tests_skipped") else "")
-            rows.append(f"| `{row['name']}` | {V.check_outcome(row)} | {count} | `{row.get('tree') or 'unrecorded'}` |")
+            rows.append(f"| `{row['name']}` | {V.check_outcome(row)} | {count} | {V.check_time(row) or '–'} | `{row.get('tree') or 'unrecorded'}` |")
         st.markdown("\n".join(rows))
         baseline = list((run.get("baseline_checks") or {}).values())
         if baseline:

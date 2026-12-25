@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 
 from .case_data import regression_preflight
+from .check_setup import best_start, describe
 from .core import Check, Settings, Stop, load, scoped
 from .git import GitRepo
 
@@ -154,7 +155,9 @@ def regression_check(interpreter, suite, files, tests):
     """The check `register` generates for a unittest or pytest suite."""
     argv = [str(interpreter), "-m", suite]
     if suite == "unittest":
-        argv += ["discover", "-v", "-b", "-s", "tests" if tests and all(p.startswith("tests/") for p in tests) else "."]
+        # Where unittest really collects them: it does not enter a directory that is no package from the one above.
+        usual = "tests" if tests and all(p.startswith("tests/") for p in tests) else "."
+        argv += ["discover", "-v", "-b", "-s", best_start(files, preferred=usual) or usual]
     return dict(name="regression", argv=argv, kind="behavioral", baseline=True, visibility="visible",
                 purpose="Run the project's test suite.", applies_when="Every implementation change.",
                 failure_report="Report discovery count, failing test names and the failure excerpt.",
@@ -248,6 +251,10 @@ def register(args):
     print("Read patterns:", raw["read"], "\nWrite patterns:", raw["write"])
     for check in checks:
         print(check["name"], json.dumps(check["argv"]))
+    tracked = GitRepo(Path(found["root"])).entries(found["head"])
+    for check in checks:
+        if describe(check["argv"], tracked):
+            print(f"Test discovery of {check['name']}: {describe(check['argv'], tracked)}")
     if not checks:
         print("No behavioral check discovered. Use --checks-from to supply project checks.")
     try:

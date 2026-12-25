@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 from .case_data import displayed_proof
+from .check_setup import RESULTS, check_time
 from .continuity import describe as describe_follow_up
 from .memory import notes_path
 from .core import Settings, Stop, load
@@ -61,6 +62,8 @@ def show_change(engine, state):
         if state.get("commit_message"):
             print("Commit message: " + state["commit_message"].splitlines()[0])
         print(f"Verification: {state['verification']}")
+        if state.get("regression_coverage"):
+            print("Regression coverage: " + state["regression_coverage"]["statement"])
         show_proof(state)
     if state["status"] == "analyzed":
         print(json.dumps(state["analysis"], ensure_ascii=True, indent=2))
@@ -89,6 +92,8 @@ def show_change(engine, state):
         for result in attempt.get("checks", []):
             if result.get("tests_run") is not None:
                 print(f"  {result['name']} ran {result['tests_run']} tests ({result['tests_skipped']} skipped)")
+            if check_time(result):
+                print(f"  {result['name']} took {check_time(result)}")
             if result.get("evidence_error"):
                 print(f"  {result['name']}: {result['evidence_error']}")
     if state.get("test_review_tree"):
@@ -100,6 +105,17 @@ def show_change(engine, state):
         if smaller_step(state):
             print(smaller_step(state).replace("--new", "talk --new"))
     return 0 if state["status"] in ("ready", "no_change", "analyzed") else 2
+
+
+def show_checks(report):
+    print(f"Checked the base branch at {report['base'][:12]}. Nothing in the project was changed.")
+    for row in report["checks"]:
+        count = "" if row["tests_run"] is None else f", {row['tests_run']} tests, {row['tests_skipped']} skipped"
+        print(f"{row['name']}: {RESULTS[row['result']]}{count}" + (f" ({check_time(row)})" if check_time(row) else ""))
+        if not row["verified"]:
+            print((row["error"] + "\n" + row["output"][-1200:]).strip())
+    print("Regression coverage: " + report["coverage"]["statement"])
+    return 0 if report["checks"] and all(row["verified"] for row in report["checks"]) else 2
 
 
 def show_turn(engine, result):
@@ -275,6 +291,8 @@ def main(argv=None):
     analysis = commands.add_parser("analyze")
     analysis.add_argument("request")
     commands.add_parser("weekly")
+    commands.add_parser("check", help="Run the configured checks once on the base branch and say what they showed. "
+                                      "No model is called")
     status = commands.add_parser("status")
     status.add_argument("id")
     resume = commands.add_parser("resume")
@@ -311,7 +329,7 @@ def main(argv=None):
             engine = setup(config)
             print(f"Demo adapter: {engine.model.label}")
             return show_weekly(engine, engine.weekly()) if args.weekly else show_change(engine, engine.change(REQUEST))
-        engine = setup(args.config, require_model=args.command != "status")
+        engine = setup(args.config, require_model=args.command not in ("status", "check"))
         if args.command == "change":
             if args.from_config and not args.from_analysis:
                 raise Stop("--from-config requires --from-analysis")
@@ -323,6 +341,8 @@ def main(argv=None):
                                                      reproduction=args.reproduce_only))
         if args.command == "analyze":
             return show_change(engine, engine.analyze(args.request))
+        if args.command == "check":
+            return show_checks(engine.validate_checks())
         if args.command == "weekly":
             return show_weekly(engine, engine.weekly())
         if args.command == "resume":

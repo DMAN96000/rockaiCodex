@@ -8,7 +8,7 @@ import json
 import re
 import time
 
-from . import actions, continuity, evolution, protected_expectations, requested_checks, reviews, ui_observations, ui_requests
+from . import actions, check_setup, continuity, evolution, protected_expectations, requested_checks, reviews, ui_observations, ui_requests
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -920,6 +920,8 @@ class Engine:
         record.note("check_start", tree=tree, name=check.name, kind=check.kind, argv=check.argv, timeout=check.timeout)
         invoked = False
         examples = []
+        started = None
+        elapsed = None
         try:
             if not self._check_permitted(repo, record, tree, admission, reviewed_paths):
                 raise Stop("This snapshot contains material outside this check's approved inputs.", category="policy")
@@ -927,6 +929,7 @@ class Engine:
                 examples = literal_cases(repo, tree, check.regression_cases)
             with repo.snapshot(tree, record.directory) as snapshot:
                 invoked = True
+                started = time.monotonic()
                 if observe:
                     approved = record.state.get("approved_test_tree")
                     grant = record.state.get("approved_call_observation") or {}
@@ -940,6 +943,7 @@ class Engine:
                     result = self.runner.run(check, snapshot, observe=observe)
                 else:
                     result = self.runner.run(check, snapshot)
+                elapsed = round(time.monotonic() - started, 1)
             if not isinstance(result, Result) or (result.code is not None and type(result.code) is not int):
                 raise Stop("Command runner must return a Result with an integer exit code or None")
             if type(result.output_complete) is not bool:
@@ -949,7 +953,7 @@ class Engine:
             if len(result.output.encode("utf-8")) > CHECK_OUTPUT_BYTES or result.output.startswith("[earlier output omitted]"):
                 raise Stop("Check output exceeded the evidence limit or was truncated by the runner.")
         except Stop as exc:
-            result = Result(None, "", str(exc))
+            result = Result(None, "", str(exc), stopped="output" if str(exc).startswith("Check output exceeded") else "")
         except Exception as exc:
             result = Result(None, "", f"Command adapter failed ({type(exc).__name__})")
         evidence = check_evidence(check, result)
@@ -963,6 +967,7 @@ class Engine:
             "code": result.code, "output": output, "error": (result.error or evidence["evidence_error"])[:2000],
             "executed_argv": result.executed_argv,
             "output_digest": sha256(result.output.encode("utf-8", "surrogatepass")).hexdigest(),
+            "timeout": check.timeout, "elapsed_seconds": elapsed,
             "observed_failure_line": bool(check.failure_line and check.failure_line in result.output.splitlines()),
             **evidence,
         }
@@ -999,6 +1004,7 @@ class Engine:
             gaps = [name for name, status in statuses.items() if status != "ok"]
             if result.code == 0 and gaps:
                 outcome["error"] = "Missing passing evidence for regression examples: " + ", ".join(gaps)
+        outcome["result"] = check_setup.classify(check, result, outcome)
         record.note("check_result", **outcome)
         if (kept_as and invoked and outcome["code"] == 0 and not outcome["error"]
                 and outcome.get("inventory_complete", True)):
@@ -1008,6 +1014,56 @@ class Engine:
             kept[kept_as] = outcome
             save(record.directory / self.KEPT_CHECKS, kept)
         return outcome
+
+    def validate_checks(self):
+        """Run every configured check once on the base branch as it is, and say what each one really showed.
+
+        For the operator, before a new command is relied on. The project is not changed, no model is called, and the
+        report authorizes nothing: every candidate is still checked on its own.
+        """
+        repo = self.repository(self.cfg.repo)
+        base = repo.resolve(self.cfg.base)
+        directory = self.cfg.storage / "check-runs" / run_id()
+        directory.mkdir(mode=0o700, parents=True)
+        record = Record(directory, {"kind": "check_validation", "base": base, "created": now(), "policy": self.policy,
+                                    **self.recorded_context()})
+        rows = [self._run_check(repo, record, base, check) for check in self.cfg.checks]
+        for row in rows:
+            row["verified"] = row["result"] in check_setup.VERIFIED
+        return record.finish("checked", checks=rows,
+                             coverage=check_setup.coverage(self.cfg.checks, rows, repo.entries(base)))
+
+    def _require_collected_tests(self, record, repo):
+        """Stop before planning when a mandatory discovery collects nothing although the project has test files.
+
+        The files only say where to look. The check is then really run on the original, and that run decides: a
+        project without tests still goes on to its first ones.
+        """
+        state = record.state
+        files = repo.entries(state["base"])
+        for check in self.checks.values():
+            found = check_setup.discovery(check.argv, files) if measures_inventory(check) else None
+            if not found or found["reached"] or not found["unreached"]:
+                continue
+            baseline = state.setdefault("baseline_checks", {})
+            if baseline.get(check.name, {}).get("tree") != state["base"]:
+                baseline[check.name] = self._run_check(repo, record, state["base"], check)
+            if baseline[check.name].get("result") != "no_tests":
+                continue
+            hidden = check.visibility == "hidden"
+            raise self._early(state, "verification", "no_tests_collected", check=check.name, reason=(
+                f"{check.name} collected no tests on the original code, although the project has test files"
+                + ("" if hidden else f" ({', '.join(found['unreached'][:4])}). It starts in {found['start']} with the "
+                   f"pattern {found['pattern']}." + "".join(" " + w for w in found["warnings"]))).rstrip("."), action=(
+                "Correct the test command in the project's settings"
+                + (f", for example by starting it with -s {found['suggested_start']}" if found["suggested_start"] and not hidden
+                   else "") + ", then send the request again."), continuable=False)
+
+    @staticmethod
+    def _original_incomplete(check, original):
+        return Stop(f"{check.name}: original unittest inventory is incomplete. " +
+                    (original["error"] or original.get("inventory_diagnostic", "Check verbose discovery.")),
+                    category="verification")
 
     KEPT_CHECKS = "check_results.json"
 
@@ -2449,6 +2505,7 @@ class Engine:
         state = record.state
         state.pop("blocker", None)  # It described the last stop. This pass records its own.
         self._preflight(state)
+        self._require_collected_tests(record, repo)
         checkout = Path(state["checkout"])
         request = state["request"]
         self.tests_only = tests_only(request)
@@ -2591,6 +2648,12 @@ class Engine:
                 if check.always and baseline.get(check.name, {}).get("verification_evidence") == "pytest":
                     raise Stop(f"{check.name}: the configured runner reported pytest. Mandatory pytest coverage "
                                "comparison is unsupported.", category="verification")
+            for check in selected if not reproducing else ():
+                # Known now, whatever the implementer would write: no candidate can be compared with this original.
+                # A run that never completed, such as a timeout, says nothing about it and is repeated on Continue.
+                if (measures_inventory(check) and baseline[check.name]["code"] is not None
+                        and not baseline[check.name].get("inventory_complete")):
+                    raise self._original_incomplete(check, baseline[check.name])
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
             staged_tree, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             explorer = self._explorer(repo, record, request, cwd=checkout)
@@ -2829,11 +2892,8 @@ class Engine:
                     needs_comparison, intent = True, "fix" if intent in (None, "refactor") else intent
             for check in selected:
                 if measures_inventory(check):
-                    original = baseline[check.name]
-                    if not original.get("inventory_complete"):
-                        raise Stop(f"{check.name}: original unittest inventory is incomplete. " +
-                                   (original["error"] or original.get("inventory_diagnostic", "Check verbose discovery.")),
-                                   category="verification")
+                    if not baseline[check.name].get("inventory_complete"):
+                        raise self._original_incomplete(check, baseline[check.name])
                     assets = [path for path in changed_baseline_assets(check, base_files, paths)
                               if not (expectation and path == expectation["path"]) and path not in state["evolved_tests"]]
                     if assets:
@@ -3017,6 +3077,8 @@ class Engine:
                                                         ui_observations.skipped(ui_declared, check, result),
                                                         evolution.reconciled(evolved, check) if evolved and any(
                                                             discovered_module(check, p) for p in evolved.paths) else ())
+                    if result["error"]:
+                        result["result"] = "failed"
                 if check.name in state["forced_checks"] and result["observed_failure_line"]:
                     result["failure_marker_present"] = True
                     record.note("defect_marker_present", name=check.name, marker=check.failure_line)
@@ -3239,6 +3301,7 @@ class Engine:
             message = self._commit_message(state)
             commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
+            state["regression_coverage"] = check_setup.coverage(selected, results, repo.entries(tree))
             state.pop("manual_preview", None)
             state["candidate_tree"] = tree
             _, owed = self._acceptance_requirements(state)

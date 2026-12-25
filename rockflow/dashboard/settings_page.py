@@ -10,6 +10,7 @@ import sys
 import streamlit as st
 
 from rockflow import configure as C, release
+from rockflow.check_setup import RESULTS, check_time
 from rockflow.core import Stop
 from rockflow.dashboard import theme
 from rockflow.dashboard.view import md, plural
@@ -114,7 +115,7 @@ def appearance_section(ws):
 def start_add(ws):
     connections = C.connections(ws)
     S.update(project_form="add", project_preview=None, settings_problems=[], pf_repo="", pf_name="", pf_base="",
-             pf_read="", pf_write="", pf_checks="detect", pf_command="", pf_python="", pf_connection_file="",
+             pf_read="", pf_write="", pf_checks="detect", pf_command="", pf_python="", pf_connection_file="", pf_limit="", checks_tried=None,
              pf_connection=connections[0][0])
     S.pop("settings_notice", None)
     projects = [p for p in ws.projects() if not p["error"]]
@@ -122,17 +123,50 @@ def start_add(ws):
 
 
 def start_edit(ws, project_id):
-    S.update(project_form=f"edit:{project_id}", project_preview=None, settings_problems=[], pf_reuse=None,
+    S.update(project_form=f"edit:{project_id}", project_preview=None, settings_problems=[], pf_reuse=None, checks_tried=None,
              **{f"pf_{key}": value for key, value in C.edit_form(ws, project_id).items() if key != "reuse"})
     S.pop("settings_notice", None)
 
 
 def close_project_form():
-    S.update(project_form=None, project_preview=None, settings_problems=[])
+    S.update(project_form=None, project_preview=None, settings_problems=[], checks_tried=None)
 
 
 def back_to_editing():
-    S.update(project_preview=None, settings_problems=[])
+    S.update(project_preview=None, settings_problems=[], checks_tried=None)
+
+
+LIMIT_HELP = ("The longest one run of the check may take, from 1 to 1800 seconds. A run past it is stopped and reported "
+              "as timed out, never as passed. Empty means 120.")
+
+
+def try_checks(ws, keys, project_id=None):
+    try:
+        S["checks_tried"] = C.try_checks(ws, project_values(keys), project_id)
+    except (Stop, OSError, ValueError) as exc:
+        S["checks_tried"] = {"error": str(exc)}
+
+
+def tried_checks(ws, keys, busy, project_id=None):
+    """Run the checks of the previewed form once, and show what each run showed. Nothing is saved by it."""
+    tried = S.get("checks_tried")
+    if tried and tried.get("error"):
+        st.warning(md(tried["error"]))
+    elif tried:
+        for row in tried["checks"]:
+            count = "" if row["tests_run"] is None else f", {plural(row['tests_run'], 'test')}" + (
+                f", {row['tests_skipped']} skipped" if row["tests_skipped"] else "")
+            taken = f" in {check_time(row)}" if check_time(row) else ""
+            (st.success if row["verified"] else st.warning)(
+                f"**{md(row['name'])}** {RESULTS[row['result']]}{count}{taken}" + ("" if row["verified"] or not row["error"]
+                                                                                 else "  \n" + md(row["error"])))
+            if not row["verified"] and row["output"]:
+                with st.expander(f"Output of {md(row['name'])}"):
+                    st.code(row["output"][-4000:], language=None)
+        st.caption(md(tried["coverage"]["statement"]))
+    st.button("Run the checks once", key="checks-try", disabled=busy, on_click=try_checks, args=(ws, keys, project_id),
+              help="Runs them on the base branch as it is, in a temporary copy. Nothing is saved, the project is not "
+                   "changed and no model is called.")
 
 
 def project_values(keys):
@@ -140,8 +174,8 @@ def project_values(keys):
 
 
 ADD_KEYS = ("repo", "name", "base", "read", "write", "checks", "reuse", "command", "python", "connection",
-            "connection_file")
-EDIT_KEYS = ("name", "base", "checks", "reuse", "command", "python")
+            "connection_file", "limit")
+EDIT_KEYS = ("name", "base", "checks", "reuse", "command", "python", "limit")
 
 
 def branches(path):
@@ -188,6 +222,8 @@ def add_form(ws, projects, busy):
         if S.get("pf_checks") in ("detect", "manual"):
             st.text_input("Python for the checks (optional)", key="pf_python", disabled=previewing,
                           placeholder=f"{sys.executable} (RockFlow's own)")
+            st.text_input("Time limit for the checks (seconds)", key="pf_limit", disabled=previewing, placeholder="120",
+                          help=LIMIT_HELP)
         options = dict(C.connections(ws))
         if S.get("pf_connection") not in options:
             S["pf_connection"] = next(iter(options))
@@ -203,6 +239,7 @@ def add_form(ws, projects, busy):
             st.markdown("**This is exactly what will be saved**")
             preview_rows(preview["preview"])
             st.caption(md(preview["note"]))
+            tried_checks(ws, ADD_KEYS, busy)
         with st.container(horizontal=True):
             if preview:
                 st.button("Register project", key="project-register", type="primary", disabled=busy,
@@ -258,6 +295,9 @@ def edit_form(ws, project, projects, busy):
         if S.get("pf_checks") in ("detect", "manual"):
             st.text_input("Python for the checks (optional)", key="pf_python", disabled=previewing,
                           placeholder="The interpreter the current checks use")
+        if S.get("pf_checks") != "reuse":
+            st.text_input("Time limit for the checks (seconds)", key="pf_limit", disabled=previewing, placeholder="120",
+                          help=LIMIT_HELP)
         problems_box(S.get("settings_problems"))
         preview = S.get("project_preview")
         if preview:
@@ -268,6 +308,7 @@ def edit_form(ws, project, projects, busy):
             if warnings:
                 st.warning("\n".join(f"- {md(line)}" for line in warnings))
             st.caption(md(rest))
+            tried_checks(ws, EDIT_KEYS, busy, project["id"])
         with st.container(horizontal=True):
             if preview:
                 st.button("Save changes", key="project-save", type="primary", disabled=busy,

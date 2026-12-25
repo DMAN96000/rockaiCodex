@@ -146,7 +146,8 @@ class ProjectTests(Base):
         checked = configure.check_project(self.ws, self.form())
         self.assertEqual(checked["problems"], [])
         rows = dict(checked["preview"])
-        self.assertEqual(set(rows), {"Name", "Repository", "Base branch", "Read and write scope", "Checks", "Regression coverage",
+        self.assertEqual(set(rows), {"Name", "Repository", "Base branch", "Read and write scope", "Checks", "Test discovery",
+                                     "Time limit", "Regression coverage",
                                      "Model connection", "Configuration", "Run records"})
         self.assertIn("main at " + head[:12], rows["Base branch"])
         self.assertIn("-m unittest discover -v -b -s tests (detected: 1 of 1 test file(s) use unittest)", rows["Checks"])

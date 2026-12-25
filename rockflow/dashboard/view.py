@@ -9,6 +9,7 @@ import re
 from rockflow import actions
 from rockflow import attachments as screenshots
 from rockflow.case_data import displayed_proof, evidence_statement
+from rockflow.check_setup import check_time
 from rockflow.evolution import describe
 from rockflow import guidance as specialist
 from rockflow import items as contract
@@ -63,8 +64,13 @@ def last_with(run, key):
     return next((attempt for attempt in reversed((run or {}).get("attempts", [])) if key in attempt), None)
 
 
+STOPPED_CHECKS = {"timed_out": "Timed out", "incomplete_output": "Output incomplete", "import_failure": "Import failed"}
+
+
 def check_outcome(row):
     """Mirrors the CLI's inspect view."""
+    if (row.get("code") is None or row.get("error") or row["code"]) and row.get("result") in STOPPED_CHECKS:
+        return STOPPED_CHECKS[row["result"]]
     if row.get("runner_invoked") is False or row.get("code") is None:
         return "Could not run"
     if row.get("tests_run") == 0:
@@ -210,6 +216,9 @@ def caveats(run):
             out.append(f"{plural(row['tests_skipped'], 'test')} skipped in {row['name']}.")
         if row.get("evidence_error"):
             out.append(f"{row['name']}: {row['evidence_error']}")
+    claim = run.get("regression_coverage") or {}
+    if claim.get("claim") in ("partial", "focused", "exit_status"):
+        out.append(claim["statement"])
     if run.get("verification") == "unverified_fix":
         out.append("The checks did not demonstrate this fix on the tested revision.")
     elif run.get("verification") and run["verification"] != "behavioral":

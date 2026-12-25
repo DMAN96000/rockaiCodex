@@ -29,9 +29,11 @@ import shlex
 import shutil
 import sys
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from .case_data import regression_preflight
+from .check_setup import describe as describe_discovery
 from .core import Settings, Stop, load, now, object_keys, save
 from .dashboard import theme
 from .engine import CONTEXT_GROUPS, Engine
@@ -295,6 +297,70 @@ def _describe_checks(checks):
     return [f"{check['name']}: {' '.join(shlex.quote(str(a)) for a in check['argv'])}" for check in checks]
 
 
+TIME_LIMIT = (1, 1800)
+TIME_LIMIT_HELP = f"Time limit: enter whole seconds from {TIME_LIMIT[0]} to {TIME_LIMIT[1]}"
+
+
+def _limits(checks):
+    """{check name: seconds} as the checks are configured now."""
+    return {check["name"]: check.get("timeout", 120) for check in checks}
+
+
+def _limit_text(checks):
+    """The time limits as the form shows them: one number, or one per check when there are several."""
+    limits = _limits(checks)
+    return str(next(iter(limits.values()))) if len(limits) == 1 else ", ".join(f"{n}: {v}" for n, v in limits.items())
+
+
+def _with_limits(checks, value, problems):
+    """The checks with the time limits typed in the form. One number applies to every check."""
+    value = (value or "").strip()
+    if not value:
+        return checks
+    named = {}
+    for part in value.split(","):
+        name, separator, seconds = part.rpartition(":")
+        seconds = seconds.strip()
+        if not (seconds.isascii() and seconds.isdigit() and TIME_LIMIT[0] <= int(seconds) <= TIME_LIMIT[1]) or (
+                not separator and "," in value):
+            problems.append(TIME_LIMIT_HELP + (", as in: regression: 600, smoke: 60." if len(checks) > 1 else "."))
+            return checks
+        named[name.strip() if separator else None] = int(seconds)
+    limited = []
+    for check in checks:
+        seconds = named.get(check["name"], named.get(None))
+        limited.append(check if seconds in (None, check.get("timeout", 120)) else dict(check, timeout=seconds))
+    return limited
+
+
+def _describe_limits(checks):
+    return "; ".join(f"{name}: {seconds} s" for name, seconds in _limits(checks).items())
+
+
+def _dropped(before, after):
+    """What replacing the checks leaves behind: whole checks, and settings the owner had given one of the same name."""
+    kept = {check["name"]: check for check in after}
+    lost = []
+    for check in before:
+        if check["name"] not in kept:
+            lost.append(f"the check {check['name']}")
+            continue
+        fields = sorted(key for key in check if key not in ("name", "argv", "kind", "timeout", "purpose", "applies_when",
+                                                            "failure_report", "protected_paths")
+                        and check[key] and not kept[check["name"]].get(key))
+        if fields:
+            lost.append(f"{', '.join(fields)} of {check['name']}")
+        paths = sorted(set(check.get("protected_paths") or ()) - set(kept[check["name"]].get("protected_paths") or ()))
+        if paths:
+            lost.append(f"the protection of {', '.join(paths[:6])}" + (f" and {len(paths) - 6} more" if len(paths) > 6 else ""))
+    return lost
+
+
+def _discovery_lines(checks, files):
+    """[(check name, how its unittest discovery would look at the tracked files)]. Nothing runs."""
+    return [(check["name"], line) for check in checks for line in [describe_discovery(check["argv"], files)] if line]
+
+
 def connections(ws):
     """The model connections a new project can use: [(key, label)]. Each registered project's, then a file."""
     found = []
@@ -384,6 +450,8 @@ def check_project(ws, form):
         problems += trouble
         checks = [check] if check else None
     problems += _parse_problems(checks)
+    if checks:
+        checks = _with_limits(checks, form.get("limit"), problems)
     if problems:
         return {"problems": problems}
     args.checks = checks
@@ -403,6 +471,9 @@ def check_project(ws, form):
             ("Base branch", f"{info['base']} at {info['head'][:12]}"),
             ("Read and write scope", f"read {', '.join(raw['read'])}; write {', '.join(raw['write'])}"),
             ("Checks", "; ".join(_describe_checks(raw["checks"])) + f" ({source})"),
+            *(("Test discovery" if len(raw["checks"]) == 1 else f"Test discovery, {name}", line)
+              for name, line in _discovery_lines(raw["checks"], git.entries(info["head"]))),
+            ("Time limit", _describe_limits(raw["checks"])),
             ("Regression coverage", coverage),
             ("Model connection", raw["adapter"] + (f", from {model_config}" if connection == "file" else
                                                    f", same as {connection[8:]}")),
@@ -434,7 +505,7 @@ def edit_form(ws, project_id):
     """Current values for the edit form."""
     entry = ws.project(project_id)
     return {"name": entry["name"], "base": entry["base"] or "", "checks": "keep", "reuse": "", "command": "",
-            "python": ""}
+            "python": "", "limit": "" if entry["error"] else _limit_text(load(entry["config"]).get("checks") or [])}
 
 
 def _restorable(ws, entry):
@@ -525,12 +596,30 @@ def check_edit(ws, project_id, form):
             checks = [check] if check else None
     elif mode not in ("keep", "reuse", "detect", "manual"):
         problems.append("Choose how to set up the regression checks.")
+    impact, replaced, old_checks = [], [], old_raw.get("checks") or []
     if checks is not None and not problems:
         raw["checks"] = _with_interpreter(checks, interpreter)
-        if raw["checks"] != old_raw.get("checks"):
-            changes.append(("Checks", "; ".join(_describe_checks(old_raw.get("checks", []))) or "none",
+    if mode != "reuse" and not problems:
+        # Without a typed limit a check keeps the one its owner gave it, also when its command is replaced.
+        limit = form.get("limit")
+        if limit is None:
+            limit = ", ".join(f"{name}: {seconds}" for name, seconds in _limits(old_checks).items())
+        raw["checks"] = _with_limits(raw.get("checks") or [], limit.strip() or "120", problems)
+    if not problems and raw.get("checks") != old_raw.get("checks"):
+        def without_limit(items):
+            return [{key: value for key, value in item.items() if key != "timeout"} for item in items]
+
+        if without_limit(raw["checks"]) != without_limit(old_checks):
+            changes.append(("Checks", "; ".join(_describe_checks(old_checks)) or "none",
                             "; ".join(_describe_checks(raw["checks"]))))
-    impact = []
+            files = git.entries(git.resolve(raw["base"]))
+            replaced += [f"Test discovery of {name}: {line}" for name, line in _discovery_lines(raw["checks"], files)]
+            lost = _dropped(old_checks, raw["checks"])
+            if lost:
+                replaced.append(f"Replacing the checks drops {_words(lost)}. Add what is still needed to the "
+                              "configuration file.")
+        if _limits(raw["checks"]) != _limits(old_checks):
+            changes.append(("Time limit", _describe_limits(old_checks) or "none", _describe_limits(raw["checks"])))
     if not problems and raw != old_raw:
         try:
             old_engine = Engine(Settings.parse(old_raw, config.parent), None)
@@ -553,11 +642,28 @@ def check_edit(ws, project_id, form):
                 if ready:
                     impact.append(f"{_plural(ready, 'reviewed candidate')} will no longer be accepted, because "
                                   f"{'it was' if ready == 1 else 'they were'} checked under the current settings.")
+    impact += replaced
     if not problems and not changes:
         problems.append("Nothing has changed.")
     impact.append("Project notes, conversations and run records stay with the project.")
     return {"problems": problems, "changes": changes, "raw": raw if raw != old_raw else None, "name": name,
             "impact": impact, "config": config}
+
+
+def try_checks(ws, form, project_id=None, runner=RUNNER):
+    """Run the checks the form describes once on the base branch, before anything is saved. Engine.validate_checks.
+
+    The project, its configuration and its run records are not changed, and no model is called.
+    """
+    checked = check_edit(ws, project_id, form) if project_id else check_project(ws, form)
+    if checked["problems"] not in ([], ["Nothing has changed."]):
+        raise Invalid(checked["problems"])
+    config = checked.get("config")
+    if config is None:
+        raise Stop("The project's configuration cannot be read, so its checks cannot be run.")
+    settings = Settings.parse(checked["raw"] or load(config), config.parent)
+    with runner.testing("Try the checks"), tempfile.TemporaryDirectory(prefix="rockflow-checks-") as scratch:
+        return Engine(replace(settings, storage=Path(scratch).resolve() / "runs"), None).validate_checks()
 
 
 def save_edit(ws, project_id, form, runner=RUNNER):

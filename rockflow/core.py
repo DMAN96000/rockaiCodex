@@ -373,6 +373,7 @@ class Result:
     test_counts: Optional[dict] = None
     output_complete: bool = False
     call_observations: Optional[dict] = None
+    stopped: str = ""  # "timeout" or "output" when the runner ended the check itself.
 
 
 _UNITTEST_SUMMARY = re.compile(
@@ -547,7 +548,7 @@ def capture_check(argv, cwd, timeout, env):
             pass
 
     data = bytearray()
-    errors = []
+    errors, stopped = [], []
 
     def collect():
         try:
@@ -558,8 +559,10 @@ def capture_check(argv, cwd, timeout, env):
                         return
                     data.extend(chunk)
                 errors.append(f"Check output exceeded {CHECK_OUTPUT_BYTES} bytes; verification evidence is incomplete.")
+                stopped.append("output")
         except OSError:
             errors.append("The complete check output could not be read.")
+            stopped.append("output")
         stop()
 
     reader = threading.Thread(target=collect, daemon=True)
@@ -568,16 +571,19 @@ def capture_check(argv, cwd, timeout, env):
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         errors.append(f"Timed out after {timeout} seconds")
+        stopped.append("timeout")
     finally:
         stop()
         proc.wait()
         reader.join(timeout=2)
     if reader.is_alive() or errors:
-        return Result(None, "", errors[0] if errors else "Incomplete check output.", tuple(argv))
+        return Result(None, "", errors[0] if errors else "Incomplete check output.", tuple(argv),
+                      stopped=stopped[0] if stopped else "output")
     try:
         report = data.decode("utf-8")
     except UnicodeDecodeError:
-        return Result(None, "", "The check did not produce complete UTF-8 text.", tuple(argv))
+        return Result(None, "", "The check did not produce complete UTF-8 text.", tuple(argv),
+                      stopped="output")
     return Result(proc.returncode, report, executed_argv=tuple(argv), output_complete=True)
 
 

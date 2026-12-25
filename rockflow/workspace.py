@@ -365,11 +365,11 @@ class TaskRunner:
         return bool(self._testing or self._critical)
 
     @contextmanager
-    def testing(self):
-        """Mark a model test as running: no task starts meanwhile, and none may be running now."""
+    def testing(self, what="Test the model"):
+        """Mark a model or check test as running: no task starts meanwhile, and none may be running now."""
         with self._guard:
             if self._thread and self._thread.is_alive():
-                raise Stop("RockFlow is working on a task. Test the model when it finishes.", category="busy")
+                raise Stop(f"RockFlow is working on a task. {what} when it finishes.", category="busy")
             self._testing += 1
         try:
             yield
