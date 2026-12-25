@@ -1,0 +1,45 @@
+{
+  "B01": [
+    "test_proof_of_fix.ProofOfFixTests.test_errors_skips_and_undiscovered_modules_are_not_proof",
+    "test_proof_of_fix.ProofOfFixTests.test_infrastructure_failure_is_incomplete_not_proof",
+    "test_proof_of_fix.ProofOfFixTests.test_new_features_without_baseline_behavior_are_not_applicable"
+  ],
+  "B02": [
+    "test_explorer.ExplorerTests.test_unsafe_search_selector_and_read_never_escape_scope",
+    "test_analysis.AnalysisTests.test_cross_project_uses_explicit_source_configuration",
+    "test_analysis.AnalysisTests.test_uninspected_citations_are_rejected_and_unfinished_analysis_cannot_be_used",
+    "test_explorer.ExplorerTests.test_disallowed_path_with_newline_does_not_corrupt_search_records"
+  ],
+  "B03": [
+    "test_call_diagnostics.Growth.test_a_paged_request_that_failed_and_recovered_shows_its_growth_and_place",
+    "test_continuity.EngineFollowUpTests.test_a_follow_up_takes_at_most_a_quarter_of_the_context_budget",
+    "test_reliability.ReliabilityTests.test_context_compaction_keeps_latest_window",
+    "test_continuity.ContextTests.test_the_context_holds_the_numbered_analysis_and_nothing_else"
+  ],
+  "B04": [
+    "test_acceptance.AcceptanceTests.test_concurrent_confirms_record_only_the_winner",
+    "test_acceptance.AcceptanceTests.test_dirty_checkout_and_unfinished_git_operation_block_acceptance",
+    "test_acceptance.AcceptanceTests.test_every_blocker_is_reported_at_once",
+    "test_acceptance.AcceptanceTests.test_failed_publication_never_rewinds_an_independent_ref_update"
+  ],
+  "B05": [
+    "test_deadline_recovery.ImplementationDeadline.test_a_candidate_changed_by_hand_gets_none_of_the_earlier_reads",
+    "test_deadline_recovery.ImplementationDeadline.test_reads_of_an_earlier_base_are_dropped_when_the_candidate_is_carried",
+    "test_deadline_recovery.OtherStops.test_each_cause_stops_under_its_own_category_and_only_a_deadline_is_recovered",
+    "test_resume_blocked.Abandoned.test_a_blocked_candidate_is_abandoned_without_a_target_write"
+  ],
+  "B06": [
+    "test_dashboard_header.Verdict.test_a_kept_control_the_probe_did_not_operate_is_not_verified",
+    "test_dashboard_header.Verdict.test_a_probe_without_rows_resolves_no_shared_row",
+    "test_dashboard_header.Verdict.test_the_requested_header_is_verified",
+    "test_dashboard_header.Verdict.test_what_the_probe_does_not_show_stays_unverified",
+    "test_dashboard_header.RegisteredProbe.test_it_observes_this_dashboard_whatever_row_its_controls_are_on"
+  ],
+  "B07": [
+    "test_call_diagnostics.LocalDeadlines.test_a_per_model_timeout_override_is_the_deadline_recorded",
+    "test_subprocess_adapter.SubprocessAdapterTests.test_rate_limits_and_sanitized_environment_injection",
+    "test_subprocess_adapter.SubprocessAdapterTests.test_role_limits_provider_usage_retry_time_and_quota",
+    "test_call_diagnostics.Classification.test_a_provider_reported_failure_is_not_a_local_deadline",
+    "test_call_diagnostics.Classification.test_only_a_plausible_number_of_seconds_is_kept_as_the_deadline"
+  ]
+}

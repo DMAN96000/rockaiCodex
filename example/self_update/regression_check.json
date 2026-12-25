@@ -24,11 +24,12 @@
         "tests/test_release.py",
         "tests/test_requested_checks.py",
         "tests/test_settings.py",
+        "tests/test_two_projects.py",
         "tests/test_ui_observations.py",
         "tests/test_verification_workflow.py"
       ],
       "unaffected": [
-        "design/dashboard/*", "example/self_update/*", "reference/*",
+        "design/dashboard/*", "example/performance/*", "example/self_update/*", "reference/*",
         "rockflow/dashboard/__init__.py", "rockflow/dashboard/__main__.py", "rockflow/dashboard/notebook.py",
         "rockflow/dashboard/settings_page.py", "rockflow/dashboard/theme.py", "rockflow/launcher.py", "rockflow_dashboard.ipynb",
         "tests/browser_*.py", "tests/fixtures/dashboard_upload_probe.py", "tests/ui_probe_dashboard.py", "tests/workflow_audit.py",
