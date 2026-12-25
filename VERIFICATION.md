@@ -1,17 +1,17 @@
 # Verification record
 
-## Discovery, kept candidates and changed settings
+## Discovery, kept candidates, changed settings and a separate release
 
 **READY FOR REVIEW. Not merged, not deployed, no live model, adapter or notebook host used.** Base
 `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`. Branch `review/rockflow-reliability-dec24`. Tested code commit
-`342c968ce5e5775600feafbd50548a250b309eb7`, tree `3cf22cd7405d6ad91ddd67c3685ebd7456468347`, from fresh clones; later
+`1b1b87bf6a7decc410cf2fbbd4ed11c7bbfef923`, tree `899b49800e92bf7088df70b7e5116a22a8c22b5f`, from fresh clones; later
 commits change only `REVIEW_NOTE.md` and this file. Model replies are scripted, projects fictional.
 
 | Command | Environment | Result |
 | --- | --- | --- |
-| Every test `unittest discover -s tests` finds, one process per class, four at a time | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1529 tests, OK, 0 skipped |
-| Same, with `example/self_update/header.patch` applied | Same | 1529 tests, OK, 0 skipped |
-| Same, without the patch | Python 3.13.18, Git 2.43.0, isolated `HOME` | 1529 tests, OK, 166 skipped: 165 need Streamlit, 1 needs setuptools |
+| Every test `unittest discover -s tests` finds, one process per class, four at a time | Python 3.9.25, Streamlit 1.50.0, Git 2.25.1 first on `PATH`, isolated `HOME` | 1541 tests, OK, 0 skipped |
+| Same, with `example/self_update/header.patch` applied | Same | 1541 tests, OK, 0 skipped |
+| Same, without the patch | Python 3.13.18, Git 2.43.0, isolated `HOME` | 1541 tests, OK, 166 skipped: 165 need Streamlit, 1 needs setuptools |
 | `browser_accept`, `browser_dashboard`, `browser_reviews`, `browser_continuity`, `browser_screenshot`, `browser_release` with `tests` on `PYTHONPATH` | Python 3.9.25, Git 2.25.1, Chromium | 1, 1, 1, 1, 1 and 5 tests, OK |
 | `python -m rockflow demo`, `demo --weekly`, `python -m example.conversations.demo`, `./offline_smoke.sh --check`, `./offline_smoke.sh` | Python 3.9.25, Git 2.25.1 | Exit 2, 2, 2, 0 and 1, as on the base. They stop at approval or for a missing comparison. Not a passing demonstration. |
 | `python -m unittest test_reliability_regressions` on `ea9f510` with only that file added | Python 3.9.25 | 4 tests, 4 failures: three planning calls made, "Ran 0 tests", the tree gone after collection, revalidation refused |
@@ -20,7 +20,8 @@ commits change only `REVIEW_NOTE.md` and this file. Model replies are scripted, 
 `tests/test_candidate_recovery.py` removes checkouts, branches, records and Git objects and compares the recovered bytes.
 `tests/test_revalidation.py` and three tests in `tests/test_refinements.py` cover what a settings change invalidates and
 what may not be carried. These modules use new functions, so on the base they fail to import; that is not proof of a
-defect there. Causes, protections kept, findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
+defect there. `tests/test_release.py` and
+`tests/browser_release.py` show that Accept changes neither the release record nor what a later start loads. Causes, protections kept, findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
 
 ## One RockFlow that updates itself
 

@@ -1,18 +1,18 @@
 # Review note: keep useful work, drop only the evidence that no longer counts
 
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
-- **Tested code commit:** `342c968ce5e5775600feafbd50548a250b309eb7`, tree `3cf22cd7405d6ad91ddd67c3685ebd7456468347`. Later
+- **Tested code commit:** `1b1b87bf6a7decc410cf2fbbd4ed11c7bbfef923`, tree `899b49800e92bf7088df70b7e5116a22a8c22b5f`. Later
   commits change only this file and `VERIFICATION.md`.
-- **Status: NOT READY.** Later commits on this branch are still being tested. Not merged, not deployed. Scripted model and fictional projects only.
+- **Status: ready for independent review.** Not merged, not deployed. Scripted model and fictional projects only.
 - Use: README, "Check the test command before relying on it" and "Get a candidate back".
 
 ## Tests on the tested commit
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | --- | --- | --- |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1529 | 0 | 0 |
-| same, with `example/self_update/header.patch` applied | same | 1529 | 0 | 0 |
-| same, without the patch | Python 3.13.18, Git 2.43.0, no Streamlit | 1363 | 0 | 166 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1541 | 0 | 0 |
+| same, with `example/self_update/header.patch` applied | same | 1541 | 0 | 0 |
+| same, without the patch | Python 3.13.18, Git 2.43.0, no Streamlit | 1375 | 0 | 166 |
 | six `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 10 | 0 | 0 |
 
 165 of the skipped tests need Streamlit, 1 needs setuptools. The two demos, the conversation replay and the offline smoke
@@ -51,6 +51,23 @@ exit 2, 2, 2 and 1, as on the base. The smoke check exits 0.
 Seven findings, each reproduced first. The serious one: revalidating could step over the reviewer's open question and have a
 second review pass the same tree. `26d6d8d` fixes three further cases from the baseline notes.
 
+## Findings of the independent review on `342c968`, fixed in `1b1b87b`
+
+- A patch swapped together with its digest was exported as exact. The export is now written from the recorded tree only.
+- `spec/testcounts.py` was not seen as a test, so a check that collected nothing could end ready as a first suite. Every
+  other start directory and pattern that could collect tests is now run on the original first.
+- Coverage could say "full" beside a mandatory check that failed. It now claims nothing.
+
+## 4. Release separate from Accept (its own commit, after `740c3b7`)
+
+- **Before:** accepting a change of RockFlow's own repository also published it.
+- **Now:** Accept moves only the development branch. `release.publish` refuses without the approval of the exact step from the
+  installed release to the new one, and that approval is good for one attempt. The browser rehearsal accepts, reloads, sees
+  nothing change, and then releases.
+- **Kept:** every check before the switch, the way back after a failed start, and the refusal of commits nobody accepted.
+- **Migration:** an installed release from before this commit still publishes on Accept. The new rule applies once a release
+  that contains it runs.
+
 ## Limits
 
 - Evidence is dropped as a whole for a changed group of settings. Unaffected results are run again, not reused.
@@ -63,4 +80,4 @@ second review pass the same tree. `26d6d8d` fixes three further cases from the b
 
 1. Can `revalidate` carry anything that counts as an approval (`Engine._revalidation`, `Engine.revalidate`)?
 2. Is stopping early right when a check collects nothing but another start directory does (`Engine._collected_none`)?
-3. Accept still publishes when RockFlow is its own project. This branch does not change that.
+3. Can anything but `Workspace.publish` with a current approval change what the next start loads?
