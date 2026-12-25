@@ -1,4 +1,4 @@
-"""The Settings page: Appearance, Projects and Models. Opened from the gear in the top bar.
+"""The Settings page: Projects, Models, Appearance and Maintenance. Opened from the gear in the top bar.
 
 Everything is read and written through rockflow.configure, which validates, backs up and writes
 atomically, and refuses project and model writes while a task runs. This page only collects input,
@@ -9,7 +9,7 @@ import sys
 
 import streamlit as st
 
-from rockflow import configure as C, release
+from rockflow import configure as C, maintenance, release
 from rockflow.check_setup import RESULTS, check_time
 from rockflow.core import Stop
 from rockflow.dashboard import theme
@@ -18,7 +18,7 @@ from rockflow.git import GitRepo
 from rockflow.workspace import AUTOMATIC, RUNNER
 
 S = st.session_state
-SECTIONS = {"projects": "Projects", "models": "Models", "appearance": "Appearance"}
+SECTIONS = {"projects": "Projects", "models": "Models", "appearance": "Appearance", "maintenance": "Maintenance"}
 CHECK_CHOICES = {"detect": "Detect them from the repository", "reuse": "Reuse another project's checks",
                  "manual": "Enter a test command"}
 EDIT_CHECK_CHOICES = {"keep": "Keep the current checks", **CHECK_CHOICES}
@@ -570,6 +570,46 @@ def models_section(ws, project, busy):
         remove_dialog(ws, S["removing"])
 
 
+# ----------------------------------------------------------------------------- maintenance
+MARKS = {maintenance.OK: ":green[●]", maintenance.NOTE: ":gray[●]", maintenance.ATTENTION: ":orange[●]",
+         maintenance.UNAVAILABLE: ":orange[●]"}
+
+
+def health_rows(rows):
+    for row in rows:
+        detail = f"  \n:gray[{md(row['detail'])}]" if row["detail"] else ""
+        st.markdown(f"{MARKS[row['state']]} **{md(row['area'])}** · {md(row['summary'])}{detail}")
+
+
+def maintenance_section(ws):
+    def look():
+        try:
+            maintenance.run(ws)
+        except (Stop, OSError) as exc:
+            notice(str(exc), "error")
+
+    st.button("Run health check", key="maintenance-run", type="primary", on_click=look)
+    st.caption("It only reads: nothing is repaired, no check or model runs, and the network is not used.")
+    report = maintenance.last(ws)
+    if report is None:
+        st.caption("Not checked yet.")
+        return
+    st.caption(f"Last check: {md(report['checked_at'][:16].replace('T', ' '))} UTC")
+    for number, item in enumerate(report["projects"]):
+        with st.container(key=f"srow-h-{number}"):
+            st.markdown(f"{MARKS[item['state']]} **{md(item['name'])}** · {maintenance.STATES[item['state']]}")
+            for row in item["rows"]:
+                if row["state"] in (maintenance.ATTENTION, maintenance.UNAVAILABLE):
+                    st.caption(f"{md(row['area'])}: {md(row['summary'])}")
+            with st.expander("Details"):
+                health_rows(item["rows"])
+    with st.expander("This installation"):
+        health_rows(report["installation"])
+    st.download_button("Download a report to share", maintenance.shared_text(report), file_name="rockflow-health.txt",
+                       mime="text/plain", key="maintenance-share",
+                       help="Leaves out every project name, path, branch, remote and setting.")
+
+
 # ----------------------------------------------------------------------------- page
 def render(ws, projects, project, back):
     """The whole Settings page. project is the one selected in the top bar, or None when there are none."""
@@ -580,7 +620,7 @@ def render(ws, projects, project, back):
             st.button("Close", key="settings-back", on_click=back)
         st.subheader(SECTIONS[section], anchor=False)
         busy = bool(RUNNER.active())
-        if busy and section != "appearance":
+        if busy and section in ("projects", "models"):
             st.info(RUNNER.BUSY)
         kind, message = S.pop("settings_notice", (None, None))
         if message:
@@ -591,6 +631,8 @@ def render(ws, projects, project, back):
             appearance_section(ws)
         elif section == "projects":
             projects_section(ws, projects, busy)
+        elif section == "maintenance":
+            maintenance_section(ws)
         elif project is not None:
             models_section(ws, project, busy)
         else:
