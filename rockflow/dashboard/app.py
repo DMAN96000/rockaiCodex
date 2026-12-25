@@ -206,10 +206,9 @@ def drawer_dismissal():
         if (event.key !== 'Escape' || doc.querySelector('[aria-expanded="true"][role="combobox"]')) return;
       } else {
         if (startedInside || drawer.contains(target)) return;
-        // These controls already change the drawer or navigate in their own Streamlit callbacks.
-        if (target.closest('.st-key-run-rail, .st-key-toggle-run, .st-key-compact-run, .st-key-open-settings, ' +
-                           '.st-key-new-conversation, .st-key-open-reviews, .st-key-project-picker, ' +
-                           '[class*="st-key-project-tab-"]')) return;
+        // A button does its own work, and may change the drawer or navigate itself. A second click sent to the close
+        // button at the same moment can interrupt the first one's callback, so that it is lost.
+        if (target.closest('button, .st-key-run-rail, .st-key-project-picker')) return;
       }
       const close = drawer.querySelector('.st-key-close-sheet button, .st-key-close-notes button, .st-key-settings-back button');
       if (close) close.click();

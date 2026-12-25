@@ -20,7 +20,8 @@ FAKE = ROOT / "tests/fixtures/fake_runner.py"
 REQUEST = "Fix arithmetic.double so it returns twice the input. Preserve its argument and function name."
 FIXED = "def double(value):\n    return value * 2\n"
 # What the project owner registers (INTEGRATION.md, "Automatic functional regression examples"): rows of data for one
-# fixed operation. A fix whose request states no complete example is credited only in a project that has this.
+# fixed operation. A fix whose request states no complete example is credited only in a project that has this. The proof
+# itself is the direct assertion in test_arithmetic.py: rows that are converted here pass on both versions.
 EXAMPLES = '''"""Project-owned examples: every row is data for arithmetic.double."""
 import json
 from pathlib import Path

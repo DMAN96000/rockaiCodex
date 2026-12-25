@@ -252,7 +252,8 @@ def evidence_statement(plan):
             # A request that names a control already said above what shows it: never unittest examples.
             lines.append("The check will report test outcomes. To measure a standalone string example, name the "
                          "function, quoted input and expected return. For fixture-dependent behavior, use Set up regression testing. "
-                         "Numbers and other values need an example check the project owner registered.")
+                         "Numbers and other values need an example check the project owner registered, and a "
+                         "named test that asserts the value directly.")
         return lines
     setup = plan.get("setup") or {}
     lines.append("No before-and-after case covers this change. With approval, RockFlow runs the project's configured "

@@ -86,6 +86,15 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         expect(drawer).to_have_count(0)
         opener.click()
         expect(drawer).to_be_visible()
+        if width == 1440:  # On a narrow page the drawer covers the conversation.
+            # A button beside the drawer does only its own work. Closing the drawer with the same click sent a second
+            # request, which could cut off the first one: then nothing opened.
+            for _ in range(5):
+                page.locator('[class*="st-key-review-"]').get_by_role("button").first.click()
+                expect(page.locator('[class*="st-key-accept-open-"]')).to_be_visible()
+                page.locator('[class*="st-key-answer-details-"]').get_by_role("button").first.click()
+                expect(page.locator('[class*="st-key-accept-open-"]')).to_have_count(0)
+                expect(drawer).to_be_visible()
         page.locator(".rf-brand").click()
         expect(drawer).to_have_count(0)
 

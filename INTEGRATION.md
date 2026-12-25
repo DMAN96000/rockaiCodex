@@ -1512,12 +1512,15 @@ The paths must be readable and writable under the selected project policy. The h
 must treat input as data for one fixed local operation. The enum selects between
 already reviewed behaviors. The owner must review that interpretation before registration.
 
-The input and expected fields are text. A harness for numbers converts them, as in
-`self.assertEqual(double(int(row["input"])), int(row["expected"]))`. `scripts/smoke.py` holds a complete small
-harness and `example/smoke-project.json` its check. **Set up regression testing** writes a harness for functions
-that take text; for others the owner writes it. Without a registration, a fix whose request states no complete
-[string example](#observing-explicit-string-examples) stays unverified, even when a named project test fails before
-and passes after.
+The input and expected fields are text, and **Set up regression testing** writes a harness only for functions that take
+text. For numbers and other values the owner writes the harness, which converts each row, as in
+`self.assertEqual(double(int(row["input"])), int(row["expected"]))`. Such converted rows guard later changes but are not
+proof of a fix: RockFlow cannot tell what they assert. In a project with a registration the proof can come from a named
+test that asserts the value directly, as in `self.assertEqual(double(5), 10)`, and fails before and passes after. Give the
+harness rows that pass on the original; a converted row that fails there leaves the fix unverified.
+`scripts/smoke.py` holds a complete small harness and `example/smoke-project.json` its check. Without a registration, a
+fix whose request states no complete [string example](#observing-explicit-string-examples) stays unverified, even when a
+named project test fails before and passes after.
 
 A catalogue example is `{"id":"repeat_space","input":"blue  moon","expected":"Blue Moon"}`.
 The harness exposes a method named `test_<id>` for each case. RockFlow validates
