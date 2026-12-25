@@ -139,7 +139,7 @@ class ReliabilityTests(unittest.TestCase):
 
         state = Engine(self.config, Model(respond)).change(REQUEST)
         self.assertEqual(state["status"], "ready", state.get("error"))
-        self.assertEqual(sum(e["stage"] == "git" and "grep" in e["argv"] for e in self.events(state)), 6)
+        self.assertEqual(sum(e["stage"] == "git" and "grep" in e["argv"] and "-F" in e["argv"] for e in self.events(state)), 6)
 
     def test_budget_exhaustion_reports_limit_and_preserves_base(self):
         original = self.repo.head("HEAD")

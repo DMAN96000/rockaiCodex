@@ -305,8 +305,101 @@ class ImplementationDeadline(Recovery):
         ready = self.engine.retry(stopped["id"], rebase=True)
         self.assertEqual(ready["status"], "ready", ready.get("error"))
         self.assertEqual(ready["base"], self.repo.head("main"))
-        self.assertEqual(len(self.model.contexts("plan")), 4)
+        self.assertEqual(len(self.model.contexts("plan")), 3)  # Planned again, from text RockFlow read on the new base.
         self.assertNotIn("implementation_recovery", self.model.contexts("implement")[-1])
+
+
+class PlanningStopped(Recovery):
+    """Continue after planning, or an answer, stopped: what was read is read again now, instead of asked for again."""
+
+    def planning(self, *steps, budgets=None):
+        class Planner(Steps):
+            def complete(self, role, system, context):
+                if role != "plan":
+                    return super().complete(role, system, context)
+                self.script["plan"] = self.script.get("plan", list(steps))
+                self.last_call = {"role": role, "category": "ok"}
+                self.calls.append((role, json.loads(json.dumps(context))))
+                step = self.script["plan"].pop(0)
+                if step == DEADLINE:
+                    self.last_call.update(category="timeout", deadline_seconds=200)
+                    raise TemporaryFailure("Fictional runner stopped at its deadline")
+                if isinstance(step, Exception):
+                    raise step
+                return step
+
+        self.scripted = Planner
+        return self.start([edits(FONT)], budgets=budgets)
+
+    THREE = (reads("web/site.css"), reads("web/notes.txt", queries=["Fictional"]),
+             reads({"path": "web/background_a.txt", "start": 100, "lines": 40}))
+
+    def test_a_deadline_on_the_fourth_planning_request_keeps_what_the_first_three_read(self):
+        stopped = self.planning(*self.THREE, DEADLINE, PLANNED)
+        self.assert_deadline(stopped)
+        self.assertNotIn("Fictional order notes", self.engine.status_path(stopped["id"]).read_text())
+        ready = self.go_on(stopped)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        calls = self.model.contexts("plan")
+        self.assertEqual(len(calls), 5)  # The plan came from the first request after Continue.
+        self.assertEqual(sorted(delivered(calls[-1])), ["web/background_a.txt", "web/notes.txt", "web/site.css"])
+        self.assertEqual([row["start"] for page in calls[-1]["observations"] for row in page["reads"]
+                          if row["path"] == "web/background_a.txt"], [100])
+        self.assertEqual(calls[-1]["searches_already_made"], ["Fictional"])
+        self.assertLessEqual(len(json.dumps(calls[-1])), len(json.dumps(calls[-2])))
+
+    def test_reply_errors_and_provider_failures_keep_it_too(self):
+        for steps in (({"wrong": 1}, {"wrong": 1}), (TemporaryFailure("Fictional failure"),) * 4):
+            with self.subTest(steps=steps):
+                self.doCleanups()
+                self.setUp()
+                stopped = self.planning(*self.THREE, *steps)
+                self.assertEqual(stopped["status"], "blocked")
+                self.model.script["plan"] = [PLANNED]
+                self.assertEqual(self.go_on(stopped)["status"], "ready")
+                self.assertIn("web/notes.txt", delivered(self.model.contexts("plan")[-1]))
+
+    def test_on_a_moved_base_the_text_is_the_new_one(self):
+        stopped = self.planning(*self.THREE, DEADLINE, PLANNED)
+        self.advance("web/notes.txt", "Changed order notes.\n")
+        ready = self.go_on(stopped)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        text = json.dumps(self.model.contexts("plan")[-1]["observations"])
+        self.assertIn("Changed order notes", text)
+        self.assertNotIn("Fictional order notes", text)
+
+    def test_repeated_stops_do_not_grow_the_first_request(self):
+        whole = [reads(f"web/background_{name}.txt") for name in "abcd"]
+        state = self.planning(*whole, DEADLINE, DEADLINE, DEADLINE, PLANNED, budgets={"context_bytes": 100000})
+        self.assert_deadline(state)
+        sizes = []
+        for _ in range(2):
+            state = self.go_on(state)
+            self.assert_deadline(state)
+            sizes.append(len(json.dumps(self.model.contexts("plan")[-1]["observations"])))
+        self.assertLess(max(sizes), 26000)  # At most a quarter of the context, every time.
+        self.assertEqual(sizes[0], sizes[1])
+        self.assertTrue(self.model.contexts("plan")[-1]["supplied_reads_left_out"])
+
+    def test_an_answer_that_stopped_keeps_what_it_read(self):
+        class Analyst(Steps):
+            def complete(self, role, system, context):
+                self.last_call = {"role": role, "category": "ok"}
+                self.calls.append((role, json.loads(json.dumps(context))))
+                if role != "analysis":
+                    return {"guidance": []}
+                if len(self.contexts("analysis")) == 1:
+                    return reads("web/notes.txt")
+                self.last_call.update(category="timeout", deadline_seconds=200)
+                raise TemporaryFailure("Fictional runner stopped at its deadline")
+
+        self.scripted = Analyst
+        self.start([])  # Only builds the engine and the model: this script plans nothing.
+        self.model.calls.clear()
+        stopped = self.engine.analyze("What do the notes say?")
+        self.assert_deadline(stopped)
+        self.go_on(stopped)
+        self.assertEqual(delivered(self.model.contexts("analysis")[2]), ["web/notes.txt"])
 
 
 class Advice(unittest.TestCase):

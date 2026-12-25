@@ -825,7 +825,7 @@ class Engine:
                 explorer.delivered_paths = delivered_paths
                 explorer.read_paths = reads
                 explorer.refused_paths = refused - reads
-                explorer.windows = completed["reads"]
+                explorer.windows, explorer.searches = completed["reads"], completed["searches"]
             system = contract.REPAIR_PROMPT if field_repair else COMMON + "\n\n" + (prompt or ROLES[role]) + (
                 SOURCE_MAP if explorer is not None else "") + (RELEASE if releases else "") + suffix
             review_call = None
@@ -1686,10 +1686,11 @@ class Engine:
             seen["programs"] = [suites.programs([name]) for name in used]
         found, before = _digest(seen), state.get("check_environment")
         state["check_environment"] = found
-        if before is not None and (unknown or before != found):
+        if unknown or before not in (None, found):
             dropped = sorted(field for field in ("baseline_checks", "original_checks") if state.pop(field, None))
             (record.directory / self.KEPT_CHECKS).unlink(missing_ok=True)
-            record.note("environment_changed", dropped=dropped)
+            if dropped or before is not None:
+                record.note("environment_changed", dropped=dropped)
 
     def _run_original(self, repo, record, check, coverage=None):
         """This check on the original: a passing result seen earlier while everything it depended on is unchanged, when
@@ -2163,7 +2164,8 @@ class Engine:
                                     origin=origin, attachment=attachment, review=review)
 
     def _start_analysis(self, request, base, key, answers=(), retry_of=None, prior=None, selection=None, guidance=None,
-                        follow_up=None, structure=None, version=contract.CONTRACT, origin=None, attachment=None, review=None):
+                        follow_up=None, structure=None, version=contract.CONTRACT, origin=None, attachment=None, review=None,
+                        reads=None):
         """guidance is (entry, suffix) as recorded, or None when the run still has to choose. structure is what a
         retried run recorded about its evidence structure, so a retry asks for exactly what its original asked for.
         version is the analysis contract, pinned before the first model call; None only for the retry of a run
@@ -2171,10 +2173,11 @@ class Engine:
         selection = model_selection(selection)
         with self.using_model(selection):
             return self._open_analysis(request, base, key, answers, retry_of, prior, selection, guidance, follow_up,
-                                       structure, version, origin, attachment, review)
+                                       structure, version, origin, attachment, review, reads)
 
     def _open_analysis(self, request, base, key, answers, retry_of, prior, selection, guidance=None, follow_up=None,
-                       structure=None, version=contract.CONTRACT, origin=None, attachment=None, review=None):
+                       structure=None, version=contract.CONTRACT, origin=None, attachment=None, review=None,
+                       reads=None):
         if attachment is not None and (version is None or not accepts_png(self.model)):
             # Refused before the run exists: the request is never recorded, or answered, without its screenshot.
             raise Stop(screenshots.UNSUPPORTED, category="attachment")
@@ -2191,6 +2194,7 @@ class Engine:
                 "runtime_identity": runtime_identity(self.cfg.adapter), "review_calls": [],
                 **self.recorded_context(),
             }
+            state.update(reads or {})
             if review is not None:
                 state["review_preset"] = review
             if version is not None:
@@ -2259,7 +2263,12 @@ class Engine:
             evidence.update(candidate_patch=patch, candidate_patch_paths=paths)
             record.note("candidate_patch_inspected", base=prior["base"], commit=state["base"], paths=paths)
         link, instruction, required, changed = state.get("follow_up"), "", set(), {}
-        carried = ()
+        carried, stopped = (), state.get("read_windows") or []  # Of a request that stopped before it answered.
+        if stopped and not link and not visual:
+            carried, given = self._supply(record, "analysis", explorer, (), stopped)
+            evidence.update(given)
+        if stopped and state.get("searches_made"):
+            evidence["searches_already_made"] = state["searches_made"]
         if link:
             # Built again from the records on every entry, so a resumed or retried run carries the same context.
             earlier = [self.prior_analysis(key) for key in (link["anchor"], link.get("latest")) if key]
@@ -2273,7 +2282,8 @@ class Engine:
             required = continuity.reread(earlier, link, changed) & (explorer.files | explorer.local_files)
             if not visual:
                 source, paths = continuity.pointed(earlier, link)
-                carried, given = self._supply(record, "analysis", explorer, paths, (source or {}).get("read_windows"))
+                carried, given = self._supply(record, "analysis", explorer, paths, [
+                    *(row for row in (source or {}).get("read_windows") or () if row["path"] in paths), *stopped])
                 evidence.update(given)
                 whole = {read["path"] for page in carried for read in page["reads"]
                          if "text" in read and read["start"] == 1 and not read["excerpt_truncated"]}
@@ -2340,19 +2350,21 @@ class Engine:
         try:
             # A screenshot is visual evidence for its own answer: that answer may rest on it without a file being
             # read. Every other analysis must inspect source before it completes, exactly as before.
-            result = self._ask(
-                "analysis",
-                {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
-                 "source_commit": state["base"], "previous_candidate": prior, **evidence},
-                explorer, record, validate, inspect=not visual,
-                suffix=instruction + self._guidance_suffix(record) + structure + follow_up_focus
-                + ("\n\n" + screenshots.INSTRUCTION if visual else "") + review_instruction,
-                prompt=contract.PROMPT if version is not None else None,
-                # A screenshot answer is never implemented, so there is no proposed change to check behind it.
-                evidence_read=evidence_read if version is not None and not visual else None,
-                attachments=(attachment,) if visual else None, carried=carried,
-                repair=repair if version is not None else None,
-            )
+            with self._reads_kept(state, explorer):
+                result = self._ask(
+                    "analysis",
+                    {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
+                     "source_commit": state["base"], "previous_candidate": prior, **evidence},
+                    explorer, record, validate, inspect=not visual,
+                    suffix=instruction + self._guidance_suffix(record) + structure + follow_up_focus
+                    + ("\n\n" + screenshots.INSTRUCTION if visual else "") + review_instruction,
+                    prompt=contract.PROMPT if version is not None else None,
+                    # A screenshot answer is never implemented, so there is no proposed change to check behind it.
+                    evidence_read=evidence_read if version is not None and not visual else None,
+                    attachments=(attachment,) if visual else None, carried=carried,
+                    repair=repair if version is not None else None,
+                )
+            state.pop("searches_made", None)
         except Stop as exc:
             if version is not None and exc.category not in ("rate_limit", "temporary_failure", "local_deadline", "budget", "attachment"):
                 # Corrections are exhausted: the reply never met the contract. Nothing is published, and the older
@@ -3045,11 +3057,13 @@ class Engine:
                 return self._start_analysis(state["request"], state["base"], new_key or run_id(), state["answers"], key,
                                             state.get("previous_candidate"), selection=selection, structure=structure,
                                             guidance=guidance, follow_up=link, version=version,
-                                            origin=state.get("origin"), review=state.get("review_preset"))
+                                            origin=state.get("origin"), review=state.get("review_preset"),
+                                            reads={key: state[key] for key in self.READS if key in state})
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests", "required_literal_cases", "required_tests",
                 "deadline_recovery", "staged_edits",  # Each names the exact tree it is for and is dropped on another.
+                *self.READS,
             ) if field in state}
             # Recover older records too. Only adopt trees previously captured by candidate().
             for attempt in state["attempts"]:
@@ -3077,7 +3091,8 @@ class Engine:
                 if target != base:
                     # The plan and every correction were made from the earlier commit's source. They are inspected
                     # again on this one instead of being reused.
-                    recovery = {"replanned_from": dict(run=key, base=base, dropped=sorted(recovery))}
+                    recovery = {**{field: recovery[field] for field in self.READS if field in recovery}, "replanned_from": dict(
+                        run=key, base=base, dropped=sorted(recovery.keys() - set(self.READS)))}
                     base = target
             elif rebase and self._typed(state) and recovery.get("plan") and recovery.get("checkpoint"):
                 source = self.repository(self.cfg.repo)
@@ -3138,6 +3153,10 @@ class Engine:
     def _typed(state):
         """A request the operator typed directly: no weekly repair, follow-up, selected option or earlier candidate."""
         return not state["forced_checks"] and not set(state.get("trigger") or {}) - {"retry_of"}
+
+    # Which parts of which files a request read, and its searches. Never their text: it is read again from the source as
+    # it is then, so they hold on any base.
+    READS = ("read_windows", "searches_made")
 
     # What an approval, or a review waiting for one, names: one exact candidate. A changed candidate keeps none.
     CANDIDATE_GRANTS = ("approved_test_tree", "approved_check_names", "approved_call_observation", "approved_expectation",
@@ -3466,10 +3485,14 @@ class Engine:
         if plan is None:
             repo.candidate(checkout, state["branch"], state["base"], ())
             explorer = self._explorer(repo, record, request, cwd=checkout)
-            plan = self._ask("plan", {
-                **shared, "repository": explorer.overview(), "write_scope": self.cfg.write,
-                "checks": check_catalog, "required_checks": state["forced_checks"],
-            }, explorer, record, lambda v: self._plan(v, state["forced_checks"]), inspect=True)
+            carried, given = self._supply(record, "plan", explorer, (), state.get("read_windows"))
+            with self._reads_kept(state, explorer):
+                plan = self._ask("plan", {
+                    **shared, "repository": explorer.overview(), "write_scope": self.cfg.write,
+                    "checks": check_catalog, "required_checks": state["forced_checks"], **given,
+                    **({"searches_already_made": state["searches_made"]} if given and state.get("searches_made") else {}),
+                }, explorer, record, lambda v: self._plan(v, state["forced_checks"]), inspect=True, carried=carried)
+            state.pop("searches_made", None)
             if "question" in plan:
                 return self._question(record, plan["question"])
             if "no_change" in plan:
@@ -3477,7 +3500,7 @@ class Engine:
                     raise Stop("The proposed no-op does not address the observed weekly failure")
                 return record.finish("no_change", summary=plan["no_change"], verification="not_run")
             state["plan"] = plan
-            self._keep_windows(state, explorer, plan["paths"])
+            self._keep_windows(state, explorer)
             record.note("planned", plan=plan)
         recorded = state.get("pinned_expectation")
         if recorded and not pinned and recorded["path"] in plan["paths"]:
@@ -4241,9 +4264,23 @@ class Engine:
             **{key: inspections[key] for key in ("deadline_seconds",) if key in inspections})
 
     @staticmethod
-    def _keep_windows(state, explorer, paths):
-        """Which parts of these files the model read, for the stage or answer that comes after. Never their text."""
-        state["read_windows"] = [row for row in explorer.windows if row["path"] in paths][-40:]
+    def _keep_windows(state, explorer, paths=None):
+        """Which parts of these files, or of all it still used, the model read: for the stage or answer that comes after.
+        Never their text."""
+        state["read_windows"] = [row for row in explorer.windows if paths is None or row["path"] in paths][-40:]
+
+    @contextmanager
+    def _reads_kept(self, state, explorer):
+        """What a request that stops here had read and searched, for Continue. Never the text: it is read again then."""
+        try:
+            yield
+        except Stop:
+            if explorer.windows:
+                left_out = [row for row in state.get("read_windows") or () if row not in explorer.windows]
+                self._keep_windows(state, explorer)
+                state["read_windows"] = (left_out + state["read_windows"])[-40:]
+                state["searches_made"] = list(dict.fromkeys([*state.get("searches_made", ()), *explorer.searches]))[-40:]
+            raise
 
     def _supply(self, record, role, explorer, paths, windows):
         """(observations, context) for a request known to rest on these files: they are read for its first call.
@@ -4259,19 +4296,31 @@ class Engine:
             except (Stop, ValueError):
                 continue
             known.setdefault(row["path"], []).append(row)
-        wanted = [row for path in sorted(set(paths) & (explorer.files | explorer.local_files))
-                  for row in known.get(path, [{"path": path, "start": 1, "lines": 240, "column": 1}])[:4]]
-        pages, room, left_out = [], self.cfg.budgets.context_bytes // 4, set()
-        for index in range(0, len(wanted), 2):  # At most two to a page, so none is cut shorter than when first read.
-            rows = wanted[index:index + 2]
-            page = explorer.inspect({}, {"reads": rows, "queries": [], "path_filters": [], "search_paths": [], "path_offset": 0})
+        # The files the request is about have the first claim to the room, then what else the earlier stage still used when
+        # it finished. They are given last, where a request that outgrows its context keeps them longest.
+        there = explorer.files | explorer.local_files
+        about, beside = ([row for path in sorted(group & there) for row in known.get(
+            path, [{"path": path, "start": 1, "lines": 240, "column": 1}])[:4]] for group in (set(paths), known.keys() - set(paths)))
+        pages, room, left_out, wanted = [], self.cfg.budgets.context_bytes // 4, set(), about + beside
+        # At most two to a page, so none is cut shorter than when first read.
+        for rows in [group[index:index + 2] for group in (about, beside) for index in range(0, len(group), 2)]:
+            page = None
+            for again in (True, False):
+                try:
+                    page = explorer.inspect({}, {"reads": rows, "queries": [], "path_filters": [], "search_paths": [], "path_offset": 0})
+                    break
+                except TemporaryFailure as exc:
+                    record.note("temporary_failure", role=role, operation="inspection", error=str(exc), will_retry=again)
+            if page is None:  # Never a reason to stop: the model can still ask for these files itself.
+                left_out.update(row["path"] for row in rows)
+                continue
             size = len(json.dumps(page, ensure_ascii=True))
             if size > room:
                 left_out.update(row["path"] for row in rows)
                 explorer.described -= set(page.get("source_map", ()))
                 continue
             room -= size
-            pages.append(page)
+            pages.insert(0 if rows[0] in beside else len(pages), page)
         if not pages:
             return (), {}
         explorer.supplied = pages
@@ -4961,7 +5010,7 @@ class Engine:
         }, explorer, record, validate, inspect=True)
         if "question" not in plan:
             state["plan"] = plan
-            self._keep_windows(state, explorer, plan["paths"])
+            self._keep_windows(state, explorer)
             if not clarified:
                 state["plan_revised"] = True
             state.setdefault("plan_history", []).append({"previous": previous, "reason": reason, "replacement": plan})

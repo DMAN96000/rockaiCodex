@@ -601,6 +601,7 @@ class Explorer:
         self._definitions = {}
         self.supplied = ()  # The observations the engine read for a request before its first call.
         self.supplied_reads = ()  # What it read them with.
+        self.searches = []
         self.windows = []  # The reads a request was given: these and the ones it asked for.
 
     def overview(self):

@@ -101,7 +101,7 @@ class ConfirmedExample(Pilot):
         self.talk("exact", pilot.EXACT_REPLY)
         pending = self.turn("exact")
         self.assertEqual(pending["evidence_plan"]["requested_calls"], [pilot.EXAMPLE])
-        self.assertEqual(self.roles(pending), ["plan", "plan", "implement", "implement"])  # No routing, no review yet.
+        self.assertEqual(self.roles(pending), ["plan", "plan", "implement"])  # No routing, no review yet.
         self.assertNotIn("proof_of_fix", pending)  # Nothing ran on the candidate before the approval.
         code, text = self.talk("exact", approval(pending).replace(pending["test_review_tree"], "0" * 40))
         self.assertEqual(code, 1, text)

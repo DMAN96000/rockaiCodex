@@ -592,7 +592,7 @@ class DashboardAppTests(unittest.TestCase):
         self.click(key="close-sheet")
 
         narrow = ask(example.NARROW)
-        self.assertEqual([r for r, _, _ in seen], ["analysis", "analysis"])
+        self.assertEqual([r for r, _, _ in seen], ["analysis"])  # RockFlow gave it the cited source at once.
         self.assertIn(continuity.RESPONSE_FOCUS, seen[-1][1])
         self.assertEqual(narrow["run"]["follow_up"]["focus"]["run"], first["run"]["id"])
         self.assertEqual(narrow["run"]["follow_up"]["focus"]["items"], [{"kind": "finding", "number": 2}])
@@ -610,7 +610,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(run["follow_up"]["focus"]["run"], first["run"]["id"])
         self.assertTrue(run["follow_up"]["source_changed"])
         self.assertEqual(run["follow_up"]["reread"], [example.SOURCE])
-        self.assertEqual([r for r, _, _ in seen], ["analysis", "analysis"])
+        self.assertEqual([r for r, _, _ in seen], ["analysis"])  # The changed file was read again for its first request.
         self.assertIn("return sorted", str(seen[-1][2]["observations"]))
         self.assertEqual(self.reply_text(changed["id"]).replace("\\", "").count(example.NEW_FACT), 1)
         self.click(key=f"answer-details-{changed['id']}")
@@ -623,7 +623,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertNotIn("follow_up", unrelated["run"])
         self.assertTrue(all("follow_up" not in ctx for _, _, ctx in seen))
         self.assertEqual(unrelated["run"]["inspected_files"], [example.SOURCE])
-        self.assertEqual(len(screenshot_project.calls(log)), 9)
+        self.assertEqual(len(screenshot_project.calls(log)), 7)
 
     def test_a_damaged_published_answer_offers_nothing_in_either_place(self):
         record, before = self.older_record(("next_actions",))
@@ -1243,7 +1243,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("Projects", self.titles())
         self.assertEqual([c.key for c in self.at.chat_input], ["composer"])
         self.assertEqual([b.key for b in self.buttons("settings-tab-")],
-                         ["settings-tab-projects", "settings-tab-models", "settings-tab-appearance"])
+                         ["settings-tab-projects", "settings-tab-models", "settings-tab-appearance", "settings-tab-maintenance"])
         self.click(key="settings-back")
         self.assertEqual((self.at.session_state["conversation"], self.at.session_state["sheet"]), (conversation, None))
         self.assertIn("**Answered**", self.header())
@@ -1251,6 +1251,24 @@ class DashboardAppTests(unittest.TestCase):
         self.open_settings()
         self.click(key="open-settings")  # The gear also closes Settings.
         self.assertIn("**Answered**", self.header())
+
+    def test_maintenance_shows_the_last_health_check_and_a_report_to_share(self):
+        self.open_settings("maintenance")
+        captions = lambda: "\n".join(c.value for c in self.at.caption)
+        self.assertIn("Not checked yet", captions())
+        self.click(key="maintenance-run")
+        self.assertIn("Last check", captions())
+        page = "\n".join(m.value for m in self.at.markdown).replace("\\", "")
+        for entry in self.ws.projects():
+            self.assertIn(entry["name"], page)
+        self.assertIn("**Working tree**", page)
+        self.assertIn("This installation", [e.label for e in self.at.expander])
+        self.assertTrue(any(item.proto.label == "Download a report to share" for item in self.at.get("download_button")))
+        config = Path(self.ws.projects()[0]["config"])
+        config.write_text("{")
+        self.assertNotIn("Registration: The settings", captions())  # A kept result: nothing is read until asked.
+        self.click(key="maintenance-run")
+        self.assertIn("Registration: The settings of this project cannot be read", captions())
 
     def test_appearance_applies_at_once_and_survives_a_restart(self):
         self.assertNotIn("Live appearance", self.styles())  # Concept A is the native theme: no override CSS.
