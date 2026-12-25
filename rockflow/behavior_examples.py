@@ -3,7 +3,9 @@
 from .core import Stop
 
 SETUP_ACTION = ("For a direct string comparison, state each module.function with its quoted input and expected return. "
-                "For fixture-dependent behavior, use Set up regression testing to bind the intended example.")
+                "For fixture-dependent behavior, use Set up regression testing to bind the intended example. "
+                "For numbers and other values, the project owner registers an example check of their own "
+                "(INTEGRATION.md, Automatic functional regression examples).")
 STALE = "This candidate predates independently checked examples. " + SETUP_ACTION
 
 

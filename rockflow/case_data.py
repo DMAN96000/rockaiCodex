@@ -251,7 +251,8 @@ def evidence_statement(plan):
         elif plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples") and not plan.get("ui_request"):
             # A request that names a control already said above what shows it: never unittest examples.
             lines.append("The check will report test outcomes. To measure a standalone string example, name the "
-                         "function, quoted input and expected return. For fixture-dependent behavior, use Set up regression testing.")
+                         "function, quoted input and expected return. For fixture-dependent behavior, use Set up regression testing. "
+                         "Numbers and other values need an example check the project owner registered.")
         return lines
     setup = plan.get("setup") or {}
     lines.append("No before-and-after case covers this change. With approval, RockFlow runs the project's configured "

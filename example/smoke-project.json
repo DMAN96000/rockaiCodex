@@ -2,7 +2,7 @@
   "repo": "app",
   "storage": "runs",
   "base": "main",
-  "read": ["arithmetic.py", "test_arithmetic.py"],
+  "read": ["arithmetic.py", "test_arithmetic.py", "test_double_examples.py", "double_examples.json"],
   "write": ["arithmetic.py"],
   "adapter": "rockflow.subprocess_adapter:SubprocessModel",
   "corrections": 2,
@@ -10,9 +10,14 @@
     {
       "name": "regression",
       "kind": "behavioral",
-      "argv": ["{python}", "-m", "unittest", "-v", "test_arithmetic"],
+      "argv": ["{python}", "-m", "unittest", "discover", "-v", "-s", "."],
       "timeout": 30,
-      "protected_paths": ["test_arithmetic.py"]
+      "always": true,
+      "visibility": "visible",
+      "baseline": true,
+      "regression_cases": "double_examples.json",
+      "case_test_class": "test_double_examples.DoubleExamples",
+      "protected_paths": ["test_arithmetic.py", "test_double_examples.py"]
     }
   ],
   "model_options": {}

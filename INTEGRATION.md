@@ -817,6 +817,9 @@ them, and only RockFlow's own runner applies them. The model cannot choose or wi
               "unaffected": ["shop/launcher.py"]}]}
 ```
 
+`timeout` is at most 1,800 seconds, and a check with any of the three fields cannot also have `regression_cases` or
+`ui_probe`: put those in a check of their own.
+
 - **`workers`** (1 to 16) runs each test file in its own process, that many at a time, each worker in its own checkout.
   The time limit still covers the whole check. First RockFlow lists the tests of the whole suite and of each file. Only
   when both lists hold the same tests is the suite divided; otherwise it runs whole and the record says why. Every
@@ -1508,6 +1511,13 @@ for example `"literal_choices": {"title_matching.json": ["literal", "words"]}`.
 The paths must be readable and writable under the selected project policy. The harness
 must treat input as data for one fixed local operation. The enum selects between
 already reviewed behaviors. The owner must review that interpretation before registration.
+
+The input and expected fields are text. A harness for numbers converts them, as in
+`self.assertEqual(double(int(row["input"])), int(row["expected"]))`. `scripts/smoke.py` holds a complete small
+harness and `example/smoke-project.json` its check. **Set up regression testing** writes a harness for functions
+that take text; for others the owner writes it. Without a registration, a fix whose request states no complete
+[string example](#observing-explicit-string-examples) stays unverified, even when a named project test fails before
+and passes after.
 
 A catalogue example is `{"id":"repeat_space","input":"blue  moon","expected":"Blue Moon"}`.
 The harness exposes a method named `test_<id>` for each case. RockFlow validates

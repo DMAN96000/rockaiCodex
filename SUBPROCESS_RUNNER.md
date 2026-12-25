@@ -190,7 +190,9 @@ How a reply that cannot be used is handled:
     number, state, HTTP status, seconds waited.
 
 `example/smoke-project.json` supplies the actual CLI project format. The
-smoke scripts populate its `model_options` and write the runnable project
+smoke project registers its own examples (`test_double_examples.py` and
+`double_examples.json`, written by `scripts/smoke.py`), because its request states
+no complete example. The smoke scripts populate its `model_options` and write the runnable project
 JSON into the disposable directory. To see the fully resolved offline
 example, run the offline smoke and open `project.json` there.
 
@@ -305,7 +307,11 @@ smoke test.
 
 The prerequisite command checks local files, the environment hook's return
 shape, and worktree access. Only the live run establishes service access.
-Success requires the baseline behavioral assertion failure, recorded plan
+Before any check runs on the candidate, the live smoke test prints its diff and
+waits for you to type the exact approval it shows (`Run reviewed tests RUN_ID TREE`).
+Anything else, or no input, ends it without running the candidate. The offline
+smoke test approves only its own scripted change, byte for byte.
+Success requires the baseline behavioral assertion failure, that approval, recorded plan
 and implementation calls, a fresh reviewer call, a passing behavioral
 check, and a local task ref matching the verified candidate tree. Compare
 the two worktree status records and tracked-diff digests. Together they

@@ -18,6 +18,30 @@ from rockflow.model import load_model
 ROOT = Path(__file__).resolve().parents[1]
 FAKE = ROOT / "tests/fixtures/fake_runner.py"
 REQUEST = "Fix arithmetic.double so it returns twice the input. Preserve its argument and function name."
+FIXED = "def double(value):\n    return value * 2\n"
+# What the project owner registers (INTEGRATION.md, "Automatic functional regression examples"): rows of data for one
+# fixed operation. A fix whose request states no complete example is credited only in a project that has this.
+EXAMPLES = '''"""Project-owned examples: every row is data for arithmetic.double."""
+import json
+from pathlib import Path
+import unittest
+
+from arithmetic import double
+
+
+def example(row):
+    def check(self):
+        self.assertEqual(double(int(row["input"])), int(row["expected"]))
+    return check
+
+
+class DoubleExamples(unittest.TestCase):
+    pass
+
+
+for row in json.loads(Path(__file__).with_name("double_examples.json").read_text(encoding="utf-8")):
+    setattr(DoubleExamples, "test_" + row["id"], example(row))
+'''
 
 
 def require(condition, message):
@@ -72,11 +96,13 @@ def setup_task(directory):
         "        self.assertEqual(double(5), 10)\n"
         "        self.assertEqual(double(-3), -6)\n", encoding="utf-8",
     )
+    (root / "test_double_examples.py").write_text(EXAMPLES, encoding="utf-8")
+    write_json(root / "double_examples.json", [{"id": "two", "input": "2", "expected": "4"}])
     repo = GitRepo(root)
     repo.init("main")
     repo.git("config", "--local", "user.name", "RockFlow Smoke")
     repo.git("config", "--local", "user.email", "rockflow-smoke@example.invalid")
-    repo.git("add", "--", "arithmetic.py", "test_arithmetic.py")
+    repo.git("add", "--", "arithmetic.py", "test_arithmetic.py", "test_double_examples.py", "double_examples.json")
     repo.git("commit", "-m", "Add disposable arithmetic fixture")
     return repo
 
@@ -98,6 +124,8 @@ def show_record(state, run_dir, repo):
     for attempt in attempts:
         for check in attempt.get("checks", []):
             print(f"  Attempt {attempt['number']} {check['name']} ({check['kind']}) exit={check['code']}")
+            if check.get("tests_run") is not None:
+                print(f"  {check['name']} ran {check['tests_run']} tests ({check.get('tests_skipped')} skipped)")
         review = attempt.get("review")
         if review:
             print(f"  Review {review['verdict']} {review['summary']}")
@@ -115,17 +143,42 @@ def show_record(state, run_dir, repo):
     return calls
 
 
-def run_smoke(directory, options):
+def prepare(directory, options):
     config = load(ROOT / "example/smoke-project.json")
     config["model_options"] = options
     config_path = directory / "project.json"
     Settings.parse(config, directory)
     write_json(config_path, config)
     print(f"Project config {config_path}", flush=True)
-    repo = setup_task(directory)
+    return config_path, setup_task(directory)
+
+
+def approval(state):
+    return f"Run reviewed tests {state['id']} {state['test_review_tree']}"
+
+
+def reviewed_answer(state, repo, base, *, scripted):
+    """The answer that lets this exact candidate run. Without a person only the scripted change itself is approved: the
+    known file, byte for byte. A real model's candidate waits until someone who read the diff types the approval."""
+    tree = state.get("test_review_tree")
+    require(state["status"] == "needs_input" and tree and state["base"] == base == repo.resolve("main"),
+            "Expected one candidate waiting for its approval on the unchanged base. Inspect the retained run record.")
+    changed = repo.output("diff-tree", "-r", "--name-only", base, tree).split("\n")
+    if scripted:
+        require(changed == ["arithmetic.py"] and repo.git("cat-file", "blob", tree + ":arithmetic.py").decode() == FIXED,
+                "The candidate is not the scripted one, so it was not approved and did not run.")
+        return approval(state)
+    print(repo.git("diff", "--no-ext-diff", "--no-color", base, tree).decode("utf-8", "replace"), end="")
+    print(f"Read this diff. To run the checks on exactly this candidate, type:\n{approval(state)}", flush=True)
+    require(sys.stdin.readline().strip() == approval(state), "The candidate was not approved, so it did not run.")
+    return approval(state)
+
+
+def run_smoke(directory, options, *, scripted):
+    config_path, repo = prepare(directory, options)
     base = repo.resolve("main")
     baseline = subprocess.run(
-        [sys.executable, "-B", "-m", "unittest", "-v", "test_arithmetic"],
+        [sys.executable, "-B", "-m", "unittest", "discover", "-v", "-s", "."],
         cwd=repo.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
     )
     (directory / "baseline.log").write_text(baseline.stdout, encoding="utf-8")
@@ -133,13 +186,18 @@ def run_smoke(directory, options):
             and "FAILED (failures=1)" in baseline.stdout, "Baseline did not reproduce the expected assertion. Inspect baseline.log.")
     print("Baseline reproduced the expected doubling assertion.", flush=True)
     started = time.monotonic()
-    result = subprocess.run(
-        [sys.executable, "-m", "rockflow", "--config", str(config_path), "change", REQUEST], cwd=ROOT,
-    )
-    print(f"Elapsed {time.monotonic() - started:.2f}s")
+    command = [sys.executable, "-m", "rockflow", "--config", str(config_path)]
+    result = subprocess.run([*command, "change", REQUEST], cwd=ROOT)
     records = list((directory / "runs/runs").glob("*/run.json"))
     require(len(records) == 1, "Expected one run record. Inspect the CLI output for the setup failure.")
     state = load(records[0])
+    approved = None
+    if state["status"] == "needs_input" and state.get("test_review_tree"):
+        approved = state["test_review_tree"]
+        answer = reviewed_answer(state, repo, base, scripted=scripted)
+        result = subprocess.run([*command, "resume", state["id"], "--answer", answer], cwd=ROOT)
+        state = load(records[0])
+    print(f"Elapsed {time.monotonic() - started:.2f}s")
     calls = show_record(state, records[0].parent, repo)
     require(result.returncode == 0 and state["status"] == "ready",
             "Task did not reach ready status. Inspect the reported error and retained run.json/events.jsonl.")
@@ -148,13 +206,16 @@ def run_smoke(directory, options):
             "Expected actual subprocess calls for planning, implementation and review")
     require(state["verification"] == "behavioral" and
             any(check["name"] == "regression" and check["kind"] == "behavioral" and check["code"] == 0
-                and not check["error"] for check in final["checks"]) and final["review"]["verdict"] == "pass",
-            "Expected a passing behavioral check and independent review")
+                and not check["error"] and check["tests_run"] and check["tests_skipped"] == 0 for check in final["checks"])
+            and state["proof_of_fix"]["status"] == "assertion_demonstrated" and final["review"]["verdict"] == "pass",
+            "Expected a passing behavioral check without skips, a proof of the fix and an independent review")
     commit = state["commit"]
     require(repo.head("refs/heads/" + state["branch"]) == commit
-            and repo.head(commit + "^{tree}") == state["candidate_tree"] == final["tree"]
+            and repo.head(commit + "^{tree}") == state["candidate_tree"] == final["tree"] == state["approved_test_tree"] == approved
             and repo.head(commit + "^") == base and repo.resolve("main") == base,
-            "Task ref, verified tree, or original base did not match")
+            "Task ref, approved and verified tree, or original base did not match")
+    require(not repo.output("diff-tree", "-r", "--name-only", base, commit, "--", "test_arithmetic.py",
+                            "test_double_examples.py", "double_examples.json"), "The candidate changed a project test")
 
 
 def main():
@@ -196,7 +257,7 @@ def main():
             }
         before = capture_worktrees(worktrees, directory, "before")
         try:
-            run_smoke(directory, options)
+            run_smoke(directory, options, scripted=args.mode == "offline")
         finally:
             after = capture_worktrees(worktrees, directory, "after")
             require(before == after, "A monitored worktree changed. Compare the retained before/after files.")
