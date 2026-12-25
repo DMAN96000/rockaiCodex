@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Optional, Protocol
 import uuid
 
@@ -171,6 +172,28 @@ def scoped(name, patterns):
 
 
 @dataclass(frozen=True)
+class Area:
+    """A part of the project, with the test modules its owner says verify a change that stays inside it."""
+    name: str
+    paths: tuple[str, ...]
+    tests: tuple[str, ...]
+    unaffected: tuple[str, ...] = ()  # Files that refer to the area and that such a change does not affect.
+
+    @classmethod
+    def parse(cls, raw):
+        object_keys(raw, ("name", "paths", "tests"), ("unaffected",))
+        name = text(raw["name"], "Area name", 80)
+        paths, tests = strings(raw["paths"], "Area paths", 40), strings(raw["tests"], "Area tests", 100)
+        unaffected = strings(raw.get("unaffected", []), "Area unaffected files", 100)
+        if not paths or not tests or any(re.search(r"[*?\[]", path.split("/")[0]) for path in (*paths, *unaffected)):
+            raise Stop(f"Area {name} needs paths and tests, and each of its patterns must begin with a named directory "
+                       "or file.")
+        if any(not portable_path(path) or not path.endswith(".py") for path in tests):
+            raise Stop(f"Area {name}: name each test module by its path, without a pattern.")
+        return cls(name, paths, tests, unaffected)
+
+
+@dataclass(frozen=True)
 class Check:
     name: str
     argv: tuple[str, ...]
@@ -195,6 +218,10 @@ class Check:
     ui_probe: bool = False
     # Existing test modules the project owner lets a candidate change, under the rules of rockflow.evolution.
     project_tests: tuple[str, ...] = ()
+    # How the owner lets the suite run (rockflow.suites). Unset, every run is the whole command in one process.
+    workers: int = 0
+    focused: tuple[Area, ...] = ()
+    reuse_baseline: Optional[tuple[str, ...]] = None  # The programs besides Python that the tests use.
 
     def contract(self, forced=()):
         visibility = self.visibility or ("visible" if self.protected_paths else "contract-only")
@@ -215,14 +242,20 @@ class Check:
             contract["ui_probe"] = True
         if self.project_tests:
             contract["project_tests"] = list(self.project_tests)
+        if self.focused:
+            contract["focused"] = [area.name for area in self.focused]
         return contract
+
+    def suite_options(self):
+        """Whether the owner configured how this check's suite runs."""
+        return bool(self.workers or self.focused or self.reuse_baseline is not None)
 
     @classmethod
     def parse(cls, raw):
         object_keys(
             raw, ("name", "argv", "kind"),
             ("timeout", "always", "weekly_paths", "failure_line", "failure_code", "protected_paths",
-             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class", "literal_choices", "ui_probe", "project_tests"),
+             "purpose", "applies_when", "visibility", "exclusive_group", "baseline", "failure_report", "protect_baseline_tests", "regression_cases", "case_test_class", "literal_choices", "ui_probe", "project_tests", "workers", "focused", "reuse_baseline"),
         )
         name = text(raw["name"], "Check name", 80)
         raw_argv = raw["argv"]
@@ -271,6 +304,20 @@ class Check:
                               or probe or argv[1:4] != ("-m", "unittest", "discover")):
             raise Stop(f"{name}: project_tests needs a mandatory, visible, baseline check that runs unittest discovery "
                        "(python -m unittest discover), because a changed test is shown by running it on both versions.")
+        suite = {key: raw[key] for key in ("workers", "focused", "reuse_baseline") if key in raw}
+        if suite and (kind != "behavioral" or not always or visibility != "visible" or not raw.get("baseline")
+                      or probe or cases or argv[1:4] != ("-m", "unittest", "discover")
+                      or set(argv) & {"-f", "--failfast"}):
+            raise Stop(f"{name}: {', '.join(suite)} needs a mandatory, visible, baseline check that runs unittest "
+                       "discovery (python -m unittest discover) without --failfast, a UI probe or regression examples.")
+        if suite:
+            from .verification import _discovery  # That module builds on this one.
+            if _discovery(argv) is None:
+                raise Stop(f"{name}: {', '.join(suite)} needs a discovery RockFlow can divide: only -s, -t and -p with paths "
+                           "inside the project, -v, -q and -b. Another option can change which tests run.")
+        areas = suite.get("focused", [])
+        if not isinstance(areas, list) or len(areas) > 20:
+            raise Stop(f"{name}: focused must be a list of at most 20 areas")
         if always and "exclusive_group" in raw:
             raise Stop("Exclusive groups apply only to optional acceptance checks")
         if paths or line:
@@ -286,7 +333,9 @@ class Check:
             raw.get("baseline", False),
             text(raw["failure_report"], "Failure reporting", 1000) if "failure_report" in raw else "",
             raw.get("protect_baseline_tests", False), cases, case_class, tuple((p, tuple(v)) for p, v in sorted(choices.items())),
-            probe, project_tests,
+            probe, project_tests, number(suite["workers"], 1, 16, "workers") if "workers" in suite else 0,
+            tuple(Area.parse(area) for area in areas),
+            strings(suite["reuse_baseline"], "reuse_baseline", 20) if "reuse_baseline" in suite else None,
         )
 
 
@@ -374,6 +423,7 @@ class Result:
     output_complete: bool = False
     call_observations: Optional[dict] = None
     stopped: str = ""  # "timeout" or "output" when the runner ended the check itself.
+    partial: str = ""  # What a check that did not complete had printed. A diagnosis only: never read as evidence.
 
 
 _UNITTEST_SUMMARY = re.compile(
@@ -533,8 +583,11 @@ class CommandRunner(Protocol):
 CHECK_OUTPUT_BYTES = 1024 * 1024
 
 
-def capture_check(argv, cwd, timeout, env):
-    """Drain the complete combined check stream up to the evidence limit; stop on overflow."""
+def capture_check(argv, cwd, timeout, env, progress=None):
+    """Drain the complete combined check stream up to the evidence limit; stop on overflow.
+
+    progress, when given, is called about once a second with what the check has printed so far.
+    """
     proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=os.name == "posix")
 
@@ -554,7 +607,7 @@ def capture_check(argv, cwd, timeout, env):
         try:
             with proc.stdout as stream:
                 while len(data) <= CHECK_OUTPUT_BYTES:
-                    chunk = stream.read(min(65536, CHECK_OUTPUT_BYTES + 1 - len(data)))
+                    chunk = stream.read1(min(65536, CHECK_OUTPUT_BYTES + 1 - len(data)))  # As it is printed.
                     if not chunk:
                         return
                     data.extend(chunk)
@@ -567,18 +620,28 @@ def capture_check(argv, cwd, timeout, env):
 
     reader = threading.Thread(target=collect, daemon=True)
     reader.start()
+    deadline = time.monotonic() + timeout
     try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        errors.append(f"Timed out after {timeout} seconds")
-        stopped.append("timeout")
+        while True:
+            left = max(0, deadline - time.monotonic())
+            try:
+                proc.wait(timeout=min(1, left) if progress else left)
+                break
+            except subprocess.TimeoutExpired:
+                if time.monotonic() >= deadline:
+                    errors.append(f"Timed out after {timeout} seconds")
+                    stopped.append("timeout")
+                    break
+                if progress:
+                    progress(bytes(data))
     finally:
         stop()
         proc.wait()
         reader.join(timeout=2)
     if reader.is_alive() or errors:
         return Result(None, "", errors[0] if errors else "Incomplete check output.", tuple(argv),
-                      stopped=stopped[0] if stopped else "output")
+                      stopped=stopped[0] if stopped else "output",
+                      partial=bytes(data[:CHECK_OUTPUT_BYTES]).decode("utf-8", "replace"))
     try:
         report = data.decode("utf-8")
     except UnicodeDecodeError:
@@ -634,15 +697,56 @@ def check_program(check):
 class LocalRunner:
     """Run operator-selected tests from a throwaway export of a trusted checkout."""
 
-    def run(self, check, cwd, *, observe=None):
+    @staticmethod
+    def environment(scratch):
         # Keep tool discovery and platform basics. Work adapters own any extra credentials.
         inherited = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL"}
         env = {key: value for key, value in os.environ.items() if key.upper() in inherited}
+        env.update(
+            PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", HOME=scratch, USERPROFILE=scratch,
+            TMPDIR=scratch, TMP=scratch, TEMP=scratch,
+        )
+        return env
+
+    def collect(self, check, cwd, plan):
+        """(what this check's discovery collects in cwd, "") or (None, why not). Its own interpreter lists the tests;
+        none is run, so the list claims nothing about any of them."""
         with tempfile.TemporaryDirectory(prefix="rockflow-test-", dir=cwd.parent) as scratch:
-            env.update(
-                PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1", HOME=scratch, USERPROFILE=scratch,
-                TMPDIR=scratch, TMP=scratch, TEMP=scratch,
-            )
+            executable, refused = check_program(check)
+            if refused:
+                return None, refused
+            manifest, receipt = Path(scratch) / "plan.json", Path(scratch) / "collected.json"
+            manifest.write_text(json.dumps(plan), encoding="utf-8")
+            driver = Path(__file__).resolve().with_name("unittest_collector.py")
+            try:
+                result = capture_check((str(Path(executable).absolute()), str(driver), str(manifest), str(receipt)),
+                                       cwd, check.timeout, self.environment(scratch))
+                if result.code == 0 and receipt.stat().st_size <= 16 * CHECK_OUTPUT_BYTES:
+                    return json.loads(receipt.read_text(encoding="utf-8")), ""
+            except (OSError, ValueError) as exc:
+                return None, str(exc)
+            return None, (result.error or result.output[-600:]).strip() or "The collector reported nothing."
+
+    def fingerprint(self, check):
+        """What this check runs with, apart from the project: its program, the variables it is given and, for a Python
+        program, every importable installed file. "complete" is False when part of that cannot be told."""
+        executable, refused = check_program(check)
+        if refused or not Path(executable).is_file():
+            return dict(program=refused or str(executable), complete=False)
+        found = dict(program=str(Path(executable).absolute()), variables={
+            key: value for key, value in self.environment("").items() if value}, complete=True)
+        if not re.fullmatch(r"python[0-9.]*(?:\.exe)?", Path(executable).name, re.I):
+            status = Path(executable).stat()
+            return dict(found, file=[status.st_size, status.st_mtime_ns])
+        with tempfile.TemporaryDirectory(prefix="rockflow-environment-") as folder:
+            empty = Path(folder) / "empty"
+            empty.mkdir()
+            listed, error = self.collect(check, empty, dict(start=None, environment=True))
+        return dict(found, **listed["environment"]) if listed else dict(found, complete=False, error=error[:300])
+
+    def run(self, check, cwd, *, observe=None, progress=None):
+        with tempfile.TemporaryDirectory(prefix="rockflow-test-", dir=cwd.parent) as scratch:
+            env = self.environment(scratch)
             argv = tuple(sys.executable if arg == "{python}" else arg for arg in check.argv)
             # Resolve bare executables on the host, before entering the candidate directory.
             executable, refused = check_program(check)
@@ -651,7 +755,7 @@ class LocalRunner:
             try:
                 command = (str(Path(executable).absolute()), *argv[1:])
                 if not observe:
-                    return capture_check(command, cwd, check.timeout, env)
+                    return capture_check(command, cwd, check.timeout, env, progress)
                 if (check.argv[1:4] != ("-m", "unittest", "discover") or not check.always or not check.baseline
                         or check.kind != "behavioral" or check.visibility != "visible" or not _python_module(argv, "unittest")):
                     return Result(None, "", "Call observations need the project's mandatory visible unittest discovery.")

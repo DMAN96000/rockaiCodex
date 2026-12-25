@@ -801,6 +801,56 @@ original suite that did not complete (a timeout, a runner that never started)
 is not such a decision: it stops as an ordinary `verification` failure, and
 Continue runs the original suite again.
 
+### How much of a suite runs, and for how long
+
+By default nothing here applies: a unittest check runs its whole command in one process on the original and on every
+candidate. For a suite that takes minutes, the project owner can add three fields to that check. Only a mandatory,
+visible, baseline check that runs `python -m unittest discover` with only `-s`, `-t`, `-p`, `-v`, `-q` and `-b` accepts
+them, and only RockFlow's own runner applies them. The model cannot choose or widen any of them, and a plan that mentions them changes nothing.
+
+```json
+{"name": "regression", "argv": ["{python}", "-m", "unittest", "discover", "-b", "-s", "tests"],
+ "kind": "behavioral", "baseline": true, "visibility": "visible", "timeout": 1800,
+ "workers": 4,
+ "reuse_baseline": ["git"],
+ "focused": [{"name": "page", "paths": ["shop/page.py", "shop/*.css"], "tests": ["tests/test_page.py"],
+              "unaffected": ["shop/launcher.py"]}]}
+```
+
+- **`workers`** (1 to 16) runs each test file in its own process, that many at a time, each worker in its own checkout.
+  The time limit still covers the whole check. First RockFlow lists the tests of the whole suite and of each file. Only
+  when both lists hold the same tests is the suite divided; otherwise it runs whole and the record says why. Every
+  listed test must then report an outcome. Tests that share a port, a fixed path or a service outside the checkout
+  are not safe to run at the same time: leave `workers` out for them.
+- **`focused`** names areas: the files, the test modules that verify them and, under `unaffected`, files that refer to
+  them without being affected. A change runs an area's tests, plus the new test modules it adds, on both versions when
+  every planned file is in an area. The whole suite runs for anything else: a file in no area, an existing test, a
+  dependency or build file, a file that cannot be read, or any file outside the area that imports or names a changed
+  one and is not in `unaffected`. Files that refer to one of the area's test modules count as well, and so does a weekly
+  repair: the check that reproduced the defect runs whole. The whole suite is still listed on both versions, so a test
+  that disappears stops the candidate. The approval question, the reviewer, Details and the coverage statement say
+  that only part of the suite ran.
+- **`reuse_baseline`** keeps a passing result of the original for 24 hours, for later runs. It lists the programs
+  besides Python that the tests use (`[]` for none). The result is used again only for the same tree, command, areas,
+  interpreter, installed files, environment variables, listed programs and RockFlow build. Anything that cannot be told,
+  such as an editable installation, means it runs. A candidate's results are never taken from another run.
+
+`python -m rockflow check --collect-only` lists the tests without running one. With file names it also says what a change
+of exactly those files would run and why, which is the way to write an area. What a reference search cannot see is the
+owner's to know: a module loaded by a computed name, a test that reads every file, and whatever depends on a file listed
+under `unaffected`. Leave such code out of areas.
+[`example/self_update/regression_check.json`](example/self_update/regression_check.json) is RockFlow's own.
+
+**A check that runs out of time** is neither passed nor failed. Its row keeps `partial_run`: how many tests completed, the
+last one, the one that was running and the time; the run directory's `partial-*.json` has each completed test. None of it
+is read as evidence. On the original, the run stops before the implementer is asked for anything. On a candidate, the
+candidate and its approval are kept and Continue runs the check again without another implementation. The exception is
+an original that finished within half the limit: the change itself is then the likely cause, and the implementer is told.
+After raising a limit or adding `workers`, revalidate the kept candidate (see below): a changed setting carries no result over.
+
+When a run goes on, RockFlow first compares what its checks run with. If the interpreter, an installed file, an
+environment variable or a program listed in `reuse_baseline` changed, the results it kept are dropped and both versions are observed again.
+
 ### Continuing, abandoning or revising a stopped candidate
 
 - `continue` on a blocked or interrupted change resumes the same run in place

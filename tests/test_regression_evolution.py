@@ -1050,6 +1050,9 @@ class Compatibility(Garden):
                           "literal_choices", "ui_probe", "project_tests"):
                 if not check[field]:
                     del check[field]
+            for field in ("workers", "focused", "reuse_baseline"):  # Undeclared, later options change nothing.
+                self.assertFalse(check[field] if field != "reuse_baseline" else check[field] is not None)
+                del check[field]
         self.assertEqual(Engine(settings, None).policy, sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest())
 
 

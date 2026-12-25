@@ -133,8 +133,8 @@ class PilotContractTests(unittest.TestCase):
                 ws = Workspace(fixture.create(Path(temp) / "demo"))
                 repo = project_fixture(ws)
                 chat = ws.create_conversation("reading-room")["id"]
-                def capture(runner, check, cwd):
-                    return replace(original(runner, check, cwd), output_complete=flag)
+                def capture(runner, check, cwd, **options):
+                    return replace(original(runner, check, cwd, **options), output_complete=flag)
                 with patch("rockflow.conversation.load_model", return_value=SourceModel()), patch.object(LocalRunner, "run", capture):
                     run = ws.send(chat, "Fix repeated spaces in title searches.")
                 self.assertEqual(run["status"], "blocked")
@@ -149,8 +149,8 @@ class PilotContractTests(unittest.TestCase):
             ws = Workspace(fixture.create(Path(temp) / "demo"))
             project_fixture(ws)
             chat = ws.create_conversation("reading-room")["id"]
-            def capture(runner, check, cwd):
-                result = original(runner, check, cwd)
+            def capture(runner, check, cwd, **options):
+                result = original(runner, check, cwd, **options)
                 return replace(result, output_complete=False) if result.code == 1 else result
             with patch("rockflow.conversation.load_model", return_value=SourceModel()), patch.object(LocalRunner, "run", capture):
                 pending = ws.send(chat, "Fix repeated spaces in title searches.")

@@ -160,6 +160,23 @@ def _model_wait(events):
     return detail
 
 
+def _duration(seconds):
+    return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
+
+
+def _check_progress(event):
+    """How far a running check is. The time left is shown only when the same tests were measured on the original."""
+    parts = ["Running the checks"]
+    if "done" in event:
+        total = event.get("total")
+        parts.append(f"{event['done']:,} of {total:,} tests" if total else
+                     f"{event['done']:,} test{'' if event['done'] == 1 else 's'}")
+    parts.append(_duration(event["elapsed_seconds"]) + " elapsed")
+    if event.get("remaining_seconds"):
+        parts.append(f"about {_duration(event['remaining_seconds'])} left")
+    return " · ".join(parts)
+
+
 def live_stage(run, run_directory, turn_directory=None):
     """Which plain-English stage a running task is in, from its newest recorded events."""
     directory = run_directory or turn_directory
@@ -181,7 +198,9 @@ def live_stage(run, run_directory, turn_directory=None):
             else:
                 return "investigating", wait or "Processing the model reply"
             return key, f"{detail} · {wait}" if wait else detail
-        if stage in ("check_start", "check_result", "verification_progress", "candidate", "verification_failed"):
+        if stage == "check_progress":
+            return "checking", _check_progress(event)
+        if stage in ("tests_collected", "baseline_reused", "check_start", "check_result", "verification_progress", "candidate", "verification_failed"):
             return "checking", "Running the checks"
         if stage in ("edit_start", "partial_edits", "edits_rejected", "planned", "correction_required", "plan_revised"):
             return "implementing", f"Writing the change, attempt {max(attempt, 1)}"

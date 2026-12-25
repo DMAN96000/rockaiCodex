@@ -188,7 +188,7 @@ class Restart(Stopped):
 
 class UnfinishedOriginal(Stopped):
     def timed_out_then_continued(self, request, *edits):
-        """The original suite times out once. Continue observes it again in the same run, up to the approval."""
+        """The original suite times out once, before anything is implemented. Continue observes it again."""
         counted, calls = LocalRunner.run, []
 
         def timed_out_once(runner, check, snapshot, **options):
@@ -207,16 +207,14 @@ class UnfinishedOriginal(Stopped):
             # No result is not a failing original, and nothing for the operator to decide: Continue is offered.
             self.assertNotIn("blocker", blocked)
             self.assertTrue(task_status(self.ws.view(self.chat)["turns"][-1])["continuable"])
-            self.assertEqual(self.ws.engine("nursery").recovery_mode(blocked["id"]), "resume")
+            self.assertEqual((self.model.implement_calls, blocked["attempts"]), (0, []))  # No candidate was spent on it.
 
             pending = self.ws.send(self.chat, "continue")
 
-        self.assertEqual((pending["status"], pending["id"]), ("needs_input", blocked["id"]), pending.get("error"))
-        self.assertEqual((len(calls), self.model.implement_calls), (2, 1))  # The original again. Nothing rebuilt.
+        self.assertEqual(pending["status"], "needs_input", pending.get("error"))
+        self.assertEqual((len(calls), self.model.implement_calls), (2, 1))  # The original again, then one candidate.
         observed = pending["baseline_checks"]["regression"]
         self.assertEqual((observed["tree"], observed["code"], observed["inventory_complete"]), (self.base, 0, True))
-        resumed, = [event for event in self.events(pending) if event["stage"] == "resumed"]
-        self.assertEqual(resumed["baseline_rerun"], ["regression"])
         self.assert_target_unchanged()
         return pending
 

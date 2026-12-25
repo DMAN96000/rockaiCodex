@@ -1,0 +1,43 @@
+{
+  "name": "regression",
+  "kind": "behavioral",
+  "argv": ["{python}", "-m", "unittest", "discover", "-b", "-s", "tests"],
+  "timeout": 1800,
+  "baseline": true,
+  "visibility": "visible",
+  "purpose": "RockFlow's own tests.",
+  "workers": 4,
+  "reuse_baseline": ["git"],
+  "focused": [
+    {
+      "name": "dashboard page",
+      "paths": ["rockflow/dashboard/app.py", "rockflow/dashboard/style.css", "rockflow/dashboard/appearance.css"],
+      "tests": [
+        "tests/test_dashboard_app.py",
+        "tests/test_dashboard_header.py",
+        "tests/test_dashboard_launcher.py",
+        "tests/test_dashboard_view.py",
+        "tests/test_named_registration.py",
+        "tests/test_protected_expectations.py",
+        "tests/test_regression_setup.py",
+        "tests/test_regression_setup_repair.py",
+        "tests/test_release.py",
+        "tests/test_requested_checks.py",
+        "tests/test_settings.py",
+        "tests/test_ui_observations.py",
+        "tests/test_verification_workflow.py"
+      ],
+      "unaffected": [
+        "design/dashboard/*", "example/self_update/*", "reference/*",
+        "rockflow/dashboard/__init__.py", "rockflow/dashboard/__main__.py", "rockflow/dashboard/notebook.py",
+        "rockflow/dashboard/settings_page.py", "rockflow/dashboard/theme.py", "rockflow/launcher.py", "rockflow_dashboard.ipynb",
+        "tests/browser_*.py", "tests/fixtures/dashboard_upload_probe.py", "tests/ui_probe_dashboard.py", "tests/workflow_audit.py",
+        "tests/test_actions.py", "tests/test_labels_pilot.py", "tests/test_pilot_recovery.py", "tests/test_pilot_scope.py",
+        "tests/test_regression_evolution.py", "tests/test_reproduction.py", "tests/test_resume_blocked.py",
+        "tests/test_studio_repair_reliability.py", "tests/test_verification_time.py",
+        "tests/test_characterization_intent.py", "tests/test_check_discovery.py", "tests/test_explorer.py",
+        "tests/test_layout_and_additive.py", "tests/test_verification_coverage.py"
+      ]
+    }
+  ]
+}

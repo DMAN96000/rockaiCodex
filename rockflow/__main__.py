@@ -156,6 +156,23 @@ def show_checks(report):
     return 0 if report["checks"] and all(row["verified"] for row in report["checks"]) else 2
 
 
+def show_collected(report):
+    print(f"Listed the tests of the base branch at {report['base'][:12]}. None ran, so this does not show that any passes.")
+    for row in report["checks"]:
+        if row["collected"] is None:
+            print(f"{row['name']}: the tests could not be listed. {row['error']}")
+            continue
+        print(f"{row['name']}: {row['collected']} tests collected" + (
+            f" in {row['modules']} test files" if row["modules"] else "; its test files cannot be run one by one"))
+        for name in row["unloaded"][:8]:
+            print(f"  Could not be loaded: {name}")
+        found = row.get("coverage")
+        if found:
+            print("  This change runs " + (", ".join(found["modules"]) if found["level"] == "focused" else "the whole suite")
+                  + ". " + (found["reason"] or "No areas are configured."))
+    return 0 if report["checks"] and all(row["collected"] and not row["unloaded"] for row in report["checks"]) else 2
+
+
 def show_turn(engine, result):
     print(f"Project: {engine.cfg.repo}")
     if result["status"] == "analyzed":
@@ -329,8 +346,10 @@ def main(argv=None):
     analysis = commands.add_parser("analyze")
     analysis.add_argument("request")
     commands.add_parser("weekly")
-    commands.add_parser("check", help="Run the configured checks once on the base branch and say what they showed. "
-                                      "No model is called")
+    checked = commands.add_parser("check", help="Run the configured checks once on the base branch and say what they "
+                                                "showed. No model is called")
+    checked.add_argument("--collect-only", nargs="*", metavar="FILE", help="List the tests instead of running them. "
+                         "With files, also say how much of the suite a change of exactly those files would run")
     kept = commands.add_parser("candidate", help="List, inspect, export or check again the candidates RockFlow kept")
     kept.add_argument("action", choices=("list", "show", "export", "revalidate"))
     kept.add_argument("run_id", nargs="?")
@@ -387,6 +406,8 @@ def main(argv=None):
         if args.command == "candidate":
             return candidate_command(engine, args)
         if args.command == "check":
+            if args.collect_only is not None:
+                return show_collected(engine.list_checks(args.collect_only))
             return show_checks(engine.validate_checks())
         if args.command == "weekly":
             return show_weekly(engine, engine.weekly())

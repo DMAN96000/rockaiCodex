@@ -169,6 +169,27 @@ def test_outcomes(output):
     return results
 
 
+def partial_run(output, elapsed):
+    """What a unittest run had shown when it ended early: a diagnosis, in fields no reader of evidence looks at."""
+    statuses = {name: row["status"] for name, row in test_outcomes(output).items()}
+    seen = [_test_id(*match.groups()) for line in output.splitlines() for match in [_DESCRIPTION.match(line)] if match]
+    last = next((name for name in reversed(seen) if name in statuses), None)
+    running = seen[-1] if seen and seen[-1] not in statuses else None
+    return dict(completed=len(statuses), statuses=statuses, last_completed=last, running=running, elapsed_seconds=elapsed)
+
+
+def partial_statement(partial):
+    """One sentence on a run that ended early. It counts what completed and claims nothing about it."""
+    said = f"{partial['completed']} test{'' if partial['completed'] == 1 else 's'} had completed"
+    if partial.get("expected"):
+        said += f" of {partial['expected']} collected"
+    if partial.get("running"):
+        said += f"; {partial['running']} was running"
+    elif partial.get("last_completed"):
+        said += f"; the last one was {partial['last_completed']}"
+    return said + ". A partial run is not a result."
+
+
 def inventory_diagnostic(output, outcomes, total, complete):
     if not complete:
         return "The command runner must return output_complete=True only after capturing the complete stream."

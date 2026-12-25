@@ -1062,7 +1062,11 @@ def main():
             st.caption("On the original code: " + "; ".join(
                 f"{b['name']} {V.check_outcome(b).lower()} at {b.get('tree') or 'unrecorded'}"
                 + (f", {V.plural(b['tests_run'], 'test')}" if b.get("tests_run") is not None else "")
+                + (f", observed by run {b['reused_from']['run']} at {b['reused_from']['time']}" if b.get("reused_from") else "")
                 for b in baseline))
+        for name, found in (run.get("verification_coverage") or {}).items():
+            st.caption(f"{name}: " + ("part of the suite" if found["level"] == "focused" else "the whole suite")
+                       + ". " + md(found["reason"]))
         for row in attempts[-1]["checks"]:
             if row.get("baseline_inventory_tree"):
                 st.caption(f"{row['name']} compared {row['baseline_identity_count']} original unittest identities "

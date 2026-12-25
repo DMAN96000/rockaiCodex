@@ -28,7 +28,12 @@ dashboard, not another one that happens to be on the terminal.
    to `checks` in the RockFlow project's configuration. It opens the dashboard in a real browser, so the Python that runs
    the project's checks needs Playwright and a Chromium: Playwright's own, one on `PATH`, or one named with
    `"--browser", "PATH"` at the end of `argv`. If its unittest check runs Streamlit tests, add `-b` after
-   `discover`: Streamlit's warnings otherwise break the test listing. Changing a configuration makes older chats of that project read-only.
+   `discover`: Streamlit's warnings otherwise break the test listing. RockFlow's whole suite takes long in one process:
+   [`example/self_update/regression_check.json`](example/self_update/regression_check.json) is a unittest check that runs
+   its files side by side, and only the modules that open the page for a change of the page's own files
+   ([how it decides](INTEGRATION.md#how-much-of-a-suite-runs-and-for-how-long)). Check it before the first request with
+   `python -m rockflow --config CONFIG check --collect-only rockflow/dashboard/app.py`.
+   Changing a configuration makes older chats of that project read-only.
 4. Import, from the source checkout:
 
    ```

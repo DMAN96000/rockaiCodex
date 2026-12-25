@@ -621,6 +621,14 @@ about the whole suite, and test files no test ran from are listed. The command
 exits `0` only when every check passed. In Settings, `Run the checks once` does
 the same before a project or a changed command is saved.
 
+A suite that takes minutes can be run in parallel, limited to the tests that
+verify a small area, and spared a repeated run of an unchanged original. These
+are the project owner's settings, never the model's, and without them every
+change runs the whole suite: see
+[How much of a suite runs](INTEGRATION.md#how-much-of-a-suite-runs-and-for-how-long).
+`check --collect-only [FILE ...]` lists the tests without running any and says
+how much of the suite a change of those files would run.
+
 `register` and the Settings preview also say where discovery starts and which
 tracked test files it reaches. That is read from the files and proves nothing by
 itself. `unittest` does not enter a directory without an `__init__.py`, so

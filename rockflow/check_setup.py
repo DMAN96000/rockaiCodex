@@ -249,6 +249,9 @@ def coverage(checks, rows, files, first_suite=()):
     if unreached:
         statement += " No test ran from: " + ", ".join(unreached[:6]) + (
             f" and {len(unreached) - 6} more." if len(unreached) > 6 else ".")
+    chosen = [row["coverage"] for _, row in ran if row.get("coverage")]
+    if chosen and claim != "none":
+        claim, statement = "focused", " ".join([CLAIMS["focused"], *chosen])
     if first_suite and claim != "none":
         statement += " The original collected no tests, so nothing here shows that the behavior it had before is kept."
     return dict(claim=claim, statement=statement, unreached=unreached[:200], checks=[c.name for c, _ in ran],
