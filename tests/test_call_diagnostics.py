@@ -130,7 +130,7 @@ class Growth(Diagnostics):
         self.assertTrue(context[0] < context[1] < context[2] and context[3] > pages[3], context)
         self.assertFalse(any("attempt" in e for e in plan))  # Planning serves no candidate attempt yet.
         # The implementation and its review both serve the first candidate attempt.
-        self.assertEqual([e.get("attempt") for e in self.model_calls("implement") + self.model_calls("review")], [1, 1, 1])
+        self.assertEqual([e.get("attempt") for e in self.model_calls("implement") + self.model_calls("review")], [1, 1])
         # The sentinel reached the model as source text, and the size recorded is the size of what was sent.
         sent = [text for role, text in model.contexts if role == "plan"]
         self.assertEqual([SENTINEL in text for text in sent], [False, False, True, True])
@@ -156,7 +156,7 @@ class Growth(Diagnostics):
         self.assertIn(f"| request call 4, retry 1, correction 0 | context: {context[3]} bytes, 2 observation pages "
                       f"({pages[3]} bytes) | transport: ok |", retried)
         self.assertNotIn("stopped by", retried)
-        self.assertIn("| request call 2, retry 0, correction 0, attempt 1 | ", self.activity(state, 6))
+        self.assertIn("| request call 1, retry 0, correction 0, attempt 1 | ", self.activity(state, 5))
         self.assert_private(state)
         self.assertEqual(self.repo.head("main"), self.base)
 
@@ -191,7 +191,7 @@ class Growth(Diagnostics):
         self.assertEqual([(e["request_call"], e["retry"], e["correction"]) for e in self.model_calls("plan")],
                          [(1, 0, 0), (2, 0, 0), (3, 0, 0), (4, 0, 1)])
         self.assertEqual([(e["request_call"], e["attempt"]) for e in self.model_calls("implement")],
-                         [(1, 1), (2, 1), (1, 2), (2, 2)])
+                         [(1, 1), (1, 2)])
         self.assertEqual([e["attempt"] for e in self.model_calls("review")], [1, 2])
         self.assertNotIn("model_retries", state)
         self.assert_private(state)
@@ -351,7 +351,7 @@ class RetryBehavior(Diagnostics):
                 self.assertEqual((self.waits, self.rows(state)), (waits, rows))
                 calls = [event["role"] for event in self.events if event["stage"] == "model_call"]
                 plans = 2 + len(rows)  # Two pages, then each failed call and the one that answered.
-                self.assertEqual(calls, ["plan"] * plans + (["implement", "implement", "review"] if status == "ready" else []))
+                self.assertEqual(calls, ["plan"] * plans + (["implement", "review"] if status == "ready" else []))
 
     def test_a_real_runner_timeout_is_not_retried(self):
         self.config.write_text(json.dumps({"mode": "timeout"}))

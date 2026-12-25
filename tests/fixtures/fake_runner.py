@@ -91,12 +91,12 @@ def main():
         time.sleep(10)
     if mode == "missing":
         args.response.unlink()
-        return 0
+        return options.get("exit", 0)
     if mode == "empty":
-        return 0
+        return options.get("exit", 0)
     if mode == "malformed":
         args.response.write_text("{oops")
-        return 0
+        return options.get("exit", 0)
     secret = os.environ.get("FAKE_RUNNER_SECRET", "private-fixture-value")
     if mode == "rate_without_response":
         print("HTTP 429", secret)

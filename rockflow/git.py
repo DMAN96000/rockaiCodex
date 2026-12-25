@@ -563,7 +563,15 @@ def edit(repo, root, edits, plan_paths, scope):
     return list(contents)
 
 
+# What Explorer.source_map reads: definitions at the start of a line's code, and the test files among importers.
+DEFINITION = re.compile(r"^([ \t]*)(?:(?:export|default|async|static|public|private)[ \t]+)*"
+                        r"(?:def|class|function\*?|interface)[ \t]+([A-Za-z_$][\w$]*)", re.M)
+SCRIPTS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
+TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*$|[._]test\.[^/]+$|\.spec\.[^/]+$")
+
+
 class Explorer:
+    MAP_CHARS, MAP_FILES = 700, 8
     GREP_BYTES = 512 * 1024
     GREP_BATCHES = 16
 
@@ -589,6 +597,11 @@ class Explorer:
 
         self.collection = sorted(self.files | self.local_files, key=rank)
         self.seen = set()
+        self.described = set()  # Files whose source_map entry the caller still has.
+        self._definitions = {}
+        self.supplied = ()  # The observations the engine read for a request before its first call.
+        self.supplied_reads = ()  # What it read them with.
+        self.windows = []  # The reads a request was given: these and the ones it asked for.
 
     def overview(self):
         overview = {"count": len(self.collection), "paths": self.collection[:160]}
@@ -790,6 +803,9 @@ class Explorer:
             if end < total:
                 view.update(next_start=end + 1, next_column=1)
         view.update(text="".join(pieces), excerpt_truncated="next_start" in view)
+        if (view["excerpt_truncated"] or start > 1 or column > 1) and name.endswith((".py", *SCRIPTS)):
+            self._definitions[name] = [(len(found[1].expandtabs()), contents.count("\n", 0, found.start()) + 1, found[2])
+                                       for found in DEFINITION.finditer(contents)][:2000]
         return view
 
     def _search_groups(self, search_paths):
@@ -862,12 +878,71 @@ class Explorer:
                 break
             position = line_end + 1
 
+    def _importers(self, name):
+        """Files with an import line that names this module, tests apart. Found by text: a lead, not a complete list."""
+        path = PurePosixPath(name)
+        stem = path.parent.name if path.stem in ("__init__", "index") else path.stem
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{2,80}", stem):
+            return [], []
+        word = re.escape(stem).replace("\\-", "-")
+        if path.suffix == ".py":
+            pattern = rf"^[[:space:]]*(from|import)[[:space:]](.*[^A-Za-z0-9_])?{word}([^A-Za-z0-9_]|$)"
+            kinds = (".py",)
+        else:
+            pattern = rf"(from|import|require[(])[^;]*[\"'/]{word}([.][a-z]+)?[\"']"
+            kinds = SCRIPTS
+        where = (self.tree,) if self.tree else ()
+        try:
+            found = self.repo.names("grep", "-l", "-z", "-I", "-E", *(() if self.tree else ("--cached",)), "-e", pattern,
+                                    *where, cwd=self.cwd, ok=(0, 1), max_stdout=self.GREP_BYTES)
+        except Stop:
+            return [], []  # Only a lead: the inspection itself never fails for want of it.
+        prefix = self.tree + ":" if self.tree else ""
+        found = [item.removeprefix(prefix) for item in found]
+        found = sorted((item for item in found if item in self.files and item != name and item.endswith(kinds)),
+                       key=lambda item: (not item.startswith(str(path.parent) + "/"), item))
+        return [item for item in found if not TEST_FILE.search(item)], [item for item in found if TEST_FILE.search(item)]
+
+    def source_map(self, names):
+        """{path: {"imported_by", "tests", "definitions"}} for source files just read, each only when there is one.
+
+        It answers from the pinned source what a model otherwise spends further inspections on. Bounded, and what does
+        not fit is counted. Definitions are given only for a file that was not delivered whole, outermost first.
+        """
+        described = {}
+        for name in names:
+            if name in self.described or name not in self.files or not name.endswith((".py", *SCRIPTS)):
+                continue
+            entry = {}
+            for field, found in zip(("imported_by", "tests"), self._importers(name)):
+                if found:
+                    entry[field] = found[:self.MAP_FILES]
+                    if len(found) > self.MAP_FILES:
+                        entry[field + "_not_listed"] = len(found) - self.MAP_FILES
+            definitions, room, kept = self._definitions.pop(name, []), self.MAP_CHARS, []
+            for depth, line, symbol in sorted(definitions):
+                room -= len(f"{line} {symbol}") + 4
+                if room < 0:
+                    break
+                kept.append((line, symbol))
+            if kept:
+                entry["definitions"] = [f"{line} {symbol}" for line, symbol in sorted(kept)]
+                if len(kept) < len(definitions):
+                    entry["definitions_not_listed"] = len(definitions) - len(kept)
+            if entry:
+                described[name] = entry
+                self.described.add(name)
+        return described
+
     def inspect(self, request, validated):
         reply = {"reads": [], "matches": {}, "paths": {}}
         reads = validated["reads"]
         if reads:
             char_limit = min(14000, 32000 // len(reads))
             reply["reads"] = [self._read(item, char_limit) for item in reads]
+            described = self.source_map(dict.fromkeys(item["path"] for item in reply["reads"] if "text" in item))
+            if described:
+                reply["source_map"] = described
         for query in validated["queries"]:
             found, incomplete = self._search(query, validated["search_paths"])
             reply["matches"][query] = found

@@ -717,7 +717,7 @@ def model_used(view):
     return run.get("model") or "Project default"
 
 
-_MODEL_FIELDS = ("api_type", "deployment", "max_output_tokens", "timeout")
+_MODEL_FIELDS = ("api_type", "deployment", "max_output_tokens", "timeout", "context_window")
 
 
 def model_note(view, entries):

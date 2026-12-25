@@ -315,6 +315,58 @@ class EngineRepairTests(unittest.TestCase):
                 self.assert_never_repeated(engine, state)
                 self.assert_nothing_selectable(engine, state)
 
+    # ------------------------------------------------------------------ other prose that is only too long
+    def too_long(self):
+        long = report(dict(change(), title="T" * 201, description="D" * 3001, tradeoffs=["Fine.", "R" * 601]), discuss())
+        long.update(summary="S" * 4001, open_questions=[{"text": "Q" * 2001, "kind": "question"}])
+        short = {"summary": "Short summary.", "items[1].title": "Short title", "items[1].description": "Validate first.",
+                 "items[1].tradeoffs[2]": "Callers may be refused.", "open_questions[1].text": "Which callers?"}
+        return long, short
+
+    def test_every_field_that_is_only_too_long_is_shortened_in_one_call(self):
+        long, short = self.too_long()
+        engine, script, state = self.analyze(long, repairs=[{"replacements": short}])
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        self.assertEqual(len(script.calls), 3)
+        asked = script.repair_calls()[0]["field_repair"]
+        self.assertEqual({field["field"] for field in asked["fields"]}, set(short))
+        rejected, = self.events(engine, state, "invalid_response")
+        self.assertEqual((rejected["correction_field"], rejected["correction_scope"]), ("summary", "fields"))
+        self.assertIn("| field: summary | correction covers: the named fields only",
+                      bundle(state, run_directory=self.directory(engine, state)))
+        self.assertEqual(asked["texts"]["items[1].description"], "D" * 3001)  # The whole of what is to be shortened.
+        self.assertEqual(asked["items"]["1"]["targets"], long["items"][0]["targets"])
+        self.assertLess(len(json.dumps(asked)), len(json.dumps(script.calls[1][1])) + 12000)  # No evidence is sent again.
+        published = items.checked(state)
+        item = published["items"][0]
+        self.assertEqual((published["summary"], item["title"], item["description"], item["tradeoffs"],
+                          published["open_questions"][0]["text"]),
+                         ("Short summary.", "Short title", "Validate first.", ["Fine.", "Callers may be refused."],
+                          "Which callers?"))
+        self.assertEqual((item["targets"], item["verification"], item["effective_action"]),
+                         (long["items"][0]["targets"], long["items"][0]["verification"], "implement_change"))
+
+    def test_a_field_that_decides_what_an_option_permits_is_never_repaired_alone(self):
+        whole = report(change(), discuss())
+        for name, spoil in {
+            "claim": lambda r: r["findings"][0].update(claim="C" * 2001),
+            "target change": lambda r: r["items"][0]["targets"][0].update(change="C" * 2001),
+            "required result": lambda r: r["items"][0]["verification"][0].update(expectation="E" * 1001),
+            "empty title": lambda r: r["items"][0].update(title=""),
+            "long title beside a wrong support": lambda r: r["items"][0].update(title="T" * 201, support=[9]),
+        }.items():
+            with self.subTest(name):
+                spoiled = copy.deepcopy(whole)
+                spoil(spoiled)
+                engine, script, state = self.analyze(spoiled, whole)
+                self.assertEqual(state["status"], "analyzed", state.get("error"))
+                self.assertEqual(script.repair_calls(), [])
+
+    def test_a_shortened_field_that_is_still_too_long_publishes_nothing(self):
+        long, short = self.too_long()
+        engine, script, state = self.analyze(long, repairs=[{"replacements": dict(short, summary="S" * 4001)}])
+        self.assertEqual((state["status"], state["field_repair"]["outcome"]), ("blocked", "failed"))
+        self.assert_nothing_selectable(engine, state)
 
 REQUEST = "Which tracker rows hide what they wait on? Return the options."
 

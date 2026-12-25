@@ -85,6 +85,7 @@ class SubprocessAdapterTests(unittest.TestCase):
     def test_guidance_reaches_the_runner_in_the_prompt_and_the_context_file_is_unchanged(self):
         from rockflow import subprocess_adapter
         from rockflow.guidance import analysis_suffix
+        from rockflow.engine import RELEASE, SOURCE_MAP
         from rockflow.model import COMMON, ROLES
         real, sent = subprocess_adapter.capture, []
 
@@ -93,7 +94,7 @@ class SubprocessAdapterTests(unittest.TestCase):
             sent.append((request["prompt"], Path(request["main_file"]).read_bytes()))
             return real(argv, *args, **kwargs)
 
-        plain = COMMON + "\n\n" + ROLES["analysis"]
+        plain = COMMON + "\n\n" + ROLES["analysis"] + SOURCE_MAP + RELEASE
         context = {"request": "Review the method.", "observations": []}
         model = self.model("ok")
         with patch.object(subprocess_adapter, "capture", spy):
@@ -187,6 +188,62 @@ class SubprocessAdapterTests(unittest.TestCase):
                 self.assertEqual(model.last_call["response"]["characters"], len(fields["text"]))
             self.assertNotIn("secret partial content", str(model.last_call))
             self.assertNotIn("usage", model.last_call)
+
+    def failure(self, mode, options=None, **settings):
+        """(message, category, what the adapter recorded) of one failed call. Nothing private is in any of it."""
+        model = self.model(mode, dict({"stderr": "/private/place/token-3f9a"}, **(options or {})), **settings)
+        with self.assertRaises(Stop) as caught:
+            model.complete("plan", "private prompt", {"text": "private context"})
+        shown = str(caught.exception) + json.dumps(model.last_call)
+        for private in ("token-3f9a", "/private", "private-fixture-value", "private prompt", "private context", "private provider"):
+            self.assertNotIn(private, shown)
+        return str(caught.exception), caught.exception.category, model.last_call
+
+    def test_a_failed_runner_says_what_state_its_response_file_was_in(self):
+        for mode, state, words in (("missing", "missing", "no response file"), ("empty", "empty", "empty response file"),
+                                   ("malformed", "malformed", "malformed response file"),
+                                   ("oversized", "too_large", "response file over its limit")):
+            with self.subTest(mode=mode):
+                message, category, call = self.failure(mode, {"exit": 1}, max_response_bytes=500)
+                self.assertEqual((category, call["response_state"], call["exit_code"]), ("process", state, 1))
+                self.assertIn(words, message)
+                self.assertIn("Cause unknown", message)  # The state of a file is not a cause.
+                self.assertNotIn("usage", call)  # Not reported is never recorded as zero.
+
+    def test_a_provider_error_rockflow_cannot_name_is_reported_as_present_and_unrecognized(self):
+        fields = {"success": False, "error": {"code": "private provider code", "message": "private provider text"}}
+        message, category, call = self.failure("provider_meta", {"exit": 1, "fields": fields})
+        self.assertEqual((category, call["response_state"], call["provider_error"]), ("process", "readable", "unrecognized"))
+        self.assertIn("a provider error RockFlow does not recognize", message)
+        for fields, expected in (({"success": False}, "absent"),
+                                 ({"success": False, "error": {"code": "context_length_exceeded"}}, "recognized")):
+            self.assertEqual(self.failure("provider_meta", {"exit": 1, "fields": fields})[2]["provider_error"], expected)
+
+    def test_a_failure_records_what_was_sent_in_numbers(self):
+        call = self.failure("empty", {"exit": 1}, max_output_tokens={"plan": 4096})[2]
+        self.assertEqual(call["max_output_tokens"], 4096)
+        self.assertGreater(call["context_bytes"], len("private context"))
+        self.assertGreater(call["request_bytes"], call["context_bytes"])
+        self.assertNotIn("max_output_tokens", self.failure("empty", {"exit": 1})[2])  # None was set, so none is claimed.
+
+    def test_each_reported_cause_keeps_its_own_category(self):
+        for status, code, category in ((401, None, "process"), (403, None, "process"), (429, None, "rate_limit"),
+                                       (503, None, "provider_unavailable"), (504, None, "provider_unavailable"),
+                                       (400, "context_length_exceeded", "context_limit")):
+            with self.subTest(status=status):
+                fields = {"success": False, "status_code": status, **({"error": {"code": code}} if code else {})}
+                model = self.model("provider_meta", {"exit": 1, "fields": fields, "stderr": "Scanned 429 records"})
+                with self.assertRaises(Stop):
+                    model.complete("plan", "p", {})
+                self.assertEqual((model.last_call["category"], model.last_call["status_code"]), (category, status))
+
+    def test_a_number_on_the_console_is_not_a_rate_limit_and_words_there_are_weak_evidence(self):
+        for text, category, report in (("Scanned 429 records", "process", None), ("HTTP 429", "rate_limit", "http_429"),
+                                       ("sdk.RateLimitError", "rate_limit", "named_error"),
+                                       ("rate limit reached", "rate_limit", "console_text")):
+            with self.subTest(text=text):
+                _, found, call = self.failure("process_failure", {"exit": 1, "stderr": text})
+                self.assertEqual((found, call.get("rate_limit_report")), (category, report))
 
     def test_console_numbers_do_not_establish_a_provider_status_or_cause(self):
         model = self.model("process_failure", {"exit": 1, "stderr": "Scanned 429 records. Check credentials."})

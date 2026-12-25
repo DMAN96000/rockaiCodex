@@ -32,7 +32,7 @@ from .verification import (assets_blocker, change_intent, changed_baseline_asset
 from .verification import characterization, characterization_intent, characterized, characterizes, tests_only
 from .verification import _BLOCK, _test_id, assertion_values, reproduction
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
-                    finish_reason, model_object, model_selection, response_shape, usage_counts)
+                    finish_reason, input_capacity, model_object, model_selection, response_shape, usage_counts)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
 CODEX_ADAPTER = "rockflow.model:CodexModel"
@@ -112,6 +112,11 @@ INVALIDATED_BY = {
 }
 
 
+# The field an error message starts with, as a path of known names and numbers: safe to show, unlike its value.
+REPLY_FIELD = re.compile(r"(?:findings|items|open_questions)(?:\[[0-9]{1,2}\](?:\.[a-z_]{1,20}(?:\[[0-9]{1,2}\])?){0,3})?"
+                         r"|(?:summary|verification|contract_version|question)(?= )")
+
+
 def _digest(value):
     return sha256(json.dumps(value, default=str, sort_keys=True).encode()).hexdigest()
 
@@ -156,19 +161,67 @@ def _name_omitted(progress, dropped, room):
         progress["omitted_reads_not_named"] = len(rows) - len(names)
 
 
+def _window(read):
+    """(text, {line: where it starts in text}) of an excerpt: enough to find another excerpt inside it."""
+    starts, position = {read["start"]: 0}, 0
+    for number, line in enumerate(read["text"].split("\n")[:-1], read["start"] + 1):
+        position += len(line) + 1
+        starts[number] = position
+    return read["text"], starts
+
+
 def _send_once(observations, latest):
-    """Replace each earlier excerpt that the latest observation contains in full. Nothing the model has is lost."""
+    """Replace each earlier excerpt that one excerpt of the latest observation contains in full, at the same place in
+    the file and character for character. Nothing the model has is lost. One that only overlaps is kept whole, and so
+    is an input outside the commit, which can differ between two reads."""
     windows = {}
     for read in latest["reads"]:
-        if "text" in read:
-            windows.setdefault((read["path"], read["start"], read.get("column", 1)), []).append(read["text"])
+        if "text" in read and "origin" not in read:
+            windows.setdefault(read["path"], []).append((read["start"], read.get("column", 1), *_window(read)))
+
+    def contained(read):
+        start, column = read["start"], read.get("column", 1)
+        for first, cut, text, starts in windows.get(read["path"], ()):
+            if start in starts:  # A first line cut at its own column begins there, not at column 1.
+                offset = starts[start] + column - (cut if start == first else 1)
+                if offset >= 0 and read["text"] and text.startswith(read["text"], offset):
+                    return True
+        return False
+
     for page in observations:
         page["reads"] = [
             {"path": read["path"], "start": read["start"], "total_lines": read["total_lines"],
              "repeated": "This excerpt is in a later observation."}
-            if "text" in read and any(text.startswith(read["text"]) for text in windows.get(
-                (read["path"], read["start"], read.get("column", 1)), ())) else read
-            for read in page["reads"]]
+            if "text" in read and "origin" not in read and contained(read) else read for read in page["reads"]]
+
+
+# Added to the instructions of every role that inspects.
+SOURCE_MAP = """
+
+An observation's source_map names, for a source file it delivered, other files and tests whose import lines name that
+module, and where definitions start in a file you have only part of. It was found by text search: use it as a lead for
+your next reads, not as proof that nothing else depends on the file."""
+# Also added to theirs, except the reviewer, whose evidence is never given up.
+RELEASE = """
+
+Every call carries all the evidence inspected so far, so ask in one inspection for everything you already know you
+need. When a file you read turns out not to bear on the request, name it in a later inspection, as
+{"inspect":{"reads":[...],"release":["repo/relative"]}}: its text is no longer sent. You cannot rely on a released
+file or cite it unless you read it again. Release nothing you may still need, and nothing you are unsure about."""
+
+
+def _release(observations, paths):
+    """Take the text of these files out of the observations, naming each excerpt. (files, characters) taken out."""
+    files, characters = set(), 0
+    for page in observations:
+        for index, read in enumerate(page["reads"]):
+            if read["path"] in paths and "text" in read:
+                files.add(read["path"])
+                characters += len(read["text"])
+                page["reads"][index] = {
+                    "path": read["path"], "start": read["start"], "total_lines": read["total_lines"],
+                    "released": "You released this file. Read it again before you rely on it or cite it."}
+    return files, characters
 
 
 def _reapplicable(edits):
@@ -268,6 +321,9 @@ class Engine:
         if settings.adapter in (SUBPROCESS_ADAPTER, CODEX_ADAPTER):
             for option in ("timeout", "role_timeouts"):
                 policy["model_options"].pop(option, None)
+        # And the stated context window, which only decides how much evidence one request carries.
+        if settings.adapter == SUBPROCESS_ADAPTER:
+            policy["model_options"].pop("context_window", None)
         self.recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
 
     @contextmanager
@@ -634,11 +690,26 @@ class Engine:
         if attachments and not accepts_png(self.model):
             raise Stop(screenshots.UNSUPPORTED, category="attachment")
         budgets = self.cfg.budgets
+        # What one request may carry: the configured budget, or less where the model's stated window has less room beside
+        # its answer. Decided before anything is sent, so a request known not to fit is never dispatched.
+        instructions = COMMON + (prompt or ROLES[role]) + SOURCE_MAP + RELEASE + suffix
+        room = min(budgets.context_bytes, input_capacity(self.model, role, len(instructions.encode("utf-8")))
+                   or budgets.context_bytes)
         observations = list(carried)
-        completed = {"reads": [], "searches": []}  # What was asked for and delivered, never its text.
+        # What was asked for and delivered, never its text. What the engine asked for itself is delivered too.
+        completed = {"reads": list(explorer.supplied_reads) if carried and explorer is not None else [], "searches": []}
+        supplied = {}  # Files the caller read for this request and could not give whole: not yet read again by the model.
+        for page in carried:
+            for read in page["reads"]:
+                if "text" in read and (read["excerpt_truncated"] or read["start"] > 1 or "column" in read):
+                    supplied.setdefault(id(page), set()).add(read["path"])
+        sent = {}  # Excerpts an earlier call of this request carried.
         dropped = {}  # Excerpts left out for space, until they are delivered again.
         dependency = None
-        requests = set()
+        requests = {}  # Each inspection made, and the page it gave: only a page still sent need not be asked for again.
+        inspections = 0
+        released = set()  # Files whose text the model gave up, until they are read again.
+        releases = explorer is not None and role != "review"
         advertised = set()
         continuation = {}
         omitted = 0
@@ -654,7 +725,7 @@ class Engine:
         field_repair, repair_spent = None, False  # The one field repair of this request: (reply, fields) until asked.
         review_mode = record.state.get("review_preset") is not None
         notes = {} if review_mode else {k: v[-6:] for k, v in read_notes(self).items() if v}
-        while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, budgets.context_bytes // 8):
+        while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, room // 8):
             field = max(notes, key=lambda k: len(json.dumps(notes[k])))
             notes[field].pop(0)
             if not notes[field]:
@@ -674,7 +745,7 @@ class Engine:
                 raise Stop(f"{role} reached the run model call limit", category="budget")
             progress = {
                 "calls_remaining": min(limit - call, budgets.calls_per_run - spent - 1),
-                "inspections_remaining": budgets.inspections_per_role - len(requests),
+                "inspections_remaining": budgets.inspections_per_role - inspections,
                 "omitted_observations": omitted,
             }
             if dependency:
@@ -688,7 +759,7 @@ class Engine:
                 payload = contract.repair_request(*field_repair)
             else:
                 memory = [] if review_mode else list(self.decisions)
-                while memory and len(json.dumps(memory, ensure_ascii=True)) > budgets.context_bytes // 4:
+                while memory and len(json.dumps(memory, ensure_ascii=True)) > room // 4:
                     memory.pop(0)
                 payload = {"project_decisions": memory, **context, "observations": observations, "inspection_progress": progress}
                 if notes:
@@ -697,13 +768,19 @@ class Engine:
                     payload["response_error"] = error
                 if continuation:
                     payload["inspection_continuation"] = continuation
-                prior_omitted, present = omitted, _delivered(observations)
-                while len(observations) > 1 and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
-                    observations.pop(0)
+                prior_omitted, present, left_out = omitted, _delivered(observations), 0
+                while len(observations) > 1 and len(json.dumps(payload, ensure_ascii=True)) > room:
+                    # The oldest goes first, except that what the request is known to rest on goes last.
+                    oldest = next((index for index, page in enumerate(observations[:-1])
+                                   if not any(page is kept for kept in explorer.supplied)), 0)
+                    page = observations.pop(oldest)
+                    left_out += sum(len(read.get("text", "")) for read in page["reads"])
+                    explorer.described -= set(page.get("source_map", ()))
                     omitted += 1
-                if observations and len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                if observations and len(json.dumps(payload, ensure_ascii=True)) > room:
                     if dependency:
                         return validate(contract.missing_dependency(dependency, "The requested source exceeded the context budget."))
+                    left_out += sum(len(read.get("text", "")) for page in observations for read in page["reads"])
                     observations.clear()
                     omitted += 1
                     payload["response_error"] = (
@@ -712,10 +789,11 @@ class Engine:
                 progress["omitted_observations"] = omitted
                 dropped = _still_missing({**dropped, **present}, _delivered(observations))
                 if dropped:  # Named, so nothing the model relied on goes missing silently.
-                    _name_omitted(progress, dropped, budgets.context_bytes - len(json.dumps(payload, ensure_ascii=True)))
+                    _name_omitted(progress, dropped, room - len(json.dumps(payload, ensure_ascii=True)))
                 if omitted != prior_omitted:
-                    record.note("context_compacted", role=role, omitted_observations=omitted)
-                if len(json.dumps(payload, ensure_ascii=True)) > budgets.context_bytes:
+                    record.note("context_compacted", role=role, omitted_observations=omitted, reason="context_limit",
+                                pages=omitted - prior_omitted, characters=left_out, limit_bytes=room)
+                if len(json.dumps(payload, ensure_ascii=True)) > room:
                     raise Stop(
                         f"{role} exceeded the source context limit with required evidence. "
                         "Split the task or adjust the configured context budget within the model's limits.",
@@ -727,7 +805,8 @@ class Engine:
             for page in observations:
                 read_paths = {item["path"] for item in page["reads"] if "text" in item}
                 delivered_paths.update(read_paths)
-                reads.update(read_paths)
+                reads.update(read_paths - supplied.get(id(page), set()))
+                released -= read_paths
                 refused.update(item["path"] for item in page["reads"] if "error" in item and "total_lines" not in item)
                 if context.get("candidate_patch_paths"):
                     if read_paths.intersection(context["candidate_patch_paths"]):
@@ -736,11 +815,18 @@ class Engine:
                     for matches in page["matches"].values():
                         delivered_paths.update(item["path"] for item in matches)
                     delivered_source = bool(delivered_paths)
+            if released:  # Given up: neither cited nor counted as read until it is read again.
+                patched = set(context.get("candidate_patch_paths", ()))
+                reads -= released
+                delivered_paths -= released if patch_requires_read else released - patched  # The patch itself stays.
+                delivered_source = bool(reads & patched if patch_requires_read else delivered_paths)
             if explorer is not None:
                 explorer.delivered_paths = delivered_paths
                 explorer.read_paths = reads
                 explorer.refused_paths = refused - reads
-            system = contract.REPAIR_PROMPT if field_repair else COMMON + "\n\n" + (prompt or ROLES[role]) + suffix
+                explorer.windows = completed["reads"]
+            system = contract.REPAIR_PROMPT if field_repair else COMMON + "\n\n" + (prompt or ROLES[role]) + (
+                SOURCE_MAP if explorer is not None else "") + (RELEASE if releases else "") + suffix
             review_call = None
             if role == "review":
                 review_call = review_input(run_calls + 1, system, payload, review_tree, correction_base)
@@ -750,11 +836,17 @@ class Engine:
             # Numbers only: how far inspection has grown the context, and where this call stands in the request (its
             # call number, the temporary-failure retry and the correction it is, and the candidate attempt it serves).
             pages = payload.get("observations") or []
+            # Of the source text in this request, how much this request sent before. A call remembers nothing, so evidence
+            # still in use is sent again; this shows how much of a request that is.
+            carrying = _delivered(pages)
+            again = sum(size[1] for key, size in carrying.items() if sent.get(key) == size)
+            sent.update(carrying)
             attempt = record.state.get("attempts")
             attempt = len(attempt) + (role == "implement") if role in ("implement", "review") and isinstance(attempt, list) else 0
             record.note("model_call", role=role, adapter=self.model.label, context_bytes=len(json.dumps(payload, ensure_ascii=True)),
                         observation_pages=len(pages), observation_bytes=len(json.dumps(pages, ensure_ascii=True)) if pages else 0,
-                        request_call=call, retry=temporary_tries, correction=invalid, **({"attempt": attempt} if attempt else {}),
+                        instruction_bytes=len(system.encode("utf-8")), source_characters=sum(size[1] for size in carrying.values()),
+                        source_characters_again=again, request_call=call, retry=temporary_tries, correction=invalid, **({"attempt": attempt} if attempt else {}),
                         **({"suffix_bytes": len(suffix.encode("utf-8"))} if suffix and not field_repair else {}),
                         **({"attachments": len(images)} if images else {}),  # A count, never the image.
                         **({"field_repair": len(field_repair[1])} if field_repair else {}))
@@ -871,14 +963,18 @@ class Engine:
                     if explorer is None:
                         raise Stop("This role has no inspection tools")
                     object_keys(value, ("inspect",))
-                    inspection = explorer.validate_request(value["inspect"])
+                    wanted, giving_up = value["inspect"], []
+                    if releases and isinstance(wanted, dict) and "release" in wanted:
+                        giving_up = strings(wanted["release"], "Released path", 40)
+                        wanted = {field: item for field, item in wanted.items() if field != "release"}
+                    inspection = explorer.validate_request(wanted)
                     if evidence_read and not (progress["inspections_remaining"] and progress["calls_remaining"]):
                         reason = "The inspection or model-call budget ended before the requested evidence was available."
                         if dependency:
                             return validate(contract.missing_dependency(dependency, reason))
                         names = [r["path"] for r in inspection["reads"]] + inspection["queries"] + inspection["path_filters"]
                         return validate(contract.evidence_request("Provide source evidence for " + ", ".join(names) + ".", reason))
-                    if len(requests) >= budgets.inspections_per_role:
+                    if inspections >= budgets.inspections_per_role:
                         raise Stop("Inspection budget spent. Return your final response.", category="budget")
                     if not progress["calls_remaining"]:
                         raise Stop("No model call remains to use another inspection result.", category="budget")
@@ -892,7 +988,7 @@ class Engine:
                         },
                         sort_keys=True,
                     )
-                    if key in requests:
+                    if any(requests.get(key) is page for page in observations):
                         if automatic_read:
                             return validate(contract.missing_dependency(dependency, "The inspection did not locate the helper body."))
                         if review_call is not None:
@@ -940,7 +1036,10 @@ class Engine:
                 if exc.category == "budget":
                     record.note("inspection_budget", role=role, error=error)
                 else:
-                    record.note("invalid_response", role=role, error=error, category=exc.category)
+                    record.note("invalid_response", role=role, error=error, category=exc.category,
+                                correction_scope="fields" if repair_fields else "whole_reply",
+                                **({"correction_field": repair_fields[0]["field"]} if repair_fields else
+                                   {"correction_field": found[0]} if (found := REPLY_FIELD.match(str(exc))) else {}))
                 kept = ("policy", "malformed_json", "likely_truncation", "response_size", "output_limit")
                 if repairing:
                     # The one field repair did not give a valid reply. Neither it nor a whole new reply is asked for:
@@ -967,7 +1066,7 @@ class Engine:
                     if not progress["calls_remaining"]:
                         raise Stop(f"{role} returned invalid responses: {str(exc).rstrip('.')}. No model call remained "
                                    "for a field repair.", category="budget") from exc
-                    if len(json.dumps(contract.repair_request(value, repair_fields), ensure_ascii=True)) <= budgets.context_bytes:
+                    if len(json.dumps(contract.repair_request(value, repair_fields), ensure_ascii=True)) <= room:
                         field_repair, repair_spent, error = (value, repair_fields), True, ""
                         # Field paths, limits, problem codes and lengths: never the text.
                         fields = [{key: field[key] for key in ("field", "limit", "problems", "characters") if key in field}
@@ -980,7 +1079,7 @@ class Engine:
                     review_call["result"] = "inspection"
                 while True:
                     try:
-                        observation = explorer.inspect(value["inspect"], inspection)
+                        observation = explorer.inspect(wanted, inspection)
                         break
                     except (Stop, OSError) as exc:
                         if isinstance(exc, TemporaryFailure) and temporary_left:
@@ -995,9 +1094,19 @@ class Engine:
                     for read in observation["reads"]:
                         if read["path"] == dependency["path"] and "error" in read:
                             return validate(contract.missing_dependency(dependency, read["error"]))
-                requests.add(key)
+                requests[key] = observation
+                inspections += 1
                 completed["reads"].extend(asked for asked, read in zip(inspection["reads"], observation["reads"]) if "text" in read)
                 completed["searches"].extend(inspection["queries"] + inspection["path_filters"])
+                if giving_up:
+                    files, characters = _release(observations, set(giving_up))
+                    released |= files
+                    completed["reads"] = [read for read in completed["reads"] if read["path"] not in files]
+                    # Asking for it again is not a repeated inspection: the page no longer holds it.
+                    requests = {name: page for name, page in requests.items()
+                                if not any("released" in read for read in page["reads"])}
+                    if files:
+                        record.note("excerpts_released", role=role, files=len(files), characters=characters)
                 _send_once(observations, observation)
                 observations.append(observation)
                 error = ""
@@ -2132,6 +2241,7 @@ class Engine:
             evidence.update(candidate_patch=patch, candidate_patch_paths=paths)
             record.note("candidate_patch_inspected", base=prior["base"], commit=state["base"], paths=paths)
         link, instruction, required, changed = state.get("follow_up"), "", set(), {}
+        carried = ()
         if link:
             # Built again from the records on every entry, so a resumed or retried run carries the same context.
             earlier = [self.prior_analysis(key) for key in (link["anchor"], link.get("latest")) if key]
@@ -2143,6 +2253,14 @@ class Engine:
             link.update(facts)
             instruction = "\n\n" + continuity.INSTRUCTION
             required = continuity.reread(earlier, link, changed) & (explorer.files | explorer.local_files)
+            if not visual:
+                source, paths = continuity.pointed(earlier, link)
+                carried, given = self._supply(record, "analysis", explorer, paths, (source or {}).get("read_windows"))
+                evidence.update(given)
+                whole = {read["path"] for page in carried for read in page["reads"]
+                         if "text" in read and read["start"] == 1 and not read["excerpt_truncated"]}
+                if required - whole:  # Known now, so it is said now and not after an answer that has to be refused.
+                    evidence["read_before_answering"] = sorted(required - whole)
             record.note("follow_up_context", anchor=link["anchor"], bytes=facts["context_bytes"], omitted=facts["omitted"])
 
         moved = []
@@ -2214,7 +2332,7 @@ class Engine:
                 prompt=contract.PROMPT if version is not None else None,
                 # A screenshot answer is never implemented, so there is no proposed change to check behind it.
                 evidence_read=evidence_read if version is not None and not visual else None,
-                attachments=(attachment,) if visual else None,
+                attachments=(attachment,) if visual else None, carried=carried,
                 repair=repair if version is not None else None,
             )
         except Stop as exc:
@@ -2224,6 +2342,8 @@ class Engine:
                 state["contract_validation"] = {"contract_version": version, "status": "failed",
                                                 "error": str(exc)[:2000]}
             raise
+        if "question" not in result:
+            self._keep_windows(state, explorer, {path for finding in result["findings"] for path in finding["evidence"]})
         if link:
             differing = {path for source in link["sources"] for path in source["changed_files"] + source.get("local_files", [])}
             link["reread"] = sorted(differing & explorer.read_paths)
@@ -3339,6 +3459,7 @@ class Engine:
                     raise Stop("The proposed no-op does not address the observed weekly failure")
                 return record.finish("no_change", summary=plan["no_change"], verification="not_run")
             state["plan"] = plan
+            self._keep_windows(state, explorer, plan["paths"])
             record.note("planned", plan=plan)
         recorded = state.get("pinned_expectation")
         if recorded and not pinned and recorded["path"] in plan["paths"]:
@@ -3403,6 +3524,9 @@ class Engine:
                          "edits": []}
             else:
                 carried, recovery = self._recover_reads(record, explorer, plan, staged_tree)
+                given = {}
+                if not recovery:
+                    carried, given = self._supply(record, "implement", explorer, plan["paths"], state.get("read_windows"))
                 # A carried candidate is new to this run: its first requests have seen none of it.
                 shown = recovery or not partial or (state.get("rebased_from") or {}).get("carried")
                 implement = {
@@ -3410,6 +3534,7 @@ class Engine:
                     "staged_paths": previous_paths, "feedback": state.get("feedback"),
                     "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths and shown else "",
                     "replan_available": allow_replan, **({"implementation_recovery": recovery} if recovery else {}),
+                    **given,
                 }
                 try:
                     reply = self._ask("implement", implement, explorer, record, lambda value: self._implementation(
@@ -4097,6 +4222,50 @@ class Engine:
             binding=binding, tree=tree, times=(earlier.get("times", 0) if same else 0) + 1, **merged,
             **{key: inspections[key] for key in ("deadline_seconds",) if key in inspections})
 
+    @staticmethod
+    def _keep_windows(state, explorer, paths):
+        """Which parts of these files the model read, for the stage or answer that comes after. Never their text."""
+        state["read_windows"] = [row for row in explorer.windows if row["path"] in paths][-40:]
+
+    def _supply(self, record, role, explorer, paths, windows):
+        """(observations, context) for a request known to rest on these files: they are read for its first call.
+
+        windows are the parts an earlier stage or answer read, asked for again: the text comes from the source as it is
+        now. A file without one is read from its start. All of it takes at most a quarter of the context budget, and the
+        files that did not fit are named. The model inspects whatever else it needs, as it always could.
+        """
+        known = {}
+        for row in windows if isinstance(windows, list) else ():
+            try:  # From a record: anything that is not a plain read is ignored, and the file is read from its start.
+                (row,) = explorer.validate_request({"reads": [row]})["reads"]
+            except (Stop, ValueError):
+                continue
+            known.setdefault(row["path"], []).append(row)
+        wanted = [row for path in sorted(set(paths) & (explorer.files | explorer.local_files))
+                  for row in known.get(path, [{"path": path, "start": 1, "lines": 240, "column": 1}])[:4]]
+        pages, room, left_out = [], self.cfg.budgets.context_bytes // 4, set()
+        for index in range(0, len(wanted), 2):  # At most two to a page, so none is cut shorter than when first read.
+            rows = wanted[index:index + 2]
+            page = explorer.inspect({}, {"reads": rows, "queries": [], "path_filters": [], "search_paths": [], "path_offset": 0})
+            size = len(json.dumps(page, ensure_ascii=True))
+            if size > room:
+                left_out.update(row["path"] for row in rows)
+                explorer.described -= set(page.get("source_map", ()))
+                continue
+            room -= size
+            pages.append(page)
+        if not pages:
+            return (), {}
+        explorer.supplied = pages
+        explorer.supplied_reads = [row for row in wanted if row["path"] not in left_out]
+        record.note("reads_supplied", role=role, pages=len(pages), files=len({row["path"] for row in wanted} - left_out),
+                    left_out=len(left_out))
+        return pages, {
+            "supplied_reads": "The first observations were read just now from the current source, before this request, "
+                              "because it is known to rest on those files. Do not ask for them again. Inspect what else "
+                              "you need, including the rest of an excerpt that is not the whole file.",
+            **({"supplied_reads_left_out": sorted(left_out)[:20]} if left_out else {})}
+
     def _recover_reads(self, record, explorer, plan, tree):
         """(observations, context) for an implementation that met its deadline before, else ((), None).
 
@@ -4774,6 +4943,7 @@ class Engine:
         }, explorer, record, validate, inspect=True)
         if "question" not in plan:
             state["plan"] = plan
+            self._keep_windows(state, explorer, plan["paths"])
             if not clarified:
                 state["plan_revised"] = True
             state.setdefault("plan_history", []).append({"previous": previous, "reason": reason, "replacement": plan})

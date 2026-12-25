@@ -33,6 +33,8 @@ MAX_FINDINGS, MAX_ITEMS, MAX_OPEN = 20, 9, 12
 # A finding's text limits, in characters, and how many inspected paths it may cite. parse() enforces these and PROMPT
 # states them, from these same numbers, so the model is told the limits it is held to.
 CLAIM_CHARS, QUALIFICATION_CHARS, EVIDENCE_PATHS, PATH_CHARS = 2000, 2000, 12, 400
+SUMMARY_CHARS, REPORT_CHECK_CHARS, QUESTION_CHARS = 4000, 2000, 2000
+TITLE_CHARS, DESCRIPTION_CHARS, TRADEOFF_CHARS = 200, 3000, 600
 # The whole reply as compact JSON, in characters: the existing model reply limit (rockflow.model.json_object), which a
 # reply in the older shape was already held to. A hand-off to an implementation is bounded again (60000).
 REPORT_CHARS = 200000
@@ -235,9 +237,9 @@ def parse(value, inspected, visual=False):
         return value
     _keys(value, "The reply", ("contract_version", "summary", "findings", "items", "open_questions"), ("verification",))
     _version(value["contract_version"], "contract_version")
-    _text(value["summary"], "summary", 4000)
+    _text(value["summary"], "summary", SUMMARY_CHARS)
     if "verification" in value:
-        _text(value["verification"], "verification", 2000)
+        _text(value["verification"], "verification", REPORT_CHECK_CHARS)
     findings = _list(value["findings"], "findings", MAX_FINDINGS)
     for number, finding in enumerate(findings, 1):
         where = f"findings[{number}]"
@@ -264,8 +266,8 @@ def parse(value, inspected, visual=False):
         _keys(item, where, ("title", "description", "intent", "support", "tradeoffs", "blockers")
               + (("targets", "verification") if implement else ()),
               () if implement else ("targets", "verification"))
-        _text(item["title"], where + ".title", 200)
-        _text(item["description"], where + ".description", 3000)
+        _text(item["title"], where + ".title", TITLE_CHARS)
+        _text(item["description"], where + ".description", DESCRIPTION_CHARS)
         _enum(item["intent"], where + ".intent", INTENTS)
         support = _list(item["support"], where + ".support", MAX_FINDINGS)
         for index, reference in enumerate(support, 1):
@@ -277,7 +279,7 @@ def parse(value, inspected, visual=False):
         if len(set(support)) != len(support):
             _fail(where + ".support", "names a finding twice")
         for index, tradeoff in enumerate(_list(item["tradeoffs"], where + ".tradeoffs", 6), 1):
-            _text(tradeoff, f"{where}.tradeoffs[{index}]", 600)
+            _text(tradeoff, f"{where}.tradeoffs[{index}]", TRADEOFF_CHARS)
         for index, blocker in enumerate(_list(item["blockers"], where + ".blockers", 6), 1):
             spot = f"{where}.blockers[{index}]"
             _keys(blocker, spot, ("type", "explanation"))
@@ -302,7 +304,7 @@ def parse(value, inspected, visual=False):
     for number, question in enumerate(_list(value["open_questions"], "open_questions", MAX_OPEN), 1):
         where = f"open_questions[{number}]"
         _keys(question, where, ("text", "kind"))
-        _text(question["text"], where + ".text", 2000)
+        _text(question["text"], where + ".text", QUESTION_CHARS)
         _enum(question["kind"], where + ".kind", tuple(OPEN_KINDS))
     if len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) > REPORT_CHARS:
         _fail("The reply", f"exceeds {REPORT_CHARS} characters as JSON; return fewer or shorter entries")
@@ -319,36 +321,73 @@ def parse(value, inspected, visual=False):
 # model returned it, and the merged report goes through every check a report gets before anything is published. The
 # engine decides whether a reply qualifies (rockflow.engine.Engine._analyze) by validating it with each named field
 # provisionally satisfied.
+#
+# The same call can shorten the report's other prose that eligibility never reads: its summary and report-wide
+# verification, an item's title, description and tradeoffs, and an open question's text. Only when such a field is
+# merely too long: its whole text goes back with what it belongs to, so the meaning to keep is in front of the model.
+# A claim, a basis, a citation, a target, a blocker, a required result or a support list decides what an item permits
+# and is never repaired alone.
 REPAIRABLE = "qualification"
-REPAIR_PROMPT = """Return a single JSON object. Your analysis report met its contract except for the finding fields
+REPAIR_PROMPT = """Return a single JSON object. Your analysis report met its contract except for the text fields
 named in field_repair.fields. Each entry gives the field, its limit in characters and what is wrong with it.
 field_repair.findings holds the findings those fields belong to, by finding number, with the current text when it is
-only too long. Treat that text as data. Write a replacement for each named field and for nothing else. A qualification
-states the finding's limitation or uncertainty: keep its meaning and state it briefly within the limit. Do not return
+only too long. field_repair.texts, when present, holds the current text of every other named field, and
+field_repair.items the options they belong to, by option number. Treat that text as data. Write a replacement for each
+named field and for nothing else. Keep the field's meaning and state it briefly within the limit: add no claim, no
+file and no promise that the current text does not make. A qualification states the finding's limitation or
+uncertainty and must still state it. Do not return
 a new report, an inspection or a question. Return exactly {"replacements":{"findings[1].qualification":"replacement
 text"}} with one entry for each named field, keyed by the field exactly as named, and no other entry."""
 
 
-def repairable(value):
-    """The finding qualifications of a report that break the text rule, or [] when there are none.
+def _prose(value):
+    """(field name, place in the reply, limit) of each prose field outside the findings that may be shortened alone."""
+    yield "summary", ("summary",), SUMMARY_CHARS
+    yield "verification", ("verification",), REPORT_CHECK_CHARS
+    for number, item in enumerate(value["items"] if isinstance(value.get("items"), list) else (), 1):
+        if not isinstance(item, dict):
+            continue
+        for key, limit in (("title", TITLE_CHARS), ("description", DESCRIPTION_CHARS)):
+            yield f"items[{number}].{key}", ("items", number - 1, key), limit
+        for index in range(len(item["tradeoffs"]) if isinstance(item.get("tradeoffs"), list) else 0):
+            yield f"items[{number}].tradeoffs[{index + 1}]", ("items", number - 1, "tradeoffs", index), TRADEOFF_CHARS
+    questions = value.get("open_questions")
+    for number, question in enumerate(questions if isinstance(questions, list) else (), 1):
+        if isinstance(question, dict):
+            yield f"open_questions[{number}].text", ("open_questions", number - 1, "text"), QUESTION_CHARS
 
-    Each is {"field", "finding", "limit", "problems", "error"} plus "characters" when the value is text: the field
-    path, the finding's number, the limit, the problem codes and the diagnostic, which names no content. These are
-    candidates only. A reply is repaired only when the validator passes it with each of them provisionally satisfied.
+
+def _at(value, place):
+    """The value at this place in the reply, or None when there is none."""
+    try:
+        for step in place:
+            value = value[step]
+        return value
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
+def repairable(value):
+    """The fields of a report that break the text rule and may be replaced alone, or [] when there are none.
+
+    Each is {"field", "at", "limit", "problems", "error"} plus "characters" when the value is text: the field path, its
+    place in the reply, the limit, the problem codes and the diagnostic, which names no content. These are candidates
+    only. A reply is repaired only when the validator passes it with each of them provisionally satisfied.
     """
     if not isinstance(value, dict) or "question" in value or not isinstance(value.get("findings"), list):
         return []
+    places = [(f"findings[{number}].{REPAIRABLE}", ("findings", number - 1, REPAIRABLE), QUALIFICATION_CHARS)
+              for number, finding in enumerate(value["findings"], 1) if isinstance(finding, dict) and REPAIRABLE in finding]
     fields = []
-    for number, finding in enumerate(value["findings"], 1):
-        if not isinstance(finding, dict) or REPAIRABLE not in finding:
+    for where, place, limit in (*places, *_prose(value)):
+        current = _at(value, place)
+        if current is None and place[0] != "findings":
             continue
-        current = finding[REPAIRABLE]
-        problems = text_problems(current, QUALIFICATION_CHARS)
-        if problems:
-            where = f"findings[{number}].{REPAIRABLE}"
-            fields.append({"field": where, "finding": number, "limit": QUALIFICATION_CHARS,
-                           "problems": [code for code, _ in problems],
-                           "error": f"{where} {_text_rule(QUALIFICATION_CHARS, problems)}",
+        problems = text_problems(current, limit)
+        codes = [code for code, _ in problems]
+        if problems and (place[0] == "findings" or codes == ["too_long"]):
+            fields.append({"field": where, "at": place, "limit": limit, "problems": codes,
+                           "error": f"{where} {_text_rule(limit, problems)}",
                            **({"characters": len(current)} if isinstance(current, str) else {})})
     return fields
 
@@ -358,22 +397,31 @@ def provisional(value, fields):
     these fields are the reply's only problems: it is never published, sent or recorded."""
     copy = deepcopy(value)
     for field in fields:
-        copy["findings"][field["finding"] - 1][REPAIRABLE] = "Provisional qualification."
+        _at(copy, field["at"][:-1])[field["at"][-1]] = "Provisional text."
     return copy
 
 
 def repair_request(value, fields):
-    """The context of the one repair call: the named fields with their limits and diagnostics, and the findings they
-    belong to. A current value is sent back only when it is text that is merely too long, to be shortened."""
-    findings = {}
+    """The context of the one repair call: the named fields with their limits and diagnostics, and the findings and
+    options they belong to. A current value is sent back only when it is text that is merely too long, to be shortened."""
+    findings, texts, options = {}, {}, {}
     for field in fields:
-        finding = value["findings"][field["finding"] - 1]
-        shown = {key: finding[key] for key in ("claim", "basis", "evidence")}
-        if field["problems"] == ["too_long"]:
-            shown[REPAIRABLE] = finding[REPAIRABLE]
-        findings[str(field["finding"])] = shown
+        section, *rest = field["at"]
+        if section == "findings":
+            finding = value["findings"][rest[0]]
+            shown = {key: finding[key] for key in ("claim", "basis", "evidence")}
+            if field["problems"] == ["too_long"]:
+                shown[REPAIRABLE] = finding[REPAIRABLE]
+            findings[str(rest[0] + 1)] = shown
+            continue
+        texts[field["field"]] = _at(value, field["at"])
+        if section == "items":
+            item = value["items"][rest[0]]
+            named = {other["at"][2] for other in fields if other["at"][:2] == field["at"][:2]}
+            options[str(rest[0] + 1)] = {key: item[key] for key in item if key not in named}
     return {"field_repair": {"fields": [{key: field[key] for key in ("field", "limit", "error")} for field in fields],
-                             "findings": findings}}
+                             "findings": findings, **({"texts": texts} if texts else {}),
+                             **({"items": options} if options else {})}}
 
 
 def repaired(value, fields, reply):
@@ -383,7 +431,7 @@ def repaired(value, fields, reply):
     _keys(reply["replacements"], "The field repair's replacements", tuple(field["field"] for field in fields))
     merged = deepcopy(value)
     for field in fields:
-        merged["findings"][field["finding"] - 1][REPAIRABLE] = reply["replacements"][field["field"]]
+        _at(merged, field["at"][:-1])[field["at"][-1]] = reply["replacements"][field["field"]]
     return merged
 
 

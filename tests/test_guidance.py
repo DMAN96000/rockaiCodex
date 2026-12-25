@@ -10,17 +10,18 @@ from example.conversations.scripted import answer_for
 from rockflow import actions, guidance, items
 from rockflow.core import Settings, Stop, TemporaryFailure, load, save
 from rockflow.demo import create_demo
-from rockflow.engine import Engine
+from rockflow.engine import RELEASE, SOURCE_MAP, Engine
 from rockflow.git import GitRepo
 from rockflow.model import COMMON, ROLES
 
 NAME = "methodology-review"
-PLAIN = COMMON + "\n\n" + ROLES["analysis"]
+STEP_1_ANALYSIS = COMMON + "\n\n" + ROLES["analysis"]
+PLAIN = STEP_1_ANALYSIS + SOURCE_MAP + RELEASE  # What every inspecting request is told since.
 ROUTING = COMMON + "\n\n" + ROLES["intake"]
 # A new guided analysis also carries the engine's evidence-structure instruction, after the guidance.
 STRUCTURE = "\n\n" + actions.EVIDENCE_INSTRUCTION
 # A new analysis is asked for the contract reply, which carries each finding's basis and each item's support itself.
-CURRENT = COMMON + "\n\n" + items.PROMPT
+CURRENT = COMMON + "\n\n" + items.PROMPT + SOURCE_MAP + RELEASE
 GUIDED = CURRENT + guidance.analysis_suffix([NAME])
 # The prompts and the one text as Step 1 shipped them. An analysis without guidance must still send these bytes,
 # and a run that Step 1 recorded must still get that text.
@@ -405,7 +406,7 @@ class EngineGuidanceTests(unittest.TestCase):
         self.assertEqual(self.repo.git("status", "--porcelain"), b"")
 
     def test_an_unguided_analysis_sends_the_bytes_step_1_sent(self):
-        self.assertEqual((guidance.digest(PLAIN), guidance.digest(ROUTING)), (STEP_1["analysis"], STEP_1["intake"]))
+        self.assertEqual((guidance.digest(STEP_1_ANALYSIS), guidance.digest(ROUTING)), (STEP_1["analysis"], STEP_1["intake"]))
         engine, model, state = self.run_analysis("Assess the save flow.", Scripted(select=none))
         self.assertEqual(state["status"], "analyzed", state.get("error"))
         self.assertEqual(model.systems(), [CURRENT, CURRENT])

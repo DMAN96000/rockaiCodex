@@ -103,23 +103,23 @@ class Recovery(Project):
         state = self.run_with_provider(dict(count=1, roles=["review"], fields={"status_code": 503}))
         self.assertEqual(state["status"], "ready", state.get("error"))
         self.assertEqual(self.waits, [2])
-        self.assertEqual(self.calls(), ["plan", "plan", "implement", "implement", "review", "review"])
+        self.assertEqual(self.calls(), ["plan", "plan", "implement", "review", "review"])
         self.assertEqual((len(self.calls("edit_start")), len(self.calls("candidate"))), (1, 1))
         self.assertEqual(len(state["attempts"]), 1)
         failed, recovered = state["model_retries"]
         elapsed = failed.pop("elapsed_seconds")  # Measured by the engine around the failed call.
         self.assertTrue(type(elapsed) is float and 0 <= elapsed < 60, elapsed)
-        self.assertEqual(failed, {"role": "review", "call": 5, "attempt": 1, "cause": "provider_unavailable",
+        self.assertEqual(failed, {"role": "review", "call": 4, "attempt": 1, "cause": "provider_unavailable",
                                   "status_code": 503, "wait_seconds": 2, "outcome": "retried", "retries": 0, "limit": 1,
                                   "stopped_by": "provider_reported"})
-        self.assertEqual(recovered, {"role": "review", "call": 6, "outcome": "recovered", "retries": 1})
+        self.assertEqual(recovered, {"role": "review", "call": 5, "outcome": "recovered", "retries": 1})
         # Both tries of the review are on record, and only the second one carries a verdict.
         self.assertEqual([(call["result"], call.get("verdict")) for call in state["review_calls"]],
                          [("temporary failure", None), ("verdict", "pass")])
         report = bundle(state, run_directory=self.directory)
         self.assertIn("Temporary model failures and retries\n"
-                      "- review | model call 5 | attempt 1 | cause: provider_unavailable (HTTP 503) | waited 2 s | retried\n"
-                      "- review | model call 6 | completed after 1 retried temporary failure(s)\n", report)
+                      "- review | model call 4 | attempt 1 | cause: provider_unavailable (HTTP 503) | waited 2 s | retried\n"
+                      "- review | model call 5 | completed after 1 retried temporary failure(s)\n", report)
         self.assertNotIn("Final cause", report)
         self.assertIn("transport: provider_unavailable", report)
         self.assert_no_secret(state)
@@ -192,7 +192,7 @@ class NotRetried(Project):
         self.assertEqual(self.waits, [])
         self.assertNotIn("model_retries", state)
         self.assertEqual(self.calls("temporary_failure"), [])
-        self.assertEqual(self.calls(), ["plan", "plan", "implement", "implement", "review"])  # No call was sent twice.
+        self.assertEqual(self.calls(), ["plan", "plan", "implement", "review"])  # No call was sent twice.
 
     def test_permanent_unknown_and_cancelled_failures_get_exactly_one_call(self):
         cases = (

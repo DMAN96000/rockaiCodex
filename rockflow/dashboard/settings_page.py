@@ -396,7 +396,8 @@ def start_model(entry=None):
              mf_name=entry["name"] if entry else "", mf_identifier=entry["deployment"] if entry else "",
              mf_api=entry["api_type"] if entry else None, mf_recorded_api=entry["api_type"] if entry else None,
              mf_max_output_tokens=str(entry.get("max_output_tokens", "")) if entry else "",
-             mf_timeout=str(entry.get("timeout", "")) if entry else "")
+             mf_timeout=str(entry.get("timeout", "")) if entry else "",
+             mf_context_window=str(entry.get("context_window", "")) if entry else "")
     S.pop("settings_notice", None)
 
 
@@ -406,7 +407,8 @@ def close_model_form():
 
 def model_values():
     return {"name": S.get("mf_name"), "identifier": S.get("mf_identifier"), "api_type": S.get("mf_api"),
-            "max_output_tokens": S.get("mf_max_output_tokens"), "timeout": S.get("mf_timeout")}
+            "max_output_tokens": S.get("mf_max_output_tokens"), "timeout": S.get("mf_timeout"),
+            "context_window": S.get("mf_context_window")}
 
 
 def ranges(found, field):
@@ -441,6 +443,9 @@ def model_form(ws, found, busy, original=None):
                           placeholder="Not set", help=f"Accepted by the model connections: {ranges(found, 'max_output_tokens')}.")
             st.text_input("Timeout override (seconds)", key="mf_timeout", placeholder="Not set",
                           help=f"Accepted by the model connections: {ranges(found, 'timeout')}.")
+            st.text_input("Context window (tokens)", key="mf_context_window", placeholder="Not set",
+                          help="The context window the provider documents for this model. RockFlow then keeps room for "
+                               f"the answer in every request. Accepted by the model connections: {ranges(found, 'context_window')}.")
         problems_box(S.get("settings_problems"))
         with st.container(horizontal=True):
             st.button("Save", key="model-save", type="primary", disabled=busy or not offered,

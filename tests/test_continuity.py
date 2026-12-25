@@ -14,7 +14,7 @@ from unittest.mock import PropertyMock, patch
 from rockflow import continuity, items
 from rockflow.__main__ import main
 from rockflow.core import Settings, Stop, load, save
-from rockflow.engine import Engine
+from rockflow.engine import RELEASE, SOURCE_MAP, Engine
 from rockflow.git import GitRepo
 from rockflow.memory import read_notes
 from rockflow.model import COMMON, ROLES
@@ -25,7 +25,7 @@ SECOND_REVIEW = "Review how the tally export is read. Is that approach sound?"
 PHRASES = ("Challenge finding 3.", "Expand on the second weakness.", "Why would a blank status count as coded?",
            "Would Option 1 break historical comparability?", "Turn Experiment 1 into a concrete evaluation plan.")
 PLAIN = COMMON + "\n\n" + ROLES["analysis"]
-CURRENT = COMMON + "\n\n" + items.PROMPT  # A new analysis is asked for the contract reply.
+CURRENT = COMMON + "\n\n" + items.PROMPT + SOURCE_MAP + RELEASE  # A new analysis is asked for the contract reply.
 TALLY = '''"""Count survey responses by their coding status."""
 CODED = ("coded", "checked")
 
@@ -100,6 +100,9 @@ def reply(context):
             "open_questions": [], "verification": "Read is_coded() again after any change."}
 
 
+LONG = "# A later line of a long file, with nothing in it.\n" * 900
+
+
 class ReviewModel:
     """Scripted roles. The analysis reads its files once, then answers from a table or with reply()."""
     label = "scripted follow-up fixture"
@@ -116,8 +119,9 @@ class ReviewModel:
             return dict(self.routes.get(context["message"], {"action": "analysis"}))
         if role != "analysis":
             raise AssertionError(role)
-        if not context["observations"]:
-            return {"inspect": {"reads": [{"path": path} for path in self.reads]}}
+        given = {read["path"] for page in context["observations"] for read in page["reads"]}
+        if not given.issuperset(self.reads):  # What RockFlow supplied already is not asked for again.
+            return {"inspect": {"reads": [{"path": path} for path in self.reads if path not in given]}}
         return answer_for(self.replies.get(context["request"], reply)(context), system, COUNT_PLANS)
 
     def analyses(self, request=None):
@@ -629,16 +633,16 @@ class EngineFollowUpTests(unittest.TestCase):
         self.assertIn(f'"suffix_bytes": {suffix}', events)
 
     def test_changed_source_is_recorded_and_the_cited_files_must_be_read_again(self):
-        self.advance("tally.py")
+        self.advance("tally.py", LONG)  # Too long to supply whole: the model has to read it.
         self.model.reads = ["export.py"]
         seen = []
 
         def careless(context):
             read = {item["path"] for page in context["observations"] for item in page["reads"]}
             seen.append((sorted(read), context.get("response_error", "")))
-            if "tally.py" not in read:
-                if context.get("response_error"):
-                    return {"inspect": {"reads": [{"path": "tally.py"}]}}
+            if context.get("response_error"):
+                return {"inspect": {"reads": [{"path": "tally.py"}]}}
+            if len(seen) == 1:
                 answer = reply(context)
                 answer["findings"] = [finding("Observed: read() returns every row.", "export.py", "Read now.")]
                 return answer
@@ -647,7 +651,7 @@ class EngineFollowUpTests(unittest.TestCase):
         self.model.replies[PHRASES[0]] = careless
         state = self.follow(PHRASES[0], [{"kind": "finding", "number": 3}])
         self.assertEqual(state["status"], "analyzed", state.get("error"))
-        self.assertEqual(seen[0], (["export.py"], ""))
+        self.assertEqual(seen[0], (["export.py", "tally.py"], ""))  # Its first part, supplied by RockFlow.
         self.assertIn("Read tally.py again at the current revision before answering", seen[1][1])
         self.assertEqual(seen[2][0], ["export.py", "tally.py"])
         link = state["follow_up"]
@@ -659,6 +663,32 @@ class EngineFollowUpTests(unittest.TestCase):
         self.assertNotIn("changed", carried["analyses"][0]["findings"][3])
         self.assertEqual(continuity.describe(state)[1],
                          "The source has changed since. Cited files that changed: tally.py (read again).")
+
+    def test_files_behind_the_finding_pointed_at_are_in_the_first_call(self):
+        """No call is spent asking for what the request is known to rest on, changed or not."""
+        self.model.reads = ["tally.py"]
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                if changed:
+                    self.advance("tally.py")
+                before = len(self.model.analyses())
+                state = self.follow(PHRASES[0], [{"kind": "finding", "number": 3}])
+                self.assertEqual(state["status"], "analyzed", state.get("error"))
+                (only,) = self.model.analyses()[before:]
+                (page,) = only["observations"]
+                self.assertEqual([read["path"] for read in page["reads"]], ["tally.py"])
+                self.assertEqual("# A later edit." in page["reads"][0]["text"], changed)
+                self.assertIn("read just now", only["supplied_reads"])
+                self.assertNotIn("read_before_answering", only)
+
+    def test_a_changed_file_too_long_to_supply_whole_is_named_at_once_and_still_demanded(self):
+        self.advance("tally.py", LONG)
+        self.model.replies[PHRASES[0]] = lambda context: reply(context)
+        blocked = self.follow(PHRASES[0], [{"kind": "finding", "number": 3}])
+        first = self.model.analyses(PHRASES[0])[0]
+        self.assertEqual(first["read_before_answering"], ["tally.py"])
+        self.assertEqual(blocked["status"], "blocked")  # Seeing its first part is not reading it again.
+        self.assertIn("Read tally.py again at the current revision before answering", blocked["error"])
 
     def test_a_change_elsewhere_needs_no_second_reading_but_is_still_disclosed(self):
         self.advance("export.py")
@@ -694,13 +724,11 @@ class EngineFollowUpTests(unittest.TestCase):
         self.assertEqual((link["sources"][0]["changed_files"], link["reread"], link["unreadable"]), (["tally.py"], [], ["tally.py"]))
         self.assertEqual(continuity.describe(state)[1],
                          "The source has changed since. Cited files that changed: tally.py (could not be read again).")
-        # A file that was never asked for is still demanded.
+        # RockFlow tried to supply it before the first call, so a model that never asks for it is not stopped either.
         self.model.reads = ["export.py"]
         self.model.replies[PHRASES[1]] = answer
-        blocked = self.follow(PHRASES[1], [{"kind": "finding", "number": 2}])
-        self.assertEqual(blocked["status"], "blocked")
-        self.assertIn("Read tally.py again at the current revision before answering", blocked["error"])
-        self.assertNotIn("unreadable", blocked["follow_up"])
+        again = self.follow(PHRASES[1], [{"kind": "finding", "number": 2}])
+        self.assertEqual((again["status"], again["follow_up"]["unreadable"]), ("analyzed", ["tally.py"]), again.get("error"))
 
     def test_a_cited_file_that_was_deleted_is_disclosed_and_cannot_be_demanded(self):
         self.repo.git("rm", "-q", "export.py")
@@ -730,13 +758,13 @@ class EngineFollowUpTests(unittest.TestCase):
             review()["findings"][0]])
         first = engine.analyze("Review the export copy.")
         self.assertEqual((first["status"], first["local_references"]), ("analyzed", ["export.csv"]), first.get("error"))
-        (self.settings.repo / "export.csv").write_text("id,status\n1,coded\n")  # Rewritten, and no commit records it.
+        (self.settings.repo / "export.csv").write_text("id,status\n" + "1,coded\n" * 2000)  # Rewritten, and no commit records it.
         seen = []
 
         def careless(context):
             read = sorted({item["path"] for page in context["observations"] for item in page["reads"]})
             seen.append((read, context.get("response_error", "")))
-            if "export.csv" not in read and context.get("response_error"):
+            if context.get("response_error"):
                 return {"inspect": {"reads": [{"path": "export.csv"}]}}
             return reply(context)
 

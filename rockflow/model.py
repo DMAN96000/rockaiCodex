@@ -272,12 +272,29 @@ def role_timeouts(options, default, low, high):
     return {role: number(chosen.get(role, default), low, high, f"Deadline for {role}") for role in ROLES}
 
 
+# How many bytes of a request are counted as one token where a context window is known. An estimate on the safe side for
+# source text sent as ASCII JSON; it is never reported as usage.
+BYTES_PER_TOKEN = 3
+
+
+def input_capacity(model, role, system_bytes):
+    """How many context bytes this model has room for in this role once its answer is reserved, or None when unknown.
+
+    Asked of the adapter (an optional input_capacity(role, system_bytes)), which alone knows the model it sends to. The
+    engine assumes no limit of its own for a model whose window nobody stated.
+    """
+    ask = getattr(model, "input_capacity", None)
+    found = ask(role, system_bytes) if callable(ask) else None
+    return found if type(found) is int and found > 0 else None
+
+
 MODEL_ENTRY_FIELDS = ("name", "api_type", "deployment")
 # Optional one-time properties of a named model. Absent means the adapter's configured value applies, as before.
-MODEL_OPTION_FIELDS = ("max_output_tokens", "timeout")
+MODEL_OPTION_FIELDS = ("max_output_tokens", "timeout", "context_window")
 # Sanity bounds only. The adapter declares the range it accepts; these never stand in for a provider's limits.
 _OPTION_BOUNDS = {"max_output_tokens": (1, 1000000000, "Output capacity override"),
-                  "timeout": (1, 86400, "Timeout override")}
+                  "timeout": (1, 86400, "Timeout override"),
+                  "context_window": (1, 1000000000, "Context window")}
 
 
 def model_entry(value):
@@ -346,7 +363,7 @@ def choice_selection(choice, purpose):
     return {"mode": "automatic", "purpose": purpose, **choice[purpose]}
 
 
-OVERRIDE_LABELS = {"max_output_tokens": "output capacity", "timeout": "timeout"}
+OVERRIDE_LABELS = {"max_output_tokens": "output capacity", "timeout": "timeout", "context_window": "context window"}
 
 
 def accepts_png(model):
@@ -358,8 +375,8 @@ def adapter_capabilities(model):
     """What an adapter declares for named models, validated. {} when it declares nothing.
 
     An adapter may provide capabilities() returning any of: "api_types", the API types its runner accepts
-    for a named model; "max_output_tokens" and "timeout", each [lowest, highest] accepted as a per-model
-    override; "png_attachments", true when it accepts one PNG screenshot through complete(..., attachments=...).
+    for a named model; "max_output_tokens", "timeout" and "context_window", each [lowest, highest] accepted as a
+    per-model override; "png_attachments", true when it accepts one PNG screenshot through complete(..., attachments=...).
     Nothing here is inferred from model names.
     """
     declare = getattr(model, "capabilities", None)

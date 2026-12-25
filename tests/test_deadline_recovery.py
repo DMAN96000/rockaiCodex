@@ -165,6 +165,8 @@ def delivered(context):
 
 
 class Recovery(Project):
+    scripted = Steps
+
     def setUp(self):
         super().setUp()
         web = self.root / "app" / "web"
@@ -177,7 +179,7 @@ class Recovery(Project):
         self.base = self.repo.head("main")
 
     def start(self, implement, *, review=(PASS,), budgets=None, corrections=0):
-        self.model = Steps(implement, review)
+        self.model = self.scripted(implement, review)
         raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": corrections, "checks": [],
                "adapter": ADAPTER}
         self.engine = Engine(Settings.parse(dict(raw, budgets=budgets) if budgets else raw, self.root), self.model, LocalRunner())
@@ -292,7 +294,8 @@ class ImplementationDeadline(Recovery):
         self.assertEqual(dropped["reason"], "candidate_or_scope_changed")
         self.assertEqual(self.events(ready, "deadline_reads_recovered"), [])
         first = self.model.contexts("implement")[-2]
-        self.assertEqual((first["observations"], "implementation_recovery" in first), ([], False))
+        self.assertNotIn("implementation_recovery", first)
+        self.assertEqual(delivered(first), ["web/site.css"])  # The planned file, read from the candidate as carried.
 
     def test_a_moved_target_is_planned_and_read_again(self):
         stopped = self.start([reads("web/site.css"), DEADLINE, reads("web/site.css"), edits(FONT)])
@@ -396,7 +399,7 @@ class MovedBase(Recovery):
             self.assertIn("+.total { padding: 4px; }", context["candidate_diff"])
         self.assertIn("already staged", last["response_error"])
         # Nothing read or approved on the earlier base is used on this one.
-        self.assertEqual(first["observations"], [])
+        self.assertEqual(delivered(first), ["web/site.css"])  # The planned file, read from the candidate as carried.
         self.assertNotIn("implementation_recovery", first)
         self.assertEqual(len(self.events(ready, "deadline_reads_dropped")), 1)
         self.assertEqual(self.events(ready, "deadline_reads_recovered"), [])
@@ -507,14 +510,14 @@ class BoundedGrowth(Recovery):
     def test_an_excerpt_read_again_is_sent_once(self):
         self.start([reads({"path": "web/background_a.txt", "lines": 20}),
                     reads({"path": "web/background_a.txt", "lines": 60}, "web/site.css"), edits(FONT)])
-        first, second = self.model.contexts("implement")[-1]["observations"]
+        _, first, second = self.model.contexts("implement")[-1]["observations"]  # The planned file comes first.
         self.assertEqual(first["reads"], [{"path": "web/background_a.txt", "start": 1, "total_lines": 240,
                                            "repeated": "This excerpt is in a later observation."}])
         self.assertEqual(second["reads"][0]["text"].count("Fictional background"), 60)
 
     def test_excerpts_dropped_for_space_are_named(self):
-        names = [f"web/background_{name}.txt" for name in "abc"]
-        self.start([*(reads({"path": name, "lines": 240}) for name in names), edits(FONT)], budgets={"context_bytes": 40000})
+        names = [*(f"web/background_{name}.txt" for name in "abc"), "web/site.css"]
+        self.start([*(reads({"path": name, "lines": 240}) for name in names[:3]), edits(FONT)], budgets={"context_bytes": 40000})
         last = self.model.contexts("implement")[-1]
         progress = last["inspection_progress"]
         self.assertGreater(progress["omitted_observations"], 0)

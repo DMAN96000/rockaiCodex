@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from . import attachments as screenshots
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import Stop, TemporaryFailure, capture, number, object_keys, text
-from .model import (JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
+from .model import (BYTES_PER_TOKEN, JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
                     response_shape, role_timeouts, usage_counts)
 from .troubleshooting import PROVIDER_CAUSES, RUNNER_FAILURES, TEMPORARY_STATES, TRANSIENT_STATUS, subprocess_failure
 
@@ -27,9 +27,13 @@ RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code", "usage
 # The ranges this adapter accepts for max_output_tokens and timeout, also as per-model overrides.
 OUTPUT_TOKEN_RANGE = (1, 2000000)
 TIMEOUT_RANGE = (1, 900)
+CONTEXT_WINDOW_RANGE = (1000, 100000000)
 _PROVIDER_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,119}")
 RATE_LIMIT = re.compile(r"\b(?:429|\w*RateLimitError|rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded))?)\b", re.IGNORECASE)
-# A number in arbitrary console output is weaker evidence than an HTTP status or a named exception.
+# A number in arbitrary console output is no evidence of a rate limit, and words there are weak evidence: they count
+# only when the response names no other status or cause, and are recorded as what they are (console_text).
+CONSOLE_RATE_LIMIT = re.compile(r"\bHTTP(?:/\d(?:\.\d)?)?\s+429\b|\b(?:\w*RateLimitError|"
+                                r"rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded|reached)))\b", re.IGNORECASE)
 RATE_LIMIT_REPORT = re.compile(
     r"\b(?:(?P<http>HTTP(?:/\d(?:\.\d)?)?\s+429)|\w*RateLimitError|rate_limit_(?:error|exceeded))\b", re.I)
 
@@ -40,7 +44,8 @@ class SubprocessModel:
 
     def __init__(self, options):
         object_keys(options, ("interpreter", "runner", "models"), (
-            "config_path", "request_argument", "response_argument", "timeout", "role_timeouts", "max_output_tokens", "max_context_bytes",
+            "config_path", "request_argument", "response_argument", "timeout", "role_timeouts", "max_output_tokens", "context_window",
+            "max_context_bytes",
             "max_request_bytes", "max_response_bytes", "request_fields", "response_fields", "environment_provider",
             "api_types", PNG_ATTACHMENTS,
         ))
@@ -69,6 +74,10 @@ class SubprocessModel:
                            for role, limit in limits.items()}
         else:
             self.tokens = dict.fromkeys(ROLES, number(limits, *OUTPUT_TOKEN_RANGE, "Runner output tokens"))
+        # Optional: the context window, in tokens, of the models named above. Unknown unless it is stated.
+        self.window = (number(options["context_window"], *CONTEXT_WINDOW_RANGE, "Context window")
+                       if "context_window" in options else None)
+        self._room_for_output()
         # Optional: the API types the configured runner accepts for a named model. Without it, the dashboard
         # cannot offer API types for this connection and the adapter forwards whatever an entry names.
         self.api_types = None
@@ -97,7 +106,8 @@ class SubprocessModel:
 
     def capabilities(self):
         """What a named model may set here: the declared API types, and the override ranges this adapter accepts."""
-        declared = {"max_output_tokens": list(OUTPUT_TOKEN_RANGE), "timeout": list(TIMEOUT_RANGE)}
+        declared = {"max_output_tokens": list(OUTPUT_TOKEN_RANGE), "timeout": list(TIMEOUT_RANGE),
+                    "context_window": list(CONTEXT_WINDOW_RANGE)}
         if self.api_types is not None:
             declared["api_types"] = list(self.api_types)
         if self.png_attachments:
@@ -121,9 +131,28 @@ class SubprocessModel:
         if "timeout" in entry:
             bound.timeout = number(entry["timeout"], *TIMEOUT_RANGE, "Timeout override")
             bound.timeouts = dict.fromkeys(ROLES, bound.timeout)
+        # The configured window is that of the configured models. Another model's is unknown unless its entry states it.
+        bound.window = (number(entry["context_window"], *CONTEXT_WINDOW_RANGE, "Context window")
+                        if "context_window" in entry else None)
+        bound._room_for_output()
         bound.label = f"{entry['name']} via subprocess model runner"
         bound.call_count, bound.last_call = 0, None
         return bound
+
+    def _room_for_output(self):
+        if self.window is not None and any(limit >= self.window for limit in self.tokens.values()):
+            raise Stop("The output token limit leaves no room for a request in the model's context window")
+
+    def input_capacity(self, role, system_bytes):
+        """The context bytes there is room for in the stated window beside the instructions and the reserved answer.
+
+        The answer reserves the role's max_output_tokens, or a quarter of the window when none is set. None when the
+        window was not stated: it is never guessed from a model name or from an earlier failure.
+        """
+        if self.window is None:
+            return None
+        room = self.window - self.tokens[role] if role in self.tokens else self.window * 3 // 4
+        return max(1, room * BYTES_PER_TOKEN - system_bytes)
 
     @staticmethod
     def _path(options, key):
@@ -217,7 +246,8 @@ class SubprocessModel:
                 # On transport failure even a short, valid-looking provider label can contain private data.
                 metadata = {key: metadata[key] for key in (
                     "deadline_seconds", "status_code", "provider_code",
-                    "rate_limit_report", "usage", "finish_reason", "retry_at") if key in metadata}
+                    "rate_limit_report", "usage", "finish_reason", "retry_at", "response_state", "provider_error",
+                    "context_bytes", "request_bytes", "max_output_tokens") if key in metadata}
                 if exit_code is not None:
                     metadata["exit_code"] = exit_code
                 metadata["elapsed_seconds"] = round(time.monotonic() - started, 3)
@@ -226,10 +256,12 @@ class SubprocessModel:
                 raise TemporaryFailure(message)
             raise Stop(message, category=kind)
 
-        def rate_limit(report):
+        def rate_limit(report, console=False):
             match = RATE_LIMIT_REPORT.search(report)
             if match:
                 metadata["rate_limit_report"] = "http_429" if match["http"] else "named_error"
+            elif console:
+                metadata["rate_limit_report"] = "console_text"
             fail("rate_limit", "Model runner reported a rate limit.")
 
         try:
@@ -266,6 +298,9 @@ class SubprocessModel:
                     fields["api_type"] = self.api_type
                 payload = json.dumps({self.request_fields[key]: value for key, value in fields.items()},
                                      ensure_ascii=True).encode("utf-8")
+                metadata.update(context_bytes=len(body), request_bytes=len(body) + len(payload))
+                if role in self.tokens:
+                    metadata["max_output_tokens"] = self.tokens[role]
                 if len(body) + len(payload) > self.request_limit:
                     fail("request_size", "Runner request and context exceed the combined byte limit")
                 for path, data in ((main_file, body), (request, payload), (response, b""), *staged):
@@ -286,10 +321,13 @@ class SubprocessModel:
                 exit_code = result.code
                 category = "response"
                 try:
-                    data = self._response(response, fail) if result.code == 0 else self._failed_response(response)
+                    if result.code == 0:
+                        data = self._response(response, fail)
+                    else:
+                        data, metadata["response_state"] = self._failed_response(response)
                 except Stop:
-                    if RATE_LIMIT.search(result.output):
-                        rate_limit(result.output)
+                    if CONSOLE_RATE_LIMIT.search(result.output):
+                        rate_limit(result.output, console=True)
                     raise
                 error = data.get(self.response_fields["error"])
                 code = data.get(self.response_fields["status_code"])
@@ -331,13 +369,17 @@ class SubprocessModel:
                 error_info = (error.get("code", "") if isinstance(error, dict) else error) or ""
                 if not success and isinstance(error_info, str) and error_info in PROVIDER_CAUSES:
                     metadata["provider_code"] = error_info
+                if not success:  # Whether the runner passed on a provider error at all, and never its text.
+                    metadata["provider_error"] = ("recognized" if "provider_code" in metadata else
+                                                  "unrecognized" if error else "absent")
                 if not success and re.search(r"insufficient_quota|billing_hard_limit_reached|quota exhausted",
                                              str(error_info), re.I):
                     fail("quota_exhausted", "Model provider quota exhausted. Resume after restoring quota.")
-                if code in (429, "429") or (not success and (
-                    (isinstance(error_info, str) and RATE_LIMIT.search(error_info)) or RATE_LIMIT.search(result.output)
-                )):
+                if code in (429, "429") or (not success and isinstance(error_info, str) and RATE_LIMIT.search(error_info)):
                     rate_limit((error_info if isinstance(error_info, str) else "") + "\n" + result.output)
+                if (not success and "status_code" not in metadata and "provider_code" not in metadata
+                        and CONSOLE_RATE_LIMIT.search(result.output)):
+                    rate_limit(result.output, console=True)
                 if not success and metadata.get("provider_code") == "context_length_exceeded":
                     fail("context_limit", "Provider rejected the request for exceeding its context window.")
                 if (not success and metadata.get("status_code") in TRANSIENT_STATUS and "provider_code" not in metadata
@@ -402,10 +444,22 @@ class SubprocessModel:
             fail("response", "Model runner response file is malformed")
 
     def _failed_response(self, path):
+        """(what a runner that exited with an error wrote, the state its response file was in). A state is not a cause."""
+        try:
+            info = path.lstat()
+            state = "not_regular" if not stat.S_ISREG(info.st_mode) else "empty" if info.st_size == 0 else (
+                "too_large" if info.st_size > self.response_limit else "malformed")
+        except FileNotFoundError:
+            return {}, "missing"
+        except OSError:
+            return {}, "unreadable"
+
         def reject(kind, message):
             raise Stop(message)
 
         try:
-            return self._response(path, reject)
-        except (Stop, OSError):
-            return {}
+            return self._response(path, reject), "readable"
+        except Stop:
+            return {}, state
+        except OSError:
+            return {}, "unreadable"

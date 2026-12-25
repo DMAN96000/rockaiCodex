@@ -27,6 +27,11 @@ TRANSIENT_STATUS = {408: "request timed out", 502: "bad gateway", 503: "service 
 # retried: a timeout is the adapter's own deadline, and the same request would meet it again.
 TEMPORARY_STATES = ("timeout", "provider_unavailable")
 
+# What a runner that exited with an error left in its response file. "readable" says nothing more was wrong with it.
+RESPONSE_STATES = {"missing": "no response file", "empty": "empty response file", "not_regular": "response file is not a plain file",
+                   "too_large": "response file over its limit", "malformed": "malformed response file",
+                   "unreadable": "unreadable response file"}
+
 # Only these runner-reported codes carry a provider-specific explanation.
 PROVIDER_CAUSES = {
     "invalid_api_key": "authentication failed", "permission_denied": "permission denied",
@@ -208,9 +213,15 @@ def subprocess_failure(call):
         message = "Model runner reported a rate limit"
         if http is None and call["rate_limit_report"] == "http_429":
             fields.append("HTTP 429")
+    elif call["category"] == "rate_limit" and call.get("rate_limit_report") == "console_text":
+        message = "Model runner's console output mentions a rate limit, and it reported no provider status"
     elif code is not None:
         message = "Model runner exited" if code else "Model runner reported failure"
-        message += " without usable provider error details"
+        message += (" with a provider error RockFlow does not recognize" if call.get("provider_error") == "unrecognized"
+                    else " without usable provider error details")
+        state = call.get("response_state")
+        if isinstance(state, str) and state in RESPONSE_STATES:
+            fields.append(RESPONSE_STATES[state])
         advice = unknown
     else:
         return ""
@@ -253,6 +264,10 @@ _LOCAL_STEPS = {
 }
 _TRANSPORT_STATES = RUNNER_FAILURES + ("ok", "output_limit", "incomplete", "response", "response_size",
                                        "request_size", "request", "environment", "routing", "attachment")
+
+
+_FIELD_PATH = re.compile(r"[a-z_]{1,20}(?:\[[0-9]{1,2}\])?(?:\.[a-z_]{1,20}(?:\[[0-9]{1,2}\])?){0,3}")
+_CORRECTIONS = {"fields": "the named fields only", "whole_reply": "the whole reply"}
 
 
 def _transport_line(event):
@@ -333,6 +348,14 @@ def _activity(directory):
                 elif stage == "invalid_response":
                     reason = _fixed(event.get("category"), ("output_limit", "likely_truncation", "malformed_json"))
                     step = f"Model reply rejected ({reason})"
+                    field = event.get("correction_field")
+                    if isinstance(field, str) and _FIELD_PATH.fullmatch(field):
+                        step += f" | field: {field}"
+                    scope = _CORRECTIONS.get(event.get("correction_scope")) if isinstance(
+                        event.get("correction_scope"), str) else None
+                    if scope:
+                        step += f" | correction covers: {scope}"
+                        lines.append(f"- {step} at {at}")
                 elif stage == "field_repair":
                     step = f"Field repair requested ({role})"
                 elif stage in ("model_failed", "temporary_failure"):

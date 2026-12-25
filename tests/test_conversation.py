@@ -695,6 +695,7 @@ class ConversationTests(unittest.TestCase):
 
     def test_routing_prompt_lists_the_guidance_only_while_the_registry_holds_a_text(self):
         from rockflow import guidance, items
+        from rockflow.engine import RELEASE, SOURCE_MAP
         from rockflow.model import COMMON, ROLES
         actual = JourneyModel.complete
         seen = []
@@ -717,7 +718,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(intake[0][1], [key for key in intake[1][1] if key != "project_notes"])
         self.assertFalse([key for _, _, keys in seen for key in keys if "guidance" in key])
         analysis = [system for role, system, _ in seen if role == "analysis"]
-        plain_analysis = COMMON + "\n\n" + items.PROMPT  # A new analysis is asked for the contract reply.
+        plain_analysis = COMMON + "\n\n" + items.PROMPT + SOURCE_MAP + RELEASE  # A new analysis is asked for the contract reply.
         self.assertEqual(analysis, [plain_analysis] * 2
                          + [plain_analysis + guidance.analysis_suffix(["methodology-review"])] * 2)
 

@@ -532,19 +532,24 @@ def local(state):
     return sorted(set(cited(state)).intersection(_strings(state.get("local_references"))))
 
 
-def reread(states, reference, changed):
-    """Cited files under a finding the request points at that must be read again first: the ones that changed,
-    and the read-only inputs outside the commit, which cannot be shown unchanged."""
+def pointed(states, reference):
+    """(the analysis the request points into or None, the files cited under the findings it points at)."""
     target = reference.get("focus")
     state = next((state for state in states if target and state["id"] == target["run"]), None)
     if state is None:
-        return set()
+        return None, set()
     findings = state["analysis"]["findings"]
     numbers = set()
     for item in target["items"]:
         numbers.update([item["number"]] if item["kind"] == "finding" else item.get("findings", []))
-    paths = {path for number in numbers if 1 <= number <= len(findings) for path in findings[number - 1]["evidence"]}
-    return paths & (set(changed.get(state["id"], ())) | set(local(state)))
+    return state, {path for number in numbers if 1 <= number <= len(findings) for path in findings[number - 1]["evidence"]}
+
+
+def reread(states, reference, changed):
+    """Cited files under a finding the request points at that must be read again first: the ones that changed,
+    and the read-only inputs outside the commit, which cannot be shown unchanged."""
+    state, paths = pointed(states, reference)
+    return paths & (set(changed.get(state["id"], ())) | set(local(state))) if state else set()
 
 
 def _strings(value):

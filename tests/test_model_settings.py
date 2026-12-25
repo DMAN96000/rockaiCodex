@@ -41,7 +41,8 @@ class RunnerTests(unittest.TestCase):
 
     # ------------------------------------------------------------------ declarations
     def test_capabilities_declare_override_ranges_and_only_configured_api_types(self):
-        self.assertEqual(adapter_capabilities(self.model()), {"max_output_tokens": [1, 2000000], "timeout": [1, 900]})
+        self.assertEqual(adapter_capabilities(self.model()), {"max_output_tokens": [1, 2000000], "timeout": [1, 900],
+                                                              "context_window": [1000, 100000000]})
         declared = self.model(api_types=["messages", "responses"])
         self.assertEqual(adapter_capabilities(declared)["api_types"], ["messages", "responses"])
         for bad in ([], ["messages", "messages"], "messages", ["chat completions"], [1]):
@@ -175,7 +176,7 @@ class RunnerTests(unittest.TestCase):
         unknown = probe_model(self.model("probe", {"serves": ["birch-std-r4"]}, api_types=["messages"]),
                               dict(BIRCH, deployment="oak-1"), nonce="ab12")
         self.assertFalse(unknown["ok"])
-        self.assertIn("Model runner reported failure without usable provider error details", unknown["summary"])
+        self.assertIn("Model runner reported failure with a provider error RockFlow does not recognize", unknown["summary"])
         self.assertIn("Cause unknown", unknown["summary"])
         self.assertEqual(self.sent()["label"], "oak-1")
         undeclared = probe_model(self.model("probe", api_types=["responses"]), BIRCH, nonce="ab12")
