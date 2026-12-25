@@ -256,6 +256,68 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(ready["proof_of_fix"]["fail_to_pass"], [])
         self.assertIn("preserves_defect", str(ready["attempts"][-1]["review"]))
 
+    def waiting_for_a_decision(self):
+        self.cli("talk", "Analysis only. Find defects.")
+        self.model.mode = "characterize"
+        self.cli("talk", "Write characterization tests only", code=2)
+        return self.state()[1]
+
+    def change_the_time_limit(self):
+        raw = load(self.config)
+        raw["checks"][0]["timeout"] = 77
+        save(self.config, raw)
+
+    def test_revalidating_does_not_step_over_the_reviewers_open_question(self):
+        """The block waits for the operator. A second, more lenient review must not be able to replace that decision."""
+        pending = self.waiting_for_a_decision()
+        self.assertIn("still waits for your answer", self.cli("talk", "revalidate", code=1))
+        self.assertEqual(self.state()[1]["id"], pending["id"])
+        self.change_the_time_limit()  # Now it can no longer be answered, so the finding itself goes along.
+        calls = len(self.model.calls)
+        self.cli("talk", "revalidate", code=2)
+        fresh = self.state()[1]
+        self.assertNotEqual((fresh["id"], fresh["status"]), (pending["id"], "ready"))
+        self.assertEqual([row["issue"] for row in fresh["blocking_findings"]][:1],
+                         [pending["attempts"][-1]["review"]["findings"][0]["issue"]])
+        self.assertIn(pending["checkpoint"], fresh["blocked_trees"])
+        self.assertEqual(next(role for role, _ in self.model.calls[calls:]), "implement")  # Not reviewed as it stands.
+
+    def test_a_kept_characterization_is_asked_for_again_and_can_be_given_again(self):
+        self.waiting_for_a_decision()
+        self.cli("talk", "keep characterization")
+        first = self.state()[1]
+        self.change_the_time_limit()
+        self.cli("talk", "revalidate", code=2)
+        asked = self.state()[1]
+        self.assertEqual(asked["status"], "needs_input", asked.get("error"))
+        self.assertIn("keep characterization", asked["question"])
+        self.cli("talk", "keep characterization")
+        self.assertEqual(self.state()[1]["candidate_tree"], first["candidate_tree"])
+
+    def test_a_chosen_option_that_read_files_now_out_of_scope_is_not_sent_on(self):
+        self.register_boundary_check()
+        (self.repo.root / "private.txt").write_text("limit=EXAMPLE-42\n")
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-qm", "Add a file")
+        original = self.model.complete
+
+        def reading(role, system, ctx):
+            if role == "analysis" and not ctx["observations"]:
+                return {"inspect": {"reads": ["rules.py", "private.txt"]}}
+            return original(role, system, ctx)
+
+        with patch.object(self.model, "complete", reading):
+            self.cli("talk", "Analysis only. Investigate the boundary.")
+            self.cli("talk", "Implement recommendation 2")
+        ready = self.state()[1]
+        self.assertEqual(ready["status"], "ready")
+        raw = load(self.config)
+        raw["read"] = ["*.py", "*.json"]
+        save(self.config, raw)
+        calls = len(self.model.calls)
+        self.assertIn("private.txt", self.cli("talk", "revalidate", code=1))
+        self.assertEqual((len(self.model.calls), self.state()[1]["id"]), (calls, ready["id"]))
+
     def test_characterization_worded_as_regression_tests_still_asks_about_a_contradicted_finding(self):
         """"Regression tests" in a characterization request is not a fix, and it hides no contradicted finding."""
         self.cli("talk", "Analysis only. Find defects.")

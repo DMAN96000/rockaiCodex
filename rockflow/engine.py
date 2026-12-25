@@ -72,6 +72,7 @@ CONTEXT_GROUPS = (
 )
 
 
+KEEP_CHARACTERIZATION = "Reply 'keep characterization'"
 EVIDENCE = ("verification", "review", "approval", "acceptance")
 # Which evidence a settings change bears on. The proposed source is in no list: only its admission is decided again.
 INVALIDATED_BY = {
@@ -402,6 +403,18 @@ class Engine:
         plan = state.get("plan")
         if not plan:
             raise Stop("This run recorded no plan for its candidate. Export its patch and send the request again.")
+        open_question = bool(state.get("pending_test_conflicts"))
+        if open_question and self.matches_policy(state):
+            raise Stop("The reviewer's question about this candidate still waits for your answer. Answer it before the "
+                       "candidate is checked again.")
+        self._require_readable_sources(state)
+        latest = next((a for a in reversed(state.get("attempts") or []) if a.get("tree") == state.get("checkpoint")
+                       and a.get("review")), None)
+        if open_question and latest:
+            # It can no longer be answered under these settings, and it was a block. It goes along as one.
+            state = dict(state, **{field: json.loads(json.dumps(state.get(field) or []))
+                                   for field in ("blocked_trees", "blocking_findings")})
+            self._remember_findings(state, latest)
         by_hand = self._changed_by_hand(repo, state)
         if by_hand:
             # The operator's own version, as Continue would check it. No review or correction was about this one.
@@ -425,7 +438,8 @@ class Engine:
         blocked = tree in (state.get("blocked_trees") or ())
         # A candidate the review blocked, or one still being written, is not passed as it stands: its open work comes
         # first, as it would without a settings change. Every other one goes straight to the checks.
-        verify = bool(by_hand or state["status"] == "ready" or state.get("verify_checkpoint") or not (blocked or owed))
+        verify = bool(by_hand or state["status"] == "ready" or (state.get("verify_checkpoint") and not open_question)
+                      or not (blocked or owed))
         recovery = {field: json.loads(json.dumps(state[field])) for field in (
             "plan_history", "plan_revised", "blocking_findings", "required_literal_cases", "required_tests") if field in state}
         recovery["plan"] = plan
@@ -448,9 +462,49 @@ class Engine:
                                             changed_checks=self.changed_checks(state))
         return target, recovery
 
+    def _require_readable_sources(self, state):
+        """Refuse when the plan or the chosen option was made from a file the current settings no longer let a model read.
+
+        Both are text a model wrote after reading, and both go to the implementer and the reviewer of the new run.
+        """
+        if self.matches_policy(state):
+            return
+        keys, seen, read = [state["id"]], set(), set()
+        prior = ((state.get("trigger") or {}).get("prior_analysis") or {}).get("run_id")
+        keys += [prior] if prior else []
+        while keys:
+            key = keys.pop()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                directory = self._run_directory(key)
+                run = load(directory / "run.json")
+                with (directory / "events.jsonl").open(encoding="utf-8") as stream:
+                    for line in stream:
+                        if '"inspection"' in line:
+                            event = json.loads(line)
+                            read.update(event.get("files", ()) if event.get("stage") == "inspection" else ())
+            except (Stop, OSError, ValueError) as exc:
+                raise Stop("What this candidate's plan was made from can no longer be read, so it cannot be compared with "
+                           "the current read scope. Export its patch, or send the request again.", category="policy") from exc
+            for earlier in ((run.get("trigger") or {}).get("retry_of"), run.get("retry_of")):
+                if isinstance(earlier, str):
+                    keys.append(earlier)
+        outside = sorted(p for p in read if not (scoped(p, self.cfg.read) or p in self.cfg.local_read) or p in self.hidden_paths)
+        if outside:
+            raise Stop("This candidate was planned from files the current settings no longer let a model read: "
+                       + ", ".join(outside[:8]) + ". Nothing was started. Export its patch, or send the request again.",
+                       category="policy")
+
     def _changed_by_hand(self, repo, state):
         """The tree the operator staged in a stopped run's kept checkout, or None. Raises when it is no candidate."""
-        if state["status"] in ("ready", "finalizing") or not state.get("plan"):
+        if not state.get("plan"):
+            return None
+        if state["status"] in ("ready", "finalizing"):
+            if Path(state["checkout"]).is_dir() and repo.output("status", "--porcelain", cwd=state["checkout"], ok=(0, 128)):
+                raise Stop("The checkout of this reviewed candidate was changed by hand afterwards, and those changes are "
+                           f"not part of it: {state['checkout']}. Undo or move them, or export the candidate's patch.")
             return None
         return self._staged_by_hand(repo, state, candidates.recorded_tree(state))
 
@@ -505,7 +559,10 @@ class Engine:
                 except Stop:  # The model it used is not available through the current connection. The project's is.
                     recovery["revalidated_from"]["model_not_available"] = selection.get("name", "")
                     selection = None
-            return self._start(state["request"], base, key=new_key, forced=(), answers=state["answers"],
+            # A decision to keep a test that preserves a defect was an approval of that one review's finding.
+            answers = [row for row in state["answers"] if not (KEEP_CHARACTERIZATION in row["question"]
+                       and row["answer"].strip().casefold() == "keep characterization")]
+            return self._start(state["request"], base, key=new_key, forced=(), answers=answers,
                                trigger={**(state.get("trigger") or {}), "retry_of": key}, recovery=recovery,
                                selection=selection)
 
@@ -1289,17 +1346,32 @@ class Engine:
             baseline = state.setdefault("baseline_checks", {})
             if baseline.get(check.name, {}).get("tree") != state["base"]:
                 baseline[check.name] = self._run_check(repo, record, state["base"], check)
-            self._collected_none(state, check, found)
+            self._collected_none(record, repo, check, found)
 
-    def _collected_none(self, state, check, found):
-        """Stop when this check collected no tests on the original while the project has test files it does not reach.
+    def _collecting_start(self, record, repo, check, found):
+        """Another start directory from which this check really collects tests on the original, or None.
 
-        Without such a file it is the project's first suite. That is allowed and recorded: an original without tests
+        Shown by one run, never read from the files: they can hold tests that unittest does not run at all, and then
+        there is no command to correct.
+        """
+        files = repo.entries(record.state["base"])
+        start = check_setup.best_start([p for p in files if p not in found["reached"]])
+        if start is None:
+            return None
+        argv = (*check.argv[:check.argv.index("discover") + 1], "-v", "-b", "-s", start)
+        return start if self._run_check(repo, record, record.state["base"], check, module_argv=argv)["tests_run"] else None
+
+    def _collected_none(self, record, repo, check, found):
+        """Stop when this check collected no tests on the original although another start directory does.
+
+        Without one it is the project's first suite. That is allowed and recorded: an original without tests
         shows nothing about behavior the candidate has to keep.
         """
+        state = record.state
         if state["baseline_checks"][check.name].get("result") != "no_tests":
             return
-        if not found or not found["unreached"]:
+        start = self._collecting_start(record, repo, check, found) if found and found["unreached"] else None
+        if start is None:
             state["first_suite"] = sorted({*state.get("first_suite", ()), check.name})
             return
         hidden = check.visibility == "hidden"
@@ -1308,8 +1380,7 @@ class Engine:
             + ("" if hidden else f" ({', '.join(found['unreached'][:4])}). It starts in {found['start']} with the "
                f"pattern {found['pattern']}." + "".join(" " + w for w in found["warnings"]))).rstrip("."), action=(
             "Correct the test command in the project's settings"
-            + (f", for example by starting it with -s {found['suggested_start']}" if found["suggested_start"] and not hidden
-               else "") + ", then send the request again."), continuable=False)
+            + ("" if hidden else f", for example to discover -s {start}, which does collect tests") + ", then send the request again."), continuable=False)
 
     @staticmethod
     def _original_incomplete(check, original):
@@ -2918,7 +2989,7 @@ class Engine:
                         and not baseline[check.name].get("inventory_complete")):
                     raise self._original_incomplete(check, baseline[check.name])
                 if measures_inventory(check) and baseline[check.name].get("result") == "no_tests":
-                    self._collected_none(state, check, check_setup.discovery(check.argv, repo.entries(state["base"])))
+                    self._collected_none(record, repo, check, check_setup.discovery(check.argv, repo.entries(state["base"])))
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
             staged_tree, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             explorer = self._explorer(repo, record, request, cwd=checkout)
@@ -3538,7 +3609,7 @@ class Engine:
                 record.note("test_conflict", tree=tree, findings=review["findings"])
                 details = "; ".join(f["issue"] for f in review["findings"])
                 return self._question(record, "These assertions preserve a reported defect: " + details[:2500]
-                                      + ". Reply 'keep characterization' to document them intentionally, or describe the correction.")
+                                      + ". " + KEEP_CHARACTERIZATION + " to document them intentionally, or describe the correction.")
             if review["verdict"] == "block":
                 self._remember_findings(state, attempt)
                 state["verify_checkpoint"] = False

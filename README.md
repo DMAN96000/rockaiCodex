@@ -608,6 +608,49 @@ python -m rockflow --config project.json resume RUN_ID --answer "Reject whitespa
 python -m rockflow --config project.json retry RUN_ID
 ```
 
+### Check the test command before relying on it
+
+`python -m rockflow --config project.json check` runs the configured checks once
+on the base branch. It changes nothing in the project and calls no model. Each
+check is named for what it showed: passed, no tests collected, every test
+skipped, a failed import, a failure, a timeout, output that was cut short, tests
+that could not all be identified, or an exit without any test report. Only a
+mandatory `unittest` discovery that accounts for every test can support a claim
+about the whole suite, and test files no test ran from are listed. The command
+exits `0` only when every check passed. In Settings, `Run the checks once` does
+the same before a project or a changed command is saved.
+
+`register` and the Settings preview also say where discovery starts and which
+tracked test files it reaches. That is read from the files and proves nothing by
+itself. `unittest` does not enter a directory without an `__init__.py`, so
+`discover -s .` can collect nothing where `discover -s tests` works. A request
+stops before any model call when its check collects no tests although another
+start directory really does. A project without any goes on to its first tests,
+and the result says that they show nothing about earlier behavior.
+
+### Get a candidate back
+
+Every candidate is kept apart from its checkout, as a commit under
+`refs/rockflow/candidates/` in the project's repository and as a complete patch
+beside its run record. RockFlow never deletes either by itself.
+
+```sh
+python -m rockflow --config project.json candidate list
+python -m rockflow --config project.json candidate show RUN_ID
+python -m rockflow --config project.json candidate export RUN_ID --output change.patch
+python -m rockflow --config project.json candidate revalidate RUN_ID
+```
+
+`show` separates the source from what was said about it: which check results,
+review and approvals still count and why not, and whether the change still
+applies to the target branch. `export` works under any later settings.
+`revalidate` starts a new run with the same source under the current settings
+and target. The checks, the independent review and every approval are made again,
+and nothing is accepted by it. It refuses while the reviewer's question about the
+candidate can still be answered, and when the candidate was planned from files
+the current settings no longer let a model read. In a conversation, say `revalidate`; the
+dashboard offers `Revalidate using current settings` and `Export patch`.
+
 For a run in `finalizing`, use `resume RUN_ID` without an answer. It checks the
 task ref and completes a pending update when safe. For an interrupted or blocked
 run, `retry` starts a fresh task branch from its pinned base. The earlier checkout
@@ -618,7 +661,8 @@ the CLI. The run directory contains these files.
 | --- | --- |
 | `run.json` | Current state, plan, answers, per-attempt command results, review, and branch or blocker |
 | `events.jsonl` | Timestamped Git calls, source paths, candidate edits, model roles, checks, and state transitions |
-| `candidate.diff` | Most recent candidate diff, where available |
+| `candidate.diff` | Most recent candidate diff as shown for review, where available |
+| `candidate.patch`, `candidate.json` | The complete candidate for `git apply`, and what it is: base, tree, paths, digest and the settings it was made under. No result, review or approval |
 
 Exit `0` indicates a completed CLI operation. Change commands return `2` for
 clarification, blocked, interrupted, or pending finalization. Weekly returns

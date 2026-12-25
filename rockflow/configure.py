@@ -312,8 +312,11 @@ def _limit_text(checks):
     return str(next(iter(limits.values()))) if len(limits) == 1 else ", ".join(f"{n}: {v}" for n, v in limits.items())
 
 
-def _with_limits(checks, value, problems):
-    """The checks with the time limits typed in the form. One number applies to every check."""
+def _with_limits(checks, value, problems, before=()):
+    """The checks with the time limits typed in the form. One number applies to every check.
+
+    before: the checks being replaced. The form was filled in with their limits, so naming one of them is no mistake.
+    """
     value = (value or "").strip()
     if not value:
         return checks
@@ -324,6 +327,10 @@ def _with_limits(checks, value, problems):
         if not (seconds.isascii() and seconds.isdigit() and TIME_LIMIT[0] <= int(seconds) <= TIME_LIMIT[1]) or (
                 not separator and "," in value):
             problems.append(TIME_LIMIT_HELP + (", as in: regression: 600, smoke: 60." if len(checks) > 1 else "."))
+            return checks
+        if separator and name.strip() not in {check["name"] for check in (*checks, *before)}:
+            problems.append(f"Time limit: there is no check named {name.strip()}. The checks are "
+                            f"{_words([check['name'] for check in checks])}.")
             return checks
         named[name.strip() if separator else None] = int(seconds)
     limited = []
@@ -604,7 +611,7 @@ def check_edit(ws, project_id, form):
         limit = form.get("limit")
         if limit is None:
             limit = ", ".join(f"{name}: {seconds}" for name, seconds in _limits(old_checks).items())
-        raw["checks"] = _with_limits(raw.get("checks") or [], limit.strip() or "120", problems)
+        raw["checks"] = _with_limits(raw.get("checks") or [], limit.strip() or "120", problems, before=old_checks)
     if not problems and raw.get("checks") != old_raw.get("checks"):
         def without_limit(items):
             return [{key: value for key, value in item.items() if key != "timeout"} for item in items]

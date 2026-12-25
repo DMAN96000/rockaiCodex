@@ -78,6 +78,10 @@ class Outcomes(Case):
         row = self.only(BROKEN)
         self.assertEqual((row["result"], row["verified"]), ("import_failure", False))
 
+    def test_a_class_skipped_as_a_whole_is_skipped_and_not_missing(self):
+        skipped = PASSING.replace("    def test_two", "    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest('no')\n\n    def test_two")
+        self.assertEqual(self.only(skipped)["result"], "all_skipped")
+
     def test_a_check_past_its_limit_timed_out_and_says_how_long_it_ran(self):
         row = self.only(SLOW, timeout=1)
         self.assertEqual((row["result"], row["code"], row["timeout"]), ("timed_out", None, 1))
@@ -178,6 +182,20 @@ class Claims(Case):
     def test_full_discovery_supports_a_full_suite_claim(self):
         self.assertEqual(self.claim("-m", "unittest", "discover", "-s", "tests")["claim"], "full")
 
+    def contributed(self, missing, **files):
+        report = self.project({"tests/test_a.py": PASSING, **files}, dict(
+            argv=["{python}", "-m", "unittest", "discover", "-s", "tests"])).validate_checks()
+        self.assertEqual((report["coverage"]["claim"], report["coverage"]["unreached"]), ("partial", [missing]))
+
+    def test_a_test_file_of_plain_functions_is_not_counted_as_run(self):
+        """Files say where discovery looks. Only the tests that ran say what it ran."""
+        self.contributed("tests/test_b.py", **{"tests/test_b.py": "def test_b():\n    assert False\n"})
+
+    def test_a_package_that_hides_its_tests_is_not_counted_as_run(self):
+        self.contributed("tests/sub/test_c.py", **{
+            "tests/sub/__init__.py": "def load_tests(loader, tests, pattern):\n    return loader.suiteClass()\n",
+            "tests/sub/test_c.py": PASSING.replace("True)", "False)")})
+
     def test_one_named_module_cannot(self):
         found = self.claim("-m", "unittest", "tests.test_a")
         self.assertEqual(found["claim"], "focused")
@@ -251,6 +269,18 @@ class BeforeWork(DemoProject):
         self.assertEqual((state["status"], (state.get("blocker") or {}).get("code")), ("blocked", "no_tests_collected"))
         self.assertNotIn("implement", model.calls)
 
+    def test_test_files_unittest_cannot_run_do_not_stop_a_first_suite(self):
+        """No start directory would collect them, so there is no command to correct."""
+        config = self.configured("-s", ".")
+        (self.config.repo / "tests" / "test_counts.py").write_text("def test_api(service):\n    assert service.ok\n")
+        self.repo.git("add", "-A")
+        self.repo.git("-c", "user.name=Someone", "-c", "user.email=someone@example.com", "commit", "-m", "Use functions")
+        engine, model = self.engine(self.plan, config=config)
+        state = engine.change(REQUEST)
+        self.assertNotIn("collected no tests", state.get("error", ""))
+        self.assertIn("implement", model.calls)
+        self.assertEqual(state["first_suite"], ["regression"])
+
     def test_a_projects_first_suite_is_said_to_show_nothing_about_the_original(self):
         """The original has no tests at all and the candidate adds some. That is allowed, and named for what it is."""
         def first_tests(role, context):
@@ -301,6 +331,16 @@ class Registration(Dashboard):
         self.assertEqual(sorted(p.name for p in self.ws.home.rglob("*")), before)
         tried = configure.try_checks(self.ws, dict(form, command="{python} -m unittest discover -s tests"))
         self.assertEqual((tried["checks"][0]["result"], tried["coverage"]["claim"]), ("passed", "partial"))
+
+    def test_a_time_limit_for_an_unknown_check_is_a_problem(self):
+        problems = []
+        checks = [{"name": "smoke"}, {"name": "regression"}]
+        self.assertEqual(configure._with_limits(checks, "smok: 30", problems), checks)
+        self.assertIn("smok", problems[0])
+        # Replacing the checks can leave the filled-in limit of an earlier one behind. That is no typing mistake.
+        problems = []
+        limited = configure._with_limits(checks[1:], "smoke: 60, regression: 30", problems, before=checks)
+        self.assertEqual((limited, problems), ([{"name": "regression", "timeout": 30}], []))
 
     def test_a_time_limit_is_the_owners_and_stays_when_the_command_is_corrected(self):
         form = self.form(limit="600")

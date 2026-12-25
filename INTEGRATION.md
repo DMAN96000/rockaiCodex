@@ -581,6 +581,19 @@ candidate. A ref/config pair deduplicates recurring invocations. When a run
 needs clarification, surface its question, pass the answer through `resume`,
 and keep the associated run ID.
 
+Each result also records `result` (`rockflow.check_setup.RESULTS`), `timeout`
+and `elapsed_seconds`. A runner that ends a check itself can set
+`Result.stopped` to `"timeout"` or `"output"`; one that does not is read as
+before, from its error text. `regression_coverage` on the run says what the
+checks support about the whole suite: `full`, `partial`, `focused`,
+`exit_status` or `none`. It is information and gates nothing.
+When a check collected no tests on the original, the run stops
+(`no_tests_collected`) if another start directory does collect some, which one
+run of the check shows. Otherwise it goes on, `first_suite` names the check, and the statement says that nothing shows the
+earlier behavior is kept.
+`Engine.validate_checks()` runs the checks on the base branch alone and keeps its
+report under `check-runs/` in the project's storage.
+
 ## Dashboard API
 
 `rockflow.workspace.Workspace(home)` is the Python API behind the optional
@@ -598,6 +611,7 @@ and run records stay authoritative. The home adds `projects.json`,
 | `view(conversation)`, `turns(conversation)` | Each task with its turn, run record, earlier retries and one derived status |
 | `acceptance(project, run, include_diff=True)`, `accept(project, run, commit, preview_id=...)` | The complete destination-to-candidate diff and the confirmation bound to that preview |
 | `previews(project, run)` | HTML files read from a ready candidate's commit, unrendered |
+| `candidate_report(project, run)`, `export_candidate(project, run)` | What of a candidate still counts under the current settings, and its exact patch as bytes |
 | `notes(project)`, `history(project)` | Read-only notes, including notes kept under earlier settings, and every task newest first |
 
 The explicit review preset keys are `simplify`, `bugs`, `ux` and `fit`.
@@ -610,7 +624,8 @@ chat. The review has its own clarification and retry history.
 the records while a task runs. When a project's settings change, its
 conversations stay listed and readable. Their tasks report that they started
 under earlier settings, and which settings changed, because the engine does not
-continue a run under a different policy. Its `exclusive()` holds off a new task
+continue a run under a different policy. A candidate among them can be exported,
+or checked again from the beginning by an explicit `revalidate`. Its `exclusive()` holds off a new task
 during a settings write and refuses the write while a task runs.
 
 `rockflow.configure` is the settings layer behind the dashboard's Settings
@@ -803,6 +818,9 @@ Continue runs the original suite again.
   is: a candidate the review blocked is corrected before it is reviewed again
   (`correction_owed` on `candidate_carried`), and a change the operator staged
   in the kept checkout is carried with it (`rebased_from.changed_from`).
+- When the checkout is gone, Continue starts a separate run from the kept
+  candidate, on the target as it is now if it moved. A candidate Git has
+  collected is rebuilt from its patch first, or refused with the reason.
 - A checkout with unstaged or untracked changes is refused and changes
   nothing, whether or not the target moved. The exception is a stop the
   engine itself caused mid-write (an edit that stopped while its files were
@@ -821,6 +839,33 @@ Continue runs the original suite again.
   the restated request. A revised request that would be refused before it
   starts (too long, or a model pick the adapter cannot run) is refused first,
   and the candidate stays as it stopped.
+
+### Keeping a candidate and checking it again under other settings
+
+`rockflow/candidates.py` keeps each staged candidate before anything can stop
+the pass that made it: a commit under `refs/rockflow/candidates/RUN` (parents:
+the run's base and the candidate kept before it) and `candidate.patch` with its
+digest in `candidate.json`. A failure to keep one is the event
+`candidate_not_kept` and never stops the run. The refs are no branches, so an
+ordinary push does not send them; `git push --mirror` does. They keep their
+objects until an operator deletes them.
+
+- `Engine.candidate_report(run)` is read-only. It lists the source, each kind of
+  evidence with `counts` (`valid`, `no longer valid`, `not reused`, `none`) and
+  the settings behind it, the checks that changed, a comparison with the target
+  (`same_base`, `applies`, `conflicts`, `contained`, `unknown`) and whether a
+  new verification can start.
+- A settings change still ends a run as a whole: `accept`, `resume` and `retry`
+  refuse it, as before. `INVALIDATED_BY` only names which evidence a change bears
+  on. A display name is not a setting in this sense and invalidates nothing.
+- `Engine.revalidate(run)` starts a new run (`revalidated_from`, event
+  `revalidation_started` with everything it dropped). It keeps the request, the
+  answers, the plan, the exact source and the reviewer's open findings. It keeps
+  no check result, passed review, approval or proof. The implementer is called
+  only when work was still open or the changes no longer apply to the target.
+- It refuses another project's run, an accepted or abandoned one, a path outside
+  the current scopes, a candidate built on another unaccepted candidate, a weekly
+  repair, and a chosen option whose target moved. Those can be exported.
 
 ### Explicit test-only characterization
 

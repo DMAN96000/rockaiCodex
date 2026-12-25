@@ -54,9 +54,18 @@ def changed(engine, state):
     return f" ({words} changed since it was recorded, so it cannot continue under the current settings)"
 
 
+def started(state, exists):
+    """The turn as it stands: one that names a revalidation whose run was never made is still at the earlier run."""
+    if not state.get("revalidates") or exists:
+        return state
+    return {**{field: value for field, value in state.items() if field not in ("revalidates", "retry_of", "retry_rebase")},
+            **state["revalidates"]}
+
+
 def kept(engine, state):
     """The way on to name in a refusal when the turn's candidate can be checked again, or ''."""
     try:
+        state = started(state, engine.status_path(state["run"]).exists())
         engine.candidate_can_be_revalidated(state["run"])
     except (Stop, OSError, ValueError, KeyError):
         return ""
@@ -646,7 +655,7 @@ class Conversation:
         the current settings and names a new run; the earlier run keeps its record. When none can start, the turn
         stays exactly as it was.
         """
-        state = record.state
+        state = record.state = started(record.state, engine.status_path(record.state["run"]).exists())
         if str(config) != state["config"]:
             raise Stop("This conversation's candidate belongs to " + state["config"] + ". Nothing was checked again.")
         if state["status"] != "dispatched" or "review_preset" in state or not engine.status_path(state["run"]).exists():

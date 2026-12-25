@@ -29,7 +29,7 @@ import time
 
 from . import attachments as screenshots, release, ui_observations
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
-                           separate, smaller_step)
+                           separate, smaller_step, started)
 from .engine import has_candidate  # noqa: F401  (the dashboard asks it of a run)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
 from .git import GitRepo
@@ -639,7 +639,7 @@ class Workspace:
         except (OSError, ValueError):
             return None
 
-    def turns(self, conversation_id):
+    def turns(self, conversation_id, live=False):
         """Every task in a conversation, oldest first, read from the session and run records."""
         conversation = self.conversation(conversation_id)
         try:
@@ -665,6 +665,10 @@ class Workspace:
             except (OSError, ValueError):
                 continue
             run = self.read_run(storage, turn.get("run"))
+            if engine and not live and run is None and turn.get("revalidates") and not engine.matches_policy(turn):
+                # Interrupted before its new run was made, under settings that changed again: the earlier run counts.
+                turn = started(turn, False)
+                run = self.read_run(storage, turn.get("run"))
             earlier, previous = [], run
             seen = {turn.get("run")}
             while previous and len(earlier) < 20:
@@ -688,9 +692,9 @@ class Workspace:
     def view(self, conversation_id, runner=RUNNER):
         """Everything the dashboard needs for one conversation, in one read."""
         conversation = self.conversation(conversation_id)
-        turns = self.turns(conversation_id)
         job = runner.active()
         live = bool(job and job["conversation"] == conversation_id)
+        turns = self.turns(conversation_id, live=live)
         error = runner.errors.get(conversation_id)
         for index, turn in enumerate(turns):
             latest = index == len(turns) - 1

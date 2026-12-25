@@ -160,6 +160,15 @@ class Revalidated(Case):
         self.assertNotIn("implement", model.calls)
         self.assertEqual([row["issue"] for row in fresh["blocking_findings"]], ["An example finding."])  # Still owed an answer.
 
+    def test_edits_in_the_checkout_of_a_ready_candidate_are_not_silently_left_out(self):
+        state = self.ready()
+        path = Path(state["checkout"]) / "records.py"
+        path.write_text(path.read_text() + "\n# Mine.\n")
+        engine, model = self.engine(config=self.changed(timeout=77))
+        with self.assertRaisesRegex(Stop, "changed by hand"):
+            engine.revalidate(state["id"])
+        self.assertEqual(model.calls, [])
+
     def test_an_edit_in_the_kept_checkout_outside_the_plan_is_refused(self):
         state = self.blocked()
         (Path(state["checkout"]) / "stray.txt").write_text("Not planned\n")
@@ -249,6 +258,22 @@ class Conversations(unittest.TestCase):
         turn = self.latest()
         self.assertEqual((turn["run"]["status"], turn["run"]["candidate_tree"]), ("ready", first["candidate_tree"]),
                          turn["run"].get("error"))
+
+    def test_settings_changed_again_after_an_interruption_do_not_lose_the_candidate(self):
+        self.ws.send(self.chat, scripted.MOCKUPS)
+        first = self.latest()["run"]
+        self.edit(limit="77")
+        with patch.object(Engine, "revalidate", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.ws.send(self.chat, "revalidate")
+        self.edit(limit="88")
+        turn = self.latest()
+        self.assertEqual((turn["run"]["id"], turn["status"]["revalidate"]), (first["id"], True))
+        with self.assertRaisesRegex(Stop, "revalidate"):
+            self.ws.send(self.chat, "continue")
+        self.ws.send(self.chat, "revalidate")
+        fresh = self.latest()["run"]
+        self.assertEqual((fresh["status"], fresh["candidate_tree"]), ("ready", first["candidate_tree"]), fresh.get("error"))
 
     def test_a_renamed_project_invalidates_nothing(self):
         self.ws.send(self.chat, scripted.MOCKUPS)

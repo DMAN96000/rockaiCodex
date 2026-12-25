@@ -7,7 +7,7 @@ from fnmatch import fnmatch
 from pathlib import PurePosixPath
 import re
 
-from .verification import _discovery, measures_inventory, test_module
+from .verification import _discovery, discovered_module, measures_inventory, test_module
 
 # What one run of a check showed. Only the first two are evidence that its tests pass.
 RESULTS = {
@@ -39,7 +39,7 @@ def classify(check, result, outcome):
             outcome["code"] and "ImportError: Start directory is not importable" in result.output):
         return "import_failure"
     if outcome["tests_run"] == 0:
-        return "no_tests"
+        return "all_skipped" if outcome["tests_skipped"] else "no_tests"  # A class can be skipped before it counts any.
     if measures_inventory(check) and not outcome.get("inventory_complete"):
         return "incomplete_collection" if result.output_complete else "incomplete_output"
     if outcome["code"] == 0 and outcome["tests_run"] and outcome["tests_skipped"] == outcome["tests_run"]:
@@ -105,6 +105,8 @@ def discovery(argv, files):
     files = sorted(files)
     start, top, pattern = command["start"], command["top"], command["pattern"]
     directories = {str(parent) for p in files for parent in PurePosixPath(p).parents}
+    if start.strip(".") and "." in start and "/" not in start and start not in directories:
+        return None  # A dotted package name. It is imported, so the files alone do not say what it finds.
     packages = {str(PurePosixPath(p).parent) for p in files if PurePosixPath(p).name == "__init__.py"}
     collected = _reach(start, top, pattern, files)
     tests = test_files(files)
@@ -168,9 +170,10 @@ def describe(argv, files):
 
 
 CLAIMS = {
-    "full": "Unittest discovery ran every tracked test file, and each collected test is accounted for.",
-    "partial": "Unittest discovery ran and each collected test is accounted for, but it does not reach every tracked "
-               "test file, so this does not show that the whole suite passes.",
+    "full": "Unittest discovery ran tests from every tracked file named like a test (test_*.py or *_test.py), and each "
+            "collected test is accounted for.",
+    "partial": "Unittest discovery ran and each collected test is accounted for, but no test ran from some tracked test "
+               "files, so this does not show that the whole suite passes.",
     "focused": "Only selected tests ran. That is useful feedback, but it does not show that the whole suite passes.",
     "exit_status": "The check reported a successful exit and no tests, so it does not show that a suite passes.",
     "none": "No check showed passing tests.",
@@ -181,18 +184,22 @@ def coverage(checks, rows, files, first_suite=()):
     """What these results allow anyone to say about the project's suite: a claim of CLAIMS, never more.
 
     Only a mandatory check that ran unittest discovery and accounted for every test can support a claim about the
-    suite. A check that failed or did not complete supports none.
+    suite, and only for the files whose tests it reported: a file can be reached and still contribute none. A check that
+    failed or did not complete supports nothing.
     """
     rows = {row["name"]: row for row in rows}
     ran = [(c, rows[c.name]) for c in checks if c.kind == "behavioral" and not c.ui_probe and c.name in rows
-           and rows[c.name]["code"] == 0 and not rows[c.name]["error"]]
-    measured = [c for c, row in ran if measures_inventory(c) and row.get("inventory_complete")]
+           and rows[c.name]["code"] == 0 and not rows[c.name]["error"]
+           and rows[c.name].get("result") not in ("incomplete_collection", "incomplete_output")]
+    measured = [(c, row) for c, row in ran if measures_inventory(c) and row.get("inventory_complete")]
     unreached = []
     if measured:
         reached = set()
-        for check in measured:
-            found = _discovery(check.argv)
-            reached.update(_reach(found["start"], found["top"], found["pattern"], files))
+        for check, row in measured:
+            for path in test_files(files):
+                module = discovered_module(check, path)
+                if module and any(name.startswith(module + ".") for name in row.get("unittest_outcomes", ())):
+                    reached.add(path)
         unreached = [p for p in test_files(files) if p not in reached]
         claim = "partial" if unreached else "full"
     elif any(row.get("tests_run") for _, row in ran):
@@ -201,7 +208,7 @@ def coverage(checks, rows, files, first_suite=()):
         claim = "exit_status" if ran else "none"
     statement = CLAIMS[claim]
     if unreached:
-        statement += " Not reached: " + ", ".join(unreached[:6]) + (
+        statement += " No test ran from: " + ", ".join(unreached[:6]) + (
             f" and {len(unreached) - 6} more." if len(unreached) > 6 else ".")
     if first_suite and claim != "none":
         statement += (" The original collected no tests, so nothing here shows that the behavior it had before is kept.")
