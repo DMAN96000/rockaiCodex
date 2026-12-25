@@ -2,9 +2,8 @@
 
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
 - **Tested code commit:** `c418689fdd04eb979e57d69a984a3071286960e0`, tree `d4c2681a2599024b5ccde7529478c01210fbd087`.
-- **Status of the tip: NOT READY.** It adds `9829d19` (the offline smoke, below), whose full run is not finished. What
-  follows is about the tested commit. The independent
-  review closed its remaining findings on this commit, on condition of the full run below.
+- **Status of the tip: NOT READY.** The code candidate is `bcf22c2b7e06fb9f628638e59a6aef63fda9c415`, tree
+  `2431edb91c5284eaa253d100439eeeb5b0cc8273`; its full run is not finished. The table below is about the tested commit.
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
 ## Tests on the tested commit
@@ -230,7 +229,61 @@ fix, so it waits for the owner's decision.
 **Settings:** `timeout` above 1,800 is refused, and so are `workers`, `focused` or `reuse_baseline` on a check with
 `regression_cases`. The reason is printed on standard error as `Stopped: ...`; a script that keeps only standard output loses it.
 
+## Lost clicks beside an open drawer, fixed in `ca234c7`
+
+The handler that closes the Details drawer on an outside click sent a second click. When the first one was on a button, the
+server got both together and dropped the button's work. A button outside the drawer now does only its own work.
+
+## One header row, Copy all, colors (`7a10b8b`, `c3bd733`, `77899b9`)
+
+- **Header:** title, projects menu, Chats, New Chat, chat title, Run panel, Settings. The History menu is gone from the page;
+  nothing stored is removed, and each task stays in its chat. Notes open from the projects menu.
+- **Found on the way:** in every theme but the default one, the page framework's own bar covered the header row.
+- **Copy all** in the Run panel copies the whole run and the troubleshooting bundle. It says that it holds project code. It works in
+  an embedded page without clipboard access.
+- **Findings, all reproduced first:** named credentials in common forms, an escaped quote, and a key cut by truncation were copied
+  (Dot, who also found that an unknown visibility counted as visible); long unbroken text made the page slow, a hidden check's output was included, a lone key header blanked what followed,
+  captions were too faint on tinted areas with some accents (separate reviewer).
+- **Colors:** more themes and accents, and a background and accent of one's own, moved only as far as reading needs.
+
+## A display change that passed everything and stopped at proof (`9336b19`, `ebebeb4`, `bcf22c2`)
+
+**Reproduced** with a fictional board: "Improve how the export status reads: put the number of tasks first." One page module changed,
+one new ordinary test that failed before and passed after, suite and review passed. Result: "Fix unverified. A named assertion was
+recorded..."
+
+- **Cause:** a request worded as an appearance change that rewrites existing code needs a comparison observed on both versions. That
+  is deliberate (`174872d`). An ordinary assertion never says what was displayed, so it can never meet it. RockFlow knew this before
+  it asked for approval, and still asked, ran everything and then stopped. Nothing told the implementer about the declared
+  display check that does meet it, or its format.
+- **Change:** the implementer is asked once, before approval, for that check, with the exact format. The rule is the same. Without
+  the check the run stops as before, and the message says what would verify it.
+- **Wrong subject (Dot):** a faithful check of Print verified a request about Export. This was possible before too. The declared
+  control's own words must now be in what the request asks for, asides removed. Its action and its test's own texts may not name
+  another button, link or field label of the changed page. Every such label the request names needs a check. Applied before approval
+  and to the finished proof (`ui_requests.unobserved`).
+
+| Same page, suite passes, reviewer passes | Result |
+| --- | --- |
+| Export changed, Export observed on both versions | ready, accepted |
+| Ordinary test only; a check that reports nothing; one that shows no change or another result | blocked |
+| Print changed and observed; the same beside an unchanged Export; a check named Export that presses Print | stopped before approval |
+| Export and Print both named, only Export observed | stopped before approval |
+| Approval of the candidate from before the check was added | refused, nothing runs |
+
+- **Formats and fixtures (Dot):** a declaration that cannot be read, or whose fixture is missing or changed, ended the run. It goes back
+  to the implementer now, before anything runs, at most twice. A report line that cannot be read goes back once after the
+  approved run. The corrected candidate needs a new approval. One end-to-end test meets the protected-test policy, a
+  missing fixture, a malformed declaration and a missing report line in one request and reaches Ready; the operator only
+  approves candidates. A declaration that stays malformed stops before any approval.
+
+**Not done:** counting an ordinary before-and-after assertion as proof here. That would lower the bar set in `174872d`.
+
 ## Limits
+
+- Which subject a display check observes is decided by words the request and the check share. A request that names nothing
+  ("make it clearer") stops. Labels are read from markup and `label=` or `text=` arguments, not from positional ones.
+- Masking in Copy all is by pattern. Read the text before sharing it. Its embedded copying was tried in Chromium only.
 
 - `workers`, `focused` and `reuse_baseline` are off until the owner sets them. Changing settings makes older chats of the
   project read-only; a kept candidate can be revalidated.
