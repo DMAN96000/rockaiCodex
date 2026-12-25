@@ -723,6 +723,12 @@ def presentation_wording(request):
     return change_intent(request) == "feature" and not _FEATURE.search(request)
 
 
+def about_display(request):
+    """True when the request speaks of how something looks or reads. It decides which evidence is asked for, and never
+    waives any."""
+    return bool(_IMPROVE.search(request or ""))
+
+
 def presentation_only(paths):
     """True when every changed non-test file is markup or style."""
     changed = [path for path in paths if not test_module(path) and "tests" not in PurePosixPath(path).parts[:-1]]

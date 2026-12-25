@@ -1025,6 +1025,14 @@ proof.
 
 ### Declared UI observations
 
+A request about how something looks or reads ("improve how the status
+reads", "tidy the layout") that rewrites existing program code needs this kind
+of evidence. An ordinary assertion that fails on the original and passes on
+the candidate does not say what was displayed and never verifies it. When a
+candidate has only such assertions, RockFlow asks the implementer once,
+before any approval, for a declared check, and says how to write one. Without
+it the candidate still stops as unverified, with its patch kept.
+
 A project test module can declare what one of its tests observes in the UI as
 a literal that RockFlow reads without importing the module:
 

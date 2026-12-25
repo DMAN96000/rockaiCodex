@@ -28,7 +28,7 @@ from .git import Explorer, GitRepo, decode, edit, safe_file
 from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (assets_blocker, change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
-                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, partial_run, partial_statement, protected_failures, keeps_behavior, presentation_only, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
+                           inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, partial_run, partial_statement, protected_failures, keeps_behavior, presentation_only, about_display, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
 from .verification import characterization, characterization_intent, characterized, characterizes, tests_only
 from .verification import _BLOCK, _test_id, assertion_values, reproduction
 from .capacity import SHARED
@@ -49,6 +49,14 @@ OBSERVING_TEST = (
     "both versions, not by a test of this candidate: a declared check of it can only add evidence, never stand in for "
     "the requested control, place or result. Request a replan if the test file is outside the plan. Do not invent a "
     "direct-call example the request did not state.")
+# Asked once, before any approval, when a request about how something looks or reads has only ordinary assertions. They
+# cannot verify it however they turn out, so the runs and the review would end in a stop that is already known.
+DISPLAY_TEST = (
+    "This request changes what is displayed, and the tests in this candidate are ordinary assertions: they cannot "
+    "verify it, even when they fail on the original and pass on the candidate. Turn one of them into a declared check "
+    "of what is displayed, or add one, and keep the rest of the change as it is. " + ui_observations.HOW_TO_DECLARE +
+    " Use an existing data file, or add a small one if the plan and the write scope allow it. Request a replan if a "
+    "file is outside the plan. If nothing this change alters is displayed, return the summary with no edits.")
 # A reproduction run, recorded with the run when the operator explicitly asks for one: the reply "reproduce only" to
 # the conversation's offer, or reproduction=True from the command line or the API. Never inferred from a request's
 # words. It adds new failing tests to the original as evidence, and nothing more. Version 1 records were started from
@@ -3926,6 +3934,13 @@ class Engine:
                     raise Stop(self._replaced_code(repo, state["base"], tree, paths) + " No check in this candidate "
                                "compares the two versions, so RockFlow stopped before asking for any approval. What is "
                                "missing: " + blocker["missing"] + ". Candidate checks have not run.", category="verification")
+            # Known before anything runs: assertion_evidence credits no ordinary assertion where a comparison is needed.
+            display = needs_comparison and about_display(wording)
+            if (display and needs_approval and cases and not (bindings or examples or ui_declared or ui_required or expectation)
+                    and not (evolved and evolved.rows) and self._request_case(record, plan, selected, base_files, displayed=True)):
+                if attempt["edited"]:
+                    state.setdefault("staged_summaries", []).append(reply["summary"])
+                continue
             if needs_approval:
                 if diff != repo.diff(state["base"], tree, complete=True):
                     raise Stop("The displayed diff differs from the candidate. Review this change manually.")
@@ -4103,7 +4118,8 @@ class Engine:
             elif examples:
                 requested_checks.apply_observations(proof, examples, state, tree, observation_gap)
             else:
-                assertion_evidence(proof, needs_comparison)
+                assertion_evidence(proof, needs_comparison,
+                                   ui_observations.DISPLAY_ACTION if display else SETUP_ACTION)
             if ui_declared:
                 # What the same check displayed on both versions decides, not which test changed colour. Where
                 # requested or registered examples already decided, a declared observation is still assessed: it can
@@ -4214,7 +4230,7 @@ class Engine:
                 if not bindings:
                     if (not examples and not proof["fail_to_pass"] and not proof.get("incomplete") and not changes_existing
                             and not ui_required):  # A requested control's own correction is already in the reason.
-                        proof["reason"] += " " + SETUP_ACTION
+                        proof["reason"] += " " + (ui_observations.DISPLAY_ACTION if display else SETUP_ACTION)
                     state["evidence_blocker"] = {"code": "independent_observation_missing", "missing": proof["reason"]}
                 state.update(proof_of_fix=proof_summary(proof), verification="unverified_fix")
                 raise Stop(("Fix unverified. " if needs_comparison else "Change unverified. ") + proof["reason"],
@@ -4949,7 +4965,7 @@ class Engine:
                                  files=setup["files"], asked=bool(state.get("requested_regression_evidence")))
         return plan
 
-    def _request_case(self, record, plan, selected, base_files, *, optional=False, direct_examples=()):
+    def _request_case(self, record, plan, selected, base_files, *, optional=False, direct_examples=(), displayed=False):
         state = record.state
         if state.get("requested_regression_evidence") or not self._may_correct(state):
             return False
@@ -4959,6 +4975,11 @@ class Engine:
                 "; ".join(map(requested_checks.describe, direct_examples)) +
                 ". Use a plan revision if needed. Keep existing fixtures and project permissions intact."})
             record.note("verification_incomplete", reason="missing_requested_assertions")
+            return True
+        if displayed:
+            state.update(verify_checkpoint=False, requested_regression_evidence=True,
+                         feedback={"regression_evidence": DISPLAY_TEST})
+            record.note("verification_incomplete", reason="missing_display_check")
             return True
         files = sorted({c.regression_cases for c in selected if c.regression_cases and measures_inventory(c)
                         and editable_literal(self.cfg, base_files, c.regression_cases)

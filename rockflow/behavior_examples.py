@@ -27,7 +27,7 @@ def evolved_evidence(proof):
     return record["kind"] == "retirement" and record["only_removes"]
 
 
-def assertion_evidence(proof, required):
+def assertion_evidence(proof, required, action=SETUP_ACTION):
     if evolved_evidence(proof):
         proof.update(status="evolution_demonstrated", reason_code="regression_evolution", request_coverage="independent_review",
                      reason="The original and the revised project tests ran on the original code and on the candidate. " + (
@@ -60,4 +60,4 @@ def assertion_evidence(proof, required):
               "The runner supplied no readable snapshot-local assertion location for the paired test. "
               "Check the adapter’s traceback path mapping before using this check for attribution.")
     proof.update(status="not_demonstrated", reason_code="unverified_request_scope",
-                 reason=detail + (" " + SETUP_ACTION if mapped else ""))
+                 reason=detail + (" " + action if mapped else ""))

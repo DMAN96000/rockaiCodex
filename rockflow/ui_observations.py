@@ -62,6 +62,21 @@ MANUAL = "manual_preview"
 NEXT_STEP = ("Leave this candidate unaccepted. Start a new request from the target branch where the UI check can "
              "run on both versions with the same fixture. Revising this candidate cannot clear the missing comparison.")
 FIELDS = ("fixture", "control", "action", "expected")
+# How to write a declared check, for an implementer that has not seen one. An ordinary assertion never says what was
+# displayed, so it cannot stand in for this.
+HOW_TO_DECLARE = (
+    "In the test module, assign one literal at module level: " + DECLARATION + ' = {"Class.test_method": {"fixture": '
+    '"path of one data file in the project", "control": "what is looked at or operated", "action": "what is done", '
+    '"expected": the displayed result as plain data}}. The named test loads that fixture, renders the page with the '
+    "project's own code, asserts that what is displayed equals the expected value, and before asserting reports it as "
+    "one line of output: " + MARKER + ' {"test": "Class.test_method", "status": "displayed", "displayed": the actual '
+    "value}. Write that line to sys.__stdout__ from an atexit handler, so that unittest does not capture it. The "
+    "original must display something else with the same fixture.")
+# What the operator is told when a request about how something looks or reads has no such check.
+DISPLAY_ACTION = (
+    "This request is about what is displayed. It is verified by a project test that declares it in " + DECLARATION +
+    " and reports what the original and the candidate display with the same data (INTEGRATION.md, Declared UI "
+    "observations). A new request can ask for that test.")
 ORIGINAL = ("same", "absent", "moved")  # The optional "original" field: what the original is expected to show.
 # What a check of a moved control reports, and what it declares as expected.
 MOVE_REPORT = ("location", "before_action", "result")

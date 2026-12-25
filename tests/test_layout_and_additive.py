@@ -1692,6 +1692,48 @@ class InsertedIntoExisting(Board):
         self.assert_accepted(run, self.HELPER)
 
 
+class ReworkedDisplay(Board):
+    """A request about how the page reads, answered with a changed page and an ordinary test that fails on the original
+    and passes on the candidate. An ordinary assertion never says what was displayed, so it cannot verify the change."""
+    probe = False
+    REQUEST = "Improve how the export status reads: put the number of tasks first."
+    REWORDED = APP.replace("Exported %d tasks", "%d tasks exported")
+    ORDINARY = ("import unittest\n\nimport board\n\n\nclass Status(unittest.TestCase):\n"
+                "    def test_the_count_comes_first(self):\n"
+                "        self.assertIn('2 tasks exported', board.page([{'title': 'a'}, {'title': 'b'}], {'export': '1'}))\n")
+    OBSERVED = ui_test(declared(PRESS, {"status": "3 tasks exported"}, "press Export"), [ACTION])
+
+    def test_a_display_check_is_asked_for_before_approval_and_verifies_it(self):
+        run = self.run_request(self.REQUEST, [edit(APP, self.REWORDED), added(self.ORDINARY)],
+                               [edit(self.ORDINARY, self.OBSERVED, ADDED)])
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual((self.model.implement_calls, len(self.model.reviewed)), (2, 1))
+        self.assertEqual(self.rows(run)[PRESS]["outcome"], "demonstrated")
+        self.assertEqual(run["proof_of_fix"]["status"], ui_observations.DEMONSTRATED)
+        asked = json.dumps(self.model.feedback[-1])
+        for part in (ui_observations.DECLARATION, ui_observations.MARKER + " {", "fixture", "control", "action", "expected"):
+            self.assertIn(part, asked)
+        self.assert_accepted(run, self.REWORDED)
+
+    def test_without_one_it_stays_blocked_and_says_what_would_verify_it(self):
+        run = self.run_request(self.REQUEST, [edit(APP, self.REWORDED), added(self.ORDINARY)], [])
+        self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
+        self.assertEqual(self.model.implement_calls, 2)  # Asked once, never again.
+        self.assertIn(ui_observations.DECLARATION, run["error"])
+        self.assertNotIn("module.function", run["error"])
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_a_display_check_that_shows_no_change_or_another_result_stays_blocked(self):
+        for expected, page in ((EXPORTED, self.REWORDED), ({"status": "3 tasks exported"}, APP.replace("<h1>Tasks", "<h1>Jobs"))):
+            with self.subTest(expected=expected):
+                run = self.run_request(self.REQUEST, [edit(APP, page), added(self.ORDINARY)],
+                                       [edit(self.ORDINARY, ui_test(declared(PRESS, expected, "press Export"), [ACTION]), ADDED)])
+                self.assertEqual(run["status"], "blocked")
+                self.assertNotIn("commit", run)
+                self.assertEqual(self.repo.head("main"), self.base)
+
+
 class NewButton(Board):
     app = BARE
     REQUEST = "Put an Export button under the task table that reports how many tasks were exported."
