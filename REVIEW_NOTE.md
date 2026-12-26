@@ -2,8 +2,8 @@
 
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
 - **Tested code commit:** `c418689fdd04eb979e57d69a984a3071286960e0`, tree `d4c2681a2599024b5ccde7529478c01210fbd087`.
-- **Status of the tip: NOT READY.** The code candidate is `bcf22c2b7e06fb9f628638e59a6aef63fda9c415`, tree
-  `2431edb91c5284eaa253d100439eeeb5b0cc8273`; its full run is not finished. The table below is about the tested commit.
+- **Status of the tip: NOT READY.** The code candidate is `d821c53d4abd4834badfe6256e1566012f20d8a2`, tree
+  `04e6d7e543e30ae003e5df0c62472451c4fcb647`; its full run is not finished. The table below is about the tested commit.
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
 ## Tests on the tested commit
@@ -244,6 +244,8 @@ server got both together and dropped the button's work. A button outside the dra
 - **Findings, all reproduced first:** named credentials in common forms, an escaped quote, and a key cut by truncation were copied
   (Dot, who also found that an unknown visibility counted as visible); long unbroken text made the page slow, a hidden check's output was included, a lone key header blanked what followed,
   captions were too faint on tinted areas with some accents (separate reviewer).
+- **Menus:** the projects and chats menus stayed open after a choice; they close now. The full run on `bcf22c2` failed only in the
+  self-update rehearsal: two tests pinned where Reviews is, which is what that rehearsal moves. Fixed in `47d4e45`.
 - **Colors:** more themes and accents, and a background and accent of one's own, moved only as far as reading needs.
 
 ## A display change that passed everything and stopped at proof (`9336b19`, `ebebeb4`, `bcf22c2`)
@@ -275,7 +277,8 @@ recorded..."
   to the implementer now, before anything runs, at most twice. A report line that cannot be read goes back once after the
   approved run. The corrected candidate needs a new approval. One end-to-end test meets the protected-test policy, a
   missing fixture, a malformed declaration and a missing report line in one request and reaches Ready; the operator only
-  approves candidates. A declaration that stays malformed stops before any approval.
+  approves candidates. A declaration that stays malformed stops before any approval. So does a fix whose fixture
+  stays missing (`47d4e45`).
 
 **Not done:** counting an ordinary before-and-after assertion as proof here. That would lower the bar set in `174872d`.
 
