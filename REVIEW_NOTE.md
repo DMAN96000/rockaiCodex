@@ -40,7 +40,14 @@ could not use it. This one works from any clean, pinned commit, in a disposable 
 - Programs run with an empty home (the settings step excepted, which only reads) and no `GIT_*` or `ROCKFLOW_*` variables.
 - The file ends without a newline: a transfer had dropped the last one and changed its checksum.
 
-`tests/test_offline_integration.py`: 18 passed on Python 3.9.25 with Git 2.25.1, and on 3.13.18. The helper itself, on fictional local
+- **Found after `44554d2`:** an executable bit set only by the first commit was dropped when the second changed the content (Dot). A
+  mode is merged on its own now, or named. A random comparison of 12,500 files with known results then found two more silent
+  errors in about 2% of dense edits: a removal beside an addition that was already there, and a block that moved beside an
+  addition. Both are named or right now, with 0 wrong in the same 12,500; a file the helper is unsure of is named. The last two
+  are also tested by unit cases that fail on `44554d2`.
+- `--resolved` checks a resolution as it is. It cannot show that all of the public change survived, and says so.
+
+`tests/test_offline_integration.py`: 23 passed on Python 3.9.25 with Git 2.25.1, and on 3.13.18. The helper itself, on fictional local
 work over the real code (Python 3.9.25, Git 2.25.1, Streamlit 1.50.0): foundation contained, exit 0; diverged and clean, exit 0;
 foundation not named, exit 1; same lines edited, exit 3. The reported shape, two commits diverged at `6077be4`, the first with copied
 public code and local edits in 17 files, the second with those edits carried by hand except the latest: exit 0, all 24 tests, and

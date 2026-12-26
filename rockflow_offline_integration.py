@@ -196,6 +196,13 @@ def distinct(lines):
     return any(len(re.sub(rb"\W", b"", line)) >= 10 for line in lines)
 
 
+def beyond(base, mine, other, merged):
+    """Whether the result gained or lost a line by more than the pinned commit itself did since the base."""
+    b, m, o, r = (Counter(lines) for lines in (base, mine, other, merged))
+    return any(not min(0, m[line] - b[line]) <= r[line] - o[line] <= max(0, m[line] - b[line])
+               for line in set(b) | set(m) | set(o) | set(r) if distinct([line]))
+
+
 def parts(lines):
     """The runs of lines between blank ones: a function moved by hand is still the same function."""
     found = [[]]
@@ -242,18 +249,20 @@ def held(change, base, mine, other):
     """Whether the other version has this change already: True, False, or None when that cannot be told."""
     old_at, old_n, new_at, new_n = change
     old, new = base[old_at:old_at + old_n], mine[new_at:new_at + new_n]
-    known = set(base)
+    known, now, there_now = set(base), set(mine), set(other)
+    # Lines that this change took out of the file for good, and that are still in the other version.
+    remains = any(line in there_now for line in old if line not in now and distinct([line]))
     own = [line for line in new if line not in known and distinct([line])]
     if own:
         there = all(times(part, other) >= times(part, mine) for part in parts(new))
-        if not there and not any(line in other for line in own):
+        if not there and not any(line in there_now for line in own):
             return False
     else:  # Nothing in it is its own, so it is looked for between its neighbours.
         around = mine[max(0, new_at - 2):new_at + new_n + 2]
         there = distinct(around) and times(around, other) >= times(around, mine)
-        if not there and not (old and distinct(old) and times(old, other) <= times(old, mine)):
+        if not there and (remains or not distinct(old) or times(old, other) > times(old, mine)):
             return False
-    if there and not (old and distinct(old) and times(old, other) > times(old, mine)):
+    if there and not remains and not (distinct(old) and times(old, other) > times(old, mine)):
         return True
     return None
 
@@ -300,9 +309,15 @@ def reconcile(tools, cwd, base, pinned, second):
         if {row[0] for row in (h, i)} - {"100644", "100755"}:
             left[path] = "a link or a submodule"
             continue
+        mode = i[0] if h[0] in (i[0], b and b[0]) else h[0] if b and i[0] == b[0] else None
+        if mode is None:
+            left[path] = "file modes differ"
+            continue
+        kept = done["already_there"] if mode == i[0] else done["carried_over"]
+        target.chmod(int(mode[-3:], 8))
         versions = published(tools, cwd, path)
         if h[1] in versions:  # An earlier public version as it was: the foundation, which the second commit holds, replaced it.
-            done["already_there"].append(path)
+            kept.append(path)
             continue
         if versions:
             b = (b[0] if b else h[0], nearest(tools, cwd, h[1], ([b[1]] if b else []) + versions))
@@ -319,7 +334,7 @@ def reconcile(tools, cwd, base, pinned, second):
             elif not seen:
                 missing.append(change)
         if not unclear and not missing:
-            done["already_there"].append(path)
+            kept.append(path)
             continue
         rows = unclear
         if not unclear:
@@ -335,9 +350,8 @@ def reconcile(tools, cwd, base, pinned, second):
             require(merged.returncode < 128, "Git could not merge " + path)
             target.write_bytes(merged.stdout)
             text = [side.decode("utf-8", "replace") for side in (b"".join(common), raw[1], raw[2], merged.stdout)]
-            if merged.returncode == 0 and not lost({path: ["", text[0], text[1]]}, {path: text[2]}, {path: text[3]}):
-                if b and h[0] != b[0]:
-                    target.chmod(int(h[0][-3:], 8))
+            if (merged.returncode == 0 and not lost({path: ["", text[0], text[1]]}, {path: text[2]}, {path: text[3]})
+                    and not beyond(old, mine, other, merged.stdout.splitlines(keepends=True))):
                 done["carried_over"].append(path)
                 continue
             rows = missing
@@ -385,6 +399,7 @@ def integrate(tools, args, clone, public):
         require(not marked, listing("Conflict markers are still in", marked))
         absent = sorted(path for path, row in files.items() if row[2] is not None and not (clone / path).is_file())
         require(not absent, listing("The pinned commit has no such public file", absent))
+        say("This run checks your resolution as it is. It cannot show that all of the public change survived: compare that yourself.")
         return merged, found, reconciled
     before, local = tools.tree(clone, "HEAD"), texts(clone, files)
     names = merge_public(tools, clone, *public_commits(tools, clone, files))
@@ -483,6 +498,8 @@ def trial(tools, args, source):
     (root / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     say("Commit in the copy: {}\nIts tree: {}".format(commit, tree))
     require(not failed, "The merge has no conflicts, but not every check passed:\n  " + "\n  ".join(failed))
+    if merged:
+        say("Whether a change was already there is judged by its lines. Read the diff of the files listed above before you use this.")
     say("SUCCESS. Review tested-integration.patch and evidence.json there. Browser tests are not part of this. Nothing is deployed.")
 
 

@@ -225,6 +225,71 @@ class CarriedByHand(Checkout):
         code, out = self.run_helper()
         self.assertEqual(code, 0, out)
 
+    def test_a_changed_file_mode_is_kept_or_named(self):
+        self.git("checkout", "-q", "before")
+        self.older = self.commit({"run.sh": "echo one\n", "both.sh": "echo one\n"})
+        self.git("checkout", "-q", "-B", "foundation")
+        self.helper.FOUNDATION = self.commit(BASE)
+        self.git("checkout", "-q", "-b", "integration")
+        second = self.commit({"run.sh": "echo two\n", "both.sh": "echo two\n"})
+        self.git("checkout", "-q", "-b", "development", self.older)
+        (self.repo / "run.sh").chmod(0o755)
+        (self.repo / "rockflow/page.py").chmod(0o755)  # The public change edits this one afterwards.
+        self.commit({"both.sh": "echo two\n"})
+        code, out = self.run_helper("--also-merge", second)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.evidence()["reconciled"], {"already_there": ["both.sh"], "carried_over": ["rockflow/page.py", "run.sh"]})
+        copy = self.folder / "checkout"
+        self.assertEqual([(copy / path).stat().st_mode & 0o777 for path in ("run.sh", "both.sh", "rockflow/page.py")],
+                         [0o755, 0o644, 0o755])
+        self.assertEqual(self.shown("run.sh"), "echo two\n")
+
+    def test_a_new_file_with_two_modes_is_named(self):
+        second = self.branch("integration", self.helper.FOUNDATION, {"new.sh": "echo new\n"})
+        self.git("checkout", "-q", "-b", "development", self.older)
+        (self.repo / "new.sh").write_text("echo new\n")
+        (self.repo / "new.sh").chmod(0o755)
+        self.commit({})
+        code, out = self.run_helper("--also-merge", second)
+        self.assertEqual(code, 3, out)
+        self.assertIn("(1):\n  new.sh: file modes differ\n", out)
+
+    def test_neighbouring_changes_are_never_half_applied_in_silence(self):
+        def function(name, value=0):
+            return "def {0}(value):\n    first_{0} = value + {1}\n    if first_{0}:\n        return None\n    return first_{0}\n\n\n".format(name, value)
+        names = ["alpha", "bravo", "charlie", "delta", "foxtrot"]
+        base = "".join(map(function, names))
+        self.git("checkout", "-q", "before")
+        self.older = self.commit({"code.py": base})
+        self.git("checkout", "-q", "-B", "foundation")
+        self.helper.FOUNDATION = self.commit(dict(BASE, **{"code.py": base.replace("first_alpha = value + 0", "first_alpha = value + 9")}))
+        there = self.git("show", "HEAD:code.py") + "\n\n\n"
+        mine = base.replace(function("delta"), "").replace(function("charlie"), function("added") + function("charlie"))
+        for number, integration in enumerate((
+                there.replace(function("charlie"), function("added") + function("charlie")),  # The removal of delta is not there.
+                there.replace(function("delta"), ""))):  # The addition is not there.
+            with self.subTest(number):
+                second = self.branch("integration-%d" % number, self.helper.FOUNDATION, {"code.py": integration})
+                self.branch("development-%d" % number, self.older, {"code.py": mine})
+                code, out = self.run_helper("--also-merge", second)
+                if code == 0:
+                    self.assertEqual([self.shown("code.py").count("def " + name) for name in names + ["added"]], [1, 1, 1, 0, 1, 1])
+                    self.assertIn("first_alpha = value + 9", self.shown("code.py"))
+                else:
+                    self.assertEqual(code, 3, out)
+                    self.assertIn("(1):\n  code.py: ", out)
+
+    def test_an_addition_that_is_there_does_not_cover_for_a_removal_that_is_not(self):
+        removed, also, added = b"first_removed_line\n", b"second_removed_line\n", b"the_added_line\n"
+        change = (0, 2, 0, 1)  # Two lines replaced by one.
+        for other, seen in (([added], True), ([removed, also], False), ([removed, added, also], None), ([added, also], None)):
+            self.assertIs(self.helper.held(change, [removed, also], [added], other), seen, other)
+
+    def test_a_line_that_only_moved_is_not_lost(self):
+        self.assertFalse(self.helper.beyond([b"a_long_line\n"], [b"a_long_line\n"], [b"a_long_line\n"], [b"a_long_line\n"]))
+        self.assertTrue(self.helper.beyond([b"a_long_line\n"], [b"a_long_line\n"], [b"a_long_line\n"], []))
+        self.assertTrue(self.helper.beyond([], [b"a_long_line\n"], [b"a_long_line\n"], [b"a_long_line\n"] * 3))
+
     def test_a_file_removed_on_one_side_and_changed_on_the_other_is_named(self):
         self.git("checkout", "-q", "-b", "integration", self.helper.FOUNDATION)
         self.git("rm", "-q", "README.md")
