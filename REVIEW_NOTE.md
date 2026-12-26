@@ -1,23 +1,24 @@
 # Review note: one branch for reliability, verification time, context, and two projects at once
 
 - **Branch:** `review/rockflow-reliability-dec24`, from `ea9f510aeb468baf17aaf1d52f3bbe403a516cfc`.
-- **Tested code commit:** `c418689fdd04eb979e57d69a984a3071286960e0`, tree `d4c2681a2599024b5ccde7529478c01210fbd087`.
-- **Status of the tip: NOT READY.** The code candidate is `d821c53d4abd4834badfe6256e1566012f20d8a2`, tree
-  `04e6d7e543e30ae003e5df0c62472451c4fcb647`; its full run is not finished. The table below is about the tested commit.
+- **Tested code commit:** `d821c53d4abd4834badfe6256e1566012f20d8a2`, tree `04e6d7e543e30ae003e5df0c62472451c4fcb647`.
+- **Status: READY FOR REVIEW.** Commits after it change only this file and `VERIFICATION.md`. The independent review reports no
+  remaining blocker, on condition of the full and browser runs below.
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
 ## Tests on the tested commit
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1699 | 0 | 0 |
-| same, with `example/self_update/header.patch` applied | same | 1699 | 0 | 0 |
-| same, without the patch | Python 3.13.18, Git 2.43.0, no Streamlit | 1527 | 0 | 172 |
-| the whole suite as RockFlow's own check runs it, 4 workers | Python 3.9.25, Git 2.25.1 | 1699 | 0 | 0 |
-| six `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 10 | 0 | 0 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1740 | 0 | 0 |
+| same, with `example/self_update/header.patch` applied | same | 1740 | 0 | 0 |
+| same, without the patch | Python 3.13.18, Git 2.43.0, no Streamlit | 1564 | 0 | 176 |
+| six `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 11 | 0 | 0 |
+| the self-update rehearsal in Chromium, six more times, two at once | same | 6 | 0 | 0 |
 
-171 of the skipped tests need Streamlit, 1 needs setuptools. The two demos, the conversation replay and the offline smoke
-exit 2, 2, 2 and 1, as on the base: they stop at an approval or for a missing comparison. The smoke check exits 0.
+175 of the skipped tests need Streamlit, 1 needs setuptools. The offline smoke and its check exit 0. The two demos and the
+conversation replay exit 2, as on the base: they stop at an approval. The suite as RockFlow's own check runs it, 4 workers, was
+last run on `c418689` (1699 passed).
 
 ## What to look at first
 
