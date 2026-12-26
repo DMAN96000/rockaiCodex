@@ -3975,6 +3975,12 @@ class Engine:
                              evidence_blocker=dict(code="independent_observation_missing", missing=astray))
                 raise Stop(astray + " RockFlow stopped before asking for any approval, and candidate checks have not run. "
                            + ui_requests.OBSERVE_REQUESTED, category="verification")
+            if problem and needs_approval and needs_comparison:
+                # The fixture is still not one file on both versions, so the runs and the review could not verify this.
+                state.update(verification="unverified_fix",
+                             evidence_blocker=dict(code="independent_observation_missing", missing=problem))
+                raise Stop(problem + " RockFlow stopped before asking for any approval, and candidate checks have not run. "
+                           "Use the project's own fixture as it is, or add a new data file.", category="verification")
             if needs_approval:
                 if diff != repo.diff(state["base"], tree, complete=True):
                     raise Stop("The displayed diff differs from the candidate. Review this change manually.")

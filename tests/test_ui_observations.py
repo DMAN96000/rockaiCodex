@@ -574,12 +574,15 @@ class DataOutsideTheTests(OrchardProject):
         """The bug stays and the data is edited until the page looks right: the two runs did not read one file."""
         original = json.dumps(TASKS, indent=1) + "\n"
         fitted = json.dumps([dict(task, owner=task["team"]) for task in TASKS], indent=1) + "\n"
-        run = self.checked(dict(path=SOURCE, old=APP, new=APP + "# reviewed\n"), added(self.located(UI_TEST)),
-                           dict(path=self.fixture, old=original, new=fitted))
-        seen = self.unverified(run, "ui_unobserved", "The fixture " + self.fixture
-                               + " is not the same file on the original and the candidate")
-        self.assertEqual((seen["outcome"], seen["fixture"]["path"], seen["fixture"]["origin"]),
-                         ("unobserved", self.fixture, "changed"))
+        self.use(dict(path=SOURCE, old=APP, new=APP + "# reviewed\n"), added(self.located(UI_TEST)),
+                 dict(path=self.fixture, old=original, new=fitted))
+        run = self.ws.send(self.chat, REQUEST)  # Seen in the candidate, so it stops before any approval or run.
+        self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
+        self.assertIn(f"the fixture {self.fixture} of {TEST} is changed by the candidate", run["error"])
+        self.assertNotIn("test_review_tree", run)
+        self.assertFalse(any(attempt.get("checks") for attempt in run["attempts"]))
+        self.assertFalse(self.ws.acceptance("orchard", run["id"])["eligible"])
+        self.assertEqual(self.repo.head("main"), self.base)
         self.assertNotIn("task[\"team\"])]", (Path(run["checkout"]) / SOURCE).read_text())  # The bug is still there.
 
     def test_the_same_fix_with_the_data_left_alone_is_demonstrated(self):

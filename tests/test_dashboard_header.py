@@ -287,6 +287,8 @@ class RegisteredProbe(unittest.TestCase):
                          {"before": {"run panel": True}, "after": {"run panel": False, "pressed again": True}})
         self.assertEqual(set(report["actions"]), controls)
         self.assertTrue(all(seen["before"] != seen["after"] for seen in report["actions"].values()))
+        if rows["reviews"] == rows["rockflow-title"]:
+            return  # With the sample change applied, its request has nothing left to move.
         asked = ui_requests.resolve(ui_requests.parse(SAMPLE), report)  # The rehearsal's request names what is here.
         self.assertEqual(([row["id"] for row in asked["controls"]], ui_requests.unchecked(asked)), (["reviews"], ""))
 

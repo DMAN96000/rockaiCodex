@@ -1794,6 +1794,16 @@ class ReworkedDisplay(Board):
         self.assertEqual(self.repo.git("cat-file", "blob", run["candidate_tree"] + ":" + EXISTING).decode(), EXISTING_TEST)
         self.assert_accepted(run, self.REWORDED)
 
+    def test_a_fixture_that_stays_missing_stops_before_any_approval(self):
+        missing = self.OBSERVED.replace(FIXTURE, "tests/fixtures/absent.json")
+        run = self.run_request(self.REQUEST, [edit(APP, self.REWORDED), added(missing)], [])
+        self.assertEqual((run["status"], run["verification"]), ("blocked", "unverified_fix"), run.get("error"))
+        self.assertIn("tests/fixtures/absent.json of " + PRESS + " is not in the candidate", run["error"])
+        self.assertEqual((self.model.implement_calls, self.model.reviewed), (2, []))
+        self.assertNotIn("test_review_tree", run)
+        self.assertFalse(any(attempt.get("checks") for attempt in run["attempts"]))
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+
     def test_a_declaration_that_stays_malformed_stops_before_any_approval(self):
         malformed = [self.OBSERVED.replace('"expected"', word, 1) for word in ('"expects"', '"wanted"', '"shown"', '"result"')]
         run = self.run_request(self.REQUEST, [edit(APP, self.REWORDED), added(malformed[0])],
