@@ -123,7 +123,8 @@ class Baselines(Checkout):
         code, out = self.run_helper("--also-merge", integration)
         self.assertEqual(code, 3, out)
         between, public = out.split("Files the public change would then conflict with")
-        self.assertIn("(2):\n  README.md\n  rockflow/core.py\n", between)
+        self.assertRegex(between, r"\(2\):\n  README.md: both changed it; lines 1 of the pinned commit\n  rockflow/core.py: both changed it; "
+                                  r"lines \d+ of the pinned commit\n$")
         self.assertIn("(1):\n  rockflow/page.py\n", public)
         self.assertNotIn("Development", out)  # Names only.
         self.assertFalse((self.folder / "evidence.json").exists())
@@ -146,13 +147,92 @@ class Baselines(Checkout):
         self.assertTrue(self.evidence()["resolved_by_hand"])
         self.repo = own
 
-    def test_commits_without_shared_history_conflict_and_replace_nothing(self):
+    def test_commits_without_shared_history_are_compared_with_the_public_files(self):
         self.git("checkout", "-q", "--orphan", "other")
         self.commit(dict(BASE, **{"rockflow/page.py": PAGE + "# mine\n"}))
         code, out = self.run_helper("--also-merge", self.start)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Your two commits have no commit in common.", out)
+        self.assertEqual(self.shown("rockflow/page.py"), PUBLIC_PAGE + "# mine\n")
+
+
+MARGIN = "\n\ndef margin(width):\n    return width // 12\n"
+SPACING = "\n\ndef spacing_between_rows():\n    return 7\n"
+
+
+class CarriedByHand(Checkout):
+    """The second commit was made on the foundation by carrying the first one's changes over by hand, before the last of them."""
+
+    def setUp(self):
+        super().setUp()
+        older = dict(BASE, **{"rockflow/page.py": PAGE.replace("def limit", "def old_limit")})
+        self.git("checkout", "-q", "--orphan", "before")
+        self.older = self.commit(older)
+        self.git("checkout", "-q", "-b", "foundation")
+        self.helper.FOUNDATION = self.commit(BASE)
+        self.old_page = older["rockflow/page.py"]
+
+    def both(self, development, integration):
+        second = self.branch("integration", self.helper.FOUNDATION, integration)
+        self.branch("development", self.older, development)
+        return self.run_helper("--also-merge", second)
+
+    def test_what_is_there_stays_once_and_only_what_is_missing_is_carried_over(self):
+        code, out = self.both(
+            {"rockflow/page.py": self.old_page.replace("'end'", "'the end of page'") + MARGIN, "rockflow/core.py": CORE + MARGIN + SPACING,
+             "same.txt": "same\n", "later.txt": "later\n"},
+            # The function was put somewhere else, and the later addition to core.py is not there.
+            {"rockflow/page.py": PAGE.replace("\n\ndef footer", MARGIN + "\n\ndef footer").replace("'end'", "'the end of page'"), "same.txt": "same\n",
+             "rockflow/core.py": CORE + MARGIN, "rockflow/studio.py": "a = 1\n"})
+        self.assertEqual(code, 0, out)
+        page = self.shown("rockflow/page.py")
+        self.assertEqual([page.count(text) for text in ("def margin", "'the end of page'", "'One row'", "def limit", "def old_limit")],
+                         [1, 1, 1, 1, 0])
+        self.assertEqual((self.shown("rockflow/core.py"), self.shown("later.txt")), (CORE + MARGIN + SPACING, "later\n"))
+        self.assertEqual(self.evidence()["reconciled"], {"already_there": ["rockflow/page.py", "same.txt"],
+                                                         "carried_over": ["later.txt", "rockflow/core.py"]})
+        self.repo = self.folder / "checkout"
+        for commit in (self.evidence()["pinned_commit"], *self.evidence()["also_merged"]):
+            self.git("merge-base", "--is-ancestor", commit, "HEAD")
+
+    def test_an_earlier_public_version_is_not_taken_for_local_work(self):
+        """The checkout holds copies of public code from between the common commit and the foundation, one with an own addition."""
+        self.git("checkout", "-q", "foundation")
+        between = {"rockflow/page.py": PAGE + "\n\ndef earlier_public_function():\n    return 'earlier public text'\n",
+                   "rockflow/new.py": "def first_public_version():\n    return 'first version'\n"}
+        self.commit(between)
+        self.helper.FOUNDATION = self.commit({"rockflow/page.py": PAGE, "rockflow/new.py": "def second_public_version():\n    return 2\n"})
+        code, out = self.both(dict(between, **{"rockflow/page.py": between["rockflow/page.py"].replace("\n\ndef limit", SPACING + "\n\ndef limit")}), {"rockflow/studio.py": "a = 1\n"})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.evidence()["reconciled"], {"already_there": ["rockflow/new.py"], "carried_over": ["rockflow/page.py"]})
+        self.assertEqual(self.shown("rockflow/page.py"), PAGE.replace("'Board'", "'One row'").replace("\n\ndef limit", SPACING + "\n\ndef limit"))
+        self.assertIn("second_public_version", self.shown("rockflow/new.py"))
+
+    def test_a_change_that_is_only_partly_there_is_named_with_its_lines(self):
+        changed = self.old_page + "\n\ndef colors_of_page():\n    return ['navy blue', 'light green']\n"
+        code, out = self.both({"rockflow/page.py": changed, "later.txt": "later\n"},
+                              {"rockflow/page.py": PAGE + "\n\ndef colors_of_page():\n    return ['navy blue']\n"})
         self.assertEqual(code, 3, out)
-        self.assertIn("they share no history", out)
-        self.assertIn("(1):\n  rockflow/page.py\n", out)
+        first = len(self.old_page.splitlines()) + 1
+        self.assertIn("(1):\n  rockflow/page.py: partly there, or not the same; lines {}-{} of the pinned commit\n"
+                      .format(first, first + 3), out)
+        self.assertNotIn("light green", self.shown("rockflow/page.py"))
+        self.assertEqual(self.shown("later.txt"), "later\n")
+        # Finished by hand in the copy, it is one commit that holds both, and the helper goes on from there.
+        self.repo = self.folder / "checkout"
+        self.commit({"rockflow/page.py": PAGE + "\n\ndef colors_of_page():\n    return ['navy blue', 'light green']\n"})
+        self.assertEqual(len(self.git("rev-list", "--parents", "-1", "HEAD").split()), 3)
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+
+    def test_a_file_removed_on_one_side_and_changed_on_the_other_is_named(self):
+        self.git("checkout", "-q", "-b", "integration", self.helper.FOUNDATION)
+        self.git("rm", "-q", "README.md")
+        second = self.commit({})
+        self.branch("development", self.older, {"README.md": "Changed\n"})
+        code, out = self.run_helper("--also-merge", second)
+        self.assertEqual(code, 3, out)
+        self.assertIn("README.md: removed on one side and changed on the other", out)
 
 
 class Refusals(Checkout):

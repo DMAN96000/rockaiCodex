@@ -6,7 +6,8 @@
 
 --expected-local-sha  The full commit your checkout is on now. Any newer local commit will do.
 --also-merge          A second full commit in the same repository that already holds the public foundation, when the first
-                      one does not. It is merged in the copy only.
+                      one does not. The copy starts from it and gets the changes of the first commit that it does
+                      not have yet. A change that is only partly there is named, not guessed at.
 --config              Your current project settings. The merged code must accept it with the check timeouts it has.
 --local-tests         Also run the test files your commits added or changed. Leave it out if any of them calls a live service.
 --resolved            The pinned commit already holds the public change, merged and resolved by hand: only run the checks.
@@ -190,29 +191,191 @@ def listing(title, names):
     return "{} ({}):\n".format(title, len(names)) + "\n".join("  " + name for name in names)
 
 
+def distinct(lines):
+    """Whether these lines say something of their own: a closing bracket or a blank line is found everywhere."""
+    return any(len(re.sub(rb"\W", b"", line)) >= 10 for line in lines)
+
+
+def parts(lines):
+    """The runs of lines between blank ones: a function moved by hand is still the same function."""
+    found = [[]]
+    for line in lines:
+        if line.strip():
+            found[-1].append(line)
+        elif found[-1]:
+            found.append([])
+    return [part for part in found if part]
+
+
+def times(block, lines):
+    return sum(lines[at:at + len(block)] == block for at, line in enumerate(lines) if line == block[0]) if block else 0
+
+
+def hunks(tools, cwd, before, after):
+    """The changes between two blobs: start and length on each side, from 0."""
+    out = tools.git(cwd, "diff", "-U0", "--text", "--no-color", "--no-ext-diff", "--no-textconv", before, after).stdout
+    found = []
+    for old, old_n, new, new_n in re.findall(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", out, re.M):
+        old_n, new_n = int(old_n or 1), int(new_n or 1)
+        found.append((int(old) - (old_n > 0), old_n, int(new) - (new_n > 0), new_n))
+    return found
+
+
+def apart(change, mine):
+    """An addition of several top-level blocks as one change each: some of them may be there and others not."""
+    old_at, old_n, new_at, new_n = change
+    if old_n:
+        return [change]
+    starts, blank = [new_at], True
+    for at in range(new_at, new_at + new_n):
+        text = mine[at].strip()
+        if text and blank and not mine[at][:1].isspace() and any(line.strip() for line in mine[starts[-1]:at]):
+            first = at
+            while not mine[first - 1].strip():
+                first -= 1  # The blank lines before a block belong to it.
+            starts.append(first)
+        blank = not text
+    return [(old_at, 0, at, end - at) for at, end in zip(starts, starts[1:] + [new_at + new_n])]
+
+
+def held(change, base, mine, other):
+    """Whether the other version has this change already: True, False, or None when that cannot be told."""
+    old_at, old_n, new_at, new_n = change
+    old, new = base[old_at:old_at + old_n], mine[new_at:new_at + new_n]
+    known = set(base)
+    own = [line for line in new if line not in known and distinct([line])]
+    if own:
+        there = all(times(part, other) >= times(part, mine) for part in parts(new))
+        if not there and not any(line in other for line in own):
+            return False
+    else:  # Nothing in it is its own, so it is looked for between its neighbours.
+        around = mine[max(0, new_at - 2):new_at + new_n + 2]
+        there = distinct(around) and times(around, other) >= times(around, mine)
+        if not there and not (old and distinct(old) and times(old, other) <= times(old, mine)):
+            return False
+    if there and not (old and distinct(old) and times(old, other) > times(old, mine)):
+        return True
+    return None
+
+
+def published(tools, cwd, path):
+    """Every version of this file in the history of the public foundation, newest first."""
+    out = tools.git(cwd, "log", "-m", "--full-history", "--format=", "--raw", "--no-abbrev", "--no-renames", FOUNDATION, "--", path,
+                    ok=(0, 128))
+    rows = re.findall(rb"^:\d+ \d+ [0-9a-f]{40} ([0-9a-f]{40}) ", out.stdout, re.M) if out.returncode == 0 else []
+    return [blob for blob in dict.fromkeys(row.decode() for row in rows) if blob != "0" * 40]
+
+
+def nearest(tools, cwd, blob, versions):
+    """The version that this file differs least from. Public code copied into a checkout is no local change."""
+    def size(version):
+        row = tools.text(cwd, "diff", "--numstat", "--text", "--no-ext-diff", "--no-textconv", version, blob).split()
+        return sum(int(n) for n in row[:2])
+    return min(versions, key=size)
+
+
+def reconcile(tools, cwd, base, pinned, second):
+    """Bring what the pinned commit changed since the base, and the second commit does not have, into a checkout of the
+    second commit. Returns the files left for a person, with the lines of the pinned commit, and what was done to the rest."""
+    trees = [tools.tree(cwd, commit) if commit else {} for commit in (base, pinned, second)]
+    empty = tools.text(cwd, "hash-object", "-w", "--stdin", data=b"")
+    left, done = {}, {"already_there": [], "carried_over": []}
+    for path in sorted(set(trees[0]) | set(trees[1])):
+        b, h, i = (tree.get(path) for tree in trees)
+        if h == b or h == i:
+            if h != b:
+                done["already_there"].append(path)
+            continue
+        target = Path(cwd) / path
+        if i == b:  # Only the pinned commit changed it.
+            if h is None:
+                tools.git(cwd, "rm", "-q", "--", path)
+            else:
+                tools.git(cwd, "checkout", pinned, "--", path)
+            done["carried_over"].append(path)
+            continue
+        if h is None or i is None:
+            left[path] = "removed on one side and changed on the other"
+            continue
+        if {row[0] for row in (h, i)} - {"100644", "100755"}:
+            left[path] = "a link or a submodule"
+            continue
+        versions = published(tools, cwd, path)
+        if h[1] in versions:  # An earlier public version as it was: the foundation, which the second commit holds, replaced it.
+            done["already_there"].append(path)
+            continue
+        if versions:
+            b = (b[0] if b else h[0], nearest(tools, cwd, h[1], ([b[1]] if b else []) + versions))
+        raw = [tools.git(cwd, "cat-file", "blob", row[1] if row else empty).stdout for row in (b, h, i)]
+        if any(b"\0" in text for text in raw):
+            left[path] = "a binary file that differs"
+            continue
+        old, mine, other = (text.splitlines(keepends=True) for text in raw)
+        missing, unclear = [], []
+        for change in (part for whole in hunks(tools, cwd, b[1] if b else empty, h[1]) for part in apart(whole, mine)):
+            seen = held(change, old, mine, other)
+            if seen is None:
+                unclear.append(change)
+            elif not seen:
+                missing.append(change)
+        if not unclear and not missing:
+            done["already_there"].append(path)
+            continue
+        rows = unclear
+        if not unclear:
+            common = list(mine)  # The pinned file without the changes that the second commit lacks: what both have.
+            for old_at, old_n, new_at, new_n in reversed(missing):
+                common[new_at:new_at + new_n] = old[old_at:old_at + old_n]
+            sides = []
+            for name, text in (("ours", raw[2]), ("base", b"".join(common)), ("theirs", raw[1])):
+                sides.append(tools.root / "tmp" / ("merge-" + name))
+                sides[-1].write_bytes(text)
+            merged = tools.run(["git", "merge-file", "-p", "-q", "-L", "second commit", "-L", "base", "-L", "pinned commit",
+                                *sides], cwd)
+            require(merged.returncode < 128, "Git could not merge " + path)
+            target.write_bytes(merged.stdout)
+            text = [side.decode("utf-8", "replace") for side in (b"".join(common), raw[1], raw[2], merged.stdout)]
+            if merged.returncode == 0 and not lost({path: ["", text[0], text[1]]}, {path: text[2]}, {path: text[3]}):
+                if b and h[0] != b[0]:
+                    target.chmod(int(h[0][-3:], 8))
+                done["carried_over"].append(path)
+                continue
+            rows = missing
+        left[path] = ("partly there, or not the same" if unclear else "both changed it") + "; lines " + ", ".join(
+            str(at + 1) + ("-" + str(at + n) if n > 1 else "") for _, _, at, n in rows) + " of the pinned commit"
+    tools.git(cwd, "add", "-A")
+    return left, done
+
+
 def integrate(tools, args, clone, public):
     """The commit in the copy with the public change on top of the local work, and what was merged into it."""
-    files, merged = public["files"], []
-    base, target = public_commits(tools, clone, files)
+    files, merged, reconciled = public["files"], [], {}
     if args.also_merge and tools.git(clone, "merge-base", "--is-ancestor", args.also_merge, "HEAD", ok=(0, 1)).returncode:
-        related = tools.git(clone, "merge-base", "HEAD", args.also_merge, ok=(0, 1)).returncode == 0
-        done = tools.git(clone, "merge", "--no-ff", "--no-commit", *([] if related else ["--allow-unrelated-histories"]),
-                         args.also_merge, ok=(0, 1))
-        names = tools.conflicts(clone)
-        if done.returncode or names:
-            require(names, "The second commit could not be merged, and Git named no conflicting file.")
-            # Also what the public change alone meets, so that one run shows all of it.
-            trial = tools.root / "public-on-second-commit"
-            tools.git(clone, "worktree", "add", "--detach", str(trial), args.also_merge)
-            more = merge_public(tools, trial, base, target)
-            raise Conflicts("Your two local commits conflict with each other" + ("" if related else " (they share no history)") + ".\n"
-                            + listing("Files to resolve between them", names) + "\n"
-                            + listing("Files the public change would then conflict with, tried on the second commit alone", more)
-                            + "\nResolve the first list in {}, commit there, and run this helper again with --repo and "
-                              "--expected-local-sha of that copy, without --also-merge.".format(clone))
-        tools.git(clone, "commit", "--no-verify", "-m", "Merge the local integration commit (disposable copy)")
+        base = tools.text(clone, "merge-base", args.expected_local_sha, args.also_merge, ok=(0, 1))
+        say("Your two commits have {} in common.".format(base or "no commit"))
+        tools.git(clone, "checkout", "--detach", args.also_merge)
+        left, done = reconcile(tools, clone, base, args.expected_local_sha, args.also_merge)
+        for title, names in (("Changed by the pinned commit and already in the second one", done["already_there"]),
+                             ("Carried over from the pinned commit", done["carried_over"])):
+            if names:
+                say(listing(title, names))
+        tree = tools.text(clone, "write-tree")
+        parents = ("-p", args.expected_local_sha, "-p", args.also_merge)
+        commit = tools.text(clone, "commit-tree", tree, *parents, "-m", "Merge the local integration commit (disposable copy)")
+        if left:
+            # Also what the public change meets after this, so that one run shows all of it.
+            trial = tools.root / "public-change-tried"
+            tools.git(clone, "worktree", "add", "--detach", str(trial), commit)
+            more = merge_public(tools, trial, *public_commits(tools, clone, files))
+            Path(tools.text(clone, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD").write_text(args.expected_local_sha + "\n")
+            raise Conflicts(listing("Files where your two commits need a person", [path + ": " + why for path, why in left.items()])
+                            + "\n" + listing("Files the public change would then conflict with", more)
+                            + "\nThe copy is {}. It is on the second commit, with everything clear carried over. Bring the first list "
+                              "in there by hand, commit, and run this helper again with --repo and --expected-local-sha of that copy, "
+                              "without --also-merge.".format(clone))
+        tools.git(clone, "checkout", "--detach", commit)
         merged.append(args.also_merge)
-        say("Merged the second local commit" + ("" if related else ", which shares no history") + ". No conflicts.")
+        reconciled = done
     found = foundation(tools, clone, "HEAD", public["foundation"])
     require(found, "The public foundation {} is not in {}. Name the local commit that holds it with --also-merge."
             .format(FOUNDATION, "the merged commits" if merged else "the pinned commit"))
@@ -222,9 +385,9 @@ def integrate(tools, args, clone, public):
         require(not marked, listing("Conflict markers are still in", marked))
         absent = sorted(path for path, row in files.items() if row[2] is not None and not (clone / path).is_file())
         require(not absent, listing("The pinned commit has no such public file", absent))
-        return merged, found
+        return merged, found, reconciled
     before, local = tools.tree(clone, "HEAD"), texts(clone, files)
-    names = merge_public(tools, clone, base, target)
+    names = merge_public(tools, clone, *public_commits(tools, clone, files))
     if names:
         raise Conflicts(listing("Your local work and the public change edit the same lines. Files to resolve", names)
                         + "\nResolve them in {}, commit there, and run this helper again with --repo and --expected-local-sha of "
@@ -240,7 +403,7 @@ def integrate(tools, args, clone, public):
         say("Applied the public change. No conflicts, and every local line is still there.")
     else:
         say("The pinned commit already holds the public change.")
-    return merged, found
+    return merged, found, reconciled
 
 
 def verify(tools, args, clone, pinned, public):
@@ -306,14 +469,14 @@ def trial(tools, args, source):
     tools.git(clone, "checkout", "--detach", args.expected_local_sha)
     tools.git(clone, "worktree", "add", "--detach", str(pinned), args.expected_local_sha)
     require(not tools.text(clone, "status", "--porcelain"), "The copy is not the clean pinned tree.")
-    merged, found = integrate(tools, args, clone, public)
+    merged, found, reconciled = integrate(tools, args, clone, public)
     commit, tree = tools.text(clone, "rev-parse", "HEAD"), tools.text(clone, "rev-parse", "HEAD^{tree}")
     failed, record = verify(tools, args, clone, pinned, public)
     if tools.text(clone, "status", "--porcelain", "--untracked-files=all") or tools.text(clone, "rev-parse", "HEAD") != commit:
         failed.append("a check changed the copy")
     (root / "tested-integration.patch").write_bytes(
         tools.git(clone, "diff", "--binary", "--full-index", "--no-renames", args.expected_local_sha, commit).stdout)
-    evidence = dict(record, result="failed" if failed else "passed", pinned_commit=args.expected_local_sha, also_merged=merged,
+    evidence = dict(record, result="failed" if failed else "passed", pinned_commit=args.expected_local_sha, also_merged=merged, reconciled=reconciled,
                     public_commit=PUBLIC, foundation=found, resolved_by_hand=args.resolved, result_commit=commit, result_tree=tree,
                     changed_paths=tools.names(clone, "diff", "--name-only", args.expected_local_sha, commit),
                     python=sys.version.split()[0], git=tools.text(root, "--version"), browser_tests="not run", deployed=False)

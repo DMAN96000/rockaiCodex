@@ -27,19 +27,28 @@ could not use it. This one works from any clean, pinned commit, in a disposable 
 
 - `--also-merge COMMIT` names a second local commit that holds the public foundation `c418689`, when the first does not. Without
   the foundation, by ancestry or by content (95% of its code files present and 70% identical), it stops.
+- The second commit may have been made by carrying the first one's changes over by hand, so the two are not simply merged. Each file
+  is compared with the public version it is nearest to, because a checkout can hold copies of later public code. A change that the
+  second commit has already stays there once, also when it was moved; one that is absent is carried over by a three-way merge; one
+  that is only partly there is named with its line numbers, and the run stops.
 - The public change is a three-way merge from the foundation's files to those at `d821c53`, so it needs no shared history. It leaves
   every file outside the change as it was, and leaves `REVIEW_NOTE.md` and `VERIFICATION.md` out.
-- A conflict replaces nothing and exits 3. One run names every conflicting file, names only: those between the two local commits and
-  those the public change would meet after them. `--resolved` then checks a commit in which they were resolved by hand.
+- A conflict replaces nothing and exits 3. One run names every conflicting file, without contents: those between the two local
+  commits and those the public change would meet after them. `--resolved` then checks a commit in which the latter were resolved.
 - After a clean merge, each line is counted against both changes without Git. Then settings, offline smoke and the 24
   targeted tests all run, and every failure is named. A local time limit above 1,800 seconds must come through unchanged.
 - Programs run with an empty home (the settings step excepted, which only reads) and no `GIT_*` or `ROCKFLOW_*` variables.
 - The file ends without a newline: a transfer had dropped the last one and changed its checksum.
 
-`tests/test_offline_integration.py`: 14 passed on Python 3.9.25 with Git 2.25.1, and on 3.13.18. The helper itself, on fictional local
+`tests/test_offline_integration.py`: 18 passed on Python 3.9.25 with Git 2.25.1, and on 3.13.18. The helper itself, on fictional local
 work over the real code (Python 3.9.25, Git 2.25.1, Streamlit 1.50.0): foundation contained, exit 0; diverged and clean, exit 0;
-foundation not named, exit 1; same lines edited, exit 3. Not known: whether any real checkout conflicts. Local test files are only
-named unless `--local-tests` is given, because they could call a live service.
+foundation not named, exit 1; same lines edited, exit 3. The reported shape, two commits diverged at `6077be4`, the first with copied
+public code and local edits in 17 files, the second with those edits carried by hand except the latest: exit 0, all 24 tests, and
+every file equal to the same edits made directly on `d821c53`.
+
+Not known: whether a real checkout conflicts. A change that was carried over both moved and reworded can look absent; it would then be
+added again, so the listed files under "Carried over" are worth a look. Local test files are only named unless `--local-tests` is
+given, because they could call a live service.
 
 ## What to look at first
 
