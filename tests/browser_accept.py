@@ -51,6 +51,7 @@ def choose_project(page, project):
     """Switch projects through the projects menu, as a person does. It carries the open project's name."""
     menu = page.locator(".st-key-project-picker").get_by_role("button").first
     body = page.locator('[data-testid="stPopoverBody"]:visible')
+    page.wait_for_function("window.rockflowMenus")  # The page has been drawn once.
     if not body.count():
         menu.click()
     page.locator(f".st-key-all-project-{project}").get_by_role("button").first.click()
