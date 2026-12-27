@@ -872,6 +872,12 @@ After raising a limit or adding `workers`, revalidate the kept candidate (see be
 When a run goes on, RockFlow first compares what its checks run with. If the interpreter, an installed file, an
 environment variable or a program listed in `reuse_baseline` changed or cannot be told, the results it kept are dropped and both versions are observed again.
 
+**Stopping a task.** Ctrl-C, or code that runs a task on a thread of its own inside `with rockflow.core.stoppable(event):` and sets the
+event, interrupts it: the run is recorded as `interrupted`, the checkout stays and Continue takes it up. The event is looked at
+where RockFlow waits or records a step, never in the middle of taking a place. Do not raise an exception in the thread from outside:
+that can arrive while it holds a lock. A check or a program started through `rockflow.core.capture` ends with everything it started before
+the task is over, also when RockFlow's own process ends (but not when that is killed outright). A model call inside an adapter's own code is answered first.
+
 ### Continuing, abandoning or revising a stopped candidate
 
 - `continue` on a blocked or interrupted change resumes the same run in place
