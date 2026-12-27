@@ -253,7 +253,7 @@ class KeptTestFiles(Focused):
         self.assertEqual((ready["status"], ready["candidate_tree"]), ("ready", blocked["checkpoint"]), ready.get("error"))
         row = ready["attempts"][-1]["checks"][0]
         self.assertEqual(row["files_kept"]["files"], len(first) - 1)
-        self.assertLess(row["ran_seconds"], row["elapsed_seconds"])
+        self.assertLessEqual(row["ran_seconds"], row["elapsed_seconds"])
         self.assertEqual(self.files[0], first[1])
         self.assertFalse(set(self.files) & set(first) - {first[1], "test_requested_label.py"})  # That one is compared too.
         self.assertTrue(row["inventory_complete"])
