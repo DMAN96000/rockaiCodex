@@ -60,8 +60,9 @@ def _hides_an_error(module, method):
     while waiting:
         node = waiting.pop()
         name = getattr(node, "id", None) or getattr(node, "attr", None)
-        if (isinstance(node, ast.ExceptHandler) or name in ("suppress", "hasattr", "vars", "dir", "__dict__") or (isinstance(node, ast.alias) and node.name == "suppress")
-                or (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "getattr" and len(node.args) > 2)
+        if (isinstance(node, ast.ExceptHandler) or name in ("suppress", "hasattr", "__dict__") or (isinstance(node, ast.alias) and node.name == "suppress")
+                or (isinstance(node, ast.Call) and (
+                    getattr(node.func, "id", None) in ("vars", "dir") or getattr(node.func, "id", None) == "getattr" and len(node.args) > 2))
                 or (isinstance(node, ast.Try) and any(isinstance(part, (ast.Return, ast.Break, ast.Continue))
                                                       for after in node.finalbody for part in ast.walk(after)))):
             return True

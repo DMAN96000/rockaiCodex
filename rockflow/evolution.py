@@ -590,19 +590,21 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         parts = PurePosixPath(path).parts[:-1]
         return ".".join([*(parts[:len(parts) - node.level + 1] if node.level else ()), *filter(None, [node.module])])
 
-    def left_out(statement, local=frozenset(), new=None, filled=frozenset()):
+    def left_out(statement, local=frozenset(), new=None, filled=frozenset(), looped=False):
         """Whether a statement was about a removed definition only, so nothing but that leaves with it: it, or each
         statement in it, uses one, does nothing else (see alone), and assigns nothing the rest still reads.
 
-        new: the function it left, None for a statement of the module or a class. filled: as in without_calls. A
-        return is never one: the caller would get None instead.
+        new: the function it left, None for a statement of the module or a class. filled: as in without_calls. looped:
+        a loop around it leaves too, and what that loop filled or added up would stay empty. A return is never one: the
+        caller would get None instead.
         """
         if not callers or isinstance(statement, _FUNCTIONS + (ast.ClassDef,)):
             return False
         inner = [part for part in ast.iter_child_nodes(statement) if isinstance(part, (ast.stmt, ast.ExceptHandler))]
         if inner:
+            looped = looped or isinstance(statement, (ast.For, ast.While))
             if not (isinstance(statement, (ast.If, ast.For, ast.While, ast.With))
-                    and all(isinstance(part, ast.stmt) and left_out(part, local, new, filled) for part in inner)):
+                    and all(isinstance(part, ast.stmt) and left_out(part, local, new, filled, looped) for part in inner)):
                 return False
             header = [part for part in ast.iter_child_nodes(statement) if not isinstance(part, ast.stmt)]
             targets = {name for part in header for name in _stored(part)[0]}
@@ -611,22 +613,39 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
             return False
         if isinstance(statement, (ast.Import, ast.ImportFrom)):
             return True
+        if any({getattr(part.func, "id", ""), getattr(part.func, "attr", "")} & {"exit", "quit", "_exit", "abort"}
+               for part in ast.walk(statement) if isinstance(part, ast.Call)):
+            return False  # What follows would run.
         if isinstance(statement, ast.Expr):
             value = statement.value
             if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and isinstance(value.func.value, ast.Name)
                     and value.func.value.id in filled and value.func.attr in _ADDING and not value.keywords):
-                return all(alone(part, local) for part in value.args)
+                return not (looped and value.func.value.id in _reads(new)) and all(alone(part, local) for part in value.args)
             return alone(value, local)
         if not isinstance(statement, (ast.Assign, ast.AugAssign, ast.AnnAssign)) or new is None or statement.value is None:
             return False  # A name of the module that goes is a removed definition itself.
         to = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
         if not all(isinstance(target, ast.Name) and target.id in local for target in to):
             return False
-        # One step of a chain, "text = label(text)", may go although text is read afterwards: it had a value before.
+        # One step of a chain, "text = label(text)", may go although text is read afterwards: it had a value before. Only
+        # the bare step, so that no conversion, filter or default around it goes too.
         targets = {target.id for target in to}
         before = _reads(statement.value) | (targets if isinstance(statement, ast.AugAssign) else set())
         still = targets & _reads(new)
-        return still <= before and alone(statement.value, local, own=frozenset(still))
+        return (still <= before and not (still and looped) and alone(statement.value, local, own=frozenset(still))
+                and (not still or isinstance(statement, ast.AugAssign) or bare(statement.value, local)))
+
+    def bare(value, local):
+        """Whether this is a call of something removed and nothing else, or that for each item of a list."""
+        value = value.value if isinstance(value, ast.Await) else value
+        if isinstance(value, ast.ListComp):
+            loop = value.generators[0]
+            return len(value.generators) == 1 and not loop.ifs and bare(value.elt, local | _stored(loop.target)[0])
+        return isinstance(value, ast.Call) and names_removed(value.func, local)
+
+    def names_removed(node, local):
+        """Whether this is the name of something removed, not something read from its result."""
+        return uses_removed(ast.Expr(value=node), local) and not any(isinstance(part, ast.Call) for part in ast.walk(node))
 
     def alone(code, local, within=False, own=frozenset()):
         """Whether this code only passes something removed on: around it, it reads no other value and runs nothing but
@@ -643,14 +662,11 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         def rest(*parts, **options):
             return all(alone(part, options.get("local", local), options.get("within", within), own) for part in parts if part)
 
-        def removed_name(node):
-            return uses_removed(ast.Expr(value=node), local) and not any(isinstance(part, ast.Call) for part in ast.walk(node))
-
         if isinstance(code, ast.Await):
-            return isinstance(code.value, ast.Call) and removed_name(code.value.func) and rest(code.value)
+            return isinstance(code.value, ast.Call) and names_removed(code.value.func, local) and rest(code.value)
         if isinstance(code, (ast.Yield, ast.YieldFrom, ast.NamedExpr, ast.Lambda)):
             return False
-        if isinstance(code, (ast.Name, ast.Attribute)) and isinstance(code.ctx, ast.Load) and removed_name(code):
+        if isinstance(code, (ast.Name, ast.Attribute)) and isinstance(code.ctx, ast.Load) and names_removed(code, local):
             return True
         if isinstance(code, ast.Name) and isinstance(code.ctx, ast.Load):
             if code.id in local:
@@ -671,7 +687,7 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         given = [*code.args, *(keyword.value for keyword in code.keywords)]
         if any(keyword.arg == "key" for keyword in code.keywords):
             return False  # A function something else calls.
-        if removed_name(code.func):
+        if names_removed(code.func, local):
             return rest(*given, within=True)
         if isinstance(code.func, ast.Attribute):
             chain, root = code.func.attr, code.func

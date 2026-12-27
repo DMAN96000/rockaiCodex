@@ -85,6 +85,10 @@ class Counts(Shop):
             dict(row, shows_request=row["test"] == LABEL) for row in confirmed(tests)])
         self.assertEqual(run["proof_of_fix"]["request_tests"]["confirmed"], [LABEL])
 
+    def test_a_folder_called_dir_hides_nothing(self):
+        setup = "    def setUp(self):\n        self.dir = tempfile.mkdtemp()\n        self.addCleanup(shutil.rmtree, self.dir)\n\n    def test_limit"
+        self.ready(FIX, dict(SHOWN, new="import shutil\nimport tempfile\n" + SHOWN["new"].replace("    def test_limit", setup)))
+
     def test_the_owner_is_told_the_rule_before_the_approval(self):
         self.chat = self.ws.create_conversation("shop")["id"]
         with patch("rockflow.conversation.load_model", return_value=Reviewer([FIX, SHOWN])):

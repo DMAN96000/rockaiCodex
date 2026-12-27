@@ -236,6 +236,19 @@ class WhatACallerLoses(unittest.TestCase):
                  "from pay import charge\n"),
                 ("a first value", "def f(items):\n    item = [label(item) for item in items]\n    return item\n",
                  "    item = [label(item) for item in items]\n", ""),
+                ("a conversion", "def f(t):\n    t = int(label(t))\n    return t\n", "    t = int(label(t))\n", ""),
+                ("an order", "def f(t):\n    t = sorted(label(t))\n    return t\n", "    t = sorted(label(t))\n", ""),
+                ("a filter", "def f(t):\n    t = [label(x) for x in t if x]\n    return t\n", "    t = [label(x) for x in t if x]\n", ""),
+                ("a default", "def f(t):\n    t = label(t) if t else 'none'\n    return t\n", "    t = label(t) if t else 'none'\n", ""),
+                ("another default", "def f(t):\n    t = label(t) or 'none'\n    return t\n", "    t = label(t) or 'none'\n", ""),
+                ("an added text", "def f(t):\n    t = f'<b>{label(t)}</b>'\n    return t\n", "    t = f'<b>{label(t)}</b>'\n", ""),
+                ("a path", "def f(t):\n    t = os.path.abspath(label(t))\n    return t\n", "    t = os.path.abspath(label(t))\n", "import os\n"),
+                ("the end of the program", "def f(ok):\n    if not ok:\n        sys.exit(label('bad'))\n    return ok\n",
+                 "    if not ok:\n        sys.exit(label('bad'))\n", "import sys\n"),
+                ("a list the loop fills", "def f(ts):\n    out = []\n    for t in ts:\n        out.append(label(t))\n    return ', '.join(out)\n",
+                 "    for t in ts:\n        out.append(label(t))\n", ""),
+                ("a sum the loop makes", "def f(ts):\n    total = 0\n    for t in ts:\n        total += len(label(t))\n    return total\n",
+                 "    for t in ts:\n        total += len(label(t))\n", ""),
                 ("the last value of a loop", "def f(ts):\n    for t in ts:\n        print(label(t))\n    return t\n",
                  "    for t in ts:\n        print(label(t))\n", "")):
             with self.subTest(name):
@@ -246,8 +259,9 @@ class WhatACallerLoses(unittest.TestCase):
                 ("awaited", "async def f(t):\n    await label(t)\n    return t\n", "    await label(t)\n"),
                 ("a cleaned argument", "def f(t):\n    print(label(t.strip()))\n    return t\n", "    print(label(t.strip()))\n"),
                 ("a printed list", "def f(ts):\n    print([label(t) for t in ts])\n    return ts\n", "    print([label(t) for t in ts])\n"),
-                ("a part of a sum", "def f(ts):\n    total = 0\n    for t in ts:\n        total += len(label(t))\n    return total\n",
-                 "    for t in ts:\n        total += len(label(t))\n"),
+                ("a part of a sum", "def f(t):\n    total = len(t)\n    total += len(label(t))\n    return total\n", "    total += len(label(t))\n"),
+                ("a step for each", "def f(ts):\n    ts = [label(t) for t in ts]\n    return ts\n", "    ts = [label(t) for t in ts]\n"),
+                ("one more line of a list", "def f(t):\n    out = [t]\n    out.append(label(t))\n    return out\n", "    out.append(label(t))\n"),
                 ("a loop before another", "def f(ts):\n    for t in ts:\n        print(label(t))\n    for t in ts:\n        print(t)\n",
                  "    for t in ts:\n        print(label(t))\n"),
                 ("under a condition", "def f(t):\n    if t:\n        print(label(t))\n    return t\n", "    if t:\n        print(label(t))\n"),
@@ -352,8 +366,7 @@ class WhatStaysProtected(Removal):
                 ("an unread result", "    shown = label(text)\n    return tidy(text)\n", "    return tidy(text)\n"),
                 ("one more line of a list", "    lines = [tidy(text)]\n    lines.append(label(text))\n    return lines\n",
                  "    lines = [tidy(text)]\n    return lines\n"),
-                ("a loop about nothing else", "    lines = []\n    for part in text:\n        lines.append(label(part))\n    return lines\n",
-                 "    lines = []\n    return lines\n")):
+                ("a loop about nothing else", "    for part in text:\n        print(label(part))\n    return text\n", "    return text\n")):
             with self.subTest(name):
                 self.again()
                 self.commit(SOURCE, BEFORE + "\n\ndef show(text):\n" + body)
