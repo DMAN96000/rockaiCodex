@@ -40,7 +40,7 @@
         "tests/test_studio_repair_reliability.py", "tests/test_verification_time.py",
         "tests/test_characterization_intent.py", "tests/test_check_discovery.py", "tests/test_efficiency.py", "tests/test_everyday_tasks.py", "tests/test_explorer.py",
         "tests/test_layout_and_additive.py", "tests/test_verification_coverage.py",
-        "tests/test_offline_integration.py", "tests/test_performance_benchmark.py", "tests/test_speed_settings.py", "tests/test_stopping.py", "tests/test_usability.py"
+        "tests/test_offline_integration.py", "tests/test_own_test_evidence.py", "tests/test_performance_benchmark.py", "tests/test_speed_settings.py", "tests/test_stopping.py", "tests/test_usability.py"
       ]
     }
   ]

@@ -2,6 +2,7 @@
 import json
 import re
 
+from .behavior_examples import OWN_TEST_RULE
 from .core import Stop, matches, pytest_command, scoped
 from .evolution import describe
 from .setup_examples import scope_text
@@ -254,7 +255,7 @@ def evidence_statement(plan):
                 lines.append(f'{row["operation"]}({json.dumps(row["input"])}) should return {json.dumps(row["expected"])}.')
         elif plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples") and not plan.get("ui_request"):
             # A request that names a control already said above what shows it: never unittest examples.
-            lines.append("The check will report test outcomes. To measure a standalone string example, name the "
+            lines.append(OWN_TEST_RULE + " To measure a standalone string example instead, name the "
                          "function, quoted input and expected return. For fixture-dependent behavior, use Set up regression testing. "
                          "Numbers and other values need an example check the project owner registered, and a "
                          "named test that asserts the value directly.")

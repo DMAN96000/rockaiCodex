@@ -157,6 +157,8 @@ def proof_copy(run):
         return "Requested examples observed", "blue", proof["reason"]
     if status == "evolution_demonstrated":
         return "Changed tests verified on both versions", "blue", proof["reason"]
+    if status == "request_test_confirmed":
+        return "New test failed before, passes now", "blue", proof["reason"]
     if status == "assertion_demonstrated":
         return "Named assertion demonstrated", "blue", proof["reason"]
     if status == "ui_behavior_demonstrated":
@@ -202,6 +204,7 @@ def caveats(run):
     copy = proof_copy(run)
     proof = (run or {}).get("proof_of_fix") or {}
     if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "requested_examples_demonstrated", "evolution_demonstrated",
+                                             "request_test_confirmed",
                                              "ui_behavior_demonstrated", "not_applicable"):
         out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
     listed = (run or {}).get("manual_preview") or {}

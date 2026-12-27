@@ -15,13 +15,16 @@ def assertion_sites(output, snapshot, cfg, hidden):
     """Keep only the assertion location from complete evidence, before the display tail is shortened."""
     sites = {}
     for name, owner, block in _BLOCK.findall(output):
-        frames = re.findall(r'^  File "([^"\n]+)", line (\d+), in (\w+)', block, re.M)
+        frames = re.findall(r'^  File "([^"\n]+)", line (\d+), in (\w+|<\w+>)', block, re.M)
         if not frames or not re.search(r"^AssertionError\b", block, re.M):
             continue
         # A mock's own assertion ends in the standard library. It belongs to the line that made it. Any other code outside
         # the checkout keeps its failure: a test that only called it did not make that assertion.
         while len(frames) > 1 and Path(frames[-1][0]).parts[-2:] == ("unittest", "mock.py") and not frames[-1][0].startswith(
                 str(snapshot)):
+            frames.pop()
+        # A comprehension or a lambda belongs to the function it is written in. A module that asserts on import does not.
+        while len(frames) > 1 and frames[-1][2].startswith("<") and frames[-1][2] != "<module>" and frames[-1][0] == frames[-2][0]:
             frames.pop()
         filename, line, method = frames[-1]
         try:

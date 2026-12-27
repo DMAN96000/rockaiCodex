@@ -61,13 +61,23 @@ with nothing from the owner but one approval and Accept. The model's work is scr
 | | Finished |
 | --- | --- |
 | Before (`471db17`) | 1 of 5 |
-| Now | 2 of 5 |
-| Now, the same changes worded as "Add ..." | 5 of 5 |
+| After case 2 and the narrow repair of case 1 | 2 of 5 |
+| Now | 5 of 5 |
 
-The other three stop after the owner's approval. A request read as a fix does not accept a new project test that failed
-before and passes after, unless the project registered examples. **Needs the owner's decision**, because it changes what
-counts as evidence: accept that test when it failed at its own assertion on the original, passes on the candidate, and the
-independent review confirms that it shows the request. Stop this work when all five finish in either wording.
+The same work worded as "Add ..." finishes 5 of 5 too. Wording no longer decides.
+
+## What counts as evidence for a fix (changed, with the owner's approval)
+
+Until now a request read as a fix did not accept a new project test that failed before and passes after, unless the project
+had registered examples. The owner decided on 27 December 2026 that such a test is proof, and no wider than this:
+
+- it is in a new test file, and every failure on the original is at an assertion of the test itself;
+- it passes on the exact candidate;
+- the independent review confirms, test by test and with its reason, that it shows the request.
+
+A test that errors, fails elsewhere, passed before, or is not confirmed does not count. Neither does it replace what a request
+asks for by itself: a stated call and result, a registered example, a control on a page, or named code keep their own evidence.
+Accept reads the confirmation again.
 
 ## What does not change
 

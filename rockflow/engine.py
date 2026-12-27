@@ -24,7 +24,8 @@ from .core import (
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
                         observed_cases, record_case_comparison)
 from .named_proof import assertion_sites, registered_proof
-from .behavior_examples import SETUP_ACTION, STALE, assertion_evidence, require_recoverable_evidence
+from .behavior_examples import (CONFIRMED, REVIEW_OWN_TESTS, SETUP_ACTION, STALE, assertion_evidence, confirm, confirmation_matches,
+                                own_tests, read_findings, require_recoverable_evidence)
 from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, decode, edit, safe_file
 from .memory import read_notes
@@ -1311,9 +1312,10 @@ class Engine:
         return value
 
     @staticmethod
-    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None, evolved=()):
+    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None, evolved=(), counted=()):
         optional = ((("assessments",) if prior else ()) + (("test_assessments",) if obligations else ())
-                    + (("selection",) if subject else ()) + (("test_findings",) if evolved else ()))
+                    + (("selection",) if subject else ()) + (("test_findings",) if evolved else ())
+                    + (("request_findings",) if counted else ()))
         object_keys(value, ("verdict", "summary", "findings"), optional)
         text(value["summary"], "Review summary")
         verdict, findings = value["verdict"], value["findings"]
@@ -1332,6 +1334,8 @@ class Engine:
             if problems:
                 value["verdict"], verdict = "block", "block"
                 value["findings"] = findings = (findings + problems)[:12]
+        if "request_findings" in value:  # Without it nothing is confirmed (see behavior_examples.confirm).
+            read_findings(value["request_findings"], counted)
         if evolved:
             problems = evolution.review_problems(value.get("test_findings"), evolved)
             if problems:
@@ -3236,6 +3240,9 @@ class Engine:
         if proof.get("status") == "requested_examples_demonstrated" and not requested_checks.binding_matches(state, proof):
             raise Stop("The observed examples do not match this request and approved revision. Run a fresh comparison.",
                        category="outdated_proof")
+        if (proof.get("status") == CONFIRMED or proof.get("request_tests")) and not confirmation_matches(state, proof):
+            raise Stop("The review's confirmation of the new tests does not match this base, candidate and comparison. "
+                       "Run a fresh request.", category="outdated_proof")
         if ((proof.get("ui_behavior") or proof.get("status") in (ui_observations.DEMONSTRATED, ui_observations.MANUAL))
                 and not ui_observations.binding_matches(state, proof)):
             raise Stop("The observed UI behavior does not match this base and candidate. Run a fresh request.",
@@ -4697,7 +4704,16 @@ class Engine:
             if unverified_fix and demonstrated and proof.get("incomplete"):
                 proof.update(status="not_demonstrated", reason_code="incomplete_evidence",
                              reason="Required comparisons are incomplete: " + "; ".join(proof["incomplete"][:3]))
-            if (unverified_fix and not needs_approval and all(automatic_tree(repo, state["base"], tree, c) for c in selected)
+            # The project's own new tests decide only where nothing else does: a request that is only stated calls, a
+            # registered example and an observed control keep their own evidence, and named code needs a test of that code. The review below has the last word.
+            counted = own_tests(proof, set(paths) - set(base_files), self._reader(repo, tree)[0]) if (
+                needs_comparison and proof.get("reason_code") == "unverified_request_scope" and not (
+                    bindings or examples or ui_declared or ui_required or expectation or contradicted or untied)) else []
+            if counted and code_named:
+                counted = [name for name in counted if self._tied(repo, tree, [name], code_named, proof)]
+                if not counted:
+                    proof["reason"] = ui_requests.untied(requirement, proof["fail_to_pass"])
+            if (unverified_fix and not counted and not needs_approval and all(automatic_tree(repo, state["base"], tree, c) for c in selected)
                     and self._request_case(record, plan, selected, base_files)):
                 continue
             subjects = list(cases)
@@ -4731,10 +4747,11 @@ class Engine:
                 **({"test_evolution": dict(kind=evolved.kind, tests=proof["test_evolution"]["tests"],
                                            runs=proof["test_evolution"]["runs"], instructions=evolution.REVIEW_INSTRUCTIONS)}
                    if proof.get("test_evolution") else {}),
+                **({"request_tests": dict(tests=counted, instructions=REVIEW_OWN_TESTS)} if counted else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
                 state.get("intentional_tests", {}).get(tree, []), subject,
-                (proof.get("test_evolution") or {}).get("tests", ())),
+                (proof.get("test_evolution") or {}).get("tests", ()), counted),
                 suffix=REVISION_REVIEW if subject and stacked_on else "",
                 review_tree=tree, correction_base=blocked[-1] if blocked else None)
             attempt["review"] = review
@@ -4752,6 +4769,8 @@ class Engine:
                 record.note("reviewed", **review)
                 record.note("correction_required")
                 continue
+            if counted and confirm(proof, counted, review, state["base"], tree):
+                unverified_fix = False
             if unverified_fix:
                 if not bindings:
                     if (not examples and not proof["fail_to_pass"] and not proof.get("incomplete") and not changes_existing
@@ -5307,7 +5326,7 @@ class Engine:
         if proof.get("incomplete"):
             return False
         return proof["status"] in ("demonstrated", "example_demonstrated", "assertion_demonstrated",
-                                   "requested_examples_demonstrated", "observed_pair", evolution.STATUS)
+                                   "requested_examples_demonstrated", "observed_pair", evolution.STATUS, CONFIRMED)
 
     @staticmethod
     def _evidence_blocker(state, setup):

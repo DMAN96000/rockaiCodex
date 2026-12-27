@@ -106,6 +106,13 @@ TASKS = [
 ]
 
 
+# The same work, worded as an addition: what is asked for decides nothing about what RockFlow makes of it.
+WORDED_AS_ADDITIONS = {
+    "page improvement": 'Add a "No items yet" row to the order page for empty orders.',
+    "debugging fix": "Add free shipping for an order of exactly 50.",
+    "follow-up": "Add a 20 percent member discount for orders of 200 or more."}
+
+
 class Engineer:
     """A model whose work is right the first time."""
     label = "scripted shop"
@@ -129,7 +136,12 @@ class Engineer:
             return dict(summary="Do what is asked", edits=[dict(e) for e in self.edits])
         reply = dict(verdict="pass", findings=[], summary="The change matches the request.")
         rows = (ctx.get("test_evolution") or {}).get("tests")
-        return dict(reply, test_findings=findings(rows)) if rows else reply
+        if rows:
+            reply["test_findings"] = findings(rows)
+        if ctx.get("request_tests"):
+            reply["request_findings"] = [dict(test=name, shows_request=True, evidence=f"{name} asserts what the request asks for.")
+                                         for name in ctx["request_tests"]["tests"]]
+        return reply
 
 
 class EverydayTasks(unittest.TestCase):
@@ -176,34 +188,37 @@ class EverydayTasks(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), run["commit"])
         return "", replies
 
-    def measure(self):
+    def measure(self, words=None):
         """{task: (why it did not finish or "", the owner's replies)}, each on the latest accepted result."""
-        return {name: self.attempt(self.ws.create_conversation("shop")["id"], request, edits) for name, request, edits in TASKS}
+        return {name: self.attempt(self.ws.create_conversation("shop")["id"], (words or {}).get(name, request), edits)
+                for name, request, edits in TASKS}
 
-    def test_an_improvement_and_a_removal_finish_with_one_yes_and_accept(self):
-        outcome = self.measure()
-        self.assertEqual(outcome["business improvement"], ("", ["approval of the exact candidate"]))
-        self.assertEqual(outcome["feature removal"], ("", ["yes to these protected tests"]))
-        kept = self.repo.git("show", "main:tests/test_orders.py").decode()
-        self.assertEqual(kept, TESTS["tests/test_orders.py"].split("\n    def test_gift_note")[0])
-        self.assertEqual(self.repo.git("show", "main:tests/test_page.py").decode(), TESTS["tests/test_page.py"])
-        # The other three may stop only for the evidence rule described in design/test-handling.md, never for bookkeeping.
-        for name, (reason, _) in outcome.items():
-            if reason:
-                self.assertIn("did not independently compare", reason, name)
+    def test_every_task_finishes_in_either_wording(self):
+        one, yes = ("", ["approval of the exact candidate"]), ("", ["yes to these protected tests"])
+        for words in ({}, WORDED_AS_ADDITIONS):
+            with self.subTest(words=bool(words)):
+                self.setUp()
+                self.assertEqual(self.measure(words), {
+                    "page improvement": one, "debugging fix": one, "business improvement": one, "follow-up": one,
+                    "feature removal": yes})
+                kept = self.repo.git("show", "main:tests/test_orders.py").decode()
+                self.assertEqual(kept, TESTS["tests/test_orders.py"].split("\n    def test_gift_note")[0])
+                self.assertEqual(self.repo.git("show", "main:tests/test_page.py").decode(), TESTS["tests/test_page.py"])
 
 
 def report():
     """The measure as a table: python tests/test_everyday_tasks.py --measure, with the repository on the path."""
-    case = EverydayTasks("measure")
-    case.setUp()
-    try:
-        outcome = case.measure()
-    finally:
-        case.doCleanups()
-    for name, (reason, replies) in outcome.items():
-        print(f"{name}: {'finished' if not reason else 'stopped'}; owner: {', '.join(replies) or 'nothing'}" + (f"; {reason[:160]}" if reason else ""))
-    print(f"{sum(not reason for reason, _ in outcome.values())} of {len(outcome)} finished")
+    for title, words in (("In the owner's words", {}), ("Worded as additions", WORDED_AS_ADDITIONS)):
+        case = EverydayTasks("measure")
+        case.setUp()
+        try:
+            outcome = case.measure(words)
+        finally:
+            case.doCleanups()
+        print(f"{title}: {sum(not reason for reason, _ in outcome.values())} of {len(outcome)} finished")
+        for name, (reason, replies) in outcome.items():
+            print(f"  {name}: {'stopped' if reason else 'finished'}; owner: {', '.join(replies) or 'nothing'}"
+                  + (f"; {reason[:160]}" if reason else ""))
 
 
 if __name__ == "__main__":
