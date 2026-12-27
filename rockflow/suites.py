@@ -97,6 +97,10 @@ def _unaccounted(changed, areas, modules, files, read):
                 pending.append(path)
             elif not matches(path, unaffected):
                 left.add(path)
+    unread = sorted(path for path in left if sources[path][2])
+    if left and len(unread) == len(left):
+        return (f"{unread[0]} loads modules by a name that cannot be read from it, so it can depend on the change. "
+                "Its area can list it as unaffected.")
     if left:
         named = sorted(left)
         return ("Files outside the area refer to the changed ones: " + ", ".join(named[:6])
@@ -105,7 +109,8 @@ def _unaccounted(changed, areas, modules, files, read):
 
 
 def _sources(files, read):
-    """{path: (text, the modules it imports or None for a file that is not Python)}. ValueError when one is unclear."""
+    """{path: (text, the modules it imports or None for a file that is not Python, whether it loads modules by a name
+    that cannot be read)}. ValueError when one is unclear."""
     if len(files) > FILES_LIMIT:
         raise ValueError(f"The project has more than {FILES_LIMIT} files, so what depends on the change is not known.")
     found = {}
@@ -118,14 +123,14 @@ def _sources(files, read):
         if len(raw) > SOURCE_LIMIT:
             raise ValueError(f"{path} is too large to see what it depends on.")
         text = raw.decode("utf-8", "replace")
-        imports = None
+        imports, unread = None, False
         if path.endswith(".py"):
             try:
                 module = ast.parse(raw)
-                imports, text = _imports(path, module), _uncommented(text, module)
+                imports, unread, text = _imports(path, module), _loads_unread(module), _uncommented(text, module)
             except (SyntaxError, ValueError, RecursionError):
                 raise ValueError(f"{path} cannot be read as Python, so what it depends on is not known.") from None
-        found[path] = (text, imports)
+        found[path] = (text, imports, unread)
     return found
 
 
@@ -139,6 +144,29 @@ def _uncommented(text, module):
             strings.update(range(node.lineno, node.end_lineno + 1))
     return "\n".join("" if line.lstrip().startswith("#") and number not in strings else line
                      for number, line in enumerate(lines, 1)) + "\n"
+
+
+# The standard ways to load a module by name or path, with how many of their arguments say which one.
+LOADERS = {"import_module": 1, "__import__": 1, "run_module": 1, "run_path": 1, "resolve_name": 1, "spec_from_file_location": 2}
+
+
+def _loads_unread(module):
+    """Whether the file uses one of LOADERS with anything but a whole name written out: joined, read or passed on."""
+    names = dict(LOADERS)
+    for node in ast.walk(module):
+        if isinstance(node, ast.ImportFrom):
+            names.update({alias.asname: LOADERS[alias.name] for alias in node.names if alias.asname and alias.name in LOADERS})
+
+    def loader(node):
+        return names.get(node.id) if isinstance(node, ast.Name) else LOADERS.get(node.attr) if isinstance(node, ast.Attribute) else None
+    read = set()
+    for node in ast.walk(module):
+        if isinstance(node, ast.Call) and loader(node.func):
+            said = node.args[:loader(node.func)]
+            if len(said) == loader(node.func) and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                                                      and not arg.value.startswith(".") for arg in said):
+                read.add(node.func)
+    return any(loader(node) and node not in read for node in ast.walk(module))
 
 
 def _imports(path, module):
@@ -161,8 +189,8 @@ def _imports(path, module):
 
 def _referring(target, sources):
     """The files that import target or name it: by its path, its file name, its dotted name, or its last name where
-    that can reach it. A search by text finds too many rather than too few. A name put together at run time is not
-    found."""
+    that can reach it. A search by text finds too many rather than too few. A file that loads modules by a name that
+    cannot be read there counts as well. A name put together for anything else, such as a command, is not found."""
     path = PurePosixPath(target)
     package = path.name == "__init__.py"
     parts = (path.parent if package else path.with_suffix("")).parts if path.suffix == ".py" else ()
@@ -184,8 +212,8 @@ def _referring(target, sources):
     named, member = re.compile("|".join(patterns)), re.compile(rf"""\.{last}(?!\w)|["']{last}["']""")
     beside = (path.parent.parent if package else path.parent) / "__init__.py"
     word = parts[-1] if parts else path.stem  # Part of every pattern above, so most files need no search.
-    for name, (text, imports) in sources.items():
-        if name != target and (imports is not None and dotted & imports or word in text and (named.search(text) or parts and (
+    for name, (text, imports, unread) in sources.items():
+        if name != target and (unread or imports is not None and dotted & imports or word in text and (named.search(text) or parts and (
                 name == beside.as_posix() or imports is not None and above & imports) and member.search(text))):
             yield name
 

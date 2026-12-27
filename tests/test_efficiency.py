@@ -19,7 +19,7 @@ from rockflow.workspace import live_stage
 from test_check_discovery import PASSING
 import test_protected_expectations as pinned
 from test_resume_blocked import Stopped
-from test_verification_coverage import Focused
+import test_verification_coverage as coverage  # Not its classes: a test found through two modules cannot run by itself.
 from test_verification_workflow import approval
 
 
@@ -63,7 +63,7 @@ class RunRecords(unittest.TestCase):
 class BesideTheImplementer(Stopped):
     """The original's suite is held back until the scripted implementer is asked, or for as long as a test says."""
     corrections = 1
-    IVY, TEST = Focused.IVY, pinned.UnchangedFailures.TEST
+    IVY, TEST = coverage.Focused.IVY, pinned.UnchangedFailures.TEST
 
     def setUp(self):
         super().setUp()
@@ -201,7 +201,7 @@ class BesideTheImplementer(Stopped):
         self.assertEqual(seen, [1])
 
 
-class KeptTestFiles(Focused):
+class KeptTestFiles(coverage.Focused):
     """A test file that passed on a tree is not run again for that tree. Everything it depended on must be the same."""
     extra_files = {"tests/test_other.py": PASSING.replace("Counts", "Other"),
                    "tests/test_third.py": PASSING.replace("Counts", "Third")}
@@ -258,6 +258,82 @@ class KeptTestFiles(Focused):
         self.assertFalse(set(self.files) & set(first) - {first[1], "test_requested_label.py"})  # That one is compared too.
         self.assertTrue(row["inventory_complete"])
         self.assertEqual(row["collected"], len(row["unittest_outcomes"]))  # Every test has an outcome of its own.
+
+    def interrupted_after_its_checks(self):
+        """(the run stopped with its checks passed because the reviewer was away, its file of kept checks)."""
+        self.chat = self.ws.create_conversation("nursery")["id"]
+        self.unavailable(self.IVY, pinned.UnchangedFailures.TEST)
+        blocked = self.ws.send(self.chat, approval(self.ws.send(self.chat, pinned.UnchangedFailures.REQUEST)))
+        self.assertIn("Reviewer offline", blocked["error"])
+        return blocked, Path(blocked["checkout"]).parent / "check_results.json"
+
+    def test_an_intact_kept_check_answers_continue(self):
+        for options in (None, {}, dict(workers=1, focused=[self.area])):
+            with self.subTest(options=options):
+                self.configure(**options or {})
+                if options is None:  # The whole suite in one process.
+                    raw = load(self.config)
+                    del raw["checks"][0]["workers"]
+                    save(self.config, raw)
+                blocked, _ = self.interrupted_after_its_checks()
+                if options is not None:
+                    self.limited()
+                again = self.ws.send(self.chat, "continue")
+                self.assertEqual(again["status"], "ready", again.get("error"))
+                self.assertIn("check_reused", self.stages(again))
+                if options is not None:  # The new test is still compared with the original by itself.
+                    self.assertLessEqual(set(self.files), {"test_requested_label.py"})
+                self.assertEqual(again["attempts"][-1]["checks"][0]["unittest_outcomes"],
+                                 blocked["attempts"][-1]["checks"][0]["unittest_outcomes"])
+
+    def test_a_kept_check_that_is_not_complete_evidence_runs_again(self):
+        """Also with a digest that fits: a record must show this very check, complete and passing, by itself."""
+        def lose(row):
+            row["unittest_outcomes"].popitem()
+
+        def lose_and_count(row):
+            lose(row)
+            for name in ("tests_run", "collected"):
+                row[name] = len(row["unittest_outcomes"])
+            row["test_counts"]["passed"] = row["tests_run"]
+
+        def fail(row):
+            next(iter(row["unittest_outcomes"].values()))["status"] = "FAIL"
+        damages = dict(
+            none_run=lambda row: row.update(tests_run=0), lost=lose, lost_and_counted=lose_and_count, failed=fail,
+            skipped=lambda row: row.update(tests_skipped=1), counts=lambda row: row["test_counts"].update(passed=0),
+            code=lambda row: row.update(code=False), error=lambda row: row.update(error="Stopped"),
+            incomplete=lambda row: row.update(inventory_complete=False), command=lambda row: row.update(argv=["true"]),
+            check=lambda row: row.update(check_id="other"), tree=lambda row: row.update(tree="0" * 40),
+            result=lambda row: row.update(result="failed"), started=lambda row: row.update(runner_invoked=False))
+        for name, damage in dict(damages, environment=None, digest=None).items():
+            with self.subTest(name):
+                blocked, path = self.interrupted_after_its_checks()
+                kept = load(path)
+                self.assertTrue(kept)
+                for record in kept.values():
+                    if name == "environment":
+                        record["environment"] = "0" * 64
+                    else:
+                        (damage or damages["none_run"])(record["outcome"])
+                    if name != "digest":
+                        record["digest"] = suites.record_digest(record)
+                save(path, kept)
+                again = self.ws.send(self.chat, "continue")
+                self.assertEqual(again["status"], "ready", again.get("error"))
+                self.assertNotIn("check_reused", self.stages(again))
+                before, after = [run["attempts"][-1]["checks"][0] for run in (blocked, again)]
+                for field in ("tests_run", "tests_skipped", "test_counts", "unittest_outcomes", "tree", "argv", "result"):
+                    self.assertEqual(after[field], before[field], field)
+
+    def test_a_declared_program_that_cannot_be_found_leaves_no_kept_result(self):
+        self.configure(reuse_baseline=["a-program-that-is-not-here"])
+        self.interrupted_after_its_checks()
+        self.limited()
+        again = self.ws.send(self.chat, "continue")
+        self.assertEqual(again["status"], "ready", again.get("error"))
+        self.assertNotIn("check_reused", self.stages(again))
+        self.assertTrue(self.files)
 
     def test_a_damaged_kept_check_runs_again(self):
         for damage in (lambda key: "x", lambda key: {"kept_as": key}):
@@ -494,7 +570,7 @@ class FailedFirst(Stopped):
         save(self.config, raw)
         self.chat = self.ws.create_conversation("nursery")["id"]
 
-    WRONG = dict(Focused.IVY, new='    return text.capitalize().replace("Ivy", "ivy")\n')
+    WRONG = dict(coverage.Focused.IVY, new='    return text.capitalize().replace("Ivy", "ivy")\n')
 
     def corrected(self, *rounds, seconds=0):
         self.use(rounds=[[edit] for edit in rounds])
@@ -518,7 +594,7 @@ class FailedFirst(Stopped):
         self.base = self.repo.head("main")
         self.workers(None)
         wrong = dict(self.WRONG, new='    return text.upper().replace("FERN", "fErn")\n')
-        right = dict(self.WRONG, old=wrong["new"], new=Focused.IVY["new"])
+        right = dict(self.WRONG, old=wrong["new"], new=coverage.Focused.IVY["new"])
         ready = self.corrected(wrong, right)
         self.assertEqual((ready["status"], len(ready["attempts"])), ("ready", 2), ready.get("error"))
 
@@ -559,7 +635,7 @@ class FailedFirst(Stopped):
         self.assertFalse(any("narrowed" in row for attempt in ready["attempts"] for row in attempt["checks"]))
 
 
-class Widened(Focused):
+class Widened(coverage.Focused):
     """The first attempt ran an area file by file. The corrected one needs the whole suite, in one process."""
     corrections = 3
 
@@ -669,7 +745,7 @@ class TimeSpent(unittest.TestCase):
             self.assertEqual(troubleshooting.time_spent(folder, "b"), "")
 
 
-for _name in [name for name in vars(Focused) if name.startswith("test_")]:
+for _name in [name for name in vars(coverage.Focused) if name.startswith("test_")]:
     setattr(KeptTestFiles, _name, None)  # Focused's own tests run once.
     setattr(Widened, _name, None)
 
