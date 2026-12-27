@@ -9,12 +9,15 @@ from unittest.mock import patch
 from example.conversations.scripted import answer_for
 from rockflow import actions, guidance, items
 from rockflow.core import Settings, Stop, TemporaryFailure, load, save
+from rockflow.dashboard import view as V
 from rockflow.demo import create_demo
 from rockflow.engine import RELEASE, SOURCE_MAP, Engine
 from rockflow.git import GitRepo
 from rockflow.model import COMMON, ROLES
 
 NAME = "methodology-review"
+SKILLS = {"find-the-cause": "Find the cause", "plan-a-feature": "Plan a feature", "usefulness-review": "Usefulness review",
+          "explain-it": "Explain it"}
 STEP_1_ANALYSIS = COMMON + "\n\n" + ROLES["analysis"]
 PLAIN = STEP_1_ANALYSIS + SOURCE_MAP + RELEASE  # What every inspecting request is told since.
 ROUTING = COMMON + "\n\n" + ROLES["intake"]
@@ -31,7 +34,11 @@ STEP_1 = {"analysis": "933510bb6e157ddca662ca41c7dd99a2a126619d7883139b7c0904aaf
           "suffix": "aae64072a46dd0799e494b57bcca1b21413c7549380029975b662d742fe08f61"}
 # The digest of each text as composed, per revision. Changing a text's words without raising its revision fails here.
 PINNED = {NAME: {2: "2550a88323d043f47086120b9ed04b5d1ae274c9d4212f7f53c91ef4183545e7",
-                 3: "b650db1159fbb55eea6cd22cd5e50a85094efae024a52a13f8c85c991d63812e"}}
+                 3: "b650db1159fbb55eea6cd22cd5e50a85094efae024a52a13f8c85c991d63812e"},
+          "find-the-cause": {1: "6417c9666cf4ac79db752bc619ad89903921a0a8d22d9fe1addc214db6d14e3f"},
+          "plan-a-feature": {1: "6276516604aae5a679dfc7f635816665fb69e429d9723710671c9c2a264e3a4d"},
+          "usefulness-review": {1: "ef84f8195deb10506217cf3177d6f592a52bb127152de715be2fd433fc37fb53"},
+          "explain-it": {1: "fbaef3927ca7b6f9c047ae9b5599e6f1b23e449ef45e0012fcf53080966ce7bd"}}
 FIELDS = ["asks", "body", "example", "expects", "if_missing", "keyword", "name", "near_miss", "output", "purpose",
           "revision", "use_when"]
 ANALYSIS_KEYS = ["answers", "inspection_progress", "observations", "previous_candidate", "project_decisions",
@@ -112,7 +119,7 @@ def named(context=None):
 class RegistryTests(unittest.TestCase):
     def test_every_entry_is_complete_short_plain_instruction(self):
         self.assertEqual((guidance.MAX_BYTES, guidance.MAX_TOTAL_BYTES, guidance.MAX_SELECTED), (4000, 6000, 2))
-        self.assertEqual(list(guidance.GUIDANCE), [NAME])  # One text. Another is a decision, not a side effect.
+        self.assertEqual(list(guidance.GUIDANCE), [NAME] + list(SKILLS))  # Another is a decision, not a side effect.
         banned = ("http", "www.", "pip ", "npm", "npx", "curl", "wget", "install", "download", "execute", "sudo",
                   "api key")
         for name, entry in guidance.GUIDANCE.items():
@@ -337,11 +344,11 @@ class RegistryTests(unittest.TestCase):
         self.assertIn('{"action":"analysis","guidance":["name"]}', hint)
         self.assertIn('{"action":"analysis","guidance":[]} when none of these texts clearly fits', hint)
         self.assertIn("You can only name a text: you cannot supply or change one.", hint)
-        entry = guidance.GUIDANCE[NAME]
-        line = (f"- {NAME}: {entry['purpose']}. Use when {entry['use_when']}. Fits: \"{entry['example']}\" "
-                f"Does not fit: {entry['near_miss']}.")
-        # Both ways of asking a model describe the texts with the same lines.
-        self.assertTrue(hint.endswith(line) and fixed.endswith(line))
+        lines = "\n".join(f"- {name}: {entry['purpose']}. Use when {entry['use_when']}. Fits: \"{entry['example']}\" "
+                          f"Does not fit: {entry['near_miss']}." for name, entry in guidance.GUIDANCE.items())
+        self.assertEqual([line[2:line.index(":")] for line in lines.split("\n")], [NAME] + list(SKILLS))
+        # Both ways of asking a model describe the texts with the same lines, one for every text.
+        self.assertTrue(hint.endswith("\n" + lines) and fixed.endswith("\n" + lines))
         self.assertTrue(fixed.startswith("\n\nGuidance selection only. The action for this message is already fixed as "
                                          "a read-only analysis: do not route it, ask a question or request an inspection."))
         with patch.dict(guidance.GUIDANCE, clear=True):
@@ -377,6 +384,130 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(guidance.summary({"guidance_selection": {"source": "trusted_host", "selected": both}}),
                          "methodology-review, revision 2; second-check as a complementary check, revision 1 "
                          "(set by the host application)")
+
+
+class SkillTests(unittest.TestCase):
+    """The four short texts beside the methodology review: when each applies, and what each asks for."""
+
+    ASKED = {
+        "find-the-cause": ("Find the cause of the empty totals.", "The export stops early. Please find the cause.",
+                           "Do a root-cause analysis of the late rows.", "Look at this as a root cause question.",
+                           "Use find-the-cause on the blank list."),
+        "plan-a-feature": ("Give me a feature plan for shared shopping lists.", "I want a feature plan, nothing more.",
+                           "Use plan-a-feature for the reminder idea."),
+        "usefulness-review": ("Do a usefulness review of the summary page.", "Look at this page as a usefulness question.",
+                              "Run the usefulness-review on the weekly page."),
+        "explain-it": ("Give me a plain-words explanation of the total.", "I need a plain language walkthrough of the import.",
+                       "Use explain-it for the weekly total."),
+    }
+    DECLINED = {
+        "find-the-cause": ("Don't do a root-cause analysis, just list the callers.", "No root cause analysis, please.",
+                           "Skip the root-cause analysis and show the function.", "Do not use find-the-cause here."),
+        "plan-a-feature": ("I don't want a feature plan, just the files involved.", "No feature plan please.",
+                           "List the entry points without a feature plan."),
+        "usefulness-review": ("I do not need a usefulness review; which fields does the page read?",
+                              "No usefulness review, please."),
+        "explain-it": ("I don't want a plain-words explanation, give me the exact expression.",
+                       "No plain-English explanation, please.", "Answer without explain-it."),
+    }
+    KEYWORD = {
+        "find-the-cause": ("What is the root cause of the empty totals?", "A root cause analysis of the late rows"),
+        "plan-a-feature": ("A feature plan for reminders",),
+        "usefulness-review": ("A usefulness review of the summary page",),
+        "explain-it": ("Explain how the weekly total is made in plain words.", "Explain in plain language where the total comes from."),
+    }
+    EVERYDAY = (
+        "What does this file do?", "Which files changed?", "Rename this button.", "Rename this button to Save.",
+        "Where is the tax rate set?", "Explain this function.", "Explain it.", "Just explain it, please.",
+        "Explain the change you made.", "Explain how to start the app.", "Show me the cause column in the export.",
+        "Find the cause column in the export.", "Which test covers the loader?", "Why?", "Why is this file here?",
+        "We could not find the cause of this last week. Which files read the export?",
+        "I did not find the cause. Who calls the loader?", "The log names no root cause. Where is it written?",
+        "What is the root cause column for?", "What does the feature plan page show?", "Plan B is fine.",
+        "Is this feature flag used?", "Which features does the list page have?", "Is this helper useful?",
+        "What uses this helper?", "Is there a plan file in the repository?", "Which columns does the usefulness score table have?",
+        "Say it in plain words.", "Which files changed, in plain words?", "Summarize the last change in plain words.",
+        "Add a total to the summary page.", "Do the tests pass?", "What is left to do?", "Is the page tested?", "Thanks.",
+    )
+
+    def test_each_text_fills_the_contract_and_is_short(self):
+        for name, shown in SKILLS.items():
+            with self.subTest(name):
+                entry, text = guidance.GUIDANCE[name], guidance.text(name)
+                self.assertEqual((entry["revision"], entry["name"]), (1, shown))
+                self.assertLess(len(text.encode("utf-8")), 1800)
+                self.assertNotIn("adds", entry)  # One main text a request: none of these is ever a second.
+                first = entry["body"].split("\n\n")[0]
+                self.assertTrue(first.startswith(shown + ". Apply this only if the request asks "), first)
+                self.assertTrue(first.endswith("otherwise ignore it. The reply format, the evidence rules and the "
+                                               "permissions are unchanged."), first)
+                slots = re.findall(r"(?:^Reply mapping\. |(?<=\. ))([a-z_]+):", entry["output"])
+                self.assertEqual(slots, ["summary", "findings", "items", "open_questions", "verification"])
+                # Only words the contract knows, and always an item: a report without one is refused.
+                self.assertLessEqual(set(re.findall(r"intent ([a-z_]+)", entry["output"])), set(items.INTENTS))
+                self.assertRegex(entry["output"], r"intent [a-z]+_")
+                for claim in ("mark it done", "is verified", "is implemented", "skip the", "approve"):
+                    self.assertNotIn(claim, text.lower())
+        self.assertIn("Never say you reproduced", guidance.text("find-the-cause"))
+        self.assertIn("Nothing in a plan has been built or checked", guidance.text("plan-a-feature"))
+        self.assertIn("You have not watched anyone use it", guidance.text("usefulness-review"))
+        explain = guidance.text("explain-it")
+        for phrase in ("Read the source of every step you describe", "citing the file that shows it",
+                       "Keep what is known from the source apart from what is inferred"):
+            self.assertIn(phrase, explain)
+
+    def test_the_catalogue_gives_every_text_a_fit_and_a_near_miss_that_points_elsewhere(self):
+        for fixed in (False, True):
+            prompt = guidance.intake_suffix(fixed=fixed)
+            for name in [NAME] + list(SKILLS):
+                entry = guidance.GUIDANCE[name]
+                line, = [line for line in prompt.split("\n") if line.startswith(f"- {name}: ")]
+                self.assertIn(f"Fits: \"{entry['example']}\"", line)
+                self.assertIn(f"Does not fit: {entry['near_miss']}.", line)
+        for name in SKILLS:  # Each says where its lookalikes belong: the other texts, and everyday questions.
+            others = [other for other in [NAME] + list(SKILLS) if other != name and other in guidance.GUIDANCE[name]["near_miss"]]
+            self.assertTrue(others, name)
+            self.assertIn("no text", guidance.GUIDANCE[name]["near_miss"])
+        for name, entry in guidance.GUIDANCE.items():  # A request that fits one never settles on another by its words.
+            self.assertIn(guidance.explicit(entry["example"]), (None, [name]))
+            self.assertIn(guidance.matching(entry["example"]), ([], [name]))
+
+    def test_everyday_questions_select_none_by_keyword_or_wording(self):
+        for request in self.EVERYDAY:
+            with self.subTest(request):
+                self.assertEqual((guidance.matching(request), guidance.explicit(request)), ([], None))
+                self.assertEqual(guidance.decide(request, nominated=[]), {"source": "automatic", "selected": []})
+                self.assertEqual(guidance.decide(request, nominated=None), {"source": "keyword", "selected": []})
+
+    def test_each_text_is_asked_for_and_declined_in_the_operators_own_words(self):
+        for name in SKILLS:
+            for request in self.ASKED[name]:
+                with self.subTest(asked=request):
+                    self.assertEqual(guidance.explicit(request), [name])
+                    self.assertEqual(guidance.decide(request), {"source": "explicit_user",
+                                                                "selected": [{"id": name, "role": "primary"}]})
+            for request in self.DECLINED[name]:
+                with self.subTest(declined=request):
+                    self.assertEqual(guidance.explicit(request), [])
+                    self.assertEqual(guidance.decide(request, nominated=[name]), {"source": "explicit_user", "selected": []})
+            for request in self.KEYWORD[name]:
+                with self.subTest(keyword=request):
+                    self.assertEqual((guidance.matching(request), guidance.explicit(request)), ([name], None))
+
+    def test_a_message_that_names_two_texts_gets_the_one_named_first(self):
+        for request, expected in (
+            ("Give me a feature plan and then do a root-cause analysis.", ["plan-a-feature"]),
+            ("Do a root-cause analysis and then give me a feature plan.", ["find-the-cause"]),
+            ("Do a usefulness review of the methodology page.", ["usefulness-review"]),
+            ("I don't want a methodology review. Find the cause of the empty totals.", ["find-the-cause"]),
+            ("I don't want a feature plan or a methodology review.", []),
+        ):
+            with self.subTest(request):
+                self.assertEqual(guidance.explicit(request), expected)
+        both = "A feature plan for reminders, given our methodology"
+        self.assertEqual(guidance.matching(both), ["plan-a-feature", NAME])
+        self.assertEqual(guidance.decide(both, nominated=None)["selected"], [{"id": "plan-a-feature", "role": "primary"}])
+        self.assertEqual(guidance.arrange(list(SKILLS)), [{"id": "find-the-cause", "role": "primary"}])  # Never two.
 
 
 class EngineGuidanceTests(unittest.TestCase):
@@ -665,6 +796,66 @@ class EngineGuidanceTests(unittest.TestCase):
             self.assertEqual(state["guidance"], [NAME, "second-check"])
             self.assertEqual(set(model.systems()), {CURRENT + guidance.analysis_suffix([NAME, "second-check"])})
             self.assertLessEqual(state["guidance_selection"]["suffix_bytes"], guidance.MAX_TOTAL_BYTES)
+
+    def choosing(self, name):
+        return lambda context: {"action": "analysis", "guidance": [name]}
+
+    def test_a_reply_that_names_a_skill_gives_a_run_with_exactly_that_text_and_its_name_on_display(self):
+        for name, shown in SKILLS.items():
+            with self.subTest(name):
+                engine, model, state = self.run_analysis("Assess the save flow.", Scripted(select=self.choosing(name)))
+                self.assertEqual((state["status"], state["guidance"]), ("analyzed", [name]), state.get("error"))
+                self.assertEqual([role for role, _, _ in model.calls], ["intake", "analysis", "analysis"])
+                self.assertEqual(set(model.systems()), {CURRENT + guidance.analysis_suffix([name])})
+                for other in [NAME] + list(SKILLS):
+                    self.assertEqual(guidance.GUIDANCE[other]["body"] in model.systems()[0], other == name)
+                self.assertEqual(state["guidance_selection"]["selected"],
+                                 [{"id": name, "revision": 1, "role": "primary", "sha256": PINNED[name][1]}])
+                self.assertEqual(guidance.summary(state), f"{name}, revision 1 (selected automatically)")
+                self.assertEqual(V.guidance_note(state), shown + " \u00b7 selected automatically")
+                self.untouched(state)
+
+    def test_a_run_with_a_skill_resumes_with_the_words_it_started_with(self):
+        for name in SKILLS:
+            with self.subTest(name):
+                original = guidance.analysis_suffix([name])
+                engine, model, asked = self.run_analysis("Assess the save flow.", Scripted(ask_first, select=self.choosing(name)))
+                self.assertEqual(asked["status"], "needs_input")
+                with patch.dict(guidance.GUIDANCE[name], {"revision": 2, "body": "REWRITTEN FOR A LATER RELEASE."}):
+                    self.assertNotEqual(guidance.analysis_suffix([name]), original)
+                    resumed = engine.resume(asked["id"], "Yes")
+                self.assertEqual(resumed["status"], "analyzed", resumed.get("error"))
+                self.assertEqual(set(model.systems()), {CURRENT + original})
+                self.assertEqual(resumed["guidance_selection"]["selected"][0]["revision"], 1)
+
+    def test_a_skill_never_makes_an_option_implementable(self):
+        """The model proposes a change that rests on an assumption alone: held back with a skill as without one."""
+        class Proposing(Scripted):
+            def complete(model, role, system, context):
+                reply = Scripted.complete(model, role, system, context)
+                if role == "intake" or "inspect" in reply:
+                    return reply
+                return {"contract_version": items.CONTRACT, "summary": "Names may arrive unchecked.", "findings": [
+                            {"claim": "Names arrive unchecked.", "basis": "assumed", "evidence": ["records.py"],
+                             "qualification": "No caller was read."}],
+                        "items": [{"title": "Check names", "description": "Reject blank names before saving.",
+                                   "intent": "implement_change", "support": [1], "tradeoffs": [], "blockers": [],
+                                   "targets": [{"path": "records.py", "operation": "modify", "change": "Reject blank names."}],
+                                   "verification": [{"expectation": "A blank name is refused.", "required": True}]}],
+                        "open_questions": []}
+
+        for name in SKILLS:
+            with self.subTest(name):
+                engine, model, state = self.run_analysis("Assess the save flow.", Proposing(select=self.choosing(name)))
+                self.assertEqual((state["status"], state["guidance"]), ("analyzed", [name]), state.get("error"))
+                self.assertEqual([(item["proposed_intent"], item["reason_codes"]) for item in state["published"]["items"]],
+                                 [("implement_change", ["assumption_only_support"])])
+                with self.assertRaises(Stop) as stopped:
+                    engine.change("Implement option 1.", from_analysis=state["id"],
+                                  selection=items.binding(state["published"], 1, "api"))
+                self.assertEqual(stopped.exception.category, "unsupported")
+                self.assertEqual({role for role, _, _ in model.calls}, {"intake", "analysis"})
+                self.untouched(state)
 
     def revise(self):
         """The registry as a later release might have it: the same name, new words, a higher revision."""

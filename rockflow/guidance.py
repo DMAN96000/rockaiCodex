@@ -11,7 +11,8 @@ that resumes or retries carries the text it started with even after this file ch
 The texts are written for RockFlow. `methodology-review` restates, in its own words, common practice for
 reviewing an analytical method: keep kinds of statement apart, start from the simplest credible baseline, fix
 the measure and the difference that matters before running anything, and look for the usual ways a method
-misleads.
+misleads. The four short texts beside it (find the cause, plan a feature, usefulness review, explain it) each serve
+one everyday kind of analysis; a question that is none of these gets ordinary analysis.
 """
 from hashlib import sha256
 import re
@@ -50,6 +51,81 @@ For each weakness give the location, what you saw, the consequence and a feasibl
 _STEP_1_OUTPUT = """Reply mapping. summary: the verdict, what is done well and the most important weakness, in two or three sentences. findings: at most six, one or two sentences each; weaknesses go here. recommendation: your next step and why. alternatives: at most two other options. tradeoffs: one per option, in option order. open_questions: up to four experiments first, numbered "Experiment 1:", "Experiment 2:", then anything only the user can answer. verification: one sentence naming the experiment to run first, or what to check if you propose none."""
 _METHOD_OUTPUT = """Reply mapping. summary: the verdict, what is done well and the most important weakness, in two or three sentences. findings: at most six, one or two sentences each; weaknesses go here. items: your recommended next step first, then at most two other options, each with its own tradeoffs; an experiment is an item with intent prepare_evaluation. open_questions: up to four experiments first, with kind experiment, then anything only the user can answer, with kind question. verification: one sentence naming the experiment to run first, or what to check if you propose none."""
 
+_UNCHANGED = "otherwise ignore it. The reply format, the evidence rules and the permissions are unchanged."
+
+_CAUSE = "Find the cause. Apply this only if the request asks why something goes wrong or behaves as it does; " + _UNCHANGED + """
+
+1. State what happens, what was expected, and where that expectation comes from.
+
+2. Start where it shows and trace back through callers, conditions, defaults, data and configuration to the first step that makes it so.
+
+3. Consider at least one other explanation. Say what in the source rules it out or leaves it open.
+
+4. Keep proven apart from likely. Source proves what the code does with an input; that this input occurred is only likely unless a supplied record shows it. Never say you reproduced or repaired anything.
+
+5. Name the smallest check that would settle what is left or, if the cause is proven, the smallest fix, made at the cause and not where it shows."""
+_CAUSE_OUTPUT = """Reply mapping. summary: the cause, or the likeliest one, and whether it is proven or likely. findings: the chain from cause to symptom, one step each, with the matching basis. items: first the check, with intent collect_evidence, or the fix, with intent implement_change, if the cause is proven; at most one more. open_questions: what only someone who saw it can answer. verification: what you would see if this is the cause."""
+
+_PLAN = "Plan a feature. Apply this only if the request asks what to build or in what order; " + _UNCHANGED + """
+
+1. Say who needs it and what they could then do. If a choice only the user can make changes the first piece, return only a question.
+
+2. Read what exists: the entry points, data and tests it would touch, and anything that already does part of it.
+
+3. Cut the smallest first piece that is useful alone. Order the rest by what depends on what, and name what to leave out.
+
+4. For each piece say what it touches, the main risk (saved data, existing callers, behavior people rely on) and what done looks like: a result someone could observe.
+
+5. Nothing in a plan has been built or checked. Write it as proposed."""
+_PLAN_OUTPUT = """Reply mapping. summary: the first piece, why it comes first, and the order after it. findings: what exists today that shapes the plan. items: the first piece first, with intent implement_change only if you read the files it modifies; later pieces that wait for it with intent discuss_or_clarify, naming what they wait for. Put risks in tradeoffs and what done looks like in the item's verification. open_questions: decisions left to the user. verification: how to tell that the whole feature serves its purpose."""
+
+_USEFUL = "Usefulness review. Apply this only if the request asks whether a page, report or feature helps the people who use it; " + _UNCHANGED + """
+
+1. Name who uses it, when, and the decision or action it should support. You have not watched anyone use it: unless the source or the user says so, that is assumed.
+
+2. Read what it shows and offers, from its data to the screen.
+
+3. Follow that person through one real use. Does it tell them what needs attention, why, and what to do next, or only display information? Point to what serves the decision and what does not.
+
+4. Name what is missing: a comparison, a reason, an order, a warning about absent data, a next action. Check whether the data for it already exists.
+
+5. Pick the one improvement that would help most. Keep to usefulness: leave style and code quality aside unless they block the use."""
+_USEFUL_OUTPUT = """Reply mapping. summary: whom it helps to decide or do what, or that it only informs, and the biggest gap. findings: what it does today, and each gap with its consequence for the user. items: the best next improvement first, with intent implement_change only if you read the files it modifies, otherwise discuss_or_clarify; then at most two others. open_questions: what only its users can answer. verification: what a user could do afterwards that they cannot do now."""
+
+_EXPLAIN = "Explain it. Apply this only if the request asks how something works or where a value comes from; " + _UNCHANGED + """
+
+1. Read the source of every step you describe. A name, comment or document is a lead, not proof of what the code does.
+
+2. Trace one path from input to output: where the value enters, each step that changes, filters or defaults it, and where it is shown or saved. Name the file and function at each step.
+
+3. Use plain words, and explain a needed term once. If numbers help, use a small made-up example and say it is made up.
+
+4. Keep what is known from the source apart from what is inferred. Say where the trail ends: outside data, configuration or a service you cannot see.
+
+5. Explain; do not review. Mention a defect only if the explanation is wrong without it."""
+_EXPLAIN_OUTPUT = """Reply mapping. summary: the direct answer, in a few plain sentences. findings: the steps in order, one each, citing the file that shows it; basis observed for what you read, inferred for what follows from it. items: one, with intent discuss_or_clarify: the part worth looking at next, or collect_evidence for a step you could not read. Propose no change unless asked. open_questions: only what the source cannot settle; otherwise empty. verification: how the reader can check the answer in the source."""
+
+
+# Where a phrase ends as a request does, so that a page, column or file named after it does not count as one.
+_END = r"(?=\s*(?:[.,;:!?]|$)|\s+(?:of|for|and|but|or|here|now|please)\b)"
+
+
+def _words(pattern):
+    return re.compile(pattern, re.IGNORECASE)
+
+
+def _asks(name, noun, more=""):
+    """The operator asking for a text by what it is called: "do a <noun>" or "use <name>"."""
+    return _words(r"\b(?:do|run|give\s+me|want|need)\s+an?\s+(?:" + noun + ")" + _END
+                  + r"|\b(?:use|run|apply)\s+(?:the\s+)?" + name + r"\b" + more)
+
+
+_CAUSE_NOUN = r"root[- ]cause\s+(?:analysis|review|investigation)"
+_PLAN_NOUN = r"feature\s+plan"
+_USEFUL_NOUN = r"usefulness\s+(?:review|check)"
+_PLAIN = r"\bin\s+plain\s+(?:words|english|language)\b"
+_EXPLAIN_NOUN = r"plain[- ](?:words|english|language)\s+(?:explanation|walkthrough)"
+
 # Each entry: revision (raise it with any change to the words below), a display name, what it is for, when it
 # applies, one request that fits and one that looks close but does not, the evidence it expects and what to say
 # without it, a narrow keyword for when no model chose, the operator's own way of asking for it, the body, and
@@ -74,6 +150,71 @@ GUIDANCE = {
                            r"|\b(?:do|run|give\s+me|want|use|apply|need)\s+an?\s+methodolog\w*\s+review\b", re.IGNORECASE),
         "body": _METHOD,
         "output": _METHOD_OUTPUT,
+    },
+    # The near misses keep these four apart from each other, from the text above and from everyday questions.
+    "find-the-cause": {
+        "revision": 1,
+        "name": "Find the cause",
+        "purpose": "traces why something goes wrong or behaves as it does back to its cause",
+        "use_when": "the message reports a wrong or surprising result and asks why",
+        "example": "Why does the monthly total stay empty for some shops?",
+        "near_miss": "Where does the monthly total come from? (nothing is wrong: explain-it), or Why is this file here? "
+                     "(a quick question: no text)",
+        "expects": "the code from where the behavior shows back to its cause",
+        "if_missing": "name the step you could not follow and what would show it",
+        "keyword": _words(r"\b" + _CAUSE_NOUN + _END + r"|\bwhat(?:['\u2019]s|\s+is|\s+was)\s+the\s+root\s+cause" + _END
+                          + r"|\bfind-the-cause\b"),
+        # "We could not find the cause" reports something. Only an instruction asks for the text.
+        "asks": _asks("find-the-cause", _CAUSE_NOUN,
+                      r"|(?:(?:^|[.!?;:])\s*|\bplease\s+)find\s+the\s+(?:root\s+)?cause" + _END
+                      + r"|\b(?:as|like)\s+an?\s+root[- ]cause\s+(?:problem|question)\b"),
+        "body": _CAUSE,
+        "output": _CAUSE_OUTPUT,
+    },
+    "plan-a-feature": {
+        "revision": 1,
+        "name": "Plan a feature",
+        "purpose": "plans what to build and in what order, starting with the smallest useful piece",
+        "use_when": "the message describes something new and asks what to build, what comes first or how to split it",
+        "example": "We want shared shopping lists. What should we build first, and what can wait?",
+        "near_miss": "Is the list page any good as it is? (usefulness-review), or Add a Share button (a change to make: no text)",
+        "expects": "the entry points, data and tests the feature would touch",
+        "if_missing": "say what you did not find and which part of the plan rests on it",
+        "keyword": _words(r"\b" + _PLAN_NOUN + _END + r"|\bplan-a-feature\b"),
+        "asks": _asks("plan-a-feature", _PLAN_NOUN),
+        "body": _PLAN,
+        "output": _PLAN_OUTPUT,
+    },
+    "usefulness-review": {
+        "revision": 1,
+        "name": "Usefulness review",
+        "purpose": "judges whether a page, report or feature helps its user decide or act",
+        "use_when": "the message asks whether something that exists is useful to its users, or what would make it more useful",
+        "example": "Does the weekly summary page help a shop owner decide anything?",
+        "near_miss": "Is the way the summary score is calculated sound? (methodology-review), or What does the summary page "
+                     "show? (a quick question: no text)",
+        "expects": "the code that builds and displays the page or feature, and its data",
+        "if_missing": "say which part you could not read and judge only the rest",
+        "keyword": _words(r"\b" + _USEFUL_NOUN + _END + r"|\busefulness-review\b"),
+        "asks": _asks("usefulness-review", _USEFUL_NOUN, r"|\b(?:as|like)\s+an?\s+usefulness\s+(?:problem|question)\b"),
+        "body": _USEFUL,
+        "output": _USEFUL_OUTPUT,
+    },
+    "explain-it": {
+        "revision": 1,
+        "name": "Explain it",
+        "purpose": "explains in plain words how something works or where a number comes from, step by step from its source",
+        "use_when": "the message asks to be walked through several steps, or how a value shown somewhere is made",
+        "example": "Where does the weekly total on the summary page come from?",
+        "near_miss": "Why is the weekly total wrong? (find-the-cause), or What does this file do? and Which files changed? "
+                     "(quick questions: no text)",
+        "expects": "the source of each step from input to output",
+        "if_missing": "say at which step the source stops and leave the rest unexplained",
+        "keyword": _words(r"\b" + _EXPLAIN_NOUN + _END + r"|\bexplain\s+(?:how(?!\s+to\b)|where)\b[^.?!\n]{0,160}?" + _PLAIN
+                          + r"|\bexplain\s+" + _PLAIN + r"\s+(?:how(?!\s+to\b)|where)\b|\bexplain-it\b"),
+        "asks": _asks("explain-it", _EXPLAIN_NOUN),
+        "body": _EXPLAIN,
+        "output": _EXPLAIN_OUTPUT,
     },
 }
 
@@ -169,12 +310,16 @@ def arrange(names):
 
 
 def matching(request):
-    """Names whose narrow keyword appears in the request."""
-    return [name for name, entry in GUIDANCE.items() if isinstance(request, str) and entry["keyword"].search(request)]
+    """Names whose narrow keyword appears in the request, the one that appears first in it first."""
+    if not isinstance(request, str):
+        return []
+    found = [(match.start(), name) for name, entry in GUIDANCE.items() for match in [entry["keyword"].search(request)] if match]
+    return [name for _, name in sorted(found, key=lambda item: item[0])]
 
 
 def explicit(request):
     """What the operator asked for in their own words: [] for ordinary analysis, [name] for a text, else None.
+    Of two texts asked for, the one named first.
 
     Declining a text is a choice of none too, and as final: "no methodology review, please" is not undone by
     the keyword in it or by a selector's reply.
@@ -183,17 +328,20 @@ def explicit(request):
         return None
     if _ORDINARY.search(request):
         return []
-    declined = False
+    declined, asked = False, []
     for name, entry in GUIDANCE.items():
         for match in entry["asks"].finditer(request):
             before = request[:match.start()]
             if _ASIDE.search(before):
                 continue  # "Why not do a methodology review?" neither asks for the text nor declines it.
             if not _NEGATED.search(before):
-                return [name]
+                asked.append((match.start(), name))
+                break
             declined = True
         declined = declined or any(_DECLINED.search(request[:match.start()]) and not _ASIDE.search(request[:match.start()])
                                    for match in entry["keyword"].finditer(request))
+    if asked:
+        return [min(asked)[1]]
     return [] if declined else None
 
 

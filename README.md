@@ -580,28 +580,42 @@ again". A cited read-only input outside the commit cannot be compared at all,
 so it is never reported as unchanged and must be read again as well.
 
 **Specialist guidance.** An analysis can carry a short guidance text that the
-engine owns. The one text is `methodology-review`, for questions such as
-whether a method is sound, what its weaknesses are and which experiments would
-test an alternative. It is chosen the same way wherever an analysis starts:
+engine owns. An analysis carries one of these at most, and an everyday question
+such as "what does this file do?" is meant to carry none:
+
+| Text | For |
+| --- | --- |
+| `methodology-review` | Whether a method is sound, its weaknesses, and which experiments would test an alternative |
+| `find-the-cause` | Why something goes wrong: the chain back to its cause, and what is proven or only likely |
+| `plan-a-feature` | What to build and in what order, from the smallest useful piece |
+| `usefulness-review` | Whether a page or feature helps its user decide or act, and the best next improvement |
+| `explain-it` | How something works or where a number comes from, in plain words, step by step from the source |
+
+A text is chosen the same way wherever an analysis starts:
 
 - You can ask for it or decline it in your own words. "Review this as a
   measurement problem" or "focus on methodology" selects it. "Use ordinary
   analysis, not a specialist review", "no methodology review, please" and "I
   don't want a methodology review" select none, and that is final: neither
-  the word "methodology" in the message nor the model can bring it back.
+  the word "methodology" in the message nor the model can bring it back. "Do a
+  root-cause analysis", "give me a feature plan", "do a usefulness review" and
+  "give me a plain-words explanation" work the same way, and so does the name:
+  "use explain-it". Of two texts asked for, the one named first is used.
 - Otherwise the model that routes messages names the text that fits, or none.
   A message that starts with "Analysis only." is fixed as a read-only analysis
   first. One small call then asks only which text fits, and nothing else in
   its reply is read. It is a single call and is never repeated.
   `python -m rockflow analyze` does the same.
-- If that reply names nothing at all, or the call fails, the text applies when
-  the request contains "methodology" or another word from that stem. If the
-  provider reports a rate limit on that call, the analysis stops like any
-  rate-limited call, with nothing chosen yet, and `talk continue` asks again.
+- If that reply names nothing at all, or the call fails, a text applies only when
+  the request contains its narrow keyword: "methodology" or another word from that
+  stem, "root-cause analysis", "feature plan", "usefulness review", or "explain
+  how ... in plain words". If the provider reports a rate limit on that call,
+  the analysis stops like any rate-limited call, with nothing chosen yet, and
+  `talk continue` asks again.
 
-The text is added to the analysis instructions for that one run. It asks for
-findings labelled Observed, Inferred or Assumed and for proposed experiments,
-which appear among the open questions as "Experiment N:". It also says what
+The text is added to the analysis instructions for that one run. The
+methodology review asks for findings labelled Observed, Inferred or Assumed
+and for proposed experiments, which appear among the open questions as "Experiment N:". Every text says what
 evidence it expects and what to report when that is missing. The reply format,
 the source citations and the limits above are unchanged, and nothing is
 executed. A finding labelled Assumed still cites a file, but the file is where

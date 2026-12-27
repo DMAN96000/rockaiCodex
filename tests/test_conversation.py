@@ -294,6 +294,34 @@ class ConversationTests(unittest.TestCase):
         self.assertTrue(all("guidance" not in context for _, context in seen))  # The context file is unchanged.
         self.assertFalse(GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*"))
 
+    def test_one_routing_call_picks_a_short_text_or_none_for_an_everyday_question(self):
+        from rockflow import guidance
+        actual = JourneyModel.complete
+        calls = []
+
+        def route(model, role, system, context):
+            calls.append((role, system))
+            if role == "intake":
+                return {"action": "analysis", "guidance": ["explain-it"] if "come from" in context["message"] else []}
+            return actual(model, role, system, {**context, "request": ASSESS})
+
+        with patch.object(JourneyModel, "complete", route):
+            shown = self.talk("Where does the status shown in this tracker come from?", "tracker")
+            explained, first = current(self.root), list(calls)
+            calls.clear()
+            quiet = self.talk("What does tracker.py do?", "tracker", fresh=True)
+            everyday = current(self.root)
+        self.assertEqual((explained["status"], explained["guidance"]), ("analyzed", ["explain-it"]))
+        self.assertIn("Guidance: explain-it, revision 1 (selected automatically)", shown)
+        self.assertEqual((everyday["status"], everyday["guidance_selection"]), ("analyzed", {"source": "automatic", "selected": []}))
+        self.assertNotIn("Guidance:", quiet)
+        # The routing call is the only extra one either way, and an everyday question carries no text at all.
+        self.assertEqual([role for role, _ in first], ["intake", "analysis", "analysis"])
+        self.assertEqual([role for role, _ in calls], ["intake", "analysis", "analysis"])
+        suffix = guidance.analysis_suffix(["explain-it"])
+        self.assertEqual({system for role, system in first if role == "analysis"},
+                         {system + suffix for role, system in calls if role == "analysis"})
+
     def test_methodology_review_is_guided_and_hands_off_through_the_normal_flow(self):
         from example.conversations.scripted import METHOD
         from rockflow.conversation import project
