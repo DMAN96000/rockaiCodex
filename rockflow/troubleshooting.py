@@ -1,4 +1,5 @@
 """Share-safe troubleshooting evidence at the engine's adapter boundary."""
+from collections import Counter
 from datetime import datetime
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
@@ -328,6 +329,8 @@ def _activity(directory):
                 if not isinstance(event, dict) or not isinstance(event.get("stage"), str):
                     raise ValueError("Invalid event")
                 stage = event["stage"]
+                if event.get("beside"):
+                    continue  # The original's checks beside a model call are no answer to it. See time_spent.
                 at = _timestamp(event.get("time"))
                 role = _fixed(event.get("role"), ROLES)
                 step = _LOCAL_STEPS.get(stage)
@@ -375,6 +378,68 @@ def _activity(directory):
     except (OSError, ValueError, RecursionError):
         lines.append("Event history incomplete or unavailable.")
     return [f"Last recorded activity: {last}", *lines]
+
+
+def _spent(seconds):
+    seconds = round(seconds)
+    return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
+
+
+def time_spent(directory, base):
+    """Where a run's time went, in one line, from the times in its event log. "" when the log cannot be read."""
+    try:
+        with (Path(directory) / "events.jsonl").open("rb") as stream:
+            return _time_spent(stream, base)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return ""
+
+
+def _time_spent(lines, base):
+    names = {"plan": "planning", "implement": "writing", "review": "review"}
+    spent, first, last = Counter(), None, None
+    calling = waiting = stopped = overlap = ended = None
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue  # A crash can cut a line short.
+        at, stage = datetime.fromisoformat(event["time"]), event["stage"]
+        first, last = first or at, at
+        if stage == "check_result" and event.get("elapsed_seconds"):
+            spent["original" if event.get("tree") == base else "candidate"] += event["elapsed_seconds"]
+        if event.get("beside"):
+            ended = at if stage == "check_result" else None
+            continue
+        if stage == "original_beside":
+            overlap = overlap or at
+        elif overlap and stage in ("original_wait", "original_measured"):
+            spent["overlap"] += max(0, ((ended or at) - overlap).total_seconds())
+            overlap = None
+        if calling and stage != "waiting":
+            spent[names.get(calling[0], "other model calls")] += (at - calling[1]).total_seconds()
+            calling = None
+        if stage == "model_call":
+            calling = event.get("role"), at
+        elif stage == "waiting":
+            limited = str(event.get("waiting_for")).endswith("_per_minute")
+            calling, waiting = None, (at, event.get("role"), "waiting for " + ("a rate limit" if limited else "another project"))
+        elif stage == "waited" and waiting:
+            spent[waiting[2]] += (at - waiting[0]).total_seconds()
+            calling, waiting = (waiting[1], at) if waiting[1] else None, None
+        if stopped:  # The operator was asked, or decided when to go on. That is not the run's time.
+            spent["stopped"] += (at - stopped).total_seconds()
+        stopped = at if stage in ("needs_input", "blocked", "interrupted") else None
+        overlap = None if stopped else overlap
+    spent["overlap"] = min(spent["overlap"], spent["original"])  # A check that was ended has no time of its own.
+    if first is None:
+        return ""
+    parts = [f"Time: {_spent((last - first).total_seconds() - spent['stopped'])} in all"]
+    for key, label in (*((name, name) for name in names.values()), ("other model calls",) * 2, ("original", "original's checks"),
+                       ("candidate", "candidate's checks"), ("waiting for another project",) * 2, ("waiting for a rate limit",) * 2):
+        if spent[key]:
+            parts.append(f"{label} {_spent(spent[key])}" + (
+                f", {_spent(spent['overlap'])} of it while the change was written" if key == "original" and spent["overlap"] else ""))
+    return " | ".join(parts)
 
 
 _RETRY_OUTCOMES = {"retried": "retried", "exhausted": "not retried: retry limit reached",
@@ -448,6 +513,9 @@ def bundle(run, *, turn_directory=None, run_directory=None):
     for label, directory in (("Turn activity", turn_directory), ("Run activity", run_directory)):
         if directory is not None:
             lines.extend(("", label, *_activity(directory)))
+    spent = time_spent(run_directory, run.get("base")) if run_directory is not None else ""
+    if spent:
+        lines.append(spent)
     if status == "blocked":
         diagnostic = recorded_runner_failure(run)
         if diagnostic:

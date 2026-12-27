@@ -46,8 +46,37 @@ class _Request:
             self._shared._turn.notify_all()
 
 
+TURN_SECONDS = 30  # How long a check of several test files keeps its place while another project's check waits.
+
+
+class _Turn:
+    """The place of a running check. Between two of its test files it can let another project's check go first, so a
+    short check does not wait for the whole of a long one."""
+
+    def __init__(self, shared, waiting, ended):
+        self._shared, self._waiting, self._ended = shared, waiting, ended
+        self.held, self.waited, self._since = True, 0.0, shared._clock()
+
+    def wanted(self):
+        """Whether another check waits and this one has had its turn. Changing often would leave workers idle."""
+        with self._shared._turn:
+            return bool(self._shared._line["checks"]) and self._shared._clock() - self._since >= self._shared._turn_seconds
+
+    def give(self):
+        """Give the place up and wait in line for it again. Returns the seconds that took, which are not the check's."""
+        began = self._shared._clock()
+        self.held = False
+        self._shared._leave("checks")
+        self._shared._enter("checks", self._waiting, ended=self._ended)
+        self.held, self._since = True, self._shared._clock()
+        paused = self._since - began
+        self.waited += paused
+        return paused
+
+
 class Capacity:
-    def __init__(self, clock=time.monotonic, poll=1.0):
+    def __init__(self, clock=time.monotonic, poll=1.0, turn_seconds=TURN_SECONDS):
+        self._turn_seconds = turn_seconds
         self._turn = threading.Condition()
         self._clock, self._poll = clock, poll
         self._limits = dict(DEFAULTS)
@@ -80,14 +109,16 @@ class Capacity:
                 return "tokens_per_minute"
         return None
 
-    @contextmanager
-    def _place(self, kind, waiting, tokens=0):
+    def _enter(self, kind, waiting, tokens=0, ended=None):
+        """Wait for a place and take it. ended, when given, is asked about once a second and stops a wait nobody needs."""
         ticket, told, row = object(), None, None
         with self._turn:
             line = self._line[kind]
             line.append(ticket)
             try:
                 while True:
+                    if ended and ended():
+                        raise Stop("This check is no longer needed.")
                     short = self._short(kind, tokens) if line[0] is ticket else kind
                     if short is None:
                         break
@@ -111,22 +142,36 @@ class Capacity:
         try:
             if told is not None:
                 waiting(None)
-            yield row
-        finally:
-            with self._turn:
-                self._used[kind] -= 1
-                self._turn.notify_all()
+        except BaseException:
+            self._leave(kind)
+            raise
+        return row
+
+    def _leave(self, kind):
+        with self._turn:
+            self._used[kind] -= 1
+            self._turn.notify_all()
 
     @contextmanager
     def model(self, request_bytes, waiting):
         """One model request of about this size. waiting(limit) is called once if it has to wait, then
         waiting(None) once it goes on."""
-        with self._place("model_requests", waiting, request_bytes // BYTES_PER_TOKEN) as row:
+        row = self._enter("model_requests", waiting, request_bytes // BYTES_PER_TOKEN)
+        try:
             yield _Request(self, row)
+        finally:
+            self._leave("model_requests")
 
-    def check(self, waiting):
-        """One run of a local check, with all the parallel workers it may use."""
-        return self._place("checks", waiting)
+    @contextmanager
+    def check(self, waiting, ended=None):
+        """One run of a local check, with all the parallel workers it may use. Yields its _Turn."""
+        self._enter("checks", waiting, ended=ended)
+        turn = _Turn(self, waiting, ended)
+        try:
+            yield turn
+        finally:
+            if turn.held:
+                self._leave("checks")
 
 
 SHARED = Capacity()

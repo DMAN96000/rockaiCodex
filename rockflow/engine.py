@@ -8,6 +8,8 @@ from pathlib import Path
 import json
 import re
 import shlex
+import shutil
+import threading
 import time
 
 from . import actions, candidates, check_setup, continuity, evolution, protected_expectations, requested_checks, reviews, suites, ui_observations, ui_requests
@@ -16,7 +18,7 @@ from . import items as contract
 from . import guidance as specialist
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import (
-    CHECK_OUTPUT_BYTES, Budgets, LocalDeadline, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, load, lock, matches, now, object_keys, run_id, save,
+    CHECK_OUTPUT_BYTES, Aside, Budgets, LocalDeadline, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, load, lock, matches, now, object_keys, run_id, save,
     pytest_command, scoped, strings, text,
 )
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
@@ -86,6 +88,30 @@ CONTEXT_GROUPS = (
 # How a check's suite may run (rockflow.suites). Left out of a digest while unset, so earlier records keep theirs.
 SUITE_OPTIONS = (("workers", 0), ("focused", ()), ("reuse_baseline", None))
 PROGRESS_SECONDS = 5
+# How long the implementer waits for the original's checks. A quick suite is done by then and its result is known to
+# the implementer as before. A long one goes on beside the implementer, and is complete before anything needs it.
+ORIGINAL_SECONDS = 20
+# A suite that took longer than this is not run again on a correction before the tests that failed have passed.
+SUITE_SECONDS = 30
+
+
+class _Beside:
+    """The original's checks, running on a thread of their own beside the run that will need them."""
+
+    def __init__(self, aside, wanted, work):
+        self.aside, self.wanted, self.rows, self.error = aside, wanted, {}, None
+
+        def run():
+            try:
+                for name, observe in work:
+                    if aside.ended():
+                        break
+                    self.rows[name] = observe(aside)
+            except BaseException as exc:  # Raised again where the result is needed.
+                self.error = exc
+
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
 
 
 def _definition(check):
@@ -1384,7 +1410,8 @@ class Engine:
         if kept_as and record.state.get("resume") and self._check_permitted(repo, record, tree, admission, reviewed_paths):
             # Only a run the operator resumed in place looks here, and admission was decided again just now.
             kept = self._kept_checks(record).get(kept_as)
-            if kept:
+            if isinstance(kept, dict) and kept.pop("kept_as", None) == kept_as and (
+                    kept.get("tree"), kept.get("name")) == (tree, admission.name):
                 record.note("check_reused", tree=tree, name=check.name, kind=check.kind)
                 return json.loads(json.dumps(kept))
         record.note("check_start", tree=tree, name=check.name, kind=check.kind, argv=check.argv, timeout=check.timeout)
@@ -1403,12 +1430,20 @@ class Engine:
                 examples = literal_cases(repo, tree, check.regression_cases)
             if suite:
                 groups, listed, whole = self._groups(repo, record, tree, admission, coverage)
-            with SHARED.check(self._waiting(record)), (
+            stores = self._file_stores(repo, record, tree, admission) if groups else ()
+            with SHARED.check(self._waiting(record), record.ended) as turn, (
                     nullcontext() if groups else repo.snapshot(tree, record.directory)) as snapshot:
                 invoked = True
                 started = time.monotonic()
                 if groups:
-                    result, rows, waiting = self._run_groups(repo, record, tree, check, groups, progress)
+                    rows = suites.finished(stores, groups, admission.timeout)
+                    carried = dict(files=len(rows), tests=sum(len(row["unittest_outcomes"]) for row in rows.values()),
+                                   seconds=round(sum(row["elapsed_seconds"] for row in rows.values()), 1),
+                                   ) if rows else {}
+                    if rows:
+                        rows = {path: dict(row, check_id=self.check_ids[check.name], tree=tree) for path, row in rows.items()}
+                        record.note("test_files_kept", name=check.name, tree=tree, **carried)
+                    result, waiting = self._run_groups(repo, record, tree, check, groups, progress, rows, stores, turn)
                 elif observe:
                     approved = record.state.get("approved_test_tree")
                     grant = record.state.get("approved_call_observation") or {}
@@ -1422,7 +1457,7 @@ class Engine:
                     result = self.runner.run(check, snapshot, observe=observe)
                 else:
                     result = self._runner_result(check, snapshot, progress)
-                elapsed = round(time.monotonic() - started, 1)
+                elapsed = round(time.monotonic() - started - turn.waited, 1)
             result = self._valid_result(result)
         except Stop as exc:
             result = Result(None, "", str(exc), stopped="output" if str(exc).startswith("Check output exceeded") else "")
@@ -1433,8 +1468,13 @@ class Engine:
             outcome.pop("inventory_diagnostic", None)
             outcome.update(suites.merged(rows, [name for names in groups.values() for name in names], waiting))
             outcome["error"] = (result.error or outcome["error"])[:2000]
+            if carried:
+                outcome["files_kept"] = carried
+                # What the whole suite takes, so that a later estimate or comparison is not told a part of it.
+                outcome["elapsed_seconds"] = round(elapsed + carried["seconds"] / max(1, admission.workers), 1)
             outcome["groups"] = [dict(module=path, **{key: rows[path][key] for key in (
-                "code", "tests_run", "tests_skipped", "elapsed_seconds", "output_digest")}) for path in sorted(rows)]
+                "code", "tests_run", "tests_skipped", "elapsed_seconds", "output_digest")}, **(
+                    {"kept_from": rows[path]["kept_from"]} if "kept_from" in rows[path] else {})) for path in sorted(rows)]
             if outcome["code"] is None:
                 self._keep_partial(record, check, tree, self._partial_groups(rows, elapsed), outcome,
                                    sum(map(len, groups.values())))
@@ -1460,7 +1500,7 @@ class Engine:
             # Kept as observed, before any caller annotates it. Only a completed, passing run is ever reused: a
             # failure is observed again.
             kept = self._kept_checks(record)
-            kept[kept_as] = outcome
+            kept[kept_as] = dict(outcome, kept_as=kept_as)
             save(record.directory / self.KEPT_CHECKS, kept)
         return outcome
 
@@ -1498,7 +1538,7 @@ class Engine:
             "code": result.code, "output": _tail(result.output), "error": (result.error or evidence["evidence_error"])[:2000],
             "executed_argv": result.executed_argv,
             "output_digest": sha256(result.output.encode("utf-8", "surrogatepass")).hexdigest(),
-            "timeout": check.timeout, "elapsed_seconds": elapsed,
+            "timeout": check.timeout, "elapsed_seconds": elapsed, "observed": now(),
             "observed_failure_line": bool(check.failure_line and check.failure_line in result.output.splitlines()),
             **evidence,
         }
@@ -1548,7 +1588,9 @@ class Engine:
             files = [path for path in repo.entries(tree) if path.endswith(".py")]
             plan = dict(suites.plan(check, files), environment=False)
             with repo.snapshot(tree, record.directory) as snapshot:
-                found, error = self.runner.collect(check, snapshot, plan)
+                # Only a check beside the implementer can end early: see _end_original.
+                found, error = self.runner.collect(check, snapshot, plan, **(
+                    {"progress": self._progress(record, tree, check)} if isinstance(record, Aside) else {}))
             self.collected[key] = suites.valid(found), error or "The collector's answer could not be read."
             record.note("tests_collected", name=check.name, tree=tree,
                         **({"collected": len(found["tests"])} if self.collected[key][0] else {"error": error[:600]}))
@@ -1595,18 +1637,37 @@ class Engine:
         empty = [path for path in found["modules"] if path in reader.entries(base) and path not in modules]
         return suites.full(f"{empty[0]} collects no test on the original.") if empty else found
 
-    def _run_groups(self, repo, record, tree, check, groups, progress):
-        """Run each test file's tests in a process of its own, several at a time, until the check's one time limit.
+    def _file_stores(self, repo, record, tree, check):
+        """[(folder, whether its rows may be used, the run)] where the finished test files of this check on this tree are kept.
 
-        Every group has a checkout of its own, made for it: what one writes no other ever sees. Returns (a result for the whole, {test file: its row}, the
-        files whose group never started).
+        In the run itself, for Continue on the identical tree. And, where the owner allows a baseline to be used again,
+        with the baselines: a file that passed on a tree need not run again when that exact tree is the original of a
+        run, which after Accept it is. A candidate is never answered from there, only from its own run.
+        """
+        if type(self.runner) is not LocalRunner:
+            return []
+        what = dict(_definition(check), focused=None, workers=None)
+        own = record.directory / "test_files" / _digest(dict(
+            tree=tree, check=what, configuration=self.context["checks"], harness=suites.harness(Path(suites.__file__).parent)))
+        stores = [(own, bool(record.state.get("resume")), record.state.get("id", ""))]
+        key = self._baseline_key(repo, record, check, None, tree=tree, files=True) if check.reuse_baseline is not None else None
+        if key:
+            stores.append((self.cfg.storage / "baselines" / key, tree == record.state["base"], record.state.get("id", "")))
+        return stores
+
+    def _run_groups(self, repo, record, tree, check, groups, progress, rows, stores, turn):
+        """Run each test file's tests in a process of its own, several at a time, until the check's one time limit.
+        rows holds the files that finished on this exact tree before; each one that finishes now is added and kept.
+
+        Every group has a checkout of its own, made for it: what one writes no other ever sees. Returns (a result for
+        the whole, the files whose group never started).
         """
         known = {row["module"]: row["elapsed_seconds"] for row in (
             (record.state.get("baseline_checks") or {}).get(check.name) or {}).get("groups", ())}
         # The longest first, by an earlier measurement or by their number of tests, so that none is left for last.
-        waiting = sorted(groups, key=lambda path: (-known.get(path, 0), -len(groups[path]), path))
+        waiting = sorted(groups.keys() - rows.keys(), key=lambda path: (-known.get(path, 0), -len(groups[path]), path))
         size, deadline = max(1, min(check.workers or 1, len(waiting))), time.monotonic() + check.timeout
-        rows, printed, ended = {}, {}, []
+        printed, ended = {}, []
 
         def group(path, snapshot):
             def reported(output):
@@ -1630,16 +1691,24 @@ class Engine:
             stack.callback(ended.append, True)
             running = {}
             while waiting or running:
-                while waiting and len(running) < size and time.monotonic() < deadline:
+                if waiting and time.monotonic() < deadline and turn.wanted():  # Another project's check goes first; that time is not this check's.
+                    if not running:
+                        deadline += turn.give()
+                while waiting and len(running) < size and time.monotonic() < deadline and not (running and turn.wanted()):
                     path, checkout = waiting.pop(0), checkouts.enter_context(ExitStack())
                     snapshot = checkout.enter_context(repo.snapshot(tree, record.directory))
                     running[pool.submit(group, path, snapshot)] = path, checkout
                 if not running:
                     break
-                for future in wait(running, timeout=1, return_when=FIRST_COMPLETED).done:
+                busy, since = len(running), time.monotonic()
+                ready = wait(running, timeout=1, return_when=FIRST_COMPLETED).done
+                if waiting and turn.wanted():  # Its idle workers make room for the other check: not its own time either.
+                    deadline += (time.monotonic() - since) * (size - busy) / size
+                for future in ready:
                     path, checkout = running.pop(future)
                     rows[path] = future.result()
                     checkout.close()  # Refuses a group that changed a tracked file, then removes the checkout.
+                    suites.keep_file(stores, path, rows[path])
                 done = sum(len(row["unittest_outcomes"]) for row in rows.values())
                 progress(b"", done + sum(len(test_outcomes(text.decode("utf-8", "replace")))
                                          for path, text in list(printed.items()) if path not in rows),
@@ -1649,7 +1718,7 @@ class Engine:
         if late:
             error = f"Timed out after {check.timeout} seconds"
         return Result(None if late or error else 0, "", error, output_complete=True,
-                      stopped="timeout" if late else "output" if error else ""), rows, waiting
+                      stopped="timeout" if late else "output" if error else ""), waiting
 
     @staticmethod
     def _partial_groups(rows, elapsed):
@@ -1673,6 +1742,8 @@ class Engine:
         measured = original if tree != record.state.get("base") and original.get("inventory_complete") else {}
 
         def progress(output, done=None, total=None):
+            if record.ended():
+                raise Stop("This check is no longer needed.")  # Ends its processes as well.
             elapsed = time.monotonic() - began
             if elapsed - last[0] < PROGRESS_SECONDS:
                 return
@@ -1710,6 +1781,7 @@ class Engine:
         if unknown or before not in (None, found):
             dropped = sorted(field for field in ("baseline_checks", "original_checks") if state.pop(field, None))
             (record.directory / self.KEPT_CHECKS).unlink(missing_ok=True)
+            shutil.rmtree(record.directory / "test_files", ignore_errors=True)
             if dropped or before is not None:
                 record.note("environment_changed", dropped=dropped)
 
@@ -1724,30 +1796,167 @@ class Engine:
             path = self.cfg.storage / "baselines" / f"{key}.json"
             kept = self._kept_baseline(path, check)
             if kept:
-                listed = set(self._collect(repo, record, base, check)[0]["tests"])
-                if kept["outcome"]["collected"] == len(listed) and kept["outcome"]["unittest_outcomes"].keys() <= listed:
+                listed = self._collect(repo, record, base, check)[0]
+                expected = listed["tests"]
+                if coverage and coverage["level"] == "focused":
+                    expected = [name for module in coverage["modules"] for name in listed["modules"].get(module, ())]
+                # The record names the key it was kept under. What it shows must also be the tests this run needs.
+                if kept["outcome"].get("collected") == len(listed["tests"]) and suites.passed(kept["outcome"], expected):
                     record.note("baseline_reused", name=check.name, tree=base, run=kept["run"], time=kept["time"])
                     # Observed on a commit with the same files. The result now belongs to this run's exact base.
                     return dict(kept["outcome"], tree=base, timeout=check.timeout, check_id=self.check_ids[check.name],
                                 reused_from=dict(run=kept["run"], time=kept["time"], base=kept["outcome"]["tree"]))
+        began = now()
         outcome = self._run_check(repo, record, base, check, coverage=coverage)
-        if path and outcome["result"] in check_setup.VERIFIED and outcome.get("inventory_complete") and "collected" in outcome:
-            path.parent.mkdir(mode=0o700, exist_ok=True)
-            found = dict(version=1, run=record.state.get("id", ""), time=now(), outcome=json.loads(json.dumps(outcome)))
-            save(path, dict(found, digest=suites.record_digest(found)))
+        self._keep_baseline(record, path, outcome, began)
         return outcome
 
-    def _baseline_key(self, repo, record, check, coverage):
-        """The identity of everything a baseline result depended on, or None when some of it cannot be told."""
+    @staticmethod
+    def _keep_baseline(record, path, outcome, began):
+        """Kept with the time it was observed: the oldest one when some of its files were kept from before.
+
+        A result this run already had before began is not kept. It may come from before a Continue, so nobody can tell
+        that what it ran with is what the key says.
+        """
+        if (path and outcome.get("observed", "") >= began and outcome["result"] in check_setup.VERIFIED
+                and outcome.get("inventory_complete") and "collected" in outcome):
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            seen = min([outcome["observed"], *(
+                row["kept_from"]["time"] for row in outcome.get("groups", ()) if "kept_from" in row)])
+            found = dict(version=2, key=path.stem, run=record.state.get("id", ""), time=seen,
+                         outcome=json.loads(json.dumps(outcome)))
+            save(path, dict(found, digest=suites.record_digest(found)))
+
+    def _check_candidate(self, repo, record, tree, check, coverage):
+        """This check on the candidate: always run. A whole suite that passes is kept as what these exact files show,
+        so once the candidate is accepted its tree does not have to be observed again as the next run's original."""
+        whole = (check.reuse_baseline is not None and type(self.runner) is LocalRunner and not check.workers
+                 and not (coverage and coverage["level"] == "focused"))
+        key = self._baseline_key(repo, record, check, coverage, tree=tree) if whole else None  # Before it runs.
+        began = now()
+        outcome = self._run_check(repo, record, tree, check, coverage=coverage)
+        self._keep_baseline(record, key and self.cfg.storage / "baselines" / f"{key}.json", outcome, began)
+        return outcome
+
+    def _still_failing(self, repo, record, tree, selected):
+        """The result of the test files that failed on the last checked candidate, when one still fails here, or None.
+
+        Only where the suite runs file by file: a file of a suite in one process can depend on those before it. The
+        complete check would then only say the same again. Once these files pass, it runs as always and alone decides.
+        """
+        last = next((attempt["checks"] for attempt in reversed(record.state["attempts"][:-1]) if attempt.get("checks")), ())
+        for row in last:
+            check = self.checks[row["name"]]
+            if (check not in selected or not measures_inventory(check) or check.visibility == "hidden" or check.regression_cases
+                    or check.ui_probe or row["code"] != 1 or (row.get("suite_seconds") or row["elapsed_seconds"] or 0) < SUITE_SECONDS
+                    or type(self.runner) is not LocalRunner or not (row.get("groups") or row.get("narrowed"))):
+                continue
+            failed = {name for name, case in row["unittest_outcomes"].items() if case["status"] in ("FAIL", "ERROR")}
+            listed = self._collect(repo, record, tree, check)[0]
+            modules = sorted(path for path, names in (suites.divided(listed) or {}).items() if failed & set(names))
+            for path in modules[:4]:
+                found = self._run_check(repo, record, tree, check, module_argv=suites.group_command(check, path))
+                again = sorted(name for name, case in found.get("unittest_outcomes", {}).items()
+                               if name in failed and case["status"] in ("FAIL", "ERROR"))
+                if found["code"] == 1 and again:
+                    others = [module for module in modules if module != path]
+                    found.update(narrowed=[path], suite_seconds=row.get("suite_seconds") or row["elapsed_seconds"], coverage=(
+                        f"These tests failed before and still fail, so only {path} was run. " + (
+                            f"{', '.join(others[:6])} also failed before and were not run again yet. " if others else "")
+                        + "The complete check runs once they pass."))
+                    record.note("still_failing", name=check.name, tree=tree, module=path, tests=again[:12])
+                    return found
+        return None
+
+    # ------------------------------------------------------------------ the original beside the implementer
+    def _observe_original(self, record, needed, beside):
+        """Run these checks on the original: [(check, its coverage)]. beside: the implementer is asked next, and does
+        not have to wait for a suite that takes long. Nothing of a candidate runs before the result is complete."""
+        wanted = {check.name: (covered or {}).get("modules") for check, covered in needed}
+        if self.observing and self.observing.wanted != wanted:
+            self._end_original()  # A revised plan needs other tests.
+        if not needed:
+            return
+        if not beside or type(self.runner) is not LocalRunner:  # Another runner may not expect two calls at once.
+            self._end_original()
+            repo = self.repository(self.cfg.repo, record)
+            for check, covered in needed:
+                self._measured(record.state, check.name, self._run_original(repo, record, check, covered), covered)
+            return
+        fresh = not self.observing
+        if fresh:
+            def observing(check, covered):
+                return check.name, lambda aside: self._run_original(
+                    self.repository(self.cfg.repo, aside), aside, check, covered)
+            self.observing = _Beside(Aside(record), wanted, [observing(*row) for row in needed])
+        self._join_original(record, needed, ORIGINAL_SECONDS if fresh else 0)  # Waited for once.
+
+    @staticmethod
+    def _measured(state, name, row, covered):
+        state["baseline_checks"][name] = row
+        if covered and covered["level"] == "focused":
+            row["coverage_modules"] = covered["modules"]
+
+    def _join_original(self, record, needed, seconds=None):
+        """Take over what the original's checks showed. Without seconds, wait until all of them are done."""
+        beside = self.observing
+        if beside is None:
+            return
+        if seconds is None and beside.thread.is_alive():
+            record.note("original_wait", names=[check.name for check, _ in needed])
+            while beside.thread.is_alive():
+                beside.thread.join(1)
+        else:
+            beside.thread.join(seconds)
+        if beside.thread.is_alive():
+            record.note("original_beside", names=[check.name for check, _ in needed])
+            return
+        self.observing = None
+        if beside.error:
+            raise beside.error
+        for check, covered in needed:
+            self._measured(record.state, check.name, beside.rows[check.name], covered)
+        record.note("original_measured", names=sorted(beside.rows))
+
+    def _end_original(self):
+        """Stop checks of the original that nothing waits for any more. Test files that finished stay kept."""
+        beside, self.observing = self.observing, None
+        if beside:
+            beside.aside.end()
+            beside.thread.join()
+
+    def _require_original(self, record, repo, selected):
+        """Stop when no candidate can be compared with what the original's checks showed."""
+        state, baseline = record.state, record.state["baseline_checks"]
+        for check in selected:
+            # A run that never completed says nothing about the original, and no candidate can be compared with it.
+            # Continue runs it again.
+            original = baseline.get(check.name) or {}
+            if measures_inventory(check) and original["code"] is None:
+                raise Stop(f"{check.name} did not complete on the original code, so no candidate could be compared "
+                           f"with it. {original['error']} " + (
+                               "The candidate is kept as staged." if state.get("checkpoint") else "Nothing was "
+                               "implemented.") + " Continue runs it again." + self._more_time(check, original),
+                           category="verification")
+            if measures_inventory(check) and not original.get("inventory_complete"):
+                raise self._original_incomplete(check, original)
+            if measures_inventory(check) and original.get("result") == "no_tests":
+                self._collected_none(record, repo, check)
+
+    def _baseline_key(self, repo, record, check, coverage, *, tree=None, files=False):
+        """The identity of everything a baseline result depended on, or None when some of it cannot be told.
+        files: of the results of single test files, which do not depend on how many ran beside them."""
+        tree = tree or record.state["base"]
         programs, environment = suites.programs(check.reuse_baseline), self.runner.fingerprint(check)
         why = ("A program its tests use is not on this host." if programs is None else
                "Part of what it runs with cannot be told." if not environment["complete"] else
-               "" if self._collect(repo, record, record.state["base"], check)[0] else "Its tests could not be listed.")
+               "" if self._collect(repo, record, tree, check)[0] else "Its tests could not be listed.")
         if why:
             record.note("baseline_not_reusable", name=check.name, reason=why)
             return None
         return _digest(dict(
-            tree=repo.head(record.state["base"] + "^{tree}"), check=dict(_definition(check), focused=None),
+            tree=repo.head(tree + "^{tree}"), **({"files": True} if files else {}),
+            check=dict(_definition(check), focused=None, **({"workers": None} if files else {})),
             modules=coverage["modules"] if coverage and coverage["level"] == "focused" else None,
             environment=environment, programs=programs,
             harness=suites.harness(Path(suites.__file__).parent)))
@@ -1759,7 +1968,7 @@ class Engine:
             kept = load(path)
             age = datetime.fromisoformat(now()) - datetime.fromisoformat(kept["time"])
             outcome = kept["outcome"]
-            usable = (kept["version"] == 1 and kept["digest"] == suites.record_digest(kept)
+            usable = ((kept["version"], kept["key"]) == (2, path.stem) and kept["digest"] == suites.record_digest(kept)
                       and 0 <= age.total_seconds() <= suites.BASELINE_HOURS * 3600 and outcome["code"] == 0
                       and not outcome["error"] and outcome["inventory_complete"] is True
                       and outcome["result"] in check_setup.VERIFIED and outcome["elapsed_seconds"] <= check.timeout)
@@ -1795,10 +2004,20 @@ class Engine:
                 return []
         return rows
 
-    @staticmethod
-    def _more_time(names):
-        return (f" If {names} needs longer, raise its time limit in the project's settings. That ends this run's "
-                "evidence, so revalidate the kept candidate afterwards, or send the request again if there is none.")
+    def _more_time(self, check, row):
+        """What helps a check that ran out of time, from what this run of it showed and how the owner lets it run."""
+        if row.get("groups"):
+            slowest = sorted(row["groups"], key=lambda group: -(group["elapsed_seconds"] or 0))[:3]
+            said = (f" The {len([g for g in row['groups'] if g['code'] is not None])} test files that finished are kept: "
+                    "Continue runs only the others. Slowest: " + ", ".join(
+                        f"{group['module']} ({group['elapsed_seconds'] or 0:.0f} s)" for group in slowest) + ".")
+        elif measures_inventory(check) and check.visibility == "visible" and not check.workers:
+            said = (f' With "workers": 1 in the settings of {check.name}, each test file runs by itself, and Continue '
+                    "goes on from the files that finished instead of starting over.")
+        else:
+            said = ""
+        return said + (f" If {check.name} needs longer, raise its time limit in the project's settings. That ends this "
+                       "run's evidence, so revalidate the kept candidate afterwards, or send the request again if there is none.")
 
     def validate_checks(self):
         """Run every configured check once on the base branch as it is, and say what each one really showed.
@@ -1941,7 +2160,8 @@ class Engine:
             if self.checks[row["name"]].visibility == "hidden":
                 item.update(output="", error="Check execution or evidence error" if row["error"] else "")
             else:
-                item.update(output=row["output"][-2500:], error=row["error"])
+                # A passing run's list of tests tells nobody anything that its counts do not.
+                item.update(output=row["output"][-2500 if row["code"] != 0 or row["error"] else -300:], error=row["error"])
             evidence.append(item)
         return evidence
 
@@ -3398,6 +3618,13 @@ class Engine:
         return Stop(reason + ". RockFlow stopped before planning, and nothing was changed. " + action, category=category)
 
     def _advance(self, record, repo):
+        self.observing = None
+        try:
+            return self._pass(record, repo)
+        finally:
+            self._end_original()  # A question or a stop needs no result any more.
+
+    def _pass(self, record, repo):
         state = record.state
         state.pop("blocker", None)  # It described the last stop. This pass records its own.
         self._preflight(state)
@@ -3547,34 +3774,25 @@ class Engine:
             coverage = state["verification_coverage"] = {
                 check.name: self._coverage(repo, record, check, state["base"], plan["paths"])
                 for check in selected if check.focused}
+            needed = [(check, coverage.get(check.name)) for check in selected
+                      if (check.baseline or measures_inventory(check)) and (
+                          baseline.get(check.name, {}).get("tree") != state["base"]
+                          or baseline[check.name].get("coverage_modules") != (coverage.get(check.name) or {}).get("modules")
+                          or (measures_inventory(check) and "inventory_complete" not in baseline[check.name]))]
+            self._observe_original(record, needed, beside=not (reproducing or state.get("verify_checkpoint")))
             for check in selected:
-                cached = baseline.get(check.name, {})
-                covered = coverage.get(check.name)
-                if (check.baseline or measures_inventory(check)) and (cached.get("tree") != state["base"] or
-                        cached.get("coverage_modules") != (covered or {}).get("modules") or
-                        (measures_inventory(check) and "inventory_complete" not in cached)):
-                    baseline[check.name] = self._run_original(repo, record, check, covered)
-                    if covered and covered["level"] == "focused":
-                        baseline[check.name]["coverage_modules"] = covered["modules"]
                 if check.always and baseline.get(check.name, {}).get("verification_evidence") == "pytest":
                     raise Stop(f"{check.name}: the configured runner reported pytest. Mandatory pytest coverage "
                                "comparison is unsupported.", category="verification")
-            for check in selected if not reproducing else ():
+            if not (self.observing or reproducing):
                 # Known now, whatever the implementer would write: no candidate can be compared with this original.
-                # A run that never completed says nothing about it either, and no candidate can be compared with it:
-                # stop before the implementer is asked. Continue runs it again.
-                original = baseline.get(check.name) or {}
-                if measures_inventory(check) and original["code"] is None:
-                    raise Stop(f"{check.name} did not complete on the original code, so no candidate could be compared "
-                               f"with it. {original['error']} " + (
-                                   "The candidate is kept as staged." if state.get("checkpoint") else "Nothing was "
-                                   "implemented.") + " Continue runs it again." + self._more_time(check.name),
-                               category="verification")
-                if measures_inventory(check) and not original.get("inventory_complete"):
-                    raise self._original_incomplete(check, baseline[check.name])
-                if measures_inventory(check) and baseline[check.name].get("result") == "no_tests":
-                    self._collected_none(record, repo, check)
+                self._require_original(record, repo, selected)
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
+            shared.pop("original_checks_running", None)
+            if self.observing:
+                shared["original_checks_running"] = {"names": [check.name for check, _ in needed], "note": (
+                    "Still running on the original code. Do not assume that they pass or fail. Their result is "
+                    "compared with this candidate before any of it is accepted as verified.")}
             staged_tree, previous_paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             explorer = self._explorer(repo, record, request, cwd=checkout)
             shared["blocking_findings"] = state.get("blocking_findings", [])
@@ -3696,6 +3914,12 @@ class Engine:
                 continue
             diff = self._record_diff(record, repo, checkout)
             record.note("candidate", tree=tree, paths=paths)
+            if self.observing:
+                # The candidate is staged and kept. From here on every step compares it with the original.
+                self._join_original(record, needed)
+                self._require_original(record, repo, selected)
+                shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
+                shared.pop("original_checks_running", None)
             if reproducing:
                 return self._reproduce(record, repo, tree, paths, diff, selected, baseline, reply, attempt)
             additions = {}
@@ -4041,8 +4265,10 @@ class Engine:
                 attempt["staged_summaries"] = state.pop("staged_summaries")
             results = []
             attempt["checks"] = results
-            for check in selected:
-                result = self._run_check(repo, record, tree, check, coverage=coverage.get(check.name))
+            known = self._still_failing(repo, record, tree, selected)
+            results.extend([known] if known else [])
+            for check in selected if not known else ():
+                result = self._check_candidate(repo, record, tree, check, coverage.get(check.name))
                 if check.always and result["verification_evidence"] == "pytest":
                     result["error"] = "Mandatory pytest coverage comparison is unsupported."
                 if measures_inventory(check) and not result["error"]:
@@ -4074,7 +4300,8 @@ class Engine:
                 raise Stop(f"{names} did not finish on the candidate in the time allowed, so it is neither passed nor "
                            "failed. " + " ".join(row["error"] for row in unfinished)[:1200] + " The candidate is kept as "
                            "staged, and the implementer was not asked again. Continue runs the unfinished check again."
-                           + self._more_time(names), category="verification")
+                           + "".join(self._more_time(self.checks[row["name"]], row) for row in unfinished),
+                           category="verification")
             if failures:
                 state["verify_checkpoint"] = False
                 state["feedback"] = {"failed_checks": self._check_context(failures)}

@@ -1,4 +1,4 @@
-"""The seven development scenarios, their fictional projects, and the scripted engineer that works on them.
+"""The eleven development scenarios, their fictional projects, and the scripted engineer that works on them.
 
 The engineer stands in for a model, and like one it remembers nothing between calls: each reply follows only from what
 the request in front of it holds. It asks for the next thing it lacks, does not ask for what it was given, gives up files
@@ -229,6 +229,35 @@ def discount_engineer(meter, **options):
                                   ({"path": "tests/test_prices.py"}, "class Prices", True)],
                     plan=plan("Add the member price", "shop/prices.py", ADDED),
                     edits=DISCOUNT_EDITS, **options)
+
+
+class Corrector(Engineer):
+    """Gets it wrong twice in different ways, then right: each reply builds on what the one before it staged."""
+    ROUNDS = ((edit("shop/prices.py", *([DISCOUNT_EDITS[0]["old"], DISCOUNT_EDITS[0]["new"].replace("10)", "1)")])), DISCOUNT_EDITS[1]),
+              (edit("shop/prices.py", "discount(total, 1)", "discount(total, 5)"),),
+              (edit("shop/prices.py", "discount(total, 5)", "discount(total, 10)"),))
+
+    def reply(self, role, system, context):
+        reply = super().reply(role, system, context)
+        if role == "implement" and "edits" in reply:
+            self.done = getattr(self, "done", 0) + 1
+            reply["edits"] = [dict(row) for row in self.ROUNDS[min(self.done, 3) - 1]]
+        return reply
+
+
+def long_suite(files, seconds):
+    """The small project with this many more test files, each taking so long, as an integration test does."""
+    slow = ("import time\nimport unittest\n\n\nclass Slow{0}(unittest.TestCase):\n    def test_slow_{0}(self):\n"
+            "        time.sleep({1})\n")
+    return dict(DISCOUNT_FILES, **{f"tests/test_slow_{n}.py": slow.format(n, seconds) for n in range(files)})
+
+
+SECOND = "tests/test_guest_prices.py"
+SECOND_EDITS = [edit("shop/prices.py", "    return discount(total, 10)\n", "    return discount(total, 10)\n\n\ndef guest_price(total):\n"
+                     '    """Guests pay five percent less."""\n    return discount(total, 5)\n'),
+                edit(SECOND, "", ADDED_TEST.replace("MemberPrices", "GuestPrices").replace("a_member_pays_ten", "a_guest_pays_five")
+                     .replace("member_price(200), 180", "guest_price(200), 190"))]
+SECOND_REQUEST = "Add guest_price(total) to shop/prices.py. It returns the total less five percent, using discount()."
 
 
 def discount_works(repo, commit):

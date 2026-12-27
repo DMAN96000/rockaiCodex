@@ -95,22 +95,62 @@ class Record:
     def __init__(self, directory, state):
         self.directory = directory
         self.state = state
+        self._written = None
 
     @property
     def path(self):
         return self.directory / "run.json"
 
+    # Git commands are most of a run's events. One changes nothing in the run by itself, so the record is written for it
+    # only when something else changed since it was last written: always before the command, so a stop loses nothing.
+    QUIET = ("git", "git_result")
+
     def note(self, stage, **details):
-        self.state.update(updated=now(), stage=stage)
-        save(self.path, self.state)
-        event = {"time": self.state["updated"], "stage": stage, **details}
-        with (self.directory / "events.jsonl").open("a", encoding="utf-8") as stream:
+        time_ = now()
+        if stage not in self.QUIET or stage == "git" and self._contents() != self._written or not self.path.exists():
+            self.state.update(updated=time_, stage=stage)
+            save(self.path, self.state)
+            self._written = self._contents()
+        self._event({"time": time_, "stage": stage, **details})
+
+    def _contents(self):
+        return sha256(json.dumps({key: value for key, value in self.state.items() if key not in ("updated", "stage")},
+                                 ensure_ascii=True).encode("ascii")).digest()
+
+    _LINE = threading.Lock()  # Whole lines only, also when a check of the original runs beside the run.
+
+    def _event(self, event):
+        with self._LINE, (self.directory / "events.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(event, ensure_ascii=True) + "\n")
+
+    @staticmethod
+    def ended():
+        return False
 
     def finish(self, status, **details):
         self.state.update(status=status, **details)
         self.note(status, **details)
         return self.state
+
+
+class Aside(Record):
+    """Events of work done beside a run that goes on: a check of the original while the change is being written.
+
+    It reads a copy of the run as it was and never writes the run's record, so the two cannot overwrite each other.
+    """
+    def __init__(self, record):
+        super().__init__(record.directory, json.loads(json.dumps(record.state)))
+        self._ended = threading.Event()
+
+    def end(self):
+        self._ended.set()
+
+    def ended(self):
+        return self._ended.is_set()
+
+    def note(self, stage, **details):
+        if not self.ended() and stage not in ("git", "git_result"):  # Many, and the run's own events are read from the end.
+            self._event({"time": now(), "stage": stage, "beside": True, **details})
 
 
 def object_keys(value, required, optional=()):
@@ -709,7 +749,7 @@ class LocalRunner:
         )
         return env
 
-    def collect(self, check, cwd, plan):
+    def collect(self, check, cwd, plan, progress=None):
         """(what this check's discovery collects in cwd, "") or (None, why not). Its own interpreter lists the tests;
         none is run, so the list claims nothing about any of them."""
         with tempfile.TemporaryDirectory(prefix="rockflow-test-", dir=cwd.parent) as scratch:
@@ -721,7 +761,7 @@ class LocalRunner:
             driver = Path(__file__).resolve().with_name("unittest_collector.py")
             try:
                 result = capture_check((str(Path(executable).absolute()), str(driver), str(manifest), str(receipt)),
-                                       cwd, check.timeout, self.environment(scratch))
+                                       cwd, check.timeout, self.environment(scratch), progress)
                 if result.code == 0 and receipt.stat().st_size <= 16 * CHECK_OUTPUT_BYTES:
                     return json.loads(receipt.read_text(encoding="utf-8")), ""
             except (OSError, ValueError) as exc:

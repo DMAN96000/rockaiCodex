@@ -11,6 +11,7 @@ Collecting tests is not running them. What was collected is kept apart from what
 complete check only when every collected test it stands for reported an outcome.
 """
 import ast
+from datetime import datetime
 from fnmatch import fnmatch
 from hashlib import sha256
 import json
@@ -18,8 +19,9 @@ import os
 from pathlib import PurePosixPath
 import re
 import shutil
+import time
 
-from .core import TEST_COUNTS, matches
+from .core import TEST_COUNTS, load, matches, now, save
 from .verification import _discovery, module_command, test_module
 
 # Changes here can affect any test, whatever an area says: dependencies, build and interpreter configuration.
@@ -119,11 +121,24 @@ def _sources(files, read):
         imports = None
         if path.endswith(".py"):
             try:
-                imports = _imports(path, ast.parse(raw))
+                module = ast.parse(raw)
+                imports, text = _imports(path, module), _uncommented(text, module)
             except (SyntaxError, ValueError, RecursionError):
                 raise ValueError(f"{path} cannot be read as Python, so what it depends on is not known.") from None
         found[path] = (text, imports)
     return found
+
+
+def _uncommented(text, module):
+    """The text without its comment lines: they name other code and no program reads them. Everything else stays."""
+    lines, strings = text.splitlines(), set()
+    if len(lines) != text.count("\n") + (not text.endswith("\n")):
+        return text  # Lines are counted differently here than by Python: leave it all.
+    for node in ast.walk(module):
+        if isinstance(node, (ast.Constant, ast.JoinedStr)) and node.end_lineno != node.lineno:
+            strings.update(range(node.lineno, node.end_lineno + 1))
+    return "\n".join("" if line.lstrip().startswith("#") and number not in strings else line
+                     for number, line in enumerate(lines, 1)) + "\n"
 
 
 def _imports(path, module):
@@ -168,9 +183,10 @@ def _referring(target, sources):
             patterns.append(rf"""["']{last}(?:\.\w+)*["']""")
     named, member = re.compile("|".join(patterns)), re.compile(rf"""\.{last}(?!\w)|["']{last}["']""")
     beside = (path.parent.parent if package else path.parent) / "__init__.py"
+    word = parts[-1] if parts else path.stem  # Part of every pattern above, so most files need no search.
     for name, (text, imports) in sources.items():
-        if name != target and (imports is not None and dotted & imports or named.search(text) or parts and (
-                name == beside.as_posix() or imports is not None and above & imports) and member.search(text)):
+        if name != target and (imports is not None and dotted & imports or word in text and (named.search(text) or parts and (
+                name == beside.as_posix() or imports is not None and above & imports) and member.search(text))):
             yield name
 
 
@@ -268,6 +284,51 @@ def merged(rows, expected, waiting):
                       test_counts={key: sum(row.get(key, 0) for row in counted) for key in TEST_COUNTS})
     result["error"] = "; ".join(errors)
     return result
+
+
+# ------------------------------------------------------------------------------- test files that finished before
+def passed(row, expected):
+    """Whether this row shows a completed, passing run of exactly these tests, each with an outcome a pass can have."""
+    cases = row["unittest_outcomes"]
+    return (row["code"] == 0 and row["inventory_complete"] is True and row["tests_run"] == len(cases)
+            and cases.keys() == set(expected) and all(
+                case["status"] in ("ok", "expected failure") or case["status"].startswith("skipped") for case in cases.values()))
+
+
+def keep_file(stores, path, row):
+    """Keep the row of a test file that finished and passed: alone in its process and its own checkout, it is complete
+    evidence for that file on that tree, whatever becomes of the rest of its check. A failure is observed again."""
+    if row["code"] != 0 or not row["inventory_complete"] or row["error"] and not row["evidence_error"].startswith(NO_PASS):
+        return
+    for folder, _, run in stores:
+        try:
+            if not folder.is_dir():
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                for other in folder.parent.iterdir():  # Too old to be used: see finished.
+                    if other.is_dir() and time.time() - other.stat().st_mtime > 2 * BASELINE_HOURS * 3600:
+                        shutil.rmtree(other, ignore_errors=True)
+            found = dict(version=2, key=folder.name, run=run, time=now(), module=path, row=json.loads(json.dumps(row)))
+            save(folder / (sha256(path.encode("utf-8")).hexdigest() + ".json"), dict(found, digest=record_digest(found)))
+        except OSError:
+            continue  # Another task removed an old folder first, or the disk is full. Not kept: the file runs again.
+
+
+def finished(stores, groups, limit):
+    """{test file: its kept row} for the files of groups that passed before with exactly the tests expected now."""
+    rows = {}
+    for folder, usable, _ in stores:
+        for path in groups.keys() - rows.keys() if usable else ():
+            try:
+                kept = load(folder / (sha256(path.encode("utf-8")).hexdigest() + ".json"))
+                age = datetime.fromisoformat(now()) - datetime.fromisoformat(kept["time"])
+                row = kept["row"]
+                if ((kept["version"], kept["key"], kept["module"]) == (2, folder.name, path)
+                        and kept["digest"] == record_digest(kept) and 0 <= age.total_seconds() <= BASELINE_HOURS * 3600
+                        and row["elapsed_seconds"] <= limit and passed(row, groups[path])):
+                    rows[path] = dict(row, kept_from=dict(run=kept["run"], time=kept["time"]))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue  # Missing or damaged: the file runs.
+    return rows
 
 
 # ----------------------------------------------------------------------------------------------- an earlier baseline

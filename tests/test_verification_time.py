@@ -90,7 +90,7 @@ class Progress(Case):
         notes, clock = [], [0.0]
         record = SimpleNamespace(state=dict(base="b", baseline_checks={"check-1": dict(
             inventory_complete=True, elapsed_seconds=60, unittest_outcomes=dict.fromkeys("abcd"))}),
-            note=lambda stage, **details: notes.append(details))
+            note=lambda stage, **details: notes.append(details), ended=lambda: False)
         with patch("rockflow.engine.time.monotonic", lambda: clock[0]):
             progress = engine._progress(record, "candidate", engine.cfg.checks[0])
             for clock[0] in (20.0, 22.0, 90.0):

@@ -5,6 +5,7 @@
     python example/performance/benchmark.py --compare before.json after.json
 """
 import argparse
+from datetime import datetime
 import importlib.util
 import json
 import os
@@ -17,12 +18,14 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-NAMES = ("B01", "B02", "B03", "B04", "B05", "B06", "B07")
-SCRIPTED = ("B05", "B07")  # An interruption and a provider's limits are staged, so no real model is used.
+NAMES = ("B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11")
+SCRIPTED = ("B05", "B07", "B10")  # An interruption, a provider's limits and wrong attempts are staged: no real model.
 TITLES = {"B01": "Small change in one file", "B02": "Small change in a large repository",
           "B03": "Investigation of several steps, and a follow-up", "B04": "Two projects at the same time",
           "B05": "Candidate kept through an interrupted check", "B06": "Rendered page changed and measured",
-          "B07": "Context, output, rate and time limits"}
+          "B07": "Context, output, rate and time limits", "B08": "Small change in a project with a long suite",
+          "B09": "A suite longer than its time limit", "B10": "Two wrong attempts before the right one, long suite",
+          "B11": "A second change after the first was accepted, long suite"}
 
 
 # ------------------------------------------------------------------ running one scenario (in the engine under test)
@@ -40,9 +43,12 @@ class Bench:
         return config
 
     def send(self, chat, message, config, **options):
-        """One message, and the approval of tests it proposes, exactly as the operator would give it."""
+        """One message, and the approval of tests it proposes, exactly as the operator would give it. A corrected candidate
+        is another one and is approved by itself."""
         _, state = self.talk(self.root / "chats" / chat).send(message, config, **options)
-        if state.get("test_review_tree") and state["status"] not in ("ready", "blocked"):
+        for _ in range(4):
+            if not state.get("test_review_tree") or state["status"] in ("ready", "blocked"):
+                break
             _, state = self.talk(self.root / "chats" / chat).send(
                 f"Run reviewed tests {state['id']} {state['test_review_tree']}", config)
         return state
@@ -76,11 +82,18 @@ class Bench:
         roles = {}
         for row in rows:
             roles[row["role"]] = roles.get(row["role"], 0) + 1
+        written = [e["time"] for e in events if e["stage"] == "model_call" and e.get("role") == "implement"]
+        waited = (datetime.fromisoformat(written[0]) - datetime.fromisoformat(events[0]["time"])).total_seconds() if written else None
+        ran = [e for e in events if e["stage"] == "check_result"]
+        # A test counts each time it really ran, also in a check that did not complete. A result kept from before does not.
+        tests = sum(len(e.get("unittest_outcomes") or ()) or (e.get("partial_run") or {}).get("completed", 0) for e in ran) - sum(
+            (e.get("files_kept") or {}).get("tests", 0) for e in ran)
         corrections = [dict(role=e.get("role"), reason=e.get("category"), scope=e.get("correction_scope", "not recorded"))
                        for e in events if e["stage"] == "invalid_response"]
         return dict(
             seconds=round(seconds, 2), model_seconds=round(model, 2), check_seconds=round(checks, 2) if timed else None,
             other_seconds=round(max(0, seconds - model - checks), 2),  # Git, snapshots, records; less when work overlaps.
+            seconds_before_writing=waited, tests_run=tests,
             model_calls=len(rows), calls_by_role=roles, inspection_calls=sum(row["inspection"] for row in rows),
             input_bytes=sum(row["bytes"] for row in rows), peak_request_bytes=max((row["bytes"] for row in rows), default=0),
             new_source_bytes=sum(row["new_source"] for row in rows),
@@ -262,6 +275,51 @@ def b07(b):
     b.judge("no request exceeded the context", all(row["bytes"] < 36000 + 40000 for row in b.meter.rows))
 
 
+# The long suites below sleep. That keeps the machine's speed out of the result; B08 to B11 count what is run and when.
+def b08(b):
+    """The original's suite takes 40 seconds, the engineer 10 for each reply."""
+    config = b.project("long", b.s.long_suite(8, 5), b.s.discount_engineer(b.meter, latency=10.0))
+    b.discount("long", b.send("long", b.s.DISCOUNT_REQUEST, config), config)
+
+
+def b09(b):
+    """The suite takes 50 seconds and is given 25. The operator says continue, eight times at most."""
+    config = b.project("limited", b.s.long_suite(10, 5), b.s.discount_engineer(b.meter), check={"timeout": 25, "workers": 1})
+    state, said = b.send("limited", b.s.DISCOUNT_REQUEST, config), 0
+    while state["status"] == "blocked" and said < 8:
+        state, said = b.send("limited", "continue", config), said + 1
+    b.discount("limited", state, config)
+    b.notes.append(f"Continue was needed {said} time(s)" if state["status"] == "ready" else f"still blocked after Continue {said} times")
+
+
+def b10(b):
+    engineer = b.s.discount_engineer(b.meter)
+    engineer.__class__ = b.s.Corrector
+    config = b.project("wrong", b.s.long_suite(8, 5), engineer, check={"workers": 1}, corrections=3)
+    b.discount("wrong", b.send("wrong", b.s.DISCOUNT_REQUEST, config), config)
+
+
+def b11(b):
+    from rockflow.engine import Engine
+    from rockflow.core import Settings, load
+    from rockflow.git import GitRepo
+    engineer = b.s.discount_engineer(b.meter)
+    config = b.project("twice", b.s.long_suite(8, 5), engineer, check={"reuse_baseline": []})
+    first = b.send("twice", b.s.DISCOUNT_REQUEST, config)
+    b.discount("twice", first, config)
+    engine = Engine(Settings.parse(load(config), config.parent), None)
+    preview = engine.acceptance_status(first["id"], include_diff=True)
+    engine.accept(first["id"], commit=first["commit"], preview_id=preview["preview_id"])
+    engineer.planned, engineer.edits = b.s.plan("Add the guest price", "shop/prices.py", b.s.SECOND), b.s.SECOND_EDITS
+    second = b.send("twice-again", b.s.SECOND_REQUEST, config)
+    b.judge("the second change is ready", second["status"] == "ready", second.get("error"))
+    if second.get("commit"):
+        b.judge("the second change behaves as asked", b.s.evaluates(GitRepo(b.root / "twice"), second["commit"], "shop/prices.py",
+                                                                    "guest_price(200), member_price(200)", (190, 180)))
+        b.judge("the second change ran the whole suite on its own files",
+                len(second["attempts"][-1]["checks"][0]["unittest_outcomes"]) == 11, second["attempts"][-1]["checks"][0])
+
+
 class Unavailable(Exception):
     pass
 
@@ -339,7 +397,8 @@ def line(result):
             f"{result['model_calls']} model calls, {result['input_bytes']:,} bytes sent, peak {result['peak_request_bytes']:,}")
 
 
-MEASURES = (("seconds", "Total seconds"), ("check_seconds", "Seconds in checks"), ("model_calls", "Model calls"),
+MEASURES = (("seconds", "Total seconds"), ("seconds_before_writing", "Seconds until the change is being written"),
+            ("tests_run", "Tests run, repeats included"), ("check_seconds", "Seconds in checks"), ("model_calls", "Model calls"),
             ("inspection_calls", "Inspection calls"), ("input_bytes", "Bytes sent, all calls"),
             ("peak_request_bytes", "Largest request, bytes"), ("new_source_bytes", "Source sent the first time, bytes"),
             ("repeated_source_bytes", "Source sent again, bytes"))
@@ -357,8 +416,9 @@ def compare(before, after):
             continue
         lines += ["| Measure | Before | After | Change |", "| --- | ---: | ---: | ---: |"]
         for key, title in MEASURES:
-            change = f"{100 * (two[key] - one[key]) / one[key]:+.0f}%" if one[key] and two[key] is not None else "-"
-            shown = ["not recorded" if value is None else f"{value:,}" for value in (one[key], two[key])]
+            values = one.get(key), two.get(key)
+            change = f"{100 * (values[1] - values[0]) / values[0]:+.0f}%" if values[0] and values[1] is not None else "-"
+            shown = ["not recorded" if value is None else f"{value:,}" for value in values]
             lines.append(f"| {title} | {shown[0]} | {shown[1]} | {change} |")
         lines.append(f"| Result correct | {'yes' if correct(one) else 'NO'} | {'yes' if correct(two) else 'NO'} | |")
         for label, found in (("Before", one), ("After", two)):
@@ -378,7 +438,7 @@ def main(argv=None):
     parser.add_argument("--fixed-tests", action="store_true", help="Also run the agreed tests by name.")
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     parser.add_argument("--live", type=Path, metavar="FILE", help="Use the real model this JSON file names, as {adapter, "
-                        "model_options}. It sends the fictional projects to that model and may cost money. Not for B05 and B07.")
+                        "model_options}. It sends the fictional projects to that model and may cost money. Not for B05, B07 and B10.")
     parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.worker:

@@ -31,12 +31,12 @@
       "unaffected": [
         "design/dashboard/*", "example/performance/*", "example/self_update/*", "reference/*",
         "rockflow/dashboard/__init__.py", "rockflow/dashboard/__main__.py", "rockflow/dashboard/notebook.py",
-        "rockflow/dashboard/settings_page.py", "rockflow/dashboard/theme.py", "rockflow/launcher.py", "rockflow_dashboard.ipynb",
+        "rockflow/dashboard/settings_page.py", "rockflow/dashboard/theme.py", "rockflow/launcher.py", "rockflow_dashboard.ipynb", "rockflow_offline_integration.py",
         "tests/browser_*.py", "tests/fixtures/dashboard_upload_probe.py", "tests/ui_probe_dashboard.py", "tests/workflow_audit.py",
         "tests/test_actions.py", "tests/test_labels_pilot.py", "tests/test_pilot_recovery.py", "tests/test_pilot_scope.py",
         "tests/test_regression_evolution.py", "tests/test_reproduction.py", "tests/test_resume_blocked.py",
         "tests/test_studio_repair_reliability.py", "tests/test_verification_time.py",
-        "tests/test_characterization_intent.py", "tests/test_check_discovery.py", "tests/test_explorer.py",
+        "tests/test_characterization_intent.py", "tests/test_check_discovery.py", "tests/test_efficiency.py", "tests/test_explorer.py",
         "tests/test_layout_and_additive.py", "tests/test_verification_coverage.py"
       ]
     }

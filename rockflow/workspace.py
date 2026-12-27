@@ -191,6 +191,16 @@ def live_stage(run, run_directory, turn_directory=None):
     """Which plain-English stage a running task is in, from its newest recorded events."""
     directory = run_directory or turn_directory
     events = _tail_events(directory) if directory else []
+    # A check of the original can run beside the implementer. From there on, what the run itself does comes first.
+    overlap = next((event["stage"] for event in reversed(events) if event["stage"] in (
+        "original_beside", "original_wait", "original_measured")), None)
+    called = next((event.get("role") for event in reversed(events) if event["stage"] == "model_call"), None)
+    if overlap is None and called == "implement" and any(event.get("beside") for event in events):
+        overlap = "original_beside"  # Further back than what was read.
+    if overlap in (None, "original_wait") and events and events[-1].get("beside") and events[-1]["stage"] == "waiting":
+        return "checking", WAITING.get(events[-1].get("waiting_for"), "Waiting for another task")
+    beside = next((event for event in reversed(events) if event.get("beside") and event["stage"] == "check_progress"), None)
+    events = [event for event in events if not event.get("beside") or overlap is None]
     wait = _model_wait(events)
     attempt = len((run or {}).get("attempts", []))
     for event in reversed(events):
@@ -214,6 +224,11 @@ def live_stage(run, run_directory, turn_directory=None):
             return key, f"{detail} · {wait}" if wait else detail
         if stage == "check_progress":
             return "checking", _check_progress(event)
+        if stage == "original_wait":
+            return "checking", "Waiting for the original's tests" + (
+                " · " + _check_progress(beside).partition(" · ")[2] if beside else "")
+        if stage == "original_beside":
+            return "implementing", f"Writing the change, attempt {attempt + 1}"
         if stage in ("tests_collected", "baseline_reused", "check_start", "check_result", "verification_progress", "candidate", "verification_failed"):
             return "checking", "Running the checks"
         if stage in ("edit_start", "partial_edits", "edits_rejected", "planned", "correction_required", "plan_revised"):

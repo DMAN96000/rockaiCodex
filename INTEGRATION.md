@@ -799,7 +799,8 @@ The candidate is kept exactly as staged. `workspace.task_status` returns it as
 cannot change the outcome. Show `reason` and `action` as given. A run of the
 original suite that did not complete (a timeout, a runner that never started)
 is not such a decision: it stops as an ordinary `verification` failure, and
-Continue runs the original suite again.
+Continue runs the original suite again, or only its unfinished test files when
+the check has `workers`.
 
 ### How much of a suite runs, and for how long
 
@@ -824,19 +825,35 @@ them, and only RockFlow's own runner applies them. The model cannot choose or wi
   The time limit still covers the whole check. First RockFlow lists the tests of the whole suite and of each file. Only
   when both lists hold the same tests is the suite divided; otherwise it runs whole and the record says why. Every
   listed test must then report an outcome. Tests that share a port, a fixed path or a service outside the checkout
-  are not safe to run at the same time: leave `workers` out for them.
+  are not safe to run at the same time: give them `workers: 1`. That is also the setting for one CPU. It makes nothing faster
+  by itself (each file starts a Python process and gets a checkout), but a check that runs out of time keeps the files that
+  finished and passed, and **Continue runs only the others**. So a suite longer than its limit completes over several
+  Continues, each within the limit, instead of starting over. A kept file is used only in the same run, for the identical
+  tree, command and environment, for at most 24 hours. The row says how many files were kept (`files_kept`).
 - **`focused`** names areas: the files, the test modules that verify them and, under `unaffected`, files that refer to
   them without being affected. A change runs an area's tests, plus the new test modules it adds, on both versions when
   every planned file is in an area. The whole suite runs for anything else: a file in no area, an existing test, a
   dependency or build file, a file that cannot be read, or any file outside the area that imports or names a changed
-  one and is not in `unaffected`. Files that refer to one of the area's test modules count as well, and so does a weekly
+  one and is not in `unaffected`. Comment lines in Python files do not count. A data file does, also when nothing
+  refers to it by name: a program can find it by a pattern. Files that refer to one of the area's test modules count as well, and so does a weekly
   repair: the check that reproduced the defect runs whole. The whole suite is still listed on both versions, so a test
   that disappears stops the candidate. The approval question, the reviewer, Details and the coverage statement say
   that only part of the suite ran.
 - **`reuse_baseline`** keeps a passing result of the original for 24 hours, for later runs. It lists the programs
   besides Python that the tests use (`[]` for none). The result is used again only for the same tree, command, areas,
   interpreter, installed files, environment variables, listed programs and RockFlow build. Anything that cannot be told,
-  such as an editable installation, means it runs. A candidate's results are never taken from another run.
+  such as an editable installation, means it runs. The record names the key it was kept under, and must show a passing outcome for
+  exactly the tests this run needs. A candidate's results are never taken from another run. The other way round, a
+  candidate's complete passing suite is kept as well: after Accept that tree is the next request's original, which need not run again.
+
+Two more things happen by themselves:
+
+- **The change is written while a long original suite still runs** (RockFlow's own runner, after the first 20 seconds of it).
+  Nothing of the candidate runs before the original has its complete result. An original that fails or runs out of time
+  stops the run as before; the change written meanwhile is kept, and Continue goes on with it.
+- **A correction first runs the test files that failed**, when the suite runs file by file (`workers`) and took more than 30
+  seconds. In one process a file can depend on those before it, so there the whole suite runs. If one still fails,
+  the implementer hears so at once, and the row says `narrowed`. When they pass, the complete check runs and alone decides.
 
 `python -m rockflow check --collect-only` lists the tests without running one. With file names it also says what a change
 of exactly those files would run and why, which is the way to write an area. What a reference search cannot see is the
@@ -846,7 +863,7 @@ under `unaffected`. Leave such code out of areas.
 
 **A check that runs out of time** is neither passed nor failed. Its row keeps `partial_run`: how many tests completed, the
 last one, the one that was running and the time; the run directory's `partial-*.json` has each completed test. None of it
-is read as evidence. On the original, the run stops before the implementer is asked for anything. On a candidate, the
+is read as evidence. On the original, the run stops before anything of a candidate runs. On a candidate, the
 candidate and its approval are kept and Continue runs the check again without another implementation. The exception is
 an original that finished within half the limit: the change itself is then the likely cause, and the implementer is told.
 After raising a limit or adding `workers`, revalidate the kept candidate (see below): a changed setting carries no result over.

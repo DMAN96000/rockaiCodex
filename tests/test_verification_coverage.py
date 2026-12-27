@@ -91,6 +91,22 @@ class Decision(unittest.TestCase):
                 self.assert_full(name, "shop/page.py", files=files)
                 self.assertEqual(self.decide("shop/page.py", files=files, unaffected=[name])["level"], "focused")
 
+    def test_a_comment_line_is_not_a_dependency_and_every_text_the_program_can_read_is(self):
+        self.assertEqual(self.decide("shop/page.py", files=dict(FILES, **{
+            "shop/api.py": "# See shop/page.py for the title.\nX = 1\n    # And shop.page.\n"}))["level"], "focused")
+        for text in ('NAME = """\n# shop.page\n"""\n', "NAME = f'''\n# shop.page {1}\n'''\n", "X = 'shop.page'  # why\n",
+                     '"""Like shop.page."""\n', '"""Doc."""; import shop.page; X = "a"\n', "X = 1\r# shop.page\r"):
+            with self.subTest(text=text):
+                self.assert_full("shop/api.py", "shop/page.py", files=dict(FILES, **{"shop/api.py": text}))
+
+    def test_data_that_names_the_code_runs_everything_also_when_no_file_names_the_data(self):
+        """A program can find its data by a pattern or a name it puts together, and that shows nowhere."""
+        loader = ("import importlib, json, pathlib\nfor p in pathlib.Path('jobs').glob('*.json'):\n"
+                  "    importlib.import_module(json.loads(p.read_text()))\n")
+        for name in ("jobs/plan.json", "old/title.patch", "look/notes.css"):
+            with self.subTest(name=name):
+                self.assert_full(name, "shop/page.py", files=dict(FILES, **{name: '"shop.page"', "shop/loads.py": loader}))
+
     def test_a_file_that_builds_on_the_areas_own_test_module_runs_everything(self):
         files = dict(FILES, **{"tests/test_api.py": "from tests.test_page import Page\n"})
         self.assert_full("tests/test_api.py", "shop/page.py", files=files)
@@ -588,6 +604,40 @@ class ReusedBaseline(Focused):
         kept["outcome"]["tests_run"] += 1
         save(path, kept)
         self.assertIsNone(self.baseline()[1])
+
+    def test_an_intact_record_in_the_wrong_place_or_of_another_scope_is_not_used(self):
+        self.baseline()
+        folder = self.ws.engine("nursery").cfg.storage / "baselines"
+        part, = folder.glob("*.json")
+        self.baseline(focused=[])
+        whole, = [path for path in folder.glob("*.json") if path != part and load(path)["outcome"]["tree"] == self.base]
+        intact = whole.read_bytes()
+        whole.write_bytes(part.read_bytes())  # Its digest is right. What it covers is not.
+        run, reused = self.baseline()
+        self.assertIsNone(reused)
+        self.assertEqual(len(run["baseline_checks"]["regression"]["unittest_outcomes"]), run["baseline_checks"]["regression"]["collected"])
+        self.assertIsNotNone(self.baseline()[1])  # That run put the right one back.
+
+        def rewritten(change):
+            kept = json.loads(intact)
+            change(kept)
+            save(whole, dict(kept, digest=suites.record_digest(kept)))
+            return self.baseline()[1]
+
+        def without_a_test(kept):
+            kept["outcome"]["unittest_outcomes"].popitem()
+
+        def one_failed(kept):
+            next(iter(kept["outcome"]["unittest_outcomes"].values()))["status"] = "FAIL"
+
+        def another_count(kept):
+            kept["outcome"]["tests_run"] -= 1
+
+        for change in (without_a_test, one_failed, another_count, lambda kept: kept.pop("key"),
+                       lambda kept: kept.update(outcome=load(part)["outcome"])):
+            with self.subTest(change=change.__name__):
+                self.assertIsNone(rewritten(change))
+        self.assertIsNotNone(rewritten(lambda kept: None))
 
     def test_a_program_the_tests_use_is_part_of_it_and_a_missing_one_prevents_reuse(self):
         self.baseline(reuse_baseline=["git"])

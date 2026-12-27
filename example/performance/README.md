@@ -1,6 +1,6 @@
 # Development performance
 
-One command measures how much work RockFlow does to finish seven fixed development tasks:
+One command measures how much work RockFlow does to finish eleven fixed development tasks:
 
 ```
 python example/performance/benchmark.py --json after.json
@@ -17,6 +17,10 @@ python example/performance/benchmark.py --compare before.json after.json
 | B05 | RockFlow is killed while it checks, then Continue | As B01, and the check really was interrupted |
 | B06 | A page's banner made smaller | Chromium measures the page before and after. Needs Playwright and Chromium (`ROCKFLOW_BROWSER` names one) |
 | B07 | A rate limit, a deadline, a cut-off reply, and an investigation larger than the context | Each stop is named and the work finishes |
+| B08 | A small change where the original suite takes 40 seconds and the engineer 10 for a reply | As B01 |
+| B09 | The same with a suite twice as long as its time limit, on one worker | As B01, after eight Continues at most |
+| B10 | Two wrong attempts, then the right one, with a 40-second suite, on one worker | As B01 |
+| B11 | A second change after the first was accepted, with a 40-second suite | Both as B01, and the second ran the whole suite on its own files |
 
 The engineer is a script, the same for both versions (`scenarios.py`). Like a model it remembers nothing between calls:
 it asks for what the request in front of it lacks. So a difference between two versions comes from what they send and
@@ -28,6 +32,8 @@ ask, and a run is free, offline and repeatable. All projects are fictional.
   unavailable browser is reported as such, never as a pass.
 - Calls, bytes, pages and repeated source are the same in every run. Seconds depend on the machine: use `--repeat 3`, on
   an idle one. The model's own thinking time is not in them.
+- B08 to B11 use tests that sleep, so they show what is run, how often and when, not how fast a machine is. `tests_run`
+  counts a test each time it really ran, also in a check that did not complete, and never one answered from a kept result.
 - `estimated_input_tokens` is bytes / 4. `reported_tokens` is only what the model's connection reported, one row per call,
   and "not reported" when it reported nothing. Neither is a bill.
 - `corrections` lists each reply that had to be repaired: the role, the reason, and whether a part or all was asked for.
@@ -44,6 +50,6 @@ python example/performance/benchmark.py --live my-model.json --only B01,B03 --js
 
 `my-model.json` stays outside the repository and names your own adapter, as a project's settings do:
 `{"adapter": "module:factory", "model_options": {...}}`. Put its folder on `PYTHONPATH`. This sends the fictional projects
-to that model and may cost money, so it happens only with this option. B05 and B07 stage their failures and stay scripted.
+to that model and may cost money, so it happens only with this option. B05, B07 and B10 stage their failures and stay scripted.
 In B03 a real model may word its findings freely; it must cite both places the problem is in. Results of a real model
 vary: repeat them, and compare versions with the same model only.
