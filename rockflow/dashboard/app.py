@@ -1757,6 +1757,8 @@ def main():
 
     def verdict(turn):
         """What the person said about a finished task, for its line."""
+        if recorded_problem:
+            return ""
         result = recorded.get(turn, {}).get("result")
         return md(outcomes.RESULTS[result] + ", you said.") if result else "You have not said whether it was right."
 
@@ -1789,9 +1791,11 @@ def main():
             head = ("Project", "Changes accepted", "Questions answered", "Right, by your word", "Problems", "RockFlow worked", "Model calls",
                     "Stopped for you", "Your own time")
             body = [(name, board.accepted_words(sums), f"{sums['answered']} of {sums['asked']}" if sums["asked"] else "None asked",
-                     board.right_words(sums), board.problems_words(sums), board.spent(sums["seconds"]), board.number(sums["calls"]),
-                     f"{board.number(sums['stops'])}{'' if sums['stops'] is None else ' time' if sums['stops'] == 1 else ' times'}",
-                     board.minutes(sums["active"])) for name, sums in rows]
+                     board.right_words(sums), board.problems_words(sums), *(
+                         board.partly(words, known, sums["tasks"]) for words, known in (
+                             (board.spent(sums["seconds"]), sums["known"]["seconds"]), (board.number(sums["calls"]), sums["known"]["calls"]),
+                             (board.UNKNOWN if sums["stops"] is None else V.plural(sums["stops"], "time"), sums["known"]["stops"]),
+                             (board.minutes(sums["active"]), sums["timed"])))) for name, sums in rows]
             st.html('<table class="rf-results"><thead><tr>' + "".join(f'<th scope="col">{name}</th>' for name in head) + "</tr></thead><tbody>"
                     + "".join("<tr>" + "".join((f'<th scope="row">{escape(cell)}</th>' if at == 0 else f'<td data-name="{head[at]}">{escape(cell)}</td>')
                                                for at, cell in enumerate(cells)) + "</tr>" for cells in body) + "</tbody></table>")
@@ -1833,7 +1837,7 @@ def main():
                               index=list(outcomes.RESULTS).index(mine["result"]) if "result" in mine else None)
             active = st.number_input("Your minutes on it: writing, reviewing, sorting out problems", 0, outcomes.LONGEST, mine.get("active"),
                                      step=1, key=f"rec-active-{turn['id']}", placeholder="Not recorded")
-            upkeep = st.number_input("Of RockFlow itself: minutes to set up, update or repair it, on top", 0, outcomes.LONGEST, mine.get("upkeep"),
+            upkeep = st.number_input("Minutes on RockFlow itself, on top: setting up, updating, repairing (0 if none)", 0, outcomes.LONGEST, mine.get("upkeep"),
                                      step=1, key=f"rec-upkeep-{turn['id']}", placeholder="Not recorded")
             usual = st.number_input("Minutes the same task takes your usual way", 0, outcomes.LONGEST, mine.get("usual"),
                                     step=1, key=f"rec-usual-{turn['id']}", placeholder="Not recorded")

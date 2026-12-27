@@ -2,6 +2,8 @@
 without a record. Scripted models; Git, checks and records are real."""
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -44,6 +46,15 @@ class Recorded(unittest.TestCase):
                 outcomes.record(self.home, "a", bad)
         self.assertEqual((self.home / outcomes.FILE).read_bytes(), before)
 
+    def test_saves_of_two_dashboards_keep_both_records(self):
+        code = ("import sys, time\nfrom rockflow import outcomes\nread = outcomes.said\n"
+                "outcomes.said = lambda home: (read(home), time.sleep(0.4))[0]\n"
+                "for _ in range(50):\n    try:\n        outcomes.record(sys.argv[1], sys.argv[2], {'active': 1})\n        break\n"
+                "    except outcomes.Stop:\n        time.sleep(0.1)\n")
+        both = [subprocess.Popen([sys.executable, "-c", code, str(self.home), name], cwd=Path(__file__).parents[1]) for name in "ab"]
+        self.assertEqual([one.wait(30) for one in both], [0, 0])
+        self.assertEqual(sorted(outcomes.said(self.home)), ["a", "b"])
+
     def test_a_damaged_file_is_never_read_as_empty_or_written_over(self):
         path = self.home / outcomes.FILE
         for damage in ("{", "[]", '{"tasks": []}', '{"tasks": {"a": {"active": "ten"}}}'):
@@ -62,11 +73,13 @@ class Net(unittest.TestCase):
             return dict({key: value for key, value in FULL.items() if key not in names}, **changed)
 
         for outcome, mine, expected in (
-                ("accepted", FULL, 25), ("answered", FULL, 25), ("accepted", None, None),
+                ("accepted", FULL, 30), ("answered", FULL, 30), ("accepted", None, None),
                 ("accepted", without("active"), None), ("accepted", without("result"), None), ("accepted", without("usual", "usual_from"), None),
+                ("accepted", without("upkeep"), None),  # Not said is not 0.
                 ("open", FULL, None),  # Not accepted yet: nothing was gained, and it is not over.
-                ("accepted", without(result="wrong"), -15), ("accepted", without(result="false_check"), -15),
-                ("unfinished", FULL, -15), ("unfinished", without("result", "usual", "usual_from"), -15), ("nothing", FULL, -15)):
+                ("accepted", without(result="wrong"), -10), ("accepted", without(result="false_check"), -10),
+                ("unfinished", FULL, -10), ("unfinished", without("result", "usual", "usual_from"), -10), ("nothing", FULL, -10),
+                ("revised", FULL, -10)):
             with self.subTest(outcome=outcome, mine=mine):
                 self.assertEqual(outcomes.net(task(outcome=outcome), mine), expected)
 
@@ -84,13 +97,103 @@ class Net(unittest.TestCase):
         words, basis = board.net_words(sums)
         self.assertEqual(words, "35 min lost")
         self.assertIn("2 of 4 tasks", basis)
+        self.assertIn("5 min of RockFlow upkeep", basis)
         self.assertIn("estimate", basis)
         self.assertEqual(board.right_words(sums), "1 of 2, 1 not said")
         self.assertEqual(board.problems_words(sums), "1 wrong, 1 verified but wrong")  # Also what was noticed before accepting.
         self.assertEqual((sums["asked"], sums["answered"], sums["tried"], sums["open"]), (1, 1, 3, 1))
 
 
+    def test_upkeep_comes_off_whatever_became_of_the_task_it_was_recorded_with(self):
+        sums = outcomes.total([task("a"), task("b", "open")], {"a": FULL, "b": {"upkeep": 100}})
+        self.assertEqual((sums["net"], sums["upkeep"]), (-75, 105))
+        self.assertIsNone(outcomes.total([task("b", "open")], {"b": {"upkeep": 100}})["net"])
+
+    def test_a_sum_over_some_tasks_says_how_many(self):
+        sums = outcomes.total([task("a"), task("b", seconds=None)], {})
+        self.assertEqual((sums["seconds"], sums["known"]["seconds"], sums["known"]["calls"]), (60, 1, 2))
+        self.assertEqual(board.partly("1m 0s", 1, 2), "1m 0s, from 1 of 2 tasks")
+        self.assertEqual((board.partly("6", 2, 2), board.partly("not recorded", 0, 2)), ("6", "not recorded"))
+
+
 class Costs(pages.Cards):
+    def log(self, folder, *rows):
+        (Path(folder) / "events.jsonl").write_text("".join(json.dumps(dict(
+            time=f"2024-03-{at}+00:00", stage=stage, **more)) + "\n" for at, stage, more in rows), encoding="utf-8")
+
+    def test_time_after_a_crash_is_not_work(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.log(folder, ("01T10:00:00", "started", {}), ("01T10:00:30", "edit_start", {}), ("02T09:00:00", "git", {}),
+                     ("02T09:00:01", "git_result", {}), ("02T09:00:01", "resumed", {}), ("02T09:00:11", "ready", {}))
+            self.assertEqual(outcomes._spent(folder), (40.0, 1))  # The person had to continue it: that is a stop.
+
+    def test_tokens_are_given_only_when_every_call_reported_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            told = {"usage": {"total_tokens": 100}}
+            pair = [("01T10:00:00", "model_call", {}), ("01T10:00:01", "model_transport", told)]
+            self.log(folder, *pair, *pair)
+            self.assertEqual(outcomes._tokens(folder), 200)
+            for lost in ([("01T10:00:02", "model_call", {}), ("01T10:00:03", "model_transport", {})], [("01T10:00:02", "model_call", {})]):
+                self.log(folder, *pair, *lost)
+                self.assertIsNone(outcomes._tokens(folder))
+
+    def test_a_lost_log_of_one_run_leaves_no_total_that_looks_complete(self):
+        key = self.chat()
+        self.ws.send(key, scripted.REPEATS)
+        self.ws.send(key, "Only the same recipe counts.")
+        turn = self.ws.view(key)["turns"][-1]
+        (turn["run_directory"] / "events.jsonl").unlink()
+        cost = outcomes.cost(turn)
+        self.assertEqual((cost["seconds"], cost["stops"]), (None, None))
+        self.assertIsNotNone(cost["calls"])  # From the run record itself.
+
+    def accepted(self):
+        key = self.chat()
+        self.ws.send(key, scripted.ASK)
+        self.ws.send(key, "Implement option 2")
+        run = self.run_of(key)
+        self.ws.accept("pantry-planner", run["id"], run["commit"])
+        return key
+
+    def test_what_was_accepted_or_answered_stays_so_under_later_settings(self):
+        self.accepted()
+        config = Path(self.ws.project("pantry-planner")["config"])
+        value = json.loads(config.read_text(encoding="utf-8"))
+        value["checks"][0]["timeout"] = value["checks"][0].get("timeout", 60) + 7
+        config.write_text(json.dumps(value), encoding="utf-8")
+        sums = outcomes.total(self.card()["tasks"], {})
+        self.assertEqual((sums["accepted"], sums["tried"], sums["answered"], sums["asked"]), (1, 1, 1, 1))
+
+    def test_a_running_chat_keeps_its_earlier_results_on_a_page_opened_meanwhile(self):
+        key = self.accepted()
+        job = dict(conversation=key, project="pantry-planner", waiting=True)
+        card = board.Reader().project(self.ws, self.ws.project("pantry-planner"), [job])
+        sums = outcomes.total(card["tasks"], {})
+        self.assertEqual((sums["accepted"], sums["answered"], len(card["finished"])), (1, 1, 1))
+
+    def test_a_change_that_came_in_through_its_revision_waits_for_nobody(self):
+        def turn(name, status, prior=None, accepted=False):
+            run = {"id": "run-" + name, "status": status, "model_calls": 1, "trigger": {"prior_change": {"id": "run-" + prior}} if prior else None}
+            if accepted:
+                run["acceptance"] = {"status": "accepted"}
+            return dict(id=name, title=name, directory=self.home / name, turn={"status": "dispatched"}, run=run, status={"key": "ready"})
+
+        first, second = turn("a", "ready"), turn("b", "ready", "a")
+        self.assertEqual([row["outcome"] for row in outcomes.rows([first, second], board.is_change)], ["open", "open"])
+        third = turn("c", "ready", "b", accepted=True)
+        self.assertEqual([row["outcome"] for row in outcomes.rows([first, second, third], board.is_change)], ["revised", "revised", "accepted"])
+
+    def test_a_change_merged_outside_rockflow_is_not_still_open(self):
+        key = self.chat()
+        self.ws.send(key, scripted.ASK)
+        self.ws.send(key, "Implement option 2")
+        run = self.run_of(key)
+        repo = json.loads(Path(self.ws.project("pantry-planner")["config"]).read_text(encoding="utf-8"))["repo"]
+        subprocess.run(["git", "-C", str(Path(self.ws.project("pantry-planner")["config"]).parent / repo), "merge", "-q", "--ff-only",
+                        run["commit"]], check=True)
+        sums = outcomes.total(self.card()["tasks"], {})
+        self.assertEqual((sums["accepted"], sums["open"]), (1, 0))
+
     def test_a_tasks_cost_is_what_its_records_say(self):
         key = self.chat()
         self.ws.send(key, scripted.REPEATS)
@@ -156,6 +259,7 @@ class Recording(pages.Page):
         self.press("record-open")
         self.widget("radio", "rec-result-").set_value("right")
         self.widget("number_input", "rec-active-").set_value(10)
+        self.widget("number_input", "rec-upkeep-").set_value(0)
         self.widget("number_input", "rec-usual-").set_value(30)
         save, = [button for button in self.at.button if button.label == "Save"]
         save.click().run()

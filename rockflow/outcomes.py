@@ -10,8 +10,9 @@ import json
 from pathlib import Path
 import threading
 
-from .configure import Invalid, write_json
+from .configure import Invalid, _write_json, settings_guard
 from .core import Stop, load, now
+from .model import usage_counts
 
 FILE = "outcomes.json"
 # The person's verdict on a finished task. The checks and the review passing is not the same as the result being right.
@@ -66,13 +67,13 @@ def said(home):
 
 def record(home, task, value):
     """Keep what the person says about one task. Nothing said at all removes the record."""
-    kept = _checked(value)
-    with _LOCK:
+    kept, path = _checked(value), Path(home) / FILE
+    with _LOCK, settings_guard([path], required=False):  # The guard also holds off another dashboard on this home.
         tasks = said(home)
         tasks.pop(task, None)
         if kept:
             tasks[task] = dict(kept, time=now())
-        write_json(home, Path(home) / FILE, {"tasks": tasks})
+        _write_json(home, path, {"tasks": tasks})
 
 
 # --------------------------------------------------------------------- what the records say
@@ -82,7 +83,7 @@ def _events(directory):
             for line in stream:
                 try:
                     event = json.loads(line)
-                    yield datetime.fromisoformat(event["time"]), event["stage"], bool(event.get("beside"))
+                    yield datetime.fromisoformat(event["time"]), event["stage"], event
                 except (ValueError, KeyError, TypeError):
                     continue  # A crash can cut a line short.
     except OSError:
@@ -96,20 +97,43 @@ AFTER = ("accepted", "abandoned")  # Said about a run that had ended: its waitin
 def _spent(directory):
     """(seconds RockFlow worked, times it stopped for the person), or None where there is no readable log."""
     first = last = stopped = None
-    seconds, stops = 0.0, 0
-    for at, stage, beside in _events(directory):
-        if beside:
+    seconds, stops, unsure = 0.0, 0, 0.0
+    for at, stage, event in _events(directory):
+        if event.get("beside"):
             continue
         if stage in AFTER and first is not None:
             break
         if first is None:
             first = at
+        elif stage == "resumed" and stopped is None:
+            # It had ended without saying so (a crash, a restart). Continue reads the repository before it says that it
+            # goes on, so the time without RockFlow lies somewhere since the last step of the work itself.
+            unsure, stops = 0.0, stops + 1
         elif stopped is None:
-            seconds += max(0.0, (at - last).total_seconds())
+            unsure += max(0.0, (at - last).total_seconds())
+        if stage not in ("git", "git_result"):
+            seconds, unsure = seconds + unsure, 0.0
         last, stopped = at, None
         if stage in STOPS:
             stopped, stops = at, stops + 1
-    return None if first is None else (seconds, stops)
+    return None if first is None else (seconds + unsure, stops)
+
+
+def _tokens(directory):
+    """The tokens of every model call in a log, or None when one call did not report them: a lower total would mislead."""
+    calls, reported = 0, []
+    for _, stage, event in _events(directory):
+        if stage == "model_call":
+            calls += 1
+        elif stage == "model_transport":
+            reported.append(usage_counts(event.get("usage"))[0].get("total_tokens"))
+    return sum(reported) if len(reported) >= calls and None not in reported else None
+
+
+def _sum(values):
+    """The sum, or None when a part of it is not recorded."""
+    values = list(values)
+    return sum(values) if values and None not in values else None
 
 
 def cost(turn):
@@ -120,62 +144,78 @@ def cost(turn):
         folders += [Path(turn["run_directory"]).parent / run["id"] for run in runs]
     spent = [_spent(folder) for folder in folders]
     calls = [record.get("model_calls") for record in [turn["turn"], *runs]]
-    tokens = [(run.get("token_usage") or {}).get("total_tokens") for run in runs]
-    known = [item for item in spent if item]
-    worked = [item for item in spent[1:] if item] or known  # Reading the request is short, and the page's time leaves it out too.
-    return {"seconds": sum(item[0] for item in worked) if worked else None, "stops": sum(item[1] for item in known) if known else None,
-            "calls": sum(count for count in calls if type(count) is int) if any(type(count) is int for count in calls) else None,
-            # A total that leaves out a run would be too low without saying so.
-            "tokens": sum(tokens) if tokens and all(type(count) is int for count in tokens) else None}
+    worked = spent[1:] or spent  # Reading the request is short, and the page's time leaves it out too.
+    calls = _sum(count if type(count) is int else None for count in calls)
+    return {"seconds": _sum(item and item[0] for item in worked), "stops": _sum(item and item[1] for item in spent), "calls": calls,
+            "tokens": _sum(_tokens(folder) for folder in folders) if calls else None}
 
 
-def outcome(status, change):
-    """accepted, answered, nothing (it found nothing to change), open (still under way or waiting) or unfinished."""
-    key = status["key"]
-    if key in ("accepted", "answered"):
-        return key
-    if key == "no_change":
+def outcome(turn):
+    """accepted, answered, nothing (it found nothing to change), open (still under way or waiting) or unfinished.
+
+    What was accepted or answered stays so: the records are asked before the status, which speaks of what can be done
+    now and calls every task of earlier project settings stopped."""
+    run = turn.get("run") or {}
+    state = run if run and turn["turn"].get("status") == "dispatched" else turn["turn"]
+    key = turn["status"]["key"]
+    if key == "accepted" or (run.get("acceptance") or {}).get("status") == "accepted":
+        return "accepted"
+    if state.get("status") == "analyzed" or key == "answered":
+        return "answered"
+    if state.get("status") == "no_change" or key == "no_change":
         return "nothing"
-    if key == "stopped":
-        return "unfinished"
-    return "open"
+    return "unfinished" if key == "stopped" else "open"
 
 
-def row(turn, change):
-    """One task as the results count it."""
-    return dict(cost(turn), turn=turn["id"], title=turn["title"], change=change, outcome=outcome(turn["status"], change))
+def rows(turns, is_change):
+    """The tasks of one conversation as the results count them. A change that came in through its accepted revision is
+    "revised": not accepted as it was, and nothing waits for the person any more."""
+    found = [dict(cost(turn), turn=turn["id"], title=turn["title"], change=is_change(turn), outcome=outcome(turn)) for turn in turns]
+    runs = [turn.get("run") or {} for turn in turns]
+    revises = {run["id"]: ((run.get("trigger") or {}).get("prior_change") or {}).get("id") for run in runs if run}
+    carried = set()
+    for one, run in zip(found, runs):
+        earlier = revises.get(run.get("id")) if one["outcome"] == "accepted" else None
+        while earlier and earlier not in carried:
+            carried.add(earlier)
+            earlier = revises.get(earlier)
+    for one, run in zip(found, runs):
+        if run.get("id") in carried and one["outcome"] != "accepted":
+            one["outcome"] = "revised"
+    return found
 
 
 # --------------------------------------------------------------------- together
 def net(task, mine):
-    """Minutes this task saved by the person's own figures, or None when a figure is missing.
+    """Minutes this task saved by the person's own figures, before RockFlow's upkeep, or None when a figure is missing.
 
-    What the usual way would have taken counts only for a finished task the person called right. Any other task saved
-    nothing, and what it took is still counted. RockFlow's own upkeep is always taken off."""
-    if not mine or "active" not in mine or "result" not in mine and task["outcome"] in ("accepted", "answered"):
+    What the usual way would have taken counts only for a finished task the person called right, and only when they also
+    said what RockFlow itself took, if only 0. Any other task saved nothing, and what it took is still counted."""
+    if not mine or "active" not in mine or task["outcome"] == "open":
         return None
-    if task["outcome"] == "open":
+    if task["outcome"] not in ("accepted", "answered"):
+        return -mine["active"]
+    if "result" not in mine:
         return None
-    gained = 0
-    if task["outcome"] in ("accepted", "answered") and mine["result"] == "right":
-        if "usual" not in mine:
-            return None
-        gained = mine["usual"]
-    return gained - mine["active"] - mine.get("upkeep", 0)
+    if mine["result"] != "right":
+        return -mine["active"]
+    return mine["usual"] - mine["active"] if "usual" in mine and "upkeep" in mine else None
 
 
 def total(tasks, recorded):
-    """The sums over some tasks. A sum of which no part is recorded is None. known: how many tasks a sum has."""
+    """The sums over some tasks. A sum of which no part is recorded is None. known: how many tasks each sum rests on."""
     changes = [task for task in tasks if task["change"]]
     asked = [task for task in tasks if not task["change"]]
     mine = [(task, recorded[task["turn"]]) for task in tasks if task["turn"] in recorded]
     nets = [(net(task, one), one) for task, one in mine]
     nets = [(minutes, one) for minutes, one in nets if minutes is not None]
+    figures = ("seconds", "stops", "calls")
 
     def add(values):
         values = [value for value in values if value is not None]
         return sum(values) if values else None
 
+    upkeep = add(one.get("upkeep") for _, one in mine)
     done = [task for task in tasks if task["outcome"] in ("accepted", "answered")]
     judged = [recorded[task["turn"]]["result"] for task in done if recorded.get(task["turn"], {}).get("result")]
     # A wrong result that was noticed before it was accepted is still a wrong result.
@@ -185,9 +225,11 @@ def total(tasks, recorded):
             "asked": len(asked), "answered": sum(task["outcome"] == "answered" for task in asked),
             "done": len(done), "judged": len(judged), "right": judged.count("right"), "said": len(every),
             **{name: every.count(name) for name in ("wrong", "regression", "false_check")},
-            **{name: add(task[name] for task in tasks) for name in ("seconds", "stops", "calls")},
+            **{name: add(task[name] for task in tasks) for name in figures},
+            "known": {name: sum(task[name] is not None for task in tasks) for name in figures},
             "active": add(one.get("active") for _, one in mine), "timed": sum("active" in one for _, one in mine),
-            "upkeep": add(one.get("upkeep") for _, one in mine),
-            "net": add(minutes for minutes, _ in nets), "netted": len(nets), "tasks": len(tasks),
-            "estimated": any(one.get("usual_from") == "estimate" for _, one in nets),
+            "upkeep": upkeep,
+            # Upkeep is RockFlow's, whatever became of the task it was recorded with: all of it comes off.
+            "net": sum(minutes for minutes, _ in nets) - (upkeep or 0) if nets else None, "netted": len(nets), "tasks": len(tasks),
+            "estimated": any(one.get("usual_from") == "estimate" and one.get("result") == "right" for _, one in nets),
             "prefer": {name: sum(one.get("prefer") == name for _, one in mine) for name in PREFER}}

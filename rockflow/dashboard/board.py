@@ -303,13 +303,17 @@ class Reader:
             earlier = change if change and change is not turns[-1] and change["status"]["key"] == "ready" else None
             if turns:
                 progress(turns[-1]), check_rows(turns[-1])  # Records a card could not be drawn from are refused here.
-            finished = [{"title": turn["title"], "time": turn["run"]["acceptance"]["time"], "conversation": entry["id"],
-                         "project": project["id"], "name": project["name"], "turn": turn["id"],
-                         "commit": turn["run"]["acceptance"].get("commit", "")}
-                        for turn in turns if ((turn["run"] or {}).get("acceptance") or {}).get("status") == "accepted"]
-            tasks = [outcomes.row(turn, is_change(turn)) for turn in turns]
-            kept = self._kept[entry["id"]] = (stamp, turns[-1] if turns else None, earlier, finished, tasks)
+            kept = self._kept[entry["id"]] = (stamp, turns[-1] if turns else None, earlier, *self._results(project, entry["id"], turns))
         return kept[1:]
+
+    @staticmethod
+    def _results(project, conversation, turns):
+        """(every accepted task, every task as the results count it) of a conversation."""
+        finished = [{"title": turn["title"], "time": turn["run"]["acceptance"]["time"], "conversation": conversation,
+                     "project": project["id"], "name": project["name"], "turn": turn["id"],
+                     "commit": turn["run"]["acceptance"].get("commit", "")}
+                    for turn in turns if ((turn["run"] or {}).get("acceptance") or {}).get("status") == "accepted"]
+        return finished, outcomes.rows(turns, is_change)
 
     def project(self, ws, project, jobs, errors=None):
         """One project as the board shows it: its state, the task that matters most now, what waits for the person, and
@@ -334,11 +338,7 @@ class Reader:
         found, damaged = [], None
         for entry in entries:
             if job and job["conversation"] == entry["id"]:
-                # Its records are being written: the running task is read below. What was accepted before still counts.
-                kept = self._kept.get(entry["id"]) or (None, None, None, [], [])
-                card["finished"] += kept[3]
-                card["tasks"] += kept[4]
-                continue
+                continue  # Its records are being written: they are read below, with the running task.
             error = errors.get(entry["id"])
             try:
                 latest, earlier, finished, tasks = self._conversation(ws, project, entry, error)
@@ -350,16 +350,19 @@ class Reader:
             card["finished"] += finished
             card["tasks"] += tasks
             found.append((entry["id"], latest, earlier, error))
-        waiting = [item for position, item in enumerate(found) for item in self._waiting(ws, project, item, position == 0)]
+        merged = set()
+        waiting = [item for position, item in enumerate(found) for item in self._waiting(ws, project, item, position == 0, merged)]
         card["waiting"] = [{"state": state, "conversation": conversation, "turn": task["id"], "title": task["title"],
                             "earlier": earlier, "change": is_change(task)} for state, conversation, task, earlier in waiting]
         card["more"] = len(waiting)
+        # What the repository says now: a change can have been merged there without RockFlow.
+        card["tasks"] = [dict(row, outcome="accepted") if row["turn"] in merged else row for row in card["tasks"]]
         if job:
             view = ws.view(job["conversation"])
             task = view["turns"][-1] if view["turns"] and view["live"] else None
-            if task:
-                card["tasks"] = [row for row in card["tasks"] if row["turn"] != task["id"]] + [
-                    outcomes.row(task, is_change(task))]
+            finished, tasks = self._results(project, job["conversation"], view["turns"])
+            card["finished"] += finished
+            card["tasks"] += tasks
             card.update(state="waiting" if job["waiting"] else "stopping" if job.get("stopping") else "working",
                         job=job, conversation=job["conversation"], task=task,
                         line="It starts when another project finishes, while RockFlow stays open." if job["waiting"] else
@@ -386,9 +389,10 @@ class Reader:
         return dict(card, state=state, conversation=conversation, task=task, line=explanation(task, project["base"] or ""),
                     next=next_step(task))
 
-    def _waiting(self, ws, project, item, newest):
+    def _waiting(self, ws, project, item, newest, merged):
         """[(state, conversation, task, whether later messages follow it)] of what a conversation wants from the person.
-        A finished change of an older chat that can no longer be accepted asks for nothing."""
+        A finished change of an older chat that can no longer be accepted asks for nothing. merged gets the tasks whose
+        change the target branch already has."""
         conversation, latest, earlier, _ = item
         rows = []
         for task in (latest, earlier):
@@ -397,6 +401,8 @@ class Reader:
             run = task.get("run") or {}
             if task["status"]["key"] == "ready" or (newest and task["status"]["key"] == "accepted" and run.get("commit")):
                 task = dict(task, status=task_status(task, eligibility=ws.acceptance(project["id"], run["id"])))
+                if task["status"]["key"] == "accepted":
+                    merged.add(task["id"])
             state = project_state(task)
             if state == "ready" or (state == "needs" and (task["status"]["key"] != "ready" or (newest and task["turn"] is latest["turn"]))):
                 rows.append((state, conversation, task, task["id"] != latest["id"]))
@@ -466,9 +472,10 @@ def number(count):
 def net_words(sums):
     """The net time by the person's own figures, and on how many tasks it rests. Never a claim without them."""
     if sums["net"] is None:
-        return UNKNOWN, "Needs your minutes, whether it was right, and the time of your usual way."
+        return UNKNOWN, "Needs your minutes, any on RockFlow itself, whether it was right, and your usual way's time."
     words = f"{minutes(abs(sums['net']))} {'saved' if sums['net'] >= 0 else 'lost'}"
-    return words, (f"By your own figures for {sums['netted']} of {V.plural(sums['tasks'], 'task')}, RockFlow upkeep taken off."
+    return words, (f"By your own figures for {sums['netted']} of {V.plural(sums['tasks'], 'task')}, "
+                   + ("no RockFlow upkeep recorded." if sums["upkeep"] is None else f"{minutes(sums['upkeep'])} of RockFlow upkeep taken off.")
                    + (" The time of your usual way is partly an estimate." if sums["estimated"] else ""))
 
 
@@ -485,6 +492,11 @@ def problems_words(sums):
     found = [(sums["wrong"], "wrong"), (sums["regression"], "broke something else"), (sums["false_check"], "verified but wrong")]
     said = ", ".join(f"{count} {words}" for count, words in found if count)
     return said or ("none reported" if sums["said"] else UNKNOWN)
+
+
+def partly(words, known, tasks):
+    """A sum with, when some tasks have no such figure, on how many it rests."""
+    return words if known in (0, tasks) else f"{words}, from {known} of {tasks} tasks"
 
 
 def accepted_words(sums):
