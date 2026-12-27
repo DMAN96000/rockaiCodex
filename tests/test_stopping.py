@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 from example.dashboard import scripted
 from rockflow import capacity, core
-from rockflow.core import LocalRunner
+from rockflow.core import LocalRunner, load
 import test_two_projects as projects
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,6 +177,13 @@ class Programs(unittest.TestCase):
                 self.assert_gone()
                 self.assertLess(time.monotonic() - began, 5)
 
+    def test_a_long_prompt_reaches_a_program_that_reads_it_late(self):
+        reads = "import sys, time; time.sleep(1); print(len(sys.stdin.read()))"
+        for size in (10, 3000000):
+            result = core.capture([sys.executable, "-c", reads], self.root, 10, None, input_text="x" * size)
+            self.assertEqual((result.code, result.output.strip()), (0, str(size)), result.error)
+        self.assertEqual(core.capture([sys.executable, "-c", "print(1)"], self.root, 10, None, input_text="x" * 3000000).code, 0)
+
     def test_a_stop_is_delivered_once_so_that_the_record_can_be_finished(self):
         asked = threading.Event()
         asked.set()
@@ -280,6 +287,14 @@ class Places(unittest.TestCase):
             self.assertLess(step, 1000)
         self.assertGreater(step, 10)
 
+    def test_a_place_and_a_turn_in_the_line_are_given_back_together(self):
+        """Also while the interrupted thread lives on."""
+        shared, place = capacity.Capacity(), capacity._Place()
+        shared._line["checks"].append(place)
+        shared._held["checks"].add(place)
+        shared._leave("checks", place)
+        self.assertEqual((list(shared._line["checks"]), shared.in_use()["checks"]), ([], 0))
+
     def test_no_step_of_a_check_keeps_its_place(self):
         def use(shared):
             with shared.check(lambda limit: None) as turn:
@@ -339,6 +354,22 @@ class Tasks(projects.TwoProjects):
         thread = threading.Thread(target=work, daemon=True)
         thread.start()
         return thread, ended
+
+    def test_a_stop_at_the_first_steps_of_a_run_is_recorded(self):
+        chat, note = self.chat(), core.Record.note
+        for stage in ("started", "check_result", "resumed", "running"):
+            asked = threading.Event()
+
+            def noted(record, now, **details):
+                if now == stage:
+                    asked.set()
+                return note(record, now, **details)
+            with self.subTest(stage=stage), patch.object(core.Record, "note", noted), core.stoppable(asked):
+                state = self.ws.send(chat, scripted.MOCKUPS if stage == "started" else "continue")
+                self.assertTrue(asked.is_set())
+                self.assertEqual(state["status"], "interrupted")
+                self.assertEqual(load(Path(state["checkout"]).parent / "run.json")["status"], "interrupted")
+        self.assertEqual(self.ws.send(chat, "continue")["status"], "ready")
 
     def test_a_stopped_check_frees_its_place_and_continue_finishes_the_work(self):
         shared = capacity.Capacity(poll=0.05)

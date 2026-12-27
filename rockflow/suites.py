@@ -169,7 +169,7 @@ def _loads(module):
         if isinstance(node, ast.Call) and loader(node.func):
             said = node.args[:loader(node.func)]
             # __import__ with more than a name can load parts of what it names.
-            whole = getattr(node.func, "id", "") != "__import__" or len(node.args) == 1 and not node.keywords
+            whole = "__import__" not in (getattr(node.func, "id", ""), getattr(node.func, "attr", "")) or len(node.args) == 1 and not node.keywords
             if whole and len(said) == loader(node.func) and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str)
                                                       and not arg.value.startswith(".") for arg in said):
                 read.add(node.func)
