@@ -168,8 +168,10 @@ class EngineTests(unittest.TestCase):
             ("process_failure", 1, {}, "process",
              ("without usable provider error details", "exit 1", "Cause unknown", "local logs")),
             ("provider_meta", 1, {"status_code": 401}, "process", ("provider", "authentication", "HTTP 401", "exit 1")),
-            ("provider_meta", 0, {"status_code": 500}, "runner_failure", ("provider", "HTTP 500", "Cause unknown", "local logs")),
+            ("provider_meta", 0, {"status_code": 501}, "runner_failure", ("provider", "HTTP 501", "Cause unknown", "local logs")),
             # A status that is temporary by definition is retried within the budget, then stops with its cause.
+            ("provider_meta", 0, {"status_code": 500}, "temporary_failure", ("provider", "HTTP 500", "internal server error")),
+            ("provider_meta", 0, {"status_code": 529}, "temporary_failure", ("provider", "HTTP 529", "overloaded")),
             ("provider_meta", 0, {"status_code": 504}, "temporary_failure", ("provider", "HTTP 504", "gateway timed out")),
             ("provider_meta", 1, {"error": {"code": "permission_denied", "message": marker}},
              "process", ("provider", "permission", "exit 1")),

@@ -244,48 +244,58 @@ class Programs(unittest.TestCase):
 
 class Places(unittest.TestCase):
     def interrupted_at_every_step(self, use, prepare=lambda shared: None):
-        """Stop a user of capacity before its first line there, its second and so on. None may keep a place or a turn."""
-        step, finished = 0, False
-        while not finished:
-            step, seen, shared = step + 1, [0], capacity.Capacity(poll=0.02, turn_seconds=0)
-            undo = prepare(shared)
+        """Interrupt a user of capacity before its first line there, its second and so on, then before each instruction.
+        None may keep a place, a turn or the lock, also while the interrupted thread lives on."""
+        for kind in ("line", "opcode"):
+            step, finished = 0, False
+            while not finished:
+                step += 1
+                finished = self.interrupted(use, prepare, kind, step)
+                self.assertLess(step, 3000)
+            self.assertGreater(step, 10)
 
-            def trace(frame, event, arg):
-                if frame.f_code.co_filename != capacity.__file__:
-                    return None
-                if event == "line":
-                    seen[0] += 1
-                    if seen[0] == step:
-                        raise KeyboardInterrupt
-                return trace
+    def interrupted(self, use, prepare, kind, step):
+        seen, shared = [0], capacity.Capacity(poll=0.02, turn_seconds=0)
+        undo, ended, done = prepare(shared), threading.Event(), threading.Event()
+        self.addCleanup(done.set)
 
-            def work():
-                sys.settrace(trace)
-                try:
-                    use(shared)
-                except (KeyboardInterrupt, RuntimeError):  # The latter between giving up the lock and the next line.
-                    pass
-                finally:
-                    sys.settrace(None)
-            thread = threading.Thread(target=work, daemon=True)
-            thread.start()
-            if undo:
-                undo()
-            thread.join(10)
-            self.assertFalse(thread.is_alive(), step)
-            finished = seen[0] < step
-            self.assertEqual(shared.in_use(), {"model_requests": 0, "checks": 0}, step)
-            entered = []
+        def trace(frame, event, arg):
+            if frame.f_code.co_filename != capacity.__file__:
+                return None
+            frame.f_trace_opcodes = kind == "opcode"
+            if event == kind:
+                seen[0] += 1
+                if seen[0] == step:
+                    raise KeyboardInterrupt
+            return trace
 
-            def other():
-                with shared.check(lambda limit: None), shared.model(1, lambda limit: None):
-                    entered.append(True)
-            another = threading.Thread(target=other, daemon=True)
-            another.start()
-            another.join(5)
-            self.assertEqual(entered, [True], f"Another project waits for ever after an interruption at step {step}.")
-            self.assertLess(step, 1000)
-        self.assertGreater(step, 10)
+        def work():
+            sys.settrace(trace)
+            try:
+                use(shared)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                sys.settrace(None)
+                ended.set()
+                done.wait(60)
+
+        def other():
+            with shared.check(lambda limit: None), shared.model(1, lambda limit: None):
+                entered.append("both places")
+            entered.append(shared.in_use())
+        entered = []
+        threading.Thread(target=work, daemon=True).start()
+        if undo:
+            undo()
+        where = f"after an interruption at {kind} {step}"
+        self.assertTrue(ended.wait(10), f"It hangs {where}")
+        another = threading.Thread(target=other, daemon=True)  # Not here: the lock could be held for ever.
+        another.start()
+        another.join(5)
+        self.assertEqual(entered, ["both places", {"model_requests": 0, "checks": 0}], f"Another project waits for ever {where}")
+        done.set()
+        return 0 < seen[0] < step  # Python 3.12 reports no instruction the first time.
 
     def test_a_place_and_a_turn_in_the_line_are_given_back_together(self):
         """Also while the interrupted thread lives on."""

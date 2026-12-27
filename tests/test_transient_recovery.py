@@ -127,7 +127,7 @@ class Recovery(Project):
         self.assertEqual(self.repo.head("main"), self.base)
 
     def test_each_temporary_status_is_retried_whether_or_not_the_runner_exits_cleanly(self):
-        for status, exit_code in ((408, 0), (502, 0), (503, 1), (504, 0)):
+        for status, exit_code in ((408, 0), (500, 0), (502, 0), (503, 1), (504, 0), (529, 0), (529, 1)):
             with self.subTest(status=status, exit=exit_code):
                 self.waits.clear()
                 if (self.root / "failed.count").exists():
@@ -201,7 +201,9 @@ class NotRetried(Project):
             ("a named permanent cause beside a temporary status",
              dict(fields={"status_code": 503, "error": {"code": "permission_denied", "message": MARKER}}), "runner_failure"),
             ("invalid key", dict(exit=1, fields={"error": {"code": "invalid_api_key", "message": MARKER}}), "process"),
-            ("a status that is not temporary by definition", dict(fields={"status_code": 500}), "runner_failure"),
+            ("a named permanent cause beside a server error",
+             dict(fields={"status_code": 500, "error": {"code": "permission_denied", "message": MARKER}}), "runner_failure"),
+            ("a server error that is not known to be temporary", dict(fields={"status_code": 501}), "runner_failure"),
             ("a bad request", dict(fields={"status_code": 400}), "runner_failure"),
             ("an unknown process failure", dict(exit=3, fields={}), "process"),
             ("a runner stopped by a signal after reporting 503", dict(die=True, fields={"status_code": 503}), "process"),
