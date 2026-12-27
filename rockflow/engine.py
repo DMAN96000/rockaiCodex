@@ -776,12 +776,16 @@ class Engine:
             if not notes[field]:
                 del notes[field]
         temporary_left = budgets.temporary_retries
-        temporary_tries, retry_wait = 0, 0
+        temporary_tries, retry_wait, planned = 0, 0, None
         limit = min(attempts, budgets.calls_per_role) if attempts else budgets.calls_per_role
         for call in range(1, limit + 1):
             if retry_wait:
                 # Only the failed call is sent again, after a short bounded wait. Nothing already done is repeated.
-                self.pause(retry_wait)
+                began = time.monotonic()
+                try:
+                    self.pause(retry_wait)
+                finally:  # A stop can end the wait early, and then nothing is sent again.
+                    planned["waited_seconds"] = round(time.monotonic() - began, 3)
                 retry_wait = 0
             run_calls = record.state.get("model_calls", 0)
             # A resume the operator asked for starts its own bounded count, as the retry run it replaces did.
@@ -905,6 +909,8 @@ class Engine:
             try:
                 with SHARED.model(len(system.encode("utf-8")) + sent_bytes, self._waiting(record, role)) as place:
                     started = time.monotonic()  # Waiting for a place is no part of the call.
+                    if planned:
+                        planned["outcome"], planned = "retried", None
                     # Every other call keeps the three-argument form every adapter has always been given.
                     reply = (self.model.complete(role, system, payload, attachments=images) if images
                              else self.model.complete(role, system, payload))
@@ -926,7 +932,7 @@ class Engine:
                 if will_retry and cause == "provider_unavailable":
                     retry_wait = self.RETRY_WAITS[min(temporary_tries, len(self.RETRY_WAITS)) - 1]
                 row = dict(role=role, call=run_calls + 1, attempt=temporary_tries, cause=cause,
-                           outcome="retried" if will_retry else "deadline" if local_deadline else
+                           outcome="planned" if will_retry else "deadline" if local_deadline else
                            "exhausted" if not temporary_left else "budget",
                            retries=budgets.temporary_retries - temporary_left, limit=budgets.temporary_retries)
                 if type(reported.get("status_code")) is int and cause != "temporary_failure":
@@ -954,6 +960,7 @@ class Engine:
                 if not will_retry:
                     raise
                 temporary_left -= 1
+                planned = row  # Until the request really goes out again.
                 continue
             except Stop as exc:
                 if review_call is not None:

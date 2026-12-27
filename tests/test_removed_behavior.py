@@ -98,6 +98,19 @@ class AskedOnce(Removal):
         return self.pending()
 
 
+class ACallerThatWouldComeBackEmpty(Removal):
+    def test_one_line_that_fills_a_list_the_caller_still_uses(self):
+        """No test runs show(), so nothing but this rule would notice that it returns nothing any more."""
+        line = "    out.extend(label(t) for t in ts)\n"
+        for used in ("out", "len(out)"):
+            with self.subTest(used):
+                self.again()
+                self.commit(SOURCE, BEFORE + "\n\ndef show(ts):\n    out = []\n" + line + "    return " + used + "\n")
+                run = self.unrun(self.send(GONE, dict(path=SOURCE, old=line, new=""), request=REMOVE), "changes other code")
+                self.assertEqual(run["blocker"]["code"], "more_than_a_removal")
+                self.assertNotIn("retirement_review", run)
+
+
 class WhatIsRetired(Removal):
     def test_only_the_assertions_about_the_removed_code_leave_a_shared_test(self):
         both = ('\n    def test_both(self):\n        name = "fern"\n        shown = notes.label(name)\n'
@@ -245,10 +258,22 @@ class WhatACallerLoses(unittest.TestCase):
                 ("a path", "def f(t):\n    t = os.path.abspath(label(t))\n    return t\n", "    t = os.path.abspath(label(t))\n", "import os\n"),
                 ("the end of the program", "def f(ok):\n    if not ok:\n        sys.exit(label('bad'))\n    return ok\n",
                  "    if not ok:\n        sys.exit(label('bad'))\n", "import sys\n"),
+                ("the end of the program by another name", "def f(ok):\n    if not ok:\n        die(label('bad'))\n    return ok\n",
+                 "    if not ok:\n        die(label('bad'))\n", "from sys import exit as die\n"),
                 ("a list the loop fills", "def f(ts):\n    out = []\n    for t in ts:\n        out.append(label(t))\n    return ', '.join(out)\n",
                  "    for t in ts:\n        out.append(label(t))\n", ""),
                 ("a sum the loop makes", "def f(ts):\n    total = 0\n    for t in ts:\n        total += len(label(t))\n    return total\n",
                  "    for t in ts:\n        total += len(label(t))\n", ""),
+                ("a list filled at once", "def f(t):\n    out = []\n    out.extend(label(x) for x in t)\n    return out\n", "    out.extend(label(x) for x in t)\n", ""),
+                ("a list filled with a list", "def f(t):\n    out = ['a']\n    out.extend([label(x) for x in t])\n    return out\n", "    out.extend([label(x) for x in t])\n", ""),
+                ("a list filled with the result", "def f(t):\n    out = ['a']\n    out.extend(label(t))\n    return out\n", "    out.extend(label(t))\n", ""),
+                ("a dictionary filled at once", "def f(t):\n    out = {}\n    out.update({x: label(x) for x in t})\n    return out\n", "    out.update({x: label(x) for x in t})\n", ""),
+                ("a list in a list", "def f(t):\n    out = ['a']\n    out.append([label(x) for x in t])\n    return out\n", "    out.append([label(x) for x in t])\n", ""),
+                ("a list added on", "def f(t):\n    out = ['a']\n    out += [label(x) for x in t]\n    return out\n", "    out += [label(x) for x in t]\n", ""),
+                ("a result added on", "def f(t):\n    out = ['a']\n    out += label(t)\n    return out\n", "    out += label(t)\n", ""),
+                ("a sum at once", "def f(t):\n    out = 0\n    out += sum(len(label(x)) for x in t)\n    return out\n", "    out += sum(len(label(x)) for x in t)\n", ""),
+                ("the only item", "def f(t):\n    out = []\n    out.append(label(t))\n    return out\n", "    out.append(label(t))\n", ""),
+                ("the only text", "def f(t):\n    out = ''\n    out += label(t)\n    return out\n", "    out += label(t)\n", ""),
                 ("the last value of a loop", "def f(ts):\n    for t in ts:\n        print(label(t))\n    return t\n",
                  "    for t in ts:\n        print(label(t))\n", "")):
             with self.subTest(name):
@@ -261,6 +286,11 @@ class WhatACallerLoses(unittest.TestCase):
                 ("a printed list", "def f(ts):\n    print([label(t) for t in ts])\n    return ts\n", "    print([label(t) for t in ts])\n"),
                 ("a part of a sum", "def f(t):\n    total = len(t)\n    total += len(label(t))\n    return total\n", "    total += len(label(t))\n"),
                 ("a step for each", "def f(ts):\n    ts = [label(t) for t in ts]\n    return ts\n", "    ts = [label(t) for t in ts]\n"),
+                ("one of two lines", "def f(t):\n    out = []\n    out.append(t)\n    out.append(label(t))\n    return out\n",
+                 "    out.append(label(t))\n"),
+                ("one of two texts", "def f(t):\n    out = ''\n    out += t\n    out += label(t)\n    return out\n", "    out += label(t)\n"),
+                ("a list nothing uses", "def f(t):\n    out = []\n    out.extend(label(x) for x in t)\n    return t\n",
+                 "    out.extend(label(x) for x in t)\n"),
                 ("one more line of a list", "def f(t):\n    out = [t]\n    out.append(label(t))\n    return out\n", "    out.append(label(t))\n"),
                 ("a loop before another", "def f(ts):\n    for t in ts:\n        print(label(t))\n    for t in ts:\n        print(t)\n",
                  "    for t in ts:\n        print(label(t))\n"),

@@ -443,7 +443,8 @@ def _time_spent(lines, base):
     return " | ".join(parts)
 
 
-_RETRY_OUTCOMES = {"retried": "retried", "exhausted": "not retried: retry limit reached",
+_RETRY_OUTCOMES = {"retried": "retried", "planned": "retry planned, not sent",
+                   "exhausted": "not retried: retry limit reached",
                    "deadline": "not retried: the same request would meet the same deadline",
                    "budget": "not retried: no model calls left for this step", "recovered": "completed"}
 
@@ -470,7 +471,12 @@ def model_retries(run):
         cause = _fixed(row.get("cause"), TEMPORARY_STATES + ("temporary_failure",))
         cause += f" (HTTP {http})" if type(http) is int and 100 <= http <= 599 else ""
         wait = row.get("wait_seconds")
-        waited = f" | waited {wait:g} s" if outcome == "retried" and type(wait) in (int, float) and 0 < wait <= 60 else ""
+        waited, real = "", row.get("waited_seconds")
+        if outcome in ("retried", "planned") and type(wait) in (int, float) and 0 < wait <= 60:
+            waited = f" | waited {wait:g} s"  # A retry goes out only once its wait is over.
+            if outcome == "planned":
+                real = round(real, 1) if type(real) in (int, float) and 0 <= real <= 3600 else 0
+                waited = f" | waited {min(real, wait):g} s of {wait:g} s"
         lines.append(f"{call} | attempt {_integer(row.get('attempt'), 1)} | cause: {cause}{waited} | "
                      + _RETRY_OUTCOMES.get(outcome if isinstance(outcome, str) else "", NOT_RETAINED))
         final = (role, cause, row)

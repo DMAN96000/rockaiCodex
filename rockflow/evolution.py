@@ -613,14 +613,17 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
             return False
         if isinstance(statement, (ast.Import, ast.ImportFrom)):
             return True
-        if any({getattr(part.func, "id", ""), getattr(part.func, "attr", "")} & {"exit", "quit", "_exit", "abort"}
+        if any({here[1].get(name, name).split(".")[-1] for name in (getattr(part.func, "id", ""), getattr(part.func, "attr", ""))}
+               & {"exit", "quit", "_exit", "abort"}
                for part in ast.walk(statement) if isinstance(part, ast.Call)):
             return False  # What follows would run.
         if isinstance(statement, ast.Expr):
             value = statement.value
             if (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and isinstance(value.func.value, ast.Name)
                     and value.func.value.id in filled and value.func.attr in _ADDING and not value.keywords):
-                return not (looped and value.func.value.id in _reads(new)) and all(alone(part, local) for part in value.args)
+                name = value.func.value.id
+                many = looped or value.func.attr in ("extend", "update") or repeats(value)
+                return not (name in _reads(new) and (many or not _still_filled(new, name))) and all(alone(part, local) for part in value.args)
             return alone(value, local)
         if not isinstance(statement, (ast.Assign, ast.AugAssign, ast.AnnAssign)) or new is None or statement.value is None:
             return False  # A name of the module that goes is a removed definition itself.
@@ -632,8 +635,15 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         targets = {target.id for target in to}
         before = _reads(statement.value) | (targets if isinstance(statement, ast.AugAssign) else set())
         still = targets & _reads(new)
+        if still and isinstance(statement, ast.AugAssign) and (repeats(statement.value) or not all(
+                _still_filled(new, name, single=True) for name in still)):
+            return False  # What the caller goes on with would be empty, or lack every one of these.
         return (still <= before and not (still and looped) and alone(statement.value, local, own=frozenset(still))
                 and (not still or isinstance(statement, ast.AugAssign) or bare(statement.value, local)))
+
+    def repeats(code):
+        """Whether this is a loop in one line."""
+        return any(isinstance(part, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for part in ast.walk(code))
 
     def bare(value, local):
         """Whether this is a call of something removed and nothing else, or that for each item of a list."""
@@ -822,6 +832,30 @@ def _by_suffix(entries):
             parts = path[:-len("/__init__.py")].split("/") if path.endswith("/__init__.py") else path[:-3].split("/")
             for start in range(len(parts)):
                 found.setdefault("/".join(parts[start:]), []).append(path)
+    return found
+
+
+def _still_filled(function, name, single=False):
+    """Whether something else in this function gives this local name content: a first value that is not empty, or one more
+    line that adds to it. single: and it never holds a list, dict or set written out here, to which += adds many."""
+    found = any(isinstance(node, ast.arg) and node.arg == name for node in ast.walk(function.args))
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == name for target in node.targets):
+            value = node.value
+            if single and (isinstance(value, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)) or (
+                    isinstance(value, ast.Call) and getattr(value.func, "id", None) in ("list", "dict", "set", "sorted"))):
+                return False
+            empty = (not value.value if isinstance(value, ast.Constant) else
+                     not getattr(value, "elts", None) and not getattr(value, "keys", None) if isinstance(value, (ast.List, ast.Set, ast.Dict, ast.Tuple))
+                     else isinstance(value, ast.Call) and not value.args and not value.keywords)
+            found = found or not empty
+        elif isinstance(node, ast.AugAssign):
+            found = found or getattr(node.target, "id", None) == name
+        elif isinstance(node, (ast.For, ast.withitem)):
+            into = node.target if isinstance(node, ast.For) else node.optional_vars
+            found = found or bool(into) and name in _stored(into)[0]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            found = found or (getattr(node.func.value, "id", None) == name and node.func.attr in _ADDING)
     return found
 
 

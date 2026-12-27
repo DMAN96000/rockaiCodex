@@ -138,6 +138,7 @@ class Growth(Diagnostics):
 
         failed, recovered = state["model_retries"]
         elapsed = failed.pop("elapsed_seconds")
+        self.assertGreaterEqual(failed.pop("waited_seconds"), 0)  # The wait itself is replaced in these tests.
         self.assertTrue(type(elapsed) is float and 0.05 <= elapsed < 60, elapsed)  # Measured by the engine.
         self.assertEqual(failed, {"role": "plan", "call": 3, "attempt": 1, "cause": "provider_unavailable",
                                   "status_code": 503, "wait_seconds": 2, "outcome": "retried",

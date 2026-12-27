@@ -1335,8 +1335,9 @@ were saved without a checklist.
 ### Temporary model failures
 
 Each temporary model failure is kept in `state["model_retries"]` as typed
-facts (`role`, `call`, `attempt`, `cause`, `status_code`, `wait_seconds`,
-`outcome` of `retried`, `exhausted`, `budget`, `deadline` or `recovered`,
+facts (`role`, `call`, `attempt`, `cause`, `status_code`, `wait_seconds` as
+planned, `waited_seconds` as measured, `outcome` of `planned` until the request
+is really sent again, then `retried`; or `exhausted`, `budget`, `deadline` or `recovered`,
 `retries`, `limit`) and listed in the troubleshooting bundle. A failed call's row also
 has `elapsed_seconds`, measured by the engine around the call, and
 `stopped_by`: `local_deadline` for a `timeout`, `provider_reported` for

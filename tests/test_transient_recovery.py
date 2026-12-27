@@ -8,9 +8,11 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
+from rockflow import capacity, core
 from rockflow.core import LocalRunner, Settings, TemporaryFailure
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
@@ -108,6 +110,7 @@ class Recovery(Project):
         self.assertEqual(len(state["attempts"]), 1)
         failed, recovered = state["model_retries"]
         elapsed = failed.pop("elapsed_seconds")  # Measured by the engine around the failed call.
+        self.assertGreaterEqual(failed.pop("waited_seconds"), 0)  # The wait itself is replaced in these tests.
         self.assertTrue(type(elapsed) is float and 0 <= elapsed < 60, elapsed)
         self.assertEqual(failed, {"role": "review", "call": 4, "attempt": 1, "cause": "provider_unavailable",
                                   "status_code": 503, "wait_seconds": 2, "outcome": "retried", "retries": 0, "limit": 1,
@@ -182,6 +185,43 @@ class Exhaustion(Project):
         self.assertEqual((state["status"], state["failure_category"]), ("blocked", "temporary_failure"))
         self.assertEqual((self.calls(), self.waits), (["plan"], []))
         self.assertIn("automatic retries used: 0 of 0", bundle(state))
+
+
+class StoppedBeforeTheRetry(Project):
+    """A retry that never happened is not reported as one."""
+
+    def stopped(self, during):
+        asked = threading.Event()
+        failure = (TemporaryFailure("Provider unavailable"), {"category": "provider_unavailable", "status_code": 529})
+        model = ScriptedReplies([failure, (PLAN, {})])
+        engine = Engine(self.settings(), model, LocalRunner())
+        with patch.object(Engine, "pause", staticmethod(during(asked))), core.stoppable(asked):
+            path = engine.status_path(engine.change(REQUEST)["id"])
+        self.assertEqual(len(model.plan_calls), 1)
+        state = json.loads(path.read_text())
+        self.assertEqual(state["status"], "interrupted")
+        row, = state["model_retries"]
+        self.assertEqual((row["outcome"], row["wait_seconds"]), ("planned", 2))
+        report = bundle(state, run_directory=path.parent)
+        self.assertNotIn("| retried", report)
+        return row, report
+
+    def test_a_stop_during_the_wait(self):
+        def during(asked):
+            def wait(seconds):
+                threading.Timer(0.05, asked.set).start()
+                core.pause(seconds)
+            return wait
+        row, report = self.stopped(during)
+        self.assertTrue(0.04 <= row["waited_seconds"] < 1.5, row)
+        self.assertRegex(report, r"\(HTTP 529\) \| waited 0(\.\d+)? s of 2 s \| retry planned, not sent")
+
+    def test_a_stop_after_the_wait_and_before_the_call(self):
+        def during(asked):
+            return lambda seconds: asked.set()
+        with patch.object(capacity.SHARED, "_limits", dict(capacity.SHARED._limits, model_requests=1)):
+            row, report = self.stopped(during)
+        self.assertIn("retry planned, not sent", report)
 
 
 class NotRetried(Project):
