@@ -2,7 +2,7 @@
 
 ## One combined release
 
-**DRAFT: browser tests and benchmark still running, their numbers below are of `22d1ad3`. Not merged, not deployed, no live model, private runner or notebook host used.** Base
+**READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
 `00a20abbde09267069664699b89eb180b149e64f`. Branch `review/rockflow-combined-dec27`. Tested commit
 `446dacd3020acdf79e590d92edb0099fa2c2c20f`, tree `80da67aa3109b5528cec7a7d2dde853d799bf279`; later commits change only documentation. Model
 replies are scripted, projects fictional. The sections below it are of the parts and of earlier versions.
@@ -18,8 +18,8 @@ All from fresh clones of the tested commit. The skipped tests on 3.13 need Strea
 The two demos and the conversation replay exit 2, as on the base: they stop at an approval.
 
 One CPU and 2 GB for all processes, `python example/performance/benchmark.py --only B08,B09,B10,B11`, seconds in all, `00a20ab` (measured
-earlier the same day) → this version: 40-second suite 141.6 → 131.2; suite longer than its limit 230.9 (blocked) → 124.3 (correct, four
-Continues); two wrong attempts first 165.4 → 124.1; second change after Accept 163.7 → 123.4. The last three need the settings `workers`
+earlier the same day) → this version: 40-second suite 141.6 → 131.7; suite longer than its limit 230.9 (blocked) → 126.3 (correct, four
+Continues); two wrong attempts first 165.4 → 126.2; second change after Accept 163.7 → 124.7. The last three need the settings `workers`
 or `reuse_baseline`; without them the gain is modest. The suites sleep, so this shows what is run and when, not how fast a machine is.
 
 What is in it, findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
