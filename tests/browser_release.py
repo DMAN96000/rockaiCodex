@@ -218,8 +218,7 @@ class SelfUpdate(unittest.TestCase):
         return control
 
     def accept(self, page, review):
-        review.click()
-        page.locator('[class*="st-key-accept-open-"]').get_by_role("button").click()
+        review.click()  # Opens the confirmation itself.
         confirm = page.locator('[class*="st-key-accept-confirm-"]').get_by_role("button")
         confirm.wait_for(timeout=30000)
         self.picture(page, "accept")
