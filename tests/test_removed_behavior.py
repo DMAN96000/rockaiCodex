@@ -279,6 +279,73 @@ class WhatACallerLoses(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(self.only_removes(body, gone, head))
 
+    def leaves(self, before, line, after, head=""):
+        body = "def f(ts, given='', other=None):\n" + "".join(f"    {part}\n" for part in (before + line + after))
+        gone = "".join(f"    {part}\n" for part in line)
+        return self.only_removes(body, gone, head)
+
+    def test_what_stays_would_go_on_with_an_empty_or_unfinished_value(self):
+        for name, before, line, after, head in (
+                ("a list handed over to be filled", ["out = []"], ["label(ts, out)"], ["return out"], ""),
+                ("by keyword", ["out = []"], ["label(ts, into=out)"], ["return out"], ""),
+                ("its method handed over", ["out = []"], ["label(ts, out.append)"], ["return out"], ""),
+                ("a dict", ["out = {}"], ["label(out)"], ["return len(out)"], ""),
+                ("a buffer", ["out = io.StringIO()"], ["label(ts, out)"], ["return out.getvalue()"], "import io\n"),
+                ("a default dict", ["out = defaultdict(list)"], ["label(ts, out)"], ["return out"], "from collections import defaultdict\n"),
+                ("a parser", ["p = ArgumentParser('tea')"], ["label(p)"], ["return p.parse_args(ts)"], "from argparse import ArgumentParser\n"),
+                ("in a loop", ["out = []"], ["for t in ts:", "    label(t, out)"], ["return out"], ""),
+                ("under a condition", ["out = []"], ["if ts:", "    label(ts, out)"], ["return out"], ""),
+                ("in a condition", ["out = []"], ["if label(ts, out):", "    print(label(ts))"], ["return out"], ""),
+                ("with a result nothing reads", ["out = []"], ["done = label(ts, out)"], ["return out"], ""),
+                ("a step from None", ["best = None"], ["best = label(best)"], ["return best"], ""),
+                ("a step from zero", ["total = 0"], ["total = label(ts, total)"], ["return total"], ""),
+                ("a step from an empty list", ["out = []"], ["out = label(ts, out)"], ["return out"], ""),
+                ("a step under a condition", ["best = None"], ["if ts:", "    best = label(best)"], ["return best"], ""),
+                ("a step from a default", [], ["other = label(other)"], ["return other"], ""),
+                ("a step for a missing value", [], ["if ts is None:", "    ts = label(ts)"], ["return ts"], ""),
+                ("a sum from Decimal zero", ["n = Decimal('0')"], ["n += label(ts)"], ["return n"], "from decimal import Decimal\n"),
+                ("a sum from no time", ["n = timedelta(0)"], ["n += label(ts)"], ["return n"], "from datetime import timedelta\n"),
+                ("a text from an empty default", [], ["given += label(ts)"], ["return given"], ""),
+                ("content only under a condition", ["out = []", "if not ts:", "    out.append('none')"], ["out.append(label(ts))"], ["return out"], ""),
+                ("text only under a condition", ["out = ''", "if not ts:", "    out += 'none'"], ["out += label(ts)"], ["return out"], ""),
+                ("content only after an error", ["out = []", "try:", "    int(ts)", "except ValueError:", "    out.append('bad')"],
+                 ["out.append(label(ts))"], ["return out"], ""),
+                ("emptied again", ["out = [ts]", "print(out)", "out = []"], ["out.append(label(ts))"], ["return out"], ""),
+                ("used before the next content", ["out = []"], ["out.append(label(ts))"], ["print(out)", "out = [ts]", "return out"], ""),
+                ("read by position", ["out = [ts]"], ["out.append(label(ts))"], ["return out[-1]"], ""),
+                ("read by slice", ["out = [ts]"], ["out.insert(0, label('name'))"], ["return out[1:]"], ""),
+                ("taken out", ["out = [ts]"], ["out.append(label(ts))"], ["return out.pop()"], ""),
+                ("taken apart", ["out = [ts]"], ["out.append(label(ts))"], ["a, b = out", "return b"], ""),
+                ("spread out", ["out = [ts]"], ["out.append(label(ts))"], ["return '{} {}'.format(*out)"], ""),
+                ("a check", ["ok = True"], ["ok &= label(ts)"], ["return ok"], ""),
+                ("a factor", ["n = len(ts)"], ["n *= label(ts)"], ["return n"], ""),
+                ("a folder made", [], ["os.makedirs(label(ts))"], ["return open(ts + '/a', 'w')"], "import os\n"),
+                ("a setting", [], ["os.environ.setdefault('MODE', label(ts))"], ["return os.environ['MODE']"], "import os\n"),
+                ("a search path", [], ["sys.path.insert(0, label(ts))"], ["return ts"], "import sys\n"),
+                ("a chosen seed", [], ["random.seed(label(ts))"], ["return random.random()"], "import random\n"),
+        ):
+            with self.subTest(name):
+                self.assertFalse(self.leaves(before, line, after, head))
+
+    def test_only_the_line_of_the_feature_itself_is_missing(self):
+        for name, before, line, after, head in (
+                ("one more line", ["out = [ts]"], ["out.append(label(ts))"], ["return ', '.join(out)"], ""),
+                ("one more line after a loop", ["out = []", "for t in ts:", "    out.append(t)"], ["out.append(label(ts))"], ["return out"], ""),
+                ("one more line by plus", ["out = [ts]"], ["out += [label(ts)]"], ["return out"], ""),
+                ("one more joined line", ["out = [ts]"], ["out.append(', '.join(label(t) for t in ts))"], ["return out"], ""),
+                ("content on both ways", ["out = []", "if ts:", "    out.append(ts)", "else:", "    out.append('none')"],
+                 ["out.append(label(ts))"], ["return out"], ""),
+                ("one more text", ["out = 'Tea '"], ["out += label(ts)"], ["return out"], ""),
+                ("an annotated number", ["n: int = len(ts)"], ["n += len(label(ts))"], ["return n"], ""),
+                ("a step", [], ["ts = label(ts)"], ["return ts"], ""),
+                ("a printed line", [], ["print(label(ts))"], ["return ts"], ""),
+                ("printed lines", ["out = list(ts)"], ["for t in out:", "    print(label(t))"], ["return out"], ""),
+                ("a printed line about a value made here", ["p = Path('tea')"], ["print(label(p))"], ["return p"], "from pathlib import Path\n"),
+                ("a list nothing else reads", ["out = []"], ["label(ts, out)"], ["return ts"], ""),
+        ):
+            with self.subTest(name):
+                self.assertTrue(self.leaves(before, line, after, head))
+
     def test_a_statement_about_nothing_else(self):
         for name, body, gone in (
                 ("awaited", "async def f(t):\n    await label(t)\n    return t\n", "    await label(t)\n"),

@@ -74,6 +74,11 @@ _UNSAFE_NAMES = _SKIPS | {"setattr", "delattr", "getattr", "exec", "eval", "comp
 _REACHING = {"eval", "exec", "compile", "open", "getattr", "setattr", "delattr", "globals", "locals", "vars"}
 _STEPPING = {"next", "map", "filter"}  # They move an iterator on, or call what they are given.
 _ADDING = {"append", "add", "extend", "insert", "update"}
+# What makes an empty value, beside a class. And the classes whose values nothing fills afterwards.
+_MAKING = {"list", "dict", "set", "tuple", "str", "int", "float", "bytes", "bytearray", "defaultdict", "deque", "timedelta"}
+_PLAIN = {"Path", "PurePath", "PurePosixPath", "Decimal", "Fraction", "UUID"}
+# Libraries whose calls change what later code finds: files, settings, the next random number.
+_ELSEWHERE = {"os", "sys", "shutil", "random", "locale", "signal", "tempfile", "socket", "decimal", "warnings"}
 _HELPERS = {"unittest", "mock", "functools", "sys", "builtins", "importlib", "operator", "ctypes", "gc", "inspect", "atexit", "signal"}
 _UNSAFE_ATTRIBUTES = _SKIPS | (_HELPERS - {"operator", "signal"}) | {"modules", "start", "update_wrapper", "wraps", "mro"}
 # What a named tuple offers, although it starts with an underscore.
@@ -596,10 +601,13 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
 
         new: the function it left, None for a statement of the module or a class. filled: as in without_calls. looped:
         a loop around it leaves too, and what that loop filled or added up would stay empty. A return is never one: the
-        caller would get None instead.
+        caller would get None instead. What stays may go on with a value this statement changed in one case only: it has
+        other content on every way (see _has_content), and what leaves is one line, text or number of its own.
         """
         if not callers or isinstance(statement, _FUNCTIONS + (ast.ClassDef,)):
             return False
+        if new is not None and any(not _has_content(new, name, made=True) for name in handed(statement, local) & _reads(new)):
+            return False  # The removed code was given an empty value to fill.
         inner = [part for part in ast.iter_child_nodes(statement) if isinstance(part, (ast.stmt, ast.ExceptHandler))]
         if inner:
             looped = looped or isinstance(statement, (ast.For, ast.While))
@@ -608,6 +616,8 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
                 return False
             header = [part for part in ast.iter_child_nodes(statement) if not isinstance(part, ast.stmt)]
             targets = {name for part in header for name in _stored(part)[0]}
+            if new is not None and _reads(ast.Module(body=header, type_ignores=[])) & _stored(statement)[0] & _reads(new):
+                return False  # "if text is None: text = label(text)" gave it its value.
             return not targets & (_reads(new) if new else targets) and all(alone(part, local, True) for part in header)
         if not uses_removed(statement, local):
             return False
@@ -623,7 +633,17 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
                     and value.func.value.id in filled and value.func.attr in _ADDING and not value.keywords):
                 name = value.func.value.id
                 many = looped or value.func.attr in ("extend", "update") or repeats(value)
-                return not (name in _reads(new) and (many or not _still_filled(new, name))) and all(alone(part, local) for part in value.args)
+                return not (name in _reads(new) and (many or not _has_content(new, name) or _by_position(new, name))) and all(
+                    alone(part, local) for part in value.args)
+            for part in ast.walk(value):
+                root, called = part.func if isinstance(part, ast.Call) else None, ""
+                while isinstance(root, ast.Attribute):
+                    root, called = root.value, f".{root.attr}{called}"
+                if isinstance(root, ast.Name) and root.id not in local:
+                    called = here[1].get(root.id, "") + called
+                    if called.split(".")[0] in _ELSEWHERE and not called.startswith(
+                            ("os.path.", "sys.stdout.", "sys.stderr.", "warnings.warn")):
+                        return False
             return alone(value, local)
         if not isinstance(statement, (ast.Assign, ast.AugAssign, ast.AnnAssign)) or new is None or statement.value is None:
             return False  # A name of the module that goes is a removed definition itself.
@@ -635,15 +655,39 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         targets = {target.id for target in to}
         before = _reads(statement.value) | (targets if isinstance(statement, ast.AugAssign) else set())
         still = targets & _reads(new)
-        if still and isinstance(statement, ast.AugAssign) and (repeats(statement.value) or not all(
-                _still_filled(new, name, single=True) for name in still)):
-            return False  # What the caller goes on with would be empty, or lack every one of these.
+        if not all(_has_content(new, name) for name in still):
+            return False
+        if still and isinstance(statement, ast.AugAssign):
+            one = isinstance(statement.value, ast.List) and len(statement.value.elts) == 1 and not isinstance(
+                statement.value.elts[0], ast.Starred)
+            if (not isinstance(statement.op, ast.Add) or repeats(statement.value) or any(_by_position(new, name) for name in still)
+                    or not one and any(_is_list(new, name) for name in still)):
+                return False
         return (still <= before and not (still and looped) and alone(statement.value, local, own=frozenset(still))
                 and (not still or isinstance(statement, ast.AugAssign) or bare(statement.value, local)))
 
     def repeats(code):
-        """Whether this is a loop in one line."""
-        return any(isinstance(part, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) for part in ast.walk(code))
+        """Whether this is a loop in one line, other than one that joins its items to one text."""
+        joined = {id(item) for part in ast.walk(code) if isinstance(part, ast.Call) and getattr(part.func, "attr", "") == "join"
+                  and isinstance(part.func.value, ast.Constant) for item in part.args}
+        return any(isinstance(part, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and id(part) not in joined
+                   for part in ast.walk(code))
+
+    def handed(code, local):
+        """The local names something removed is given as they are, or by a method of theirs, so that it can fill them."""
+        found = set()
+        for part in ast.walk(code):
+            waiting = [*part.args, *(word.value for word in part.keywords)] if isinstance(part, ast.Call) and names_removed(
+                part.func, local) else []
+            while waiting:
+                item = waiting.pop()
+                if isinstance(item, ast.Name) and item.id in local:
+                    found.add(item.id)
+                elif isinstance(item, (ast.Attribute, ast.Subscript, ast.Starred)):
+                    waiting.append(item.value)
+                elif isinstance(item, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.IfExp, ast.BoolOp)):
+                    waiting.extend(ast.iter_child_nodes(item))
+        return found
 
     def bare(value, local):
         """Whether this is a call of something removed and nothing else, or that for each item of a list."""
@@ -835,28 +879,84 @@ def _by_suffix(entries):
     return found
 
 
-def _still_filled(function, name, single=False):
-    """Whether something else in this function gives this local name content: a first value that is not empty, or one more
-    line that adds to it. single: and it never holds a list, dict or set written out here, to which += adds many."""
-    found = any(isinstance(node, ast.arg) and node.arg == name for node in ast.walk(function.args))
+def _empty(value, made=False):
+    """Whether this first value has nothing in it yet. made: also an object only just made, which something else fills."""
+    if isinstance(value, ast.Constant):
+        return not value.value or isinstance(value.value, str) and not value.value.strip("0.")
+    if isinstance(value, (ast.List, ast.Set, ast.Tuple)):
+        return not value.elts
+    if isinstance(value, ast.Dict):
+        return not value.keys
+    if not isinstance(value, ast.Call):
+        return False
+    name = getattr(value.func, "attr", getattr(value.func, "id", ""))
+    if not (name[:1].isupper() or name in _MAKING) or made and name in _PLAIN:
+        return False
+    return all(_empty(part) or made and isinstance(part, ast.Constant) or isinstance(part, ast.Name) and hasattr(builtins, part.id)
+               for part in [*value.args, *(word.value for word in value.keywords)])
+
+
+def _has_content(function, name, made=False):
+    """Whether this local name of a function surely holds something wherever the function uses it: a parameter without an
+    empty default, a first value that is not empty, or a line that adds to it, on every way through."""
+    args = function.args
+    places = [*args.posonlyargs, *args.args]
+    defaults = dict(zip((part.arg for part in reversed(places)), reversed(args.defaults)))
+    defaults.update({part.arg: value for part, value in zip(args.kwonlyargs, args.kw_defaults) if value})
+    start = name in {part.arg for part in ast.walk(args) if isinstance(part, ast.arg)} and not (
+        name in defaults and _empty(defaults[name], made))
+    used = []
+
+    def after(body, holds):
+        for node in body:
+            if isinstance(node, _FUNCTIONS + (ast.ClassDef,)):
+                continue
+            if isinstance(node, ast.If):
+                holds = all([after(node.body, holds), after(node.orelse, holds)])
+            elif isinstance(node, ast.Try):
+                whole = after(node.orelse, after(node.body, holds))
+                holds = after(node.finalbody, all([whole, *(after(handler.body, holds) for handler in node.handlers)]))
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)):
+                into = [node.target] if isinstance(node, (ast.For, ast.AsyncFor)) else [
+                    item.optional_vars for item in getattr(node, "items", ()) if item.optional_vars]
+                holds = after(node.body, holds or any(name in _stored(part)[0] for part in into))
+                holds = after(getattr(node, "orelse", ()), holds)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)) and name in _stored(node)[0]:
+                if name in _reads(node) and not holds:
+                    used.append(node)
+                holds = node.value is not None and not _empty(node.value, made)
+            elif isinstance(node, ast.AugAssign) and getattr(node.target, "id", None) == name:
+                holds = True
+            elif (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
+                  and getattr(node.value.func.value, "id", None) == name and node.value.func.attr in _ADDING):
+                holds = True
+            elif name in _reads(node) and not holds:
+                used.append(node)
+        return holds
+    after(function.body, start)
+    return not used
+
+
+def _is_list(function, name):
+    """Whether this name ever holds a list written out or made here, to which += adds as many items as it is given."""
+    return any(isinstance(node, (ast.Assign, ast.AnnAssign)) and name in _stored(node)[0] and (
+        isinstance(node.value, (ast.List, ast.ListComp)) or isinstance(node.value, ast.Call) and getattr(
+            node.value.func, "attr", getattr(node.value.func, "id", "")) in ("list", "sorted", "split", "splitlines"))
+        for node in ast.walk(function))
+
+
+def _by_position(function, name):
+    """Whether this function takes single items of this name's value, so that one item less moves the others."""
+    def it(node):
+        return isinstance(node, ast.Name) and node.id == name
     for node in ast.walk(function):
-        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == name for target in node.targets):
-            value = node.value
-            if single and (isinstance(value, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)) or (
-                    isinstance(value, ast.Call) and getattr(value.func, "id", None) in ("list", "dict", "set", "sorted"))):
-                return False
-            empty = (not value.value if isinstance(value, ast.Constant) else
-                     not getattr(value, "elts", None) and not getattr(value, "keys", None) if isinstance(value, (ast.List, ast.Set, ast.Dict, ast.Tuple))
-                     else isinstance(value, ast.Call) and not value.args and not value.keywords)
-            found = found or not empty
-        elif isinstance(node, ast.AugAssign):
-            found = found or getattr(node.target, "id", None) == name
-        elif isinstance(node, (ast.For, ast.withitem)):
-            into = node.target if isinstance(node, ast.For) else node.optional_vars
-            found = found or bool(into) and name in _stored(into)[0]
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            found = found or (getattr(node.func.value, "id", None) == name and node.func.attr in _ADDING)
-    return found
+        if isinstance(node, (ast.Subscript, ast.Starred)) and it(node.value):
+            return True
+        if isinstance(node, ast.Assign) and it(node.value) and any(isinstance(target, (ast.Tuple, ast.List)) for target in node.targets):
+            return True
+        if isinstance(node, ast.Attribute) and it(node.value) and node.attr not in _ADDING | {"copy", "count"} and not hasattr(str, node.attr):
+            return True
+    return False
 
 
 def _reads(code):
