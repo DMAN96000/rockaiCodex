@@ -15,7 +15,7 @@ from unittest.mock import patch
 from fixture_review import approve_scripted_candidates
 
 from example.dashboard import fixture, scripted
-from rockflow import capacity, release
+from rockflow import capacity, engine, release
 from rockflow.core import LocalRunner, Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, TaskRunner, Workspace
@@ -418,6 +418,26 @@ class EngineCapacity(TwoProjects):
             self.assertTrue(self.runner.wait(120))
         self.assertEqual([self.run_of(chat)["status"] for chat in (one, two)], ["ready", "ready"])
         self.assertEqual(most, [1])
+
+    def test_the_tokens_a_model_reports_count_against_the_minute(self):
+        """In a real run. Without a usable report RockFlow's own estimate stands."""
+        complete = scripted.PantryModel.complete
+        for usage, counted in (({"input_tokens": 30, "output_tokens": 7, "total_tokens": 41}, 41),
+                               ({"prompt_tokens": 30, "completion_tokens": 7}, 37), ({"input_tokens": 0, "output_tokens": 0}, None),
+                               ({"output_tokens": 7}, None), ({"input_tokens": 3, "total_tokens": 0}, None), (None, None)):
+            def answer(model, *args, **options):
+                reply = complete(model, *args, **options)
+                model.last_call["usage"] = usage
+                return reply
+            with self.subTest(usage=usage), patch.object(engine, "SHARED", capacity.Capacity()) as shared, patch.object(
+                    scripted.PantryModel, "complete", answer):
+                self.assertEqual(self.ws.send(self.chat(), scripted.MOCKUPS)["status"], "ready")
+                rows = [tokens for _, tokens in shared._sent]
+                self.assertTrue(rows)
+                if counted:
+                    self.assertEqual(set(rows), {counted})
+                else:
+                    self.assertGreater(min(rows), 100)
 
     def test_a_task_that_waits_for_a_check_is_recorded_as_waiting(self):
         shared = capacity.SHARED

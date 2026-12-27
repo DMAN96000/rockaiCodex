@@ -907,8 +907,10 @@ class Engine:
                     reply = (self.model.complete(role, system, payload, attachments=images) if images
                              else self.model.complete(role, system, payload))
                     counts, _ = usage_counts((getattr(self.model, "last_call", None) or {}).get("usage"))
-                    if "total" in counts:
-                        place.used(counts["total"])
+                    tokens = counts.get("total_tokens") or (
+                        counts["input_tokens"] + counts["output_tokens"] if {"input_tokens", "output_tokens"} <= set(counts) else 0)
+                    if tokens:  # Nothing, half a report or a zero says nothing of what was used: the estimate stands.
+                        place.used(tokens)
             except TemporaryFailure as exc:
                 if review_call is not None:
                     review_call["result"] = "temporary failure"
