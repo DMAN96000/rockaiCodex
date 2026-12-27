@@ -18,7 +18,7 @@ from . import items as contract
 from . import guidance as specialist
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import (
-    CHECK_OUTPUT_BYTES, Aside, Budgets, LocalDeadline, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, load, lock, matches, now, object_keys, run_id, save,
+    CHECK_OUTPUT_BYTES, Aside, Budgets, LocalDeadline, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, checkpoint, load, lock, matches, now, object_keys, pause, run_id, save,
     pytest_command, scoped, strings, text,
 )
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
@@ -699,7 +699,7 @@ class Engine:
     # temporarily unavailable. A failure without a reported cause is retried at once. A call stopped at the adapter's
     # own deadline is not retried: the request, with every page inspected so far, would be the same.
     RETRY_WAITS = (2, 5)
-    pause = staticmethod(time.sleep)
+    pause = staticmethod(pause)
 
     @staticmethod
     def check_retry_time(state):
@@ -1703,6 +1703,7 @@ class Engine:
                     break
                 busy, since = len(running), time.monotonic()
                 ready = wait(running, timeout=1, return_when=FIRST_COMPLETED).done
+                checkpoint()
                 if waiting and turn.wanted():  # Its idle workers make room for the other check: not its own time either.
                     deadline += (time.monotonic() - since) * (size - busy) / size
                 for future in ready:
@@ -1909,10 +1910,10 @@ class Engine:
             return
         if seconds is None and beside.thread.is_alive():
             record.note("original_wait", names=[check.name for check, _ in needed])
-            while beside.thread.is_alive():
-                beside.thread.join(1)
-        else:
-            beside.thread.join(seconds)
+        until = None if seconds is None else time.monotonic() + seconds
+        while beside.thread.is_alive() and (until is None or time.monotonic() < until):
+            checkpoint()
+            beside.thread.join(0.2 if until is None else min(0.2, max(0, until - time.monotonic())))
         if beside.thread.is_alive():
             record.note("original_beside", names=[check.name for check, _ in needed])
             return

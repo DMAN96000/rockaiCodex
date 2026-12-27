@@ -1,4 +1,6 @@
 """Configuration, subprocess execution, and durable run records."""
+import _thread
+import atexit
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -112,6 +114,8 @@ class Record:
             save(self.path, self.state)
             self._written = self._contents()
         self._event({"time": time_, "stage": stage, **details})
+        if self.state.get("status") == "running" and stage != "check_result":  # A result is kept first.
+            checkpoint()
 
     def _contents(self):
         return sha256(json.dumps({key: value for key, value in self.state.items() if key not in ("updated", "stage")},
@@ -624,62 +628,181 @@ class CommandRunner(Protocol):
 CHECK_OUTPUT_BYTES = 1024 * 1024
 
 
+_STOP = threading.local()
+
+
+@contextmanager
+def stoppable(asked):
+    """Within this block, setting asked (a threading.Event) ends what this thread does at its next checkpoint, as Ctrl-C
+    does: with a KeyboardInterrupt. It arrives only where RockFlow waits or records a step, never in the middle of taking
+    a place or a lock, and once, so that the record of the interruption can still be written."""
+    before, _STOP.asked = getattr(_STOP, "asked", None), asked
+    try:
+        yield
+    finally:
+        _STOP.asked = before
+
+
+def checkpoint():
+    asked = getattr(_STOP, "asked", None)
+    if asked is not None and asked.is_set():
+        _STOP.asked = None
+        raise KeyboardInterrupt
+
+
+def pause(seconds):
+    """Sleep, unless a stop comes first."""
+    until = time.monotonic() + seconds
+    while True:
+        checkpoint()
+        left = until - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(0.2, left))
+
+
+class _Program:
+    """A program and everything it starts, owned by a thread of its own from before it exists until it is reaped.
+
+    Ctrl-C and a stop reach the thread that waits for a program, never this one. So there is no moment in which the
+    program runs and nobody would end it: once the caller gives up, in whatever way, or this process ends, its whole
+    process group is killed here. Only locks and plain fields are used, which an interruption cannot leave half done.
+    """
+    running = set()
+
+    def __init__(self, work, argv, **options):
+        self.work, self.argv, self.options = work, argv, options
+        self.begun = self.over = self.cancelled = False
+        self.left = True  # Whether it was given up rather than done.
+        self.result = self.error = None
+        self.caller, self.done = threading.current_thread(), _thread.allocate_lock()
+        self.done.acquire()
+
+    def wanted(self):
+        return not self.cancelled and self.caller.is_alive() and threading.main_thread().is_alive()
+
+    def own(self):
+        self.begun = True
+        self.running.add(self)
+        try:
+            if self.wanted():
+                self.process = subprocess.Popen(self.argv, stderr=subprocess.STDOUT, start_new_session=os.name == "posix",
+                                                **self.options)
+                try:
+                    self.result = self.work(self)
+                finally:
+                    self.kill()
+                    self.process.wait()
+        except BaseException as exc:
+            self.error = exc
+        finally:
+            self.running.discard(self)
+            self.over = True
+            self.done.release()
+
+    def kill(self):
+        try:
+            if os.name == "posix":
+                os.killpg(self.process.pid, signal.SIGKILL)
+            elif self.process.poll() is None:
+                self.process.kill()
+        except ProcessLookupError:
+            pass
+
+    def wait(self, timeout, step):
+        """Call step(seconds) until it returns without a timeout. False when the time is up or nobody waits any more."""
+        self.left = False
+        deadline = time.monotonic() + timeout
+        while self.wanted():
+            left = deadline - time.monotonic()
+            try:
+                step(max(0, min(0.25, left)))
+                return True
+            except subprocess.TimeoutExpired:
+                if left <= 0.25 and time.monotonic() >= deadline:
+                    return False
+        self.left = True
+        return False
+
+    def run(self, beat=None):
+        """Start it, wait for it and return what its work returned. beat is called about once a second meanwhile."""
+        try:
+            _thread.start_new_thread(self.own, ())
+            told = time.monotonic()
+            while not self.over:
+                self.done.acquire(timeout=0.2)
+                checkpoint()
+                if beat and not self.over and time.monotonic() - told >= 1:
+                    told = time.monotonic()
+                    beat()
+        finally:
+            self.end()
+        if self.error is not None:
+            raise self.error
+        if self.left:
+            raise KeyboardInterrupt  # This process is ending. What the program showed is no result.
+        return self.result
+
+    def end(self):
+        self.cancelled = True  # Before anything else. An owner that has not begun starts nothing any more.
+        while self.begun and not self.over:
+            self.done.acquire(timeout=0.2)
+
+    @classmethod
+    def end_all(cls):
+        """This process ends: its programs end first."""
+        left = list(cls.running)
+        for program in left:
+            program.cancelled = True
+        deadline = time.monotonic() + 5
+        while any(not program.over for program in left) and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+
+atexit.register(_Program.end_all)
+
+
 def capture_check(argv, cwd, timeout, env, progress=None):
     """Drain the complete combined check stream up to the evidence limit; stop on overflow.
 
     progress, when given, is called about once a second with what the check has printed so far.
     """
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, start_new_session=os.name == "posix")
-
-    def stop():
-        try:
-            if os.name == "posix":
-                os.killpg(proc.pid, signal.SIGKILL)
-            elif proc.poll() is None:
-                proc.kill()
-        except ProcessLookupError:
-            pass
-
     data = bytearray()
     errors, stopped = [], []
 
-    def collect():
-        try:
-            with proc.stdout as stream:
-                while len(data) <= CHECK_OUTPUT_BYTES:
-                    chunk = stream.read1(min(65536, CHECK_OUTPUT_BYTES + 1 - len(data)))  # As it is printed.
-                    if not chunk:
-                        return
-                    data.extend(chunk)
-                errors.append(f"Check output exceeded {CHECK_OUTPUT_BYTES} bytes; verification evidence is incomplete.")
-                stopped.append("output")
-        except OSError:
-            errors.append("The complete check output could not be read.")
-            stopped.append("output")
-        stop()
+    def work(program):
+        proc = program.process
 
-    reader = threading.Thread(target=collect, daemon=True)
-    reader.start()
-    deadline = time.monotonic() + timeout
-    try:
-        while True:
-            left = max(0, deadline - time.monotonic())
+        def collect():
             try:
-                proc.wait(timeout=min(1, left) if progress else left)
-                break
-            except subprocess.TimeoutExpired:
-                if time.monotonic() >= deadline:
-                    errors.append(f"Timed out after {timeout} seconds")
-                    stopped.append("timeout")
-                    break
-                if progress:
-                    progress(bytes(data))
-    finally:
-        stop()
-        proc.wait()
-        reader.join(timeout=2)
-    if reader.is_alive() or errors:
+                with proc.stdout as stream:
+                    while len(data) <= CHECK_OUTPUT_BYTES:
+                        chunk = stream.read1(min(65536, CHECK_OUTPUT_BYTES + 1 - len(data)))  # As it is printed.
+                        if not chunk:
+                            return
+                        data.extend(chunk)
+                    errors.append(f"Check output exceeded {CHECK_OUTPUT_BYTES} bytes; verification evidence is incomplete.")
+                    stopped.append("output")
+            except OSError:
+                errors.append("The complete check output could not be read.")
+                stopped.append("output")
+            program.kill()
+
+        reader = threading.Thread(target=collect, daemon=True)
+        reader.start()
+        try:
+            if not program.wait(timeout, lambda left: proc.wait(timeout=left)):
+                errors.append(f"Timed out after {timeout} seconds")
+                stopped.append("timeout")
+        finally:
+            program.kill()
+            proc.wait()
+            reader.join(timeout=2)
+        return proc.returncode, not reader.is_alive()
+
+    code, complete = _Program(work, argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).run(
+        progress and (lambda: progress(bytes(data))))
+    if not complete or errors:
         return Result(None, "", errors[0] if errors else "Incomplete check output.", tuple(argv),
                       stopped=stopped[0] if stopped else "output",
                       partial=bytes(data[:CHECK_OUTPUT_BYTES]).decode("utf-8", "replace"))
@@ -688,37 +811,36 @@ def capture_check(argv, cwd, timeout, env, progress=None):
     except UnicodeDecodeError:
         return Result(None, "", "The check did not produce complete UTF-8 text.", tuple(argv),
                       stopped="output")
-    return Result(proc.returncode, report, executed_argv=tuple(argv), output_complete=True)
+    return Result(code, report, executed_argv=tuple(argv), output_complete=True)
 
 
 def capture(argv, cwd, timeout, env, *, input_text=None, limit=12000):
     """Spool output to disk and tear down a POSIX process group on exit."""
-    with tempfile.TemporaryFile() as output:
-        with subprocess.Popen(
-            argv, cwd=cwd, env=env, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-            stdout=output, stderr=subprocess.STDOUT, start_new_session=os.name == "posix",
-        ) as proc:
+    def work(program):
+        sent = [None if input_text is None else input_text.encode("utf-8")]
+
+        def step(left):
+            program.process.communicate(sent.pop() if sent else None, timeout=left)
+        finished = program.wait(timeout, step)
+        program.kill()
+        program.process.wait()
+        if program.process.stdin and not program.process.stdin.closed:
             try:
-                proc.communicate(None if input_text is None else input_text.encode("utf-8"), timeout=timeout)
-                error = ""
-            except subprocess.TimeoutExpired:
-                error = f"Timed out after {timeout} seconds"
-            finally:
-                if os.name == "posix":
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                elif proc.poll() is None:
-                    proc.kill()
-                proc.wait()
+                program.process.stdin.close()
+            except OSError:  # It ended without reading all of its input.
+                pass
+        return program.process.returncode, "" if finished else f"Timed out after {timeout} seconds"
+
+    with tempfile.TemporaryFile() as output:
+        code, error = _Program(work, argv, cwd=cwd, env=env, stdout=output, stdin=(
+            subprocess.PIPE if input_text is not None else subprocess.DEVNULL)).run()
         size = output.seek(0, os.SEEK_END)
         output.seek(max(0, size - limit))
         report = output.read().decode("utf-8", errors="replace")
         if size > limit:
             # Discard the partial first line so it cannot become a false evidence marker.
             report = "[earlier output omitted]\n" + report.partition("\n")[2]
-        return Result(None if error else proc.returncode, report, error, tuple(argv), output_complete=size <= limit and not error)
+        return Result(None if error else code, report, error, tuple(argv), output_complete=size <= limit and not error)
 
 
 def check_program(check):

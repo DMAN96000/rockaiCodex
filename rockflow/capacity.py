@@ -13,7 +13,7 @@ from contextlib import contextmanager
 import threading
 import time
 
-from .core import Stop, load, number, object_keys
+from .core import Stop, checkpoint, load, number, object_keys
 from .model import BYTES_PER_TOKEN
 
 # One check at a time by default: two suites at once compete for the same machine and can push each other past their limits.
@@ -46,6 +46,14 @@ class _Request:
             self._shared._turn.notify_all()
 
 
+class _Place:
+    """A task's place, or its turn in the line for one. It exists before it is taken and names its thread, so whoever took
+    it gives it back however it ends, and a thread that is gone holds nothing."""
+
+    def __init__(self):
+        self.thread, self.row = threading.current_thread(), None
+
+
 TURN_SECONDS = 30  # How long a check of several test files keeps its place while another project's check waits.
 
 
@@ -53,22 +61,22 @@ class _Turn:
     """The place of a running check. Between two of its test files it can let another project's check go first, so a
     short check does not wait for the whole of a long one."""
 
-    def __init__(self, shared, waiting, ended):
-        self._shared, self._waiting, self._ended = shared, waiting, ended
-        self.held, self.waited, self._since = True, 0.0, shared._clock()
+    def __init__(self, shared, place, waiting, ended):
+        self._shared, self._place, self._waiting, self._ended = shared, place, waiting, ended
+        self.waited, self._since = 0.0, shared._clock()
 
     def wanted(self):
         """Whether another check waits and this one has had its turn. Changing often would leave workers idle."""
         with self._shared._turn:
+            self._shared._forget("checks")
             return bool(self._shared._line["checks"]) and self._shared._clock() - self._since >= self._shared._turn_seconds
 
     def give(self):
         """Give the place up and wait in line for it again. Returns the seconds that took, which are not the check's."""
         began = self._shared._clock()
-        self.held = False
-        self._shared._leave("checks")
-        self._shared._enter("checks", self._waiting, ended=self._ended)
-        self.held, self._since = True, self._shared._clock()
+        self._shared._leave("checks", self._place)
+        self._shared._enter("checks", self._place, self._waiting, ended=self._ended)
+        self._since = self._shared._clock()
         paused = self._since - began
         self.waited += paused
         return paused
@@ -80,7 +88,7 @@ class Capacity:
         self._turn = threading.Condition()
         self._clock, self._poll = clock, poll
         self._limits = dict(DEFAULTS)
-        self._used = {"model_requests": 0, "checks": 0}
+        self._held = {"model_requests": set(), "checks": set()}
         self._line = {"model_requests": deque(), "checks": deque()}
         self._sent = deque()  # [when, tokens] of the requests of the last minute.
 
@@ -91,11 +99,19 @@ class Capacity:
 
     def in_use(self):
         with self._turn:
-            return dict(self._used)
+            for kind in self._held:
+                self._forget(kind)
+            return {kind: len(places) for kind, places in self._held.items()}
+
+    def _forget(self, kind):
+        """Take back what a thread that ended still held or waited for."""
+        for places in (self._held[kind], self._line[kind]):
+            for place in [place for place in places if not place.thread.is_alive()]:
+                places.remove(place)
 
     def _short(self, kind, tokens):
         """Which limit leaves no room now, or None."""
-        if self._used[kind] >= self._limits[kind]:
+        if len(self._held[kind]) >= self._limits[kind]:
             return kind
         if kind == "model_requests":
             while self._sent and self._sent[0][0] <= self._clock() - MINUTE:
@@ -109,17 +125,20 @@ class Capacity:
                 return "tokens_per_minute"
         return None
 
-    def _enter(self, kind, waiting, tokens=0, ended=None):
-        """Wait for a place and take it. ended, when given, is asked about once a second and stops a wait nobody needs."""
-        ticket, told, row = object(), None, None
+    def _enter(self, kind, place, waiting, tokens=0, ended=None):
+        """Wait for a place and take it. ended, when given, is asked about once a second and stops a wait nobody needs.
+        The caller leaves it again in every case, also when this is interrupted."""
+        told = None
         with self._turn:
             line = self._line[kind]
-            line.append(ticket)
             try:
+                line.append(place)
                 while True:
                     if ended and ended():
                         raise Stop("This check is no longer needed.")
-                    short = self._short(kind, tokens) if line[0] is ticket else kind
+                    checkpoint()
+                    self._forget(kind)
+                    short = self._short(kind, tokens) if line[0] is place else kind
                     if short is None:
                         break
                     if told is None:
@@ -132,46 +151,42 @@ class Capacity:
                             self._turn.acquire()
                         continue
                     self._turn.wait(self._poll)
-                self._used[kind] += 1
                 if kind == "model_requests":
-                    row = [self._clock(), tokens]
-                    self._sent.append(row)
+                    place.row = [self._clock(), tokens]
+                    self._sent.append(place.row)
+                self._held[kind].add(place)
             finally:
-                line.remove(ticket)
+                if place in line:
+                    line.remove(place)
                 self._turn.notify_all()
-        try:
-            if told is not None:
-                waiting(None)
-        except BaseException:
-            self._leave(kind)
-            raise
-        return row
+        if told is not None:
+            waiting(None)
 
-    def _leave(self, kind):
+    def _leave(self, kind, place):
         with self._turn:
-            self._used[kind] -= 1
+            self._held[kind].discard(place)
             self._turn.notify_all()
 
     @contextmanager
     def model(self, request_bytes, waiting):
         """One model request of about this size. waiting(limit) is called once if it has to wait, then
         waiting(None) once it goes on."""
-        row = self._enter("model_requests", waiting, request_bytes // BYTES_PER_TOKEN)
+        place = _Place()
         try:
-            yield _Request(self, row)
+            self._enter("model_requests", place, waiting, request_bytes // BYTES_PER_TOKEN)
+            yield _Request(self, place.row)
         finally:
-            self._leave("model_requests")
+            self._leave("model_requests", place)
 
     @contextmanager
     def check(self, waiting, ended=None):
         """One run of a local check, with all the parallel workers it may use. Yields its _Turn."""
-        self._enter("checks", waiting, ended=ended)
-        turn = _Turn(self, waiting, ended)
+        place = _Place()
         try:
-            yield turn
+            self._enter("checks", place, waiting, ended=ended)
+            yield _Turn(self, place, waiting, ended)
         finally:
-            if turn.held:
-                self._leave("checks")
+            self._leave("checks", place)
 
 
 SHARED = Capacity()
