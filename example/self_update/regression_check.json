@@ -18,6 +18,7 @@
         "tests/test_dashboard_launcher.py",
         "tests/test_dashboard_view.py",
         "tests/test_named_registration.py",
+        "tests/test_outcomes.py",
         "tests/test_project_board.py",
         "tests/test_protected_expectations.py",
         "tests/test_regression_setup.py",

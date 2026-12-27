@@ -19,7 +19,7 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import candidates, protected_expectations, release, requested_checks, reviews
+from rockflow import candidates, outcomes, protected_expectations, release, requested_checks, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import board, drafts, run_details, settings_page, theme
@@ -208,6 +208,7 @@ def select_project(project_id):
     S["project"] = project_id
     S.pop("conversation", None)  # The new project's most recent conversation opens.
     S.pop("accepting", None)
+    S.pop("recording", None)
     S.update(sheet=None, detail=None, view=None, project_form=None, model_form=None)
 
 
@@ -216,11 +217,18 @@ def open_accept(run_key):
     S["accepting"] = run_key
 
 
+def open_record(turn):
+    close_accept()
+    S["recording"] = turn
+
+
 def close_accept():
     S.pop("accepting", None)
     S.pop("accept_binding", None)
     S.pop("accept_error", None)
     S.pop("releasing", None)
+    S.pop("recording", None)
+    S.pop("record_error", None)
 
 
 def open_release(commit):
@@ -464,6 +472,10 @@ def main():
     project = next((p for p in projects if p["id"] == S["project"]), None)
     target = project or next((p for p in projects if p["id"] == S["board_project"]), None)
     reader = S.setdefault("board_reader", board.Reader())
+    try:
+        recorded, recorded_problem = outcomes.said(ws.home), None
+    except Stop as exc:
+        recorded, recorded_problem = {}, str(exc)
     working = RUNNER.jobs()  # Before any record is read, so a page that follows them sees whatever changes from here on.
     cards = [reader.project(ws, item, working, RUNNER.errors) for item in projects]
     card = next((item for item in cards if project and item["id"] == project["id"]), None)
@@ -1626,6 +1638,9 @@ def main():
                       on_click=open_sheet, args=("task", view["turns"][-1]["id"]))
         if turn["status"]["key"] == "stopped":
             st.markdown(status_line(turn["status"]))
+        if not turn["status"].get("live") and not recorded_problem:
+            st.button("Change what you recorded" if turn["id"] in recorded else "Record how it went", key="record-here",
+                      on_click=open_record, args=(turn["id"],))
         copy_all(turn)  # This task's, which can be an earlier one than the top bar's.
         if run.get("status") in COMPLETED and not turn["status"].get("live"):
             with st.popover("Copy troubleshooting bundle"):
@@ -1685,7 +1700,7 @@ def main():
         """What decides which page and controls are drawn. A part of the page that follows a running task compares it,
         and has the whole page drawn again when a click or a task changed any of it."""
         return ([(job["conversation"], job["waiting"], job.get("stopping")) for job in (RUNNER.jobs() if jobs is None else jobs)],
-                [S.get(name) for name in ("project", "conversation", "sheet", "sheet_task", "detail", "view", "accepting", "releasing",
+                [S.get(name) for name in ("project", "conversation", "sheet", "sheet_task", "detail", "view", "accepting", "releasing", "recording",
                                           "attach_open", "flash", "restarting")])
 
     def follow(body, seconds):
@@ -1720,7 +1735,10 @@ def main():
             states = board.progress(task)
             if states:
                 progress_bar(states)
+            sums = outcomes.total(shown["tasks"], recorded)
             st.html(f'<p class="rf-line">{escape(shown["line"])}</p>'
+                    + (f'<p class="rf-next"><strong>Next:</strong> {escape(shown["next"])}</p>' if shown["next"] else "")
+                    + (f'<p class="rf-tally">{sums["accepted"]} of {V.plural(sums["tried"], "change")} accepted</p>' if sums["tried"] else "")
                     + (f'<p class="rf-more">{shown["more"]} more {"waits" if shown["more"] == 1 else "wait"} for you in this '
                        'project.</p>' if shown["more"] else ""))
             with st.container(horizontal=True, key=f"card-row-{item['id']}", gap="small", vertical_alignment="center"):
@@ -1737,20 +1755,119 @@ def main():
                     st.button("Copy all", key=f"copy-card-off-{item['id']}", disabled=True,
                               help="Copying is offered when this task stops or finishes." if shown["job"] else "Nothing to copy yet.")
 
+    def verdict(turn):
+        """What the person said about a finished task, for its line."""
+        result = recorded.get(turn, {}).get("result")
+        return md(outcomes.RESULTS[result] + ", you said.") if result else "You have not said whether it was right."
+
+    def results_facts(shown):
+        """The four figures under the headline: what was finished, whether it was right, and what it cost the person."""
+        everything = outcomes.total([task for found in shown for task in found["tasks"]], recorded)
+        if not everything["tasks"]:
+            return
+        saved, basis = board.net_words(everything)
+        facts = (("Changes accepted", board.accepted_words(everything), f"{everything['open']} still open" if everything["open"] else ""),
+                 ("Right, by your word", board.right_words(everything), "of what was finished" if everything["judged"] else ""),
+                 ("Your own time", board.minutes(everything["active"]), f"on {everything['timed']} of {V.plural(everything['tasks'], 'task')}"
+                  if everything["timed"] else "Record it on a project's page."),
+                 ("Net time", saved, basis))
+        with st.container(key="facts", gap="small"):
+            st.html('<dl class="rf-facts">' + "".join(
+                f"<div><dt>{name}</dt><dd>{escape(value)}</dd>" + (f'<dd class="rf-basis">{escape(note)}</dd>' if note else "") + "</div>"
+                for name, value, note in facts) + "</dl>")
+            if recorded_problem:
+                st.error(md(recorded_problem))
+
+    def results_panel(shown):
+        """What was done with RockFlow and what it took, project by project, from its records and the person's own."""
+        rows = [(item["name"], outcomes.total(found["tasks"], recorded)) for item, found in zip(projects, shown) if found["tasks"]]
+        if not rows:
+            return
+        everything = outcomes.total([task for found in shown for task in found["tasks"]], recorded)
+        with st.container(key="results", gap="small"):
+            st.html("<h2>What came of it, by project</h2>")
+            head = ("Project", "Changes accepted", "Questions answered", "Right, by your word", "Problems", "RockFlow worked", "Model calls",
+                    "Stopped for you", "Your own time")
+            body = [(name, board.accepted_words(sums), f"{sums['answered']} of {sums['asked']}" if sums["asked"] else "None asked",
+                     board.right_words(sums), board.problems_words(sums), board.spent(sums["seconds"]), board.number(sums["calls"]),
+                     f"{board.number(sums['stops'])}{'' if sums['stops'] is None else ' time' if sums['stops'] == 1 else ' times'}",
+                     board.minutes(sums["active"])) for name, sums in rows]
+            st.html('<table class="rf-results"><thead><tr>' + "".join(f'<th scope="col">{name}</th>' for name in head) + "</tr></thead><tbody>"
+                    + "".join("<tr>" + "".join((f'<th scope="row">{escape(cell)}</th>' if at == 0 else f'<td data-name="{head[at]}">{escape(cell)}</td>')
+                                               for at, cell in enumerate(cells)) + "</tr>" for cells in body) + "</tbody></table>")
+            left = sum(found["older"] for found in shown), sum(found["unread"] for found in shown)
+            chosen = {name: count for name, count in everything["prefer"].items() if count}
+            st.caption((("Next time you would choose: " + ", ".join(f"{outcomes.PREFER[name].lower() if name != 'rockflow' else 'RockFlow'} {count}"
+                                                                      for name, count in chosen.items()) + ". ") if chosen else "")
+                       + "From RockFlow's own records. A revised request counts as a new try."
+                       + (f" {V.plural(left[0], 'older chat')} not counted." if left[0] else "")
+                       + (f" {V.plural(left[1], 'chat')} could not be read." if left[1] else ""))
+
+    def cost_panel(view):
+        """What the shown task took, and what the person recorded about it."""
+        turn = view["turns"][-1] if view and view["turns"] else None
+        if not turn:
+            return
+        spent, mine = outcomes.cost(turn), recorded.get(turn["id"], {})
+        rows = [("RockFlow worked", board.spent(spent["seconds"])), ("Model calls", board.number(spent["calls"])),
+                ("Tokens", board.number(spent["tokens"])),
+                ("Stopped for you", board.UNKNOWN if spent["stops"] is None else V.plural(spent["stops"], "time")),
+                ("Your own time", board.minutes(mine.get("active"))),
+                ("Your word on it", outcomes.RESULTS.get(mine.get("result"), board.UNKNOWN))]
+        with st.container(key="cost-panel", gap="small"):
+            st.html("<h2>What it took</h2>" + '<dl class="rf-cost">' + "".join(
+                f"<div><dt>{name}</dt><dd>{escape(value)}</dd></div>" for name, value in rows) + "</dl>")
+            if recorded_problem:
+                st.error(md(recorded_problem))
+            elif not view["live"]:
+                st.button("Change what you recorded" if mine else "Record how it went", key="record-open", width="stretch",
+                          on_click=open_record, args=(turn["id"],))
+
+    @st.dialog("How did it go?", on_dismiss=close_accept)
+    def record_dialog(turn):
+        mine = recorded.get(turn["id"], {})
+        st.markdown(f"**{md(nav_title(turn['title'], 160))}**")
+        st.caption("Leave out what you do not know. It then stays “not recorded”, and no time is claimed as saved.")
+        with st.form("record-form", border=False):
+            result = st.radio("Was the result right?", list(outcomes.RESULTS), format_func=outcomes.RESULTS.get, key=f"rec-result-{turn['id']}",
+                              index=list(outcomes.RESULTS).index(mine["result"]) if "result" in mine else None)
+            active = st.number_input("Your minutes on it: writing, reviewing, sorting out problems", 0, outcomes.LONGEST, mine.get("active"),
+                                     step=1, key=f"rec-active-{turn['id']}", placeholder="Not recorded")
+            upkeep = st.number_input("Of RockFlow itself: minutes to set up, update or repair it, on top", 0, outcomes.LONGEST, mine.get("upkeep"),
+                                     step=1, key=f"rec-upkeep-{turn['id']}", placeholder="Not recorded")
+            usual = st.number_input("Minutes the same task takes your usual way", 0, outcomes.LONGEST, mine.get("usual"),
+                                    step=1, key=f"rec-usual-{turn['id']}", placeholder="Not recorded")
+            source = st.radio("How do you know that time?", list(outcomes.SOURCES), format_func=outcomes.SOURCES.get, horizontal=True,
+                              index=list(outcomes.SOURCES).index(mine["usual_from"]) if "usual_from" in mine else None, key=f"rec-source-{turn['id']}")
+            prefer = st.radio("Which would you choose for the next task like this?", list(outcomes.PREFER), format_func=outcomes.PREFER.get,
+                              horizontal=True, index=list(outcomes.PREFER).index(mine["prefer"]) if "prefer" in mine else None, key=f"rec-prefer-{turn['id']}")
+            if st.form_submit_button("Save", key="record-save", type="primary"):
+                try:
+                    outcomes.record(ws.home, turn["id"], {name: value for name, value in dict(
+                        result=result, active=active, upkeep=upkeep, usual=usual, usual_from=source, prefer=prefer).items() if value is not None})
+                except (Stop, OSError) as exc:
+                    st.error(md("\n".join(exc.problems) if isinstance(exc, outcomes.Invalid) else str(exc)))
+                else:
+                    close_accept()
+                    flash("Recorded.")
+                    st.rerun()
+
     def board_page():
         def body(first):
             jobs = working if first else RUNNER.jobs()
             shown = cards if first else [reader.project(ws, item, jobs, RUNNER.errors) for item in projects]
             st.html(f'<h1 class="rf-headline">{escape(board.headline(shown))}</h1>')
+            results_facts(shown)
             with st.container(key="cards"):
                 for item, found in zip(projects, shown):
                     project_card(item, found)
+            results_panel(shown)
             accepted = board.finished(shown)
             if accepted:
                 with st.container(key="finished", gap="small"):
                     st.html("<h2>Finished earlier</h2>")
                     for row in accepted:
-                        st.button(f"**{md(nav_title(row['title'], 90))}**  \n{md(row['name'])}, accepted {when(row['time'])}",
+                        st.button(f"**{md(nav_title(row['title'], 90))}**  \n{md(row['name'])}, accepted {when(row['time'])}. {verdict(row['turn'])}",
                                   key=f"finished-{row['turn']}", type="tertiary", width="stretch",
                                   icon=":material/check_circle:", on_click=open_task, args=(row["project"], row["conversation"]))
 
@@ -1903,6 +2020,7 @@ def main():
                             thread(view)
                 with st.container(key="project-side"):
                     checks_panel(view)
+                    cost_panel(view)
                     other_projects(shown)
 
         with st.container(key="project-page"):
@@ -1958,6 +2076,12 @@ def main():
         pass
     elif S.get("accepting"):
         accept_dialog(project["id"], S["accepting"])
+    elif S.get("recording"):
+        found = next((turn for turn in turns if turn["id"] == S["recording"] and not turn["status"]["live"]), None)
+        if found:
+            record_dialog(found)
+        else:
+            close_accept()
     elif S.get("releasing"):
         release_dialog(project["id"], S["releasing"])
 

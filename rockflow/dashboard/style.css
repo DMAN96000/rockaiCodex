@@ -122,6 +122,32 @@
 .st-key-composer-row [data-testid="stWidgetLabel"] { position: absolute; clip-path: inset(50%); }
 .st-key-composer-row [data-baseweb="select"] > div { min-height: 44px; align-items: center; }
 .st-key-composer-row button[data-testid="stBaseButton-secondary"] { background: transparent; }
+.rf-next { margin: 8px 0 0; color: var(--rf-ink); line-height: 1.5; }
+.rf-tally { margin: 8px 0 0; color: var(--rf-ink2); font-variant-numeric: tabular-nums; }
+.stApp .st-key-facts { padding: 0 0 22px; }
+.stApp .st-key-results { margin-top: 10px; }
+.rf-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 16px 28px; margin: 0; }
+.rf-facts dt, .rf-cost dt { margin: 0; color: var(--rf-ink2); font-weight: 400; }
+.rf-facts dd { margin: 2px 0 0; color: var(--rf-ink); font-size: 1.3rem; font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.rf-facts dd.rf-basis { color: var(--rf-ink2); font-size: .88rem; font-weight: 400; line-height: 1.45; }
+.rf-results { width: 100%; border-collapse: collapse; font-size: .92rem; font-variant-numeric: tabular-nums; }
+.rf-results th, .rf-results td { padding: 10px 14px 10px 0; border: 0; border-top: 1px solid var(--rf-rule); color: var(--rf-ink); text-align: left; vertical-align: top; }
+.rf-results thead th { border-top: 0; color: var(--rf-ink2); font-weight: 400; vertical-align: bottom; }
+.rf-results tbody th { font-weight: 600; }
+.rf-cost { margin: 0; }
+.rf-cost div { display: flex; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--rf-rule); }
+.rf-cost div:first-child { border-top: 0; }
+.rf-cost dd { margin: 0; color: var(--rf-ink); text-align: right; font-variant-numeric: tabular-nums; }
+/* A row of the results is its own list where nine columns do not fit. */
+@media (max-width: 1080px) {
+  .rf-facts { grid-template-columns: repeat(2, 1fr); }
+  .rf-results thead { position: absolute; clip-path: inset(50%); }
+  .rf-results, .rf-results tbody, .rf-results tr, .rf-results th, .rf-results td { display: block; }
+  .rf-results tr { padding: 10px 0; border-top: 1px solid var(--rf-rule); }
+  .rf-results tbody th { padding: 4px 0; border: 0; font-size: 1.02rem; }
+  .rf-results td { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; border: 0; text-align: right; }
+  .rf-results td::before { content: attr(data-name); color: var(--rf-ink2); text-align: left; }
+}
 .rf-more { margin: 6px 0 0; color: var(--rf-attn); font-weight: 600; }
 .rf-problem { margin: 0; color: var(--rf-attn); font-weight: 600; }
 /* One PNG screenshot: the uploader and its Remove button sit above the message box. Streamlit's own size line is
@@ -134,7 +160,7 @@
 
 /* Raised panels: the project cards, the panels of a project, and what was finished earlier. */
 [class*="st-key-card-"]:not([class*="st-key-card-row-"]), .stApp .st-key-task-panel, .stApp .st-key-checks-panel,
-.stApp .st-key-others-panel, .stApp .st-key-waiting-panel, .stApp .st-key-finished {
+.stApp .st-key-others-panel, .stApp .st-key-waiting-panel, .stApp .st-key-results, .stApp .st-key-cost-panel, .stApp .st-key-finished {
   background: var(--rf-surface); border: 1px solid var(--rf-rule); border-radius: 16px; padding: 20px;
   box-shadow: 0 14px 32px color-mix(in srgb, var(--rf-shade) 38%, transparent), inset 0 1px 0 color-mix(in srgb, var(--rf-ink) 7%, transparent); }
 .stApp .st-key-task-panel { padding: 24px 26px; }
@@ -237,8 +263,9 @@
   .st-key-project-grid { grid-template-columns: minmax(0, 1fr); }
   .st-key-project-main, .st-key-project-side, .st-key-project-grid > :has(> .st-key-project-main), .st-key-project-grid > :has(> .st-key-project-side) { display: contents; }
   .st-key-project-grid :has(> .st-key-task-panel) { order: 1; } .st-key-project-grid :has(> .st-key-checks-panel) { order: 2; }
+  .st-key-project-grid :has(> .st-key-cost-panel) { order: 3; }
   .st-key-project-grid :has(> .st-key-waiting-panel) { order: 1; }
-  .st-key-project-grid :has(> .st-key-conversation) { order: 3; } .st-key-project-grid :has(> .st-key-others-panel) { order: 4; }
+  .st-key-project-grid :has(> .st-key-conversation) { order: 4; } .st-key-project-grid :has(> .st-key-others-panel) { order: 5; }
 }
 @media (max-width: 640px) {
   .st-key-topnav { padding: 6px 12px; gap: 4px; }
@@ -247,9 +274,14 @@
   .st-key-topnav .st-key-home button { padding-left: 0; }
   .st-key-message, .st-key-board, .st-key-project-page { padding-left: 12px; padding-right: 12px; }
   .stApp .st-key-task-panel, [class*="st-key-card-"]:not([class*="st-key-card-row-"]), .stApp .st-key-checks-panel, .stApp .st-key-others-panel,
-  .stApp .st-key-waiting-panel, .stApp .st-key-finished { padding: 16px; }
+  .stApp .st-key-waiting-panel, .stApp .st-key-results, .stApp .st-key-cost-panel, .stApp .st-key-finished { padding: 16px; }
   .st-key-task-panel h2 { font-size: 1.35rem; }
   .st-key-composer-row > :has([data-testid="stSelectbox"]) { flex: 1 1 100%; }
   .rf-part-word { display: none; }
   .rf-progress li.rf-part-wait .rf-part-word, .rf-progress li.rf-part-stop .rf-part-word, .rf-progress li.rf-part-now .rf-part-word { display: block; }
 }
+/* The form for the person's own record of a task. */
+[role="dialog"] [data-testid="stNumberInputContainer"], [role="dialog"] [data-testid="stNumberInputContainer"] button { min-height: 44px; }
+[role="dialog"] [data-testid="stNumberInputContainer"] button { min-width: 44px; }
+[role="dialog"] [data-testid="stNumberInputContainer"] input::placeholder { color: var(--rf-ink3); opacity: 1; font-style: italic; }
+[role="dialog"] [data-testid="stRadio"] label { min-height: 32px; }

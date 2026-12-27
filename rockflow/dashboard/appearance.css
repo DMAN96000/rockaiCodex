@@ -123,3 +123,12 @@ li[role="option"]:hover, li[role="option"][aria-selected="true"] { background: v
 .stMarkdownColoredText[style*="rgb(255, 108, 108)"], .stMarkdownColoredText[style*="rgb(189, 64, 67)"] { color: var(--rf-stop) !important; }
 .stMarkdownColoredText[style*="rgb(61, 157, 243)"], .stMarkdownColoredText[style*="rgb(0, 84, 163)"] { color: var(--rf-accent) !important; }
 .stMarkdownColoredText[style*="rgba(250, 250, 250, 0.6)"], .stMarkdownColoredText[style*="rgba(49, 51, 63, 0.6)"] { color: var(--rf-ink2) !important; }
+/* Round choices and number boxes, which Streamlit draws in the native theme's colors. */
+[data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child { background-color: var(--rf-rule2) !important; }
+[data-testid="stRadio"] label[data-baseweb="radio"] > div:first-child > div { background-color: var(--rf-surface) !important; }
+[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) > div:first-child { background-color: var(--rf-accent) !important; }
+[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) > div:first-child > div { background-color: var(--rf-on-accent) !important; }
+[data-testid="stNumberInputContainer"] { border-color: var(--rf-rule2) !important; background-color: var(--rf-surface) !important; }
+[data-testid="stNumberInputContainer"] button { background-color: var(--rf-paper) !important; color: var(--rf-ink) !important; }
+[data-testid="stNumberInputContainer"] button:disabled { color: var(--rf-ink3) !important; }
+[data-testid="stNumberInputContainer"] button svg { color: inherit !important; fill: currentColor !important; }

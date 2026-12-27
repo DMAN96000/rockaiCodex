@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 
+from rockflow import outcomes
 from rockflow.core import Stop
 from rockflow.dashboard import view as V
 from rockflow.workspace import has_candidate, task_status
@@ -14,7 +15,7 @@ from rockflow.workspace import has_candidate, task_status
 PARTS = ("Plan", "Change", "Checks", "Review", "Ready")
 # How one part of the progress bar stands, in words. The color is never the only sign.
 PART_WORDS = {"done": "done", "now": "under way", "wait": "waits for you", "stop": "stopped here", "todo": "not yet"}
-RECENT = 30  # Conversations of a project whose records the board reads, newest first.
+RECENT = 100  # Conversations of a project whose records the board reads and counts, newest first.
 FINISHED = 6
 
 # A project's state: (words, tone). Tones are the names of theme.py's status colors.
@@ -238,6 +239,26 @@ def explanation(view, target="", limit=240):
     return V.clip(status["detail"], limit)
 
 
+def next_step(view):
+    """What the person does next about a task that is not running, or "" when it asks for nothing."""
+    status = view["status"]
+    if status.get("live") or status.get("abandoned"):
+        return ""
+    if status.get("approval"):
+        return "Look at the change and approve its checks."
+    if status["key"] == "needs_answer":
+        return "Answer the question."
+    if status["key"] == "ready":
+        return "See why it cannot be accepted." if status.get("blocked") else "Review it, then accept it or leave it."
+    if status["key"] == "review_blocked":
+        return "Continue, revise the request, or abandon it."
+    if status["key"] == "stopped":
+        if status.get("revalidate"):
+            return "Check the kept change again under the present settings."
+        return "Continue it, or send a new request." if status.get("continuable") else "Send it again in a new chat."
+    return ""
+
+
 def excerpt(diff, lines=14):
     """The first changed lines of a diff for a glance, and how many lines the whole diff has more."""
     rows = [row for row in (diff or "").splitlines()
@@ -286,7 +307,8 @@ class Reader:
                          "project": project["id"], "name": project["name"], "turn": turn["id"],
                          "commit": turn["run"]["acceptance"].get("commit", "")}
                         for turn in turns if ((turn["run"] or {}).get("acceptance") or {}).get("status") == "accepted"]
-            kept = self._kept[entry["id"]] = (stamp, turns[-1] if turns else None, earlier, finished)
+            tasks = [outcomes.row(turn, is_change(turn)) for turn in turns]
+            kept = self._kept[entry["id"]] = (stamp, turns[-1] if turns else None, earlier, finished, tasks)
         return kept[1:]
 
     def project(self, ws, project, jobs, errors=None):
@@ -300,28 +322,33 @@ class Reader:
     @staticmethod
     def _card(project):
         return {"id": project["id"], "name": project["name"], "state": "idle", "conversation": None, "task": None,
-                "job": None, "finished": [], "waiting": [], "more": 0, "line": "Nothing has been asked here yet.", "error": project["error"]}
+                "job": None, "finished": [], "tasks": [], "older": 0, "unread": 0, "waiting": [], "more": 0, "next": "", "line": "Nothing has been asked here yet.", "error": project["error"]}
 
     def _project(self, ws, project, jobs, errors):
         card = self._card(project)
         if project["error"]:
-            return dict(card, state="error", line=project["error"])
-        entries = ws.conversations(project["id"])[:RECENT]
+            return dict(card, state="error", line=project["error"], next="Correct this project in Settings.")
+        entries = ws.conversations(project["id"])
+        card["older"], entries = max(0, len(entries) - RECENT), entries[:RECENT]
         job = next((job for job in jobs if job["project"] == project["id"]), None)
         found, damaged = [], None
         for entry in entries:
             if job and job["conversation"] == entry["id"]:
                 # Its records are being written: the running task is read below. What was accepted before still counts.
-                card["finished"] += (self._kept.get(entry["id"]) or (None, None, None, []))[3]
+                kept = self._kept.get(entry["id"]) or (None, None, None, [], [])
+                card["finished"] += kept[3]
+                card["tasks"] += kept[4]
                 continue
             error = errors.get(entry["id"])
             try:
-                latest, earlier, finished = self._conversation(ws, project, entry, error)
+                latest, earlier, finished, tasks = self._conversation(ws, project, entry, error)
             except Exception:
+                card["unread"] += 1
                 if entry is entries[0]:
                     damaged = entry["id"]
                 continue
             card["finished"] += finished
+            card["tasks"] += tasks
             found.append((entry["id"], latest, earlier, error))
         waiting = [item for position, item in enumerate(found) for item in self._waiting(ws, project, item, position == 0)]
         card["waiting"] = [{"state": state, "conversation": conversation, "turn": task["id"], "title": task["title"],
@@ -330,6 +357,9 @@ class Reader:
         if job:
             view = ws.view(job["conversation"])
             task = view["turns"][-1] if view["turns"] and view["live"] else None
+            if task:
+                card["tasks"] = [row for row in card["tasks"] if row["turn"] != task["id"]] + [
+                    outcomes.row(task, is_change(task))]
             card.update(state="waiting" if job["waiting"] else "stopping" if job.get("stopping") else "working",
                         job=job, conversation=job["conversation"], task=task,
                         line="It starts when another project finishes, while RockFlow stays open." if job["waiting"] else
@@ -344,7 +374,8 @@ class Reader:
             state, conversation, task, _ = waiting[0]
             card["more"] -= 1
         elif failed:
-            return dict(card, state="stopped", conversation=failed[0], line=V.clip(failed[1], 240))
+            return dict(card, state="stopped", conversation=failed[0], line=V.clip(failed[1], 240),
+                        next="Open it and send the message again.")
         elif damaged:
             return dict(card, state="stopped", conversation=damaged, line="The records of its newest chat cannot be read.")
         elif newest:
@@ -352,7 +383,8 @@ class Reader:
             state = project_state(task) if newest[0] == found[0][0] else "idle"
         else:
             return card
-        return dict(card, state=state, conversation=conversation, task=task, line=explanation(task, project["base"] or ""))
+        return dict(card, state=state, conversation=conversation, task=task, line=explanation(task, project["base"] or ""),
+                    next=next_step(task))
 
     def _waiting(self, ws, project, item, newest):
         """[(state, conversation, task, whether later messages follow it)] of what a conversation wants from the person.
@@ -409,3 +441,51 @@ def headline(cards):
 def finished(cards, limit=FINISHED):
     """The most recently accepted tasks of every project, newest first."""
     return sorted((row for card in cards for row in card["finished"]), key=lambda row: row["time"], reverse=True)[:limit]
+
+
+# ------------------------------------------------------------------------- results
+UNKNOWN = "not recorded"
+
+
+def spent(seconds):
+    if seconds is None:
+        return UNKNOWN
+    seconds = int(seconds)
+    return (f"{seconds // 3600}h {seconds % 3600 // 60}m" if seconds >= 3600 else
+            f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s")
+
+
+def minutes(count):
+    return UNKNOWN if count is None else f"{count} min" if count < 60 else f"{count // 60}h {count % 60}m"
+
+
+def number(count):
+    return UNKNOWN if count is None else f"{count:,}"
+
+
+def net_words(sums):
+    """The net time by the person's own figures, and on how many tasks it rests. Never a claim without them."""
+    if sums["net"] is None:
+        return UNKNOWN, "Needs your minutes, whether it was right, and the time of your usual way."
+    words = f"{minutes(abs(sums['net']))} {'saved' if sums['net'] >= 0 else 'lost'}"
+    return words, (f"By your own figures for {sums['netted']} of {V.plural(sums['tasks'], 'task')}, RockFlow upkeep taken off."
+                   + (" The time of your usual way is partly an estimate." if sums["estimated"] else ""))
+
+
+def right_words(sums):
+    """What the person said about finished tasks. Checks that passed do not count as their word."""
+    if not sums["done"]:
+        return "Nothing finished yet"
+    if not sums["judged"]:
+        return UNKNOWN
+    return f"{sums['right']} of {sums['judged']}" + (f", {sums['done'] - sums['judged']} not said" if sums["done"] > sums["judged"] else "")
+
+
+def problems_words(sums):
+    found = [(sums["wrong"], "wrong"), (sums["regression"], "broke something else"), (sums["false_check"], "verified but wrong")]
+    said = ", ".join(f"{count} {words}" for count, words in found if count)
+    return said or ("none reported" if sums["said"] else UNKNOWN)
+
+
+def accepted_words(sums):
+    return f"{sums['accepted']} of {sums['tried']}" if sums["tried"] else "None tried"

@@ -23,6 +23,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/model.py`, `rockflow/subprocess_adapter.py` | Model roles and the host-neutral runner adapter |
 | `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |
 | `rockflow/workspace.py` | Dashboard API: project and model lists, conversation index, task status, background runner |
+| `rockflow/outcomes.py` | What came of each task: figures from its run records, and the person's own record in `outcomes.json`. A figure without a record is None, never 0 |
 | `rockflow/configure.py` | Settings layer: appearance, project registration and edits (through `onboarding`), model list and Model Test, with backups and atomic writes |
 | `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` and `settings_page.py` are the only Streamlit imports; `app.main()` is the entry point), `board.py` (what the board and a project's page say about a task, read from its records), `drafts.py` (unsent text kept per page), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags, `.streamlit/config.toml` and the live presets), `style.css` and `appearance.css` |
 | `example/dashboard/` | Fictional dashboard projects and the scripted model used by its tests and `--demo` |
@@ -76,5 +77,5 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
   test checks against the installed Streamlit. After a Streamlit upgrade, recheck the presets in a
   browser.
 - Keep Streamlit out of the engine, CLI and `rockflow/workspace.py`. The
-  dashboard's AppTest tests (`tests/test_dashboard_app.py`, `tests/test_project_board.py`) skip without
+  dashboard's AppTest tests (`tests/test_dashboard_app.py`, `tests/test_project_board.py`, `tests/test_outcomes.py`) skip without
   Streamlit; after dashboard changes, run them in an environment that has it.

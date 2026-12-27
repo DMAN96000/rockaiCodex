@@ -122,6 +122,27 @@ class BoardBrowserTest(DashboardBrowserTestCase):
                                   ".st-key-panel-accept button p", ".st-key-task-panel .token.unchanged.line", ".rf-state",
                                   ".rf-checks strong", ".st-key-other-project-reading-room button p"):
                         self.readable(page, page.locator(place).first)
+                    for place in (".rf-cost dt", ".rf-cost dd"):
+                        self.readable(page, page.locator(place).first)
+                    page.locator(".st-key-record-open button").click()
+                    form = page.get_by_role("dialog")
+                    self.idle(page)
+                    self.capture(page, f"record-{preset}")
+                    for node in (form.locator("[data-testid=stRadio] > label p").first, form.locator("[data-baseweb=radio] p").first, form.locator("[data-testid=stNumberInputContainer] input").first,
+                                 form.locator("[data-testid=stNumberInputContainer] button svg").nth(1), form.locator("button", has_text="Save").locator("p")):
+                        self.readable(page, node)
+                    # An unfilled choice is drawn on the form's own color, and the filled one in the accent.
+                    form.locator("[data-baseweb=radio]").nth(1).click()
+                    page.wait_for_timeout(500)  # The choice fades over.
+                    shown = theme.palette(preset, accent)
+                    dots = form.locator("[data-baseweb=radio] > div:first-child")
+                    self.assertEqual([hex_of(dots.nth(at).evaluate("node => getComputedStyle(node).backgroundColor")) for at in (0, 1)],
+                                     [shown[name].lower() for name in ("rule2", "accent")])
+                    page.keyboard.press("Escape")
+                    expect(form).to_have_count(0)
+                    page.locator(".st-key-home button:visible").click()
+                    for place in (".rf-facts dt", ".rf-facts dd", ".rf-facts dd.rf-basis", ".rf-results td", ".rf-next", ".rf-tally"):
+                        self.readable(page, page.locator(place).first)
                     page.close()
             browser.close()
 
@@ -159,7 +180,7 @@ class BoardBrowserTest(DashboardBrowserTestCase):
                             .filter(node => node.getBoundingClientRect().height < 43.5)
                             .map(node => (node.textContent || node.title) + ' ' + node.getBoundingClientRect().height)""")
                         self.assertEqual(small, [])
-                        off = page.evaluate("""width => [...document.querySelectorAll('.stApp button, .stApp h1, .stApp h2, .stApp iframe, .rf-state')]
+                        off = page.evaluate("""width => [...document.querySelectorAll('.stApp button, .stApp h1, .stApp h2, .stApp iframe, .rf-state, .rf-results td, .rf-facts dd, .rf-cost dd')]
                             .map(node => [node, node.getBoundingClientRect()]).filter(([_, box]) => box.width)
                             .filter(([_, box]) => box.left < -1 || box.right > width + 1).map(([node]) => node.textContent)""", width)
                         self.assertEqual(off, [])

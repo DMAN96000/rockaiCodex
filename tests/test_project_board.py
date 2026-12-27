@@ -23,7 +23,14 @@ from test_two_projects import TwoProjects
 FAST = "Implement option 2"
 
 
-class Records(TwoProjects):
+class Cards(TwoProjects):
+    def card(self, project="pantry-planner", reader=None):
+        jobs = self.runner.jobs()
+        item = next(item for item in self.ws.projects() if item["id"] == project)
+        return (reader or board.Reader()).project(self.ws, item, jobs)
+
+
+class Records(Cards):
     """The words and marks of the pages, from the records of a real change and from copies with one thing altered."""
 
     def setUp(self):
@@ -39,11 +46,6 @@ class Records(TwoProjects):
         change(view["run"])
         view["status"] = task_status(view)
         return view
-
-    def card(self, project="pantry-planner", reader=None):
-        jobs = self.runner.jobs()
-        item = next(item for item in self.ws.projects() if item["id"] == project)
-        return (reader or board.Reader()).project(self.ws, item, jobs)
 
     def test_a_finished_change_shows_each_check_with_its_recorded_result(self):
         rows = board.check_rows(self.view)
@@ -343,7 +345,7 @@ class Stopping(TwoProjects):
 
 
 @unittest.skipUnless(importlib.util.find_spec("streamlit"), "the optional dashboard needs Streamlit")
-class Pages(TwoProjects):
+class Page(TwoProjects):
     def setUp(self):
         from streamlit.testing.v1 import AppTest
         super().setUp()
@@ -393,6 +395,8 @@ class Pages(TwoProjects):
     def projects(self, entries):
         save(self.home / "projects.json", {"projects": entries})
 
+
+class Pages(Page):
     def test_what_is_sent_from_a_page_that_is_being_left_starts_nothing(self):
         """The old page stays on screen while the next one loads: here the next one is already chosen on the server."""
         self.show()

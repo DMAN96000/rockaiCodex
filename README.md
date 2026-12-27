@@ -226,6 +226,14 @@ Review, Ready) and one line on what is happening. **Open** opens the project; a 
 was accepted recently. What waits in an older chat counts too: the project's page lists it under
 **Also waiting for you**.
 
+Under the headline and in **What came of it, by project**, the board says what the work led to: changes accepted of
+those tried, questions answered, problems, how long RockFlow worked, its model calls and how often it stopped for you.
+These come from the run records. A revised request counts as a new try. What no record can know you add yourself with
+**Record how it went**, on a project's page or in Details: whether the result was right, your own minutes, minutes spent on
+RockFlow itself, and what your usual way takes. It is kept in `outcomes.json` in the dashboard home. Whatever is missing
+is shown as "not recorded". **Net time** uses only tasks with complete figures of yours: the usual way's time counts for a
+finished task you called right, and your minutes and RockFlow's upkeep are always taken off.
+
 A project's page shows its present task: the time so far, the same bar, the start of the code change,
 and **Review and accept** once the change is ready. **See all changes** and **Details** open the
 evidence. Beside it, **Checks** lists the original code's tests, the new test before and after the
