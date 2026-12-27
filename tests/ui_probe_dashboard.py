@@ -31,10 +31,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 FIXTURE = "tests/fixtures/dashboard_header.json"
 APP = ROOT / "rockflow" / "dashboard" / "app.py"
-CONTROLS = (("chats", "Chats"), ("new-chat", "New Chat"), ("run-panel-toggle", "Run panel"), ("settings", "Settings"),
-            ("reviews", "Reviews"))
+CONTROLS = (("chats", "Chats"), ("new-chat", "New chat"), ("settings", "Settings"), ("reviews", "Reviews"))
 SECTIONS = ("Projects", "Models", "Appearance", "Maintenance")
-PROJECTS = "projects"  # The projects menu. Its label is the open project's name.
+PROJECTS = "projects"  # The projects menu. Its label is the open project's name, or this on the board of all projects:
+BOARD = "All projects"
 SHORTCUTS = "Project shortcuts"
 
 
@@ -126,21 +126,21 @@ class Browser:
         self.page.set_default_timeout(20000)
         self.page.goto(self.url)
         self.settle()
+        self.press(fixture["open"], BOARD)  # The board is the first page.
 
     def settle(self):
-        self.page.locator("button:visible", has_text="New Chat").wait_for()
+        self.page.locator("button:visible", has_text="New chat").first.wait_for()
         self.page.wait_for_function(
             "() => document.querySelector('[data-testid=stApp]').dataset.testScriptState === 'notRunning'")
         self.page.wait_for_timeout(400)
         self.page.locator('[data-testid="stApp"][data-test-script-state="notRunning"]').wait_for()
 
     def boxes(self):
-        texts = ["RockFlow", "New chat"] + list(self.fixture["chats"])
-        return self.page.evaluate("""(texts) => {
+        return self.page.evaluate("""() => {
             """ + WORDS + """
             const found = [], PRESSED = 'button, a[href], select, input, textarea, [role="tab"], [role="radio"], [role="combobox"], [data-baseweb="select"], [role="checkbox"], [role="switch"]';
-            for (const node of document.querySelectorAll(PRESSED + ', [data-testid="stHtml"] *')) {
-                const box = node.getBoundingClientRect(), button = node.matches(PRESSED);
+            for (const node of document.querySelectorAll(PRESSED)) {
+                const box = node.getBoundingClientRect(), text = words(node) || node.getAttribute('aria-label') || node.title || 'unnamed';
                 if (box.width < 6 || box.height < 6) continue;
                 const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
                 if (!hit || !node.contains(hit) && !hit.contains(node)) continue;  // Covered or outside the page.
@@ -148,13 +148,11 @@ class Browser:
                 for (let at = node; at; at = at.parentElement) opacity *= getComputedStyle(at).opacity;
                 if (opacity < 0.2 || getComputedStyle(node).visibility === 'hidden') continue;
                 if (node.closest('[data-testid="stPopoverBody"]')) continue;
-                const text = words(node) || (button ? node.getAttribute('aria-label') || node.title || 'unnamed' : '');
-                if (button || texts.includes(text) && !node.children.length)
-                    found.push({kind: button ? 'button' : 'text', text, x: box.x, y: box.y + box.height / 2,
-                                box: [box.left, box.top, box.right, box.bottom].map(Math.round)});
+                found.push({text, x: box.x, y: box.y + box.height / 2,
+                            box: [box.left, box.top, box.right, box.bottom].map(Math.round)});
             }
             return found;
-        }""", texts)
+        }""")
 
     def shown(self):
         from PIL import Image, ImageChops  # Streamlit needs it, so it is there.
@@ -170,22 +168,20 @@ class Browser:
             # Its words are seen when the page looks different without them.
             changed = ImageChops.difference(drawn.crop(item["box"]), blank.crop(item["box"])).convert("L").histogram()
             if sum(changed[40:]) < 12 or item["box"][3] - item["box"][1] < 12:
-                if item["kind"] == "text":
-                    continue
                 item["text"] = "unseen " + item["text"]  # It can be pressed, so it is not gone, but it is no control to use.
             if not rows or item["y"] - rows[-1][0]["y"] > 12:
                 rows.append([])
             rows[-1].append(item)
         for number, row in enumerate(rows):
-            listed += [(item["kind"], item["text"], number) for item in sorted(row, key=lambda item: item["x"])]
+            listed += [(item["text"], number) for item in sorted(row, key=lambda item: item["x"])]
         return listed
 
     def click(self, label, within="body"):
-        """Click, with the mouse, the one visible button with this text."""
+        """Click, with the mouse, the one visible button with this text. A menu shows a project's state after its name."""
         found = self.page.evaluate("""([label, within]) => {
             """ + WORDS + """
             return [...document.querySelectorAll('button')].map((node, at) => [node, at]).filter(([node]) =>
-                node.closest(within) && node.getBoundingClientRect().width && words(node) === label).map(([_, at]) => at);
+                node.closest(within) && node.getBoundingClientRect().width && (words(node) === label || node.closest('[data-testid="stPopoverBody"]') && words(node).startsWith(label + ' '))).map(([_, at]) => at);
         }""", [label, within])
         self.page.locator("button").nth(one(found, f"The button {label}")).click()
 
@@ -200,8 +196,6 @@ class Browser:
         body = self.page.locator('[data-testid="stPopoverBody"]:visible')
         self.click(label)
         body.get_by_role("button").first.wait_for()  # The menu is shown a moment before its entries.
-        if label in self.names:
-            body.locator('[data-testid="stCaptionContainer"]').wait_for()
         return body
 
     def press(self, label, menu=None):
@@ -216,20 +210,33 @@ class Browser:
 
     def menu(self, label):
         body = self.open(label)
-        found = [("button", plain(text)) for text in body.get_by_role("button").all_inner_texts()]
-        found += [("caption", plain(text)) for text in body.locator('[data-testid="stCaptionContainer"]').all_inner_texts()]
+        found = [plain(text) for text in body.get_by_role("button").evaluate_all(
+            "(nodes) => { " + WORDS + " return nodes.map(words); }")]
         self.shut()
         return found
 
-    def panel(self):
-        return self.page.get_by_role("heading", name="Run", exact=True).is_visible()
+    def project(self):
+        """The project the menu names, which is the one that is open."""
+        shown = [text for text, _ in self.shown()]
+        return one([name for name in self.names if name in shown], "The open project")
+
+    def chat(self):
+        """The chat whose question the page shows, or the empty page of a new one."""
+        said = plain(" ".join(self.page.locator(".st-key-conversation").all_inner_texts()))
+        found = [title for title, request in self.fixture["chats"].items() if request[:60] in said]
+        if self.page.get_by_role("heading", name="What would you like to do?", exact=True).is_visible():
+            found.append("New chat")
+        return one(found, "The chat that is open")
+
+    def board(self):
+        return self.page.get_by_role("button", name="Open", exact=True).count() > 0
 
     def settings(self):
-        shown = [text for kind, text, _ in self.shown()]
+        shown = [text for text, _ in self.shown()]
         return all(name in shown for name in ("Projects", "Models", "Appearance", "Close"))
 
     def offers(self, name):
-        return any(kind == "button" and text == name for kind, text, _ in self.shown())
+        return any(text == name for text, _ in self.shown())
 
     def section(self, name):
         """Whether pressing this section of Settings shows it, by its heading."""
@@ -263,8 +270,6 @@ def prepare(folder, fixture):
 
 def observe(make, fixture, names):
     """The probe's report. Every control is operated on a page of its own, opened fresh."""
-    titles = ["New chat"] + list(fixture["chats"])
-
     def on(action):
         page = make()
         try:
@@ -272,28 +277,17 @@ def observe(make, fixture, names):
         finally:
             page.close()
 
-    def chat(page):
-        return one([text for kind, text, _ in page.shown() if kind == "text" and text in titles],
-                   "The chat title")
-
-    def projects(page, opened):
-        entries = page.menu(opened)
-        current = one([text for kind, text in entries if kind == "caption"], "The current project")
-        return {"current": current, "offered": [text for kind, text in entries if kind == "button"]}
-
     def elements(page):
         shown, found, ids = page.shown(), [], dict([(label, name) for name, label in CONTROLS] + [(fixture["open"], PROJECTS)])
-        for kind, text, row in shown:
-            if kind == "text" and text == "RockFlow":
+        for text, row in shown:
+            if text == "RockFlow":
                 found.append(dict(id="rockflow-title", role="title", label=text, region="", row=row))
-            elif kind == "text" and text in titles:
-                found.append(dict(id="chat-title", role="title", label=text, region="", row=row))
-            elif kind == "button" and text in ids:
+            elif text in ids:
                 found.append(dict(id=ids[text], role="button", label=text, region="", row=row))
-            elif kind == "button" and text in names:
+            elif text in names:
                 found.append(dict(id="shortcut-" + re.sub(r"[^a-z0-9]+", "-", text.lower()), role="button", label=text,
                                   region=SHORTCUTS, row=row))
-            elif kind == "button":  # Anything else that can be pressed, so that nothing comes or goes unseen.
+            else:  # Anything else that can be pressed, so that nothing comes or goes unseen.
                 name = "other-" + (re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "button")
                 number = sum(row["id"].startswith(name) for row in found)
                 found.append(dict(id=name + (f"-{number + 1}" if number else ""), role="button", label=text[:200],
@@ -301,9 +295,14 @@ def observe(make, fixture, names):
         return found
 
     def switch(page):
-        before = projects(page, fixture["open"])
+        before = dict(current=page.project(), offered=page.menu(fixture["open"]))
         page.press(fixture["switch_to"], fixture["open"])
-        return dict(before=before, after=projects(page, fixture["switch_to"]))
+        return dict(before=before, after=dict(current=page.project(), offered=page.menu(fixture["switch_to"])))
+
+    def home(page):
+        before = page.board()
+        page.press("RockFlow")
+        return dict(before={"board": before}, after={"board": page.board()})
 
     def settings(page):
         before = page.settings()
@@ -313,10 +312,9 @@ def observe(make, fixture, names):
         return dict(before={"settings": before}, after={"settings": opened, "sections": sections})
 
     def leave(page):
-        before = chat(page)
-        entries = [text for kind, text in page.menu("Chats") if kind == "button"]
+        before, entries = page.chat(), page.menu("Chats")
         page.press(next(title for title in fixture["chats"] if title != before), "Chats")
-        return dict(before={"chat": before}, after={"chat": chat(page), "listed": len(entries)})
+        return dict(before={"chat": before}, after={"chat": page.chat(), "listed": len(entries)})
 
     def reviews(page):
         def opened():
@@ -327,22 +325,15 @@ def observe(make, fixture, names):
         return dict(before={"reviews": before}, after={"reviews": opened()})
 
     def fresh(page):
-        before = chat(page)
-        page.press("New Chat")
-        return dict(before={"chat": before}, after={"chat": chat(page)})
-
-    def panel(page):
-        before = page.panel()
-        page.press("Run panel")
-        first = page.panel()
-        page.press("Run panel")
-        return dict(before={"run panel": before}, after={"run panel": first, "pressed again": page.panel()})
+        before = page.chat()
+        page.press("New chat")
+        return dict(before={"chat": before}, after={"chat": page.chat()})
 
     listed = on(elements)
     present = {row["id"] for row in listed}
     actions = {name: on(action) for name, action in (
-        (PROJECTS, switch), ("chats", leave), ("new-chat", fresh), ("run-panel-toggle", panel), ("settings", settings),
-        ("reviews", reviews)) if name in present}
+        (PROJECTS, switch), ("chats", leave), ("new-chat", fresh), ("settings", settings),
+        ("reviews", reviews), ("rockflow-title", home)) if name in present}
     return dict(fixture=FIXTURE, elements=listed, actions=actions)
 
 

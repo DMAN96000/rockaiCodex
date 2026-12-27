@@ -33,7 +33,7 @@ from .capacity import SHARED
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
                            separate, smaller_step, started)
 from .engine import has_candidate  # noqa: F401  (the dashboard asks it of a run)
-from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
+from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, stoppable, text
 from .git import GitRepo
 from .behavior_examples import STALE
 from .case_data import evidence_setup, regression_preflight
@@ -374,6 +374,9 @@ def task_status(view, *, live=False, eligibility=None):
     return result("stopped", error or "The request did not start", continuable=True)
 
 
+STOPPED = "You stopped this request."
+
+
 class TaskRunner:
     """Runs tasks in background threads so the dashboard stays responsive: one at a time in a repository, and as many
     projects at once as capacity.json allows (two by default).
@@ -509,9 +512,14 @@ class TaskRunner:
             if attachment is not None:
                 job["screenshot"], extra["attachment"] = True, attachment
 
+            asked = threading.Event()  # Set by stop().
+
             def work():
                 try:
-                    workspace.send(conversation_id, message, model, selection=selection, **extra)
+                    with stoppable(asked):
+                        workspace.send(conversation_id, message, model, selection=selection, **extra)
+                except KeyboardInterrupt:  # Stopped before or after the engine's own handling of it.
+                    self.errors[conversation_id] = STOPPED
                 except Exception as exc:  # Report it to the dashboard; never take the server down.
                     self.errors[conversation_id] = str(exc) or type(exc).__name__
                 finally:
@@ -522,7 +530,8 @@ class TaskRunner:
 
             SHARED.configure(limits)
             self._projects = limits["projects"]
-            self._jobs[conversation_id] = {"job": job, "uses": uses, "work": work, "running": False}
+            entry = {"job": job, "uses": uses, "work": work, "running": False, "stop": asked}
+            self._jobs[conversation_id] = entry
             self._start_next()
             return job
 
@@ -549,6 +558,22 @@ class TaskRunner:
                 return False
             del self._jobs[conversation_id]
             self._changed.notify_all()
+            return True
+
+    def stop(self, conversation_id):
+        """Interrupt the task of this conversation, and no other, as Ctrl-C interrupts one on the command line: the engine
+        records it as interrupted and keeps the checkout, so Continue can take it up. True once it was asked.
+
+        The task looks for it where it waits or records a step (rockflow.core.stoppable), so it never arrives in the
+        middle of taking a lock or a place. A running check or a model program that RockFlow started ends within about a
+        second. A model call that waits inside other code is answered first, so the task can go on for a while:
+        job["stopping"] says so until it ends."""
+        with self._guard:
+            entry = self._jobs.get(conversation_id)
+            if not entry or not entry["running"]:
+                return False
+            entry["job"]["stopping"] = True
+            entry["stop"].set()
             return True
 
     def wait(self, timeout=None):

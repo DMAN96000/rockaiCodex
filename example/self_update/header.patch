@@ -1,20 +1,20 @@
 diff --git a/rockflow/dashboard/app.py b/rockflow/dashboard/app.py
 --- a/rockflow/dashboard/app.py
 +++ b/rockflow/dashboard/app.py
-@@ -386,6 +386,7 @@
-         with st.popover("Chats", icon=":material/chat_bubble_outline:"):
-             chats_menu()
-         st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary", on_click=new_conversation)
-+        st.button("Reviews", key="open-reviews", on_click=open_reviews, disabled=bool(project["error"]))
-         title = next((c["title"] for c in conversations if c["id"] == S.get("conversation")), "New chat")
-         st.html(f'<div class="rf-chat-title" title="{escape(title)}">{escape(title)}</div>')
-         st.button("Run panel", key="toggle-run", icon=":material/right_panel_open:", on_click=toggle_rail)
-@@ -1577,8 +1578,6 @@
-                 if turns and not current["live"]:
-                     header(current)
-                 composer(current)
--                st.button("Reviews", key="open-reviews", on_click=open_reviews,
--                          disabled=bool(project["error"]))
-         if S.get("rail_open", True):
-             run_rail()
- 
+@@ -553,6 +553,7 @@
+                     for item in projects:
+                         st.button(md(item["name"]), key=f"new-chat-in-{item['id']}", width="stretch", type="tertiary",
+                                   on_click=new_chat_in, args=(item["id"],), disabled=bool(item["error"]))
++            st.button("Reviews", key="open-reviews", on_click=open_reviews, disabled=not target or bool(target["error"]))
+             with st.container(key="copy-top", gap=None):
+                 copy_top()
+             gear()
+@@ -1121,8 +1122,6 @@
+                     st.button("Attach PNG", key="attach-png", icon=":material/image:",
+                               help=V.ATTACH_HELP if target else V.CHOOSE_FIRST,
+                               disabled=disabled or not target or bool(busy), on_click=open_attach)
+-                st.button("Reviews", key="open-reviews", icon=":material/rate_review:", on_click=open_reviews,
+-                          disabled=broken or not target, help=None if target else V.CHOOSE_FIRST)
+                 if not target:
+                     st.button(SETUP_LABEL, key="regression-setup-off", disabled=True, help=V.CHOOSE_FIRST)
+                 elif not broken:

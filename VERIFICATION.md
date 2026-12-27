@@ -1,5 +1,30 @@
 # Verification record
 
+## The project board and a dashboard for each project
+
+**READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
+`bbd6f6a` of `review/rockflow-performance-dec27`. Branch `review/rockflow-dashboard-dec27`. Tested code commit
+`1a136f211ad1ece8df8e6c231510df657d0797d3`, tree `8cfddfeaaca4d0ef7d6d2ddda27b4e0fa85734b2`, from a clean clone. Model replies are scripted, projects fictional.
+
+| Command | Environment | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1905 | 0 | 0 |
+| seven `tests/browser_*.py` scripts in Chromium | same | 14 | 0 | 0 |
+
+- On an earlier commit, `browser_dashboard` failed once: it pressed Escape in the instant before the panel's close button was there. The
+  test now waits for the button.
+- On an earlier commit, the offline smoke and its check exited 0. The two demos and the conversation replay exited 2, where the
+  performance branch stops too (compared at `531992e`): at an approval or for want of a before-and-after case.
+- Not run on the final code: Python 3.13. `test_outcomes` ran there on an earlier commit: 20 passed, 3 skipped (no Streamlit).
+
+| Test module | Shows |
+| --- | --- |
+| `test_project_board` | Each state and check row against real records; opening, switching, choosing a project, Copy all, Stop |
+| `test_outcomes` | What was accepted and what it took, against real records; nothing claimed without a record; the person's own record |
+| `browser_board` | Unsent text over switching; readable help and text in four color choices; 44 px, focus, no overflow at three widths |
+
+Tests changed on purpose, review findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
+
 ## Begin a change sooner, verify less often what is already known
 
 **SUPERSEDED by `review/rockflow-combined-dec27`. Not merged, not deployed, no live model, private runner or notebook host used.** Base

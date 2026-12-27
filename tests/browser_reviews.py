@@ -32,7 +32,7 @@ class ReviewsBrowserTest(DashboardBrowserTestCase):
                         page.goto(url)
                         choose_project(page, "reading-room")
                         page.locator(".st-key-new-conversation button").click()
-                        entry = page.locator(".st-key-dock .st-key-open-reviews button")
+                        entry = page.locator(".st-key-message .st-key-open-reviews button:visible")
                         expect(entry).to_contain_text("Reviews")
                         if width == 420:
                             page.locator(".st-key-attach-png button:visible").click()

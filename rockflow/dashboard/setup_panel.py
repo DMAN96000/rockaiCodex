@@ -4,17 +4,27 @@ from ..setup_examples import scope_text
 from ..regression_setup import RegressionSetup
 
 
+def setup_button(st, ws, project):
+    """The control that opens the setup, beside the message box's other controls. Nothing while the setup is open."""
+    key = "regression-setup-" + project["id"]
+    if st.session_state.get(key):
+        return
+    existing = ws.evidence_setup(project)
+    label = "Repair regression setup" if existing["code"] == "not_editable" else (
+        "Regression testing" if existing["ready"] else "Set up regression testing")
+    if st.button(label, key=key + "-open", icon=":material/fact_check:"):
+        st.session_state[key] = True
+        st.rerun()
+
+
 def setup_panel(st, ws, project, md):
+    """The setup itself, once its control was pressed."""
     project_id = project["id"]
     key = "regression-setup-" + project_id
+    if not st.session_state.get(key):
+        return
     existing = ws.evidence_setup(project)
     repair = existing["code"] == "not_editable"
-    if not st.session_state.get(key):
-        label = "Repair regression setup" if repair else ("Regression testing" if existing["ready"] else "Set up regression testing")
-        if st.button(label, key=key + "-open"):
-            st.session_state[key] = True
-            st.rerun()
-        return
     with st.container(border=True):
         st.markdown("**Regression setup · " + md(project["name"]) + "**")
         if st.button("Close setup", key=key + "-close"):

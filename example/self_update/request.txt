@@ -1,1 +1,1 @@
-Move Reviews onto the same row as the RockFlow title. Keep the chat title and the Run panel toggle.
+Move Reviews onto the same row as the RockFlow title. Keep New chat and Settings.

@@ -70,13 +70,13 @@ class Base(unittest.TestCase):
 
 
 class AppearanceTests(Base):
-    def test_light_is_the_concept_a_theme_and_every_preset_and_accent_loads(self):
-        light = theme.palette("light", "teal")
-        self.assertEqual((light["paper"], light["paper2"], light["ink"], light["rule"], light["accent"]),
+    def test_the_default_is_the_native_theme_and_every_preset_and_accent_loads(self):
+        native = theme.palette()
+        self.assertEqual((native["paper"], native["topbar"], native["accent"]), ("#0b2a45", "#071e33", "#ffb083"))
+        self.assertEqual((native["paper"], native["paper2"], native["ink"], native["rule"], native["accent"]),
                          (theme.THEME["backgroundColor"], theme.THEME["secondaryBackgroundColor"],
                           theme.THEME["textColor"], theme.THEME["borderColor"], theme.THEME["primaryColor"]))
-        self.assertTrue(theme.is_native("light", "teal"))
-        self.assertEqual([p["label"] for p in theme.PRESETS.values()][:4], ["Light", "Dark", "Grey", "Red background"])
+        self.assertEqual([p["label"] for p in theme.PRESETS.values()][:5], ["RockFlow", "Light", "Dark", "Grey", "Red background"])
         self.assertGreaterEqual(sum(not p["dark"] for p in theme.PRESETS.values()), 10)
         self.assertGreaterEqual(sum(p["dark"] for p in theme.PRESETS.values()), 10)
         self.assertGreaterEqual(len(theme.ACCENTS), 16)
@@ -90,7 +90,6 @@ class AppearanceTests(Base):
                 block = theme.css_variables(preset, accent)
                 defined = set(re.findall(r"--rf-([a-z0-9-]+):", block))
                 self.assertLessEqual(used, defined, (preset, accent))
-                self.assertFalse(theme.is_native(preset, accent) and (preset, accent) != ("light", "teal"))
 
     def test_colors_are_defined_once_and_settings_need_no_streamlit(self):
         for sheet in ("style.css", "appearance.css"):
@@ -111,6 +110,8 @@ class AppearanceTests(Base):
                     for background in ("paper", "paper2", "surface"):
                         self.assertGreaterEqual(theme.contrast(colors["ink"], colors[background]), 7)
                         self.assertGreaterEqual(theme.contrast(colors["ink2"], colors[background]), 4.5)
+                    self.assertGreaterEqual(theme.contrast(colors["ink"], colors["topbar"]), 7)
+                    self.assertGreaterEqual(theme.contrast(colors["ink3"], colors["topbar"]), 4.5)
                     self.assertGreaterEqual(theme.contrast(colors["ink2"], colors["accent_wash"]), 4.5)  # Answers, own messages.
                     self.assertGreaterEqual(theme.contrast(colors["on_accent"], colors["accent"]), 4.5)
                     self.assertGreaterEqual(theme.contrast(colors["accent"], colors["paper"]), 4.5)  # Links, focus.
@@ -133,7 +134,7 @@ class AppearanceTests(Base):
         self.assertEqual(configure.appearance(self.home)["preset"], "#123456")
 
     def test_choice_persists_across_restarts_and_never_touches_streamlit_config(self):
-        self.assertEqual(configure.appearance(self.home), {"preset": "light", "accent": "teal", "error": None})
+        self.assertEqual(configure.appearance(self.home), {"preset": "rockflow", "accent": "apricot", "error": None})
         user_home = self.root / "user-home"
         user_home.mkdir()
         checkout_config = (ROOT / ".streamlit" / "config.toml").read_bytes()
@@ -151,7 +152,7 @@ class AppearanceTests(Base):
         self.assertEqual(len(caught.exception.problems), 2)
         save(self.home / "appearance.json", {"preset": "neon", "accent": "teal"})
         fallback = configure.appearance(self.home)
-        self.assertEqual((fallback["preset"], fallback["accent"]), ("light", "teal"))
+        self.assertEqual((fallback["preset"], fallback["accent"]), ("rockflow", "apricot"))
         self.assertIn("could not be used", fallback["error"])
 
 

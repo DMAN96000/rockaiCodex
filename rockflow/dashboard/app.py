@@ -1,4 +1,4 @@
-"""RockFlow dashboard: a conversation with a compact run rail and an evidence drawer.
+"""RockFlow dashboard: a board of the projects, a page for each project, and an evidence drawer over both.
 
 Entry points, all running main():
 - `python -m rockflow.dashboard` (the launcher, with the theme as flags),
@@ -11,6 +11,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from hashlib import sha256
 from html import escape
+import json
 from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
@@ -18,21 +19,23 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import candidates, protected_expectations, release, requested_checks, reviews
+from rockflow import candidates, outcomes, protected_expectations, release, requested_checks, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
-from rockflow.dashboard import run_details, settings_page, theme
-from rockflow.dashboard.copy_button import HEIGHT as COPY_HEIGHT, copy_button
-from rockflow.dashboard.setup_panel import setup_panel
+from rockflow.dashboard import board, drafts, run_details, settings_page, theme
+from rockflow.dashboard.copy_button import HEIGHT as COPY_HEIGHT, SHORT as COPY_SHORT, copy_button
+from rockflow.dashboard.setup_panel import setup_button, setup_panel
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
-from rockflow.troubleshooting import COMPLETED, bundle
+from rockflow.troubleshooting import COMPLETED, bundle, time_spent
 from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, acceptance_detail, has_candidate, task_status
 
 S = st.session_state  # A proxy: each browser session reads its own state.
 DETAILS = {"answer": "Answer", "question": "Question", "previews": "Previews", "plan": "Plan", "changes": "Changes",
            "checks": "Checks", "review": "Review", "proof": "Proof", "decision": "Decision", "process": "Process"}
 NAV_TITLE_LIMIT = 64
+BOARD = "board"  # Where a message box, a draft or a screenshot belongs while no project is open.
+SETUP_LABEL = "Set up regression testing"
 
 
 # ------------------------------------------------------------------------- pure helpers
@@ -80,13 +83,30 @@ def release_uploads():
         manager.remove_session_files(context.session_id)
 
 
+def place():
+    """Where a screenshot attached now belongs: the open project and chat, or the project chosen on the board."""
+    if S.get("project"):
+        return S["project"], S.get("conversation")
+    return S.get("board_project"), BOARD
+
+
+def draft_place():
+    return S.get("project") or BOARD
+
+
+def count_message(kind, where=None):
+    """Tell the page that the message in its box was sent, or refused, so that it drops or keeps the text."""
+    counts, where = S.setdefault(kind, {}), where or draft_place()
+    counts[where] = counts.get(where, 0) + 1
+
+
 def attach_key():
     return f"attach-file-{S.get('attach_nonce', 0)}"
 
 
 def open_attach():
     """Open the attach control for the project and conversation on screen, and for no other."""
-    S["attach_open"], S["attach_for"] = True, [S.get("project"), S.get("conversation")]
+    S["attach_open"], S["attach_for"] = True, list(place())
 
 
 def close_attach():
@@ -126,12 +146,41 @@ def close_settings():
     S.update(view=None, project_form=None, model_form=None)
 
 
+def open_board():
+    """The board of all projects. What runs goes on, and a chat is found again where it was left."""
+    leave_attach()
+    close_accept()
+    S["project"] = None
+    S.pop("conversation", None)
+    S.update(sheet=None, detail=None, view=None, project_form=None, model_form=None)
+
+
+def open_task(project_id, conversation):
+    """Open a project on one of its chats."""
+    if project_id != S.get("project"):
+        select_project(project_id)
+    choose_conversation(conversation)
+
+
+def open_waiting(project_id, conversation, earlier):
+    """Open what waits for the person. A change with later messages behind it opens at its decision."""
+    open_task(project_id, conversation)
+    if earlier:
+        open_sheet("task", earlier, "decision")
+
+
+def new_chat_in(project_id):
+    if project_id != S.get("project"):
+        select_project(project_id)
+    new_conversation()
+
+
 def choose_conversation(key):
     S["conversation"], S["sheet"], S["detail"], S["view"] = key, None, None, None
 
 
 def new_conversation():
-    # A draft that was never sent has no conversation to tell apart from the new one, so New Chat always leaves.
+    # A draft that was never sent has no conversation to tell apart from the new one, so New chat always leaves.
     leave_attach()
     S["conversation"], S["sheet"], S["detail"], S["view"] = None, None, None, None
 
@@ -159,12 +208,9 @@ def select_project(project_id):
     S["project"] = project_id
     S.pop("conversation", None)  # The new project's most recent conversation opens.
     S.pop("accepting", None)
+    S.pop("recording", None)
+    S.pop("noting", None)
     S.update(sheet=None, detail=None, view=None, project_form=None, model_form=None)
-
-
-def toggle_rail():
-    S["rail_open"] = not S.get("rail_open", True)
-    open_sheet(None)
 
 
 def open_accept(run_key):
@@ -172,11 +218,23 @@ def open_accept(run_key):
     S["accepting"] = run_key
 
 
+def open_record(turn):
+    close_accept()
+    S["recording"] = turn
+
+
+def open_note(project_id):
+    close_accept()
+    S["noting"] = project_id
+
+
 def close_accept():
     S.pop("accepting", None)
     S.pop("accept_binding", None)
     S.pop("accept_error", None)
     S.pop("releasing", None)
+    S.pop("recording", None)
+    S.pop("noting", None)
 
 
 def open_release(commit):
@@ -184,56 +242,53 @@ def open_release(commit):
     S["releasing"] = commit
 
 
-def drawer_dismissal():
-    """Bridge Escape and outside clicks to the native drawer close button, and close a header menu once something in it
-    is chosen: Streamlit leaves it open over the page. Each mount owns the drawer's listeners."""
+# Escape and a click outside close the drawer with its own button. Choosing something in a header menu closes that menu,
+# which Streamlit leaves open over the page: its own button only opens and closes it, and nothing is sent to the server.
+PAGE_SCRIPT = """(() => {
+  let startedInside = false;
+  document.addEventListener('pointerdown', event => { startedInside = !!event.target.closest('.st-key-drawer'); }, true);
+  function dismiss(event) {
+    const drawer = document.querySelector('.st-key-drawer');
+    if (!drawer || document.querySelector('[role="dialog"]')) return;
+    const target = event.target;
+    if (target.closest('[data-baseweb="popover"], [role="listbox"], [data-testid="stPopoverBody"]')) return;
+    if (event.type === 'keydown') {
+      if (event.key !== 'Escape' || document.querySelector('[aria-expanded="true"][role="combobox"]')) return;
+    } else {
+      if (startedInside || drawer.contains(target)) return;
+      // A button does its own work, and may change the drawer or navigate itself. A second click sent to the close
+      // button at the same moment can interrupt the first one's callback, so that it is lost.
+      if (target.closest('button, .st-key-project-picker, iframe')) return;
+    }
+    const close = drawer.querySelector('.st-key-close-sheet button, .st-key-close-notes button, .st-key-settings-back button');
+    if (close) close.click();
+  }
+  document.addEventListener('click', dismiss);
+  document.addEventListener('keydown', dismiss);
+  document.addEventListener('click', event => {
+    const chosen = '[class*="st-key-all-project-"] button, [class*="st-key-conv-"] button, [class*="st-key-new-chat-in-"] button, .st-key-all-projects button, .st-key-open-notes button';
+    if (!event.target.closest('[data-testid="stPopoverBody"]') || !event.target.closest(chosen)) return;
+    const menu = document.querySelector('.st-key-topnav [aria-expanded="true"] button[data-testid="stPopoverButton"]');
+    if (menu) menu.click();
+  });
+})()"""
+
+
+def page_scripts():
+    """What the page does by itself, without the server. It is put into the page once and stays: this component's own
+    frame is drawn again after each click, and a key pressed meanwhile would find no listener there."""
     st.components.v1.html("""
     <script>
-    const doc = window.parent.document;
-    let startedInside = false;
-    function pointerDown(event) {
-      startedInside = !!event.target.closest('.st-key-drawer');
-    }
-    function dismiss(event) {
-      const drawer = doc.querySelector('.st-key-drawer');
-      if (!drawer || doc.querySelector('[role="dialog"]')) return;
-      const target = event.target;
-      if (target.closest('[data-baseweb="popover"], [role="listbox"], [data-testid="stPopoverBody"]')) return;
-      if (event.type === 'keydown') {
-        if (event.key !== 'Escape' || doc.querySelector('[aria-expanded="true"][role="combobox"]')) return;
-      } else {
-        if (startedInside || drawer.contains(target)) return;
-        // A button does its own work, and may change the drawer or navigate itself. A second click sent to the close
-        // button at the same moment can interrupt the first one's callback, so that it is lost.
-        if (target.closest('button, .st-key-run-rail, .st-key-project-picker')) return;
-      }
-      const close = drawer.querySelector('.st-key-close-sheet button, .st-key-close-notes button, .st-key-settings-back button');
-      if (close) close.click();
-    }
-    // Once for the page, in the page itself: this frame is drawn again after a click, and one that came meanwhile
-    // would find no listener.
     const page = window.parent;
     if (!page.rockflowMenus) {
       page.rockflowMenus = true;
-      const script = doc.createElement('script');
-      script.textContent = `document.addEventListener('click', event => {
-        const chosen = '[class*="st-key-all-project-"] button, [class*="st-key-conv-"] button, .st-key-open-notes button';
-        if (!event.target.closest('[data-testid="stPopoverBody"]') || !event.target.closest(chosen)) return;
-        // Its own button only opens and closes it in the page: nothing is sent to the server beside the choice.
-        const menu = document.querySelector('.st-key-topnav [aria-expanded="true"] button[data-testid="stPopoverButton"]');
-        if (menu) menu.click();
-      })`;
-      doc.head.appendChild(script);
+      for (const text of [PAGE, DRAFTS]) {
+        const script = page.document.createElement('script');
+        script.textContent = text;
+        page.document.head.appendChild(script);
+      }
     }
-    doc.addEventListener('pointerdown', pointerDown, true);
-    doc.addEventListener('click', dismiss);
-    doc.addEventListener('keydown', dismiss);
-    window.addEventListener('pagehide', () => {
-      doc.removeEventListener('pointerdown', pointerDown, true);
-      doc.removeEventListener('click', dismiss);
-      doc.removeEventListener('keydown', dismiss);
-    });
-    </script>""", height=0)
+    </script>""".replace("PAGE", json.dumps(PAGE_SCRIPT).replace("<", "\\u003c")).replace("DRAFTS", drafts.script()), height=0)
 
 
 def reopen_after_restart(chat):
@@ -275,17 +330,26 @@ def main():
     # The saved appearance is read on every run, so a change in Settings applies on the next rerun.
     look = appearance(ws.home)
     sheets = [theme.css_variables(look["preset"], look["accent"]),
-              Path(__file__).with_name("style.css").read_text(encoding="utf-8")]
-    if not theme.is_native(look["preset"], look["accent"]):
-        sheets.append(Path(__file__).with_name("appearance.css").read_text(encoding="utf-8"))
+              *(Path(__file__).with_name(name).read_text(encoding="utf-8") for name in ("appearance.css", "style.css"))]
     if S.get("view") == "settings":
         sheets.append(theme.swatch_css())
     st.markdown("<style>" + "\n".join(sheets) + "</style>", unsafe_allow_html=True)
 
     def taken():
         """The task that keeps this project from starting another, or None. Another project's task does not.
-        True while a restart waits for the last tasks: nothing new is accepted then, so nothing is offered."""
-        return RUNNER.taken(ws, project["id"]) or RUNNER.closing or None
+        True while a restart waits for the last tasks: nothing new is accepted then, so nothing is offered.
+        On the board it is asked of the project chosen for the message."""
+        return (RUNNER.taken(ws, target["id"]) if target else None) or RUNNER.closing or None
+
+    drawn = {}  # Where this page's box and buttons write to.
+
+    def moved():
+        """Whether another project or chat was opened since this page was drawn. The old page can still be on screen while
+        the next one loads, and what is sent from it must never go to the next one."""
+        if drawn.get("place") == place():
+            return False
+        flash("Nothing was sent, because another page was opening. Open the first one again to send it from there.")
+        return True
 
     def start(message, model=None, selection=None, attachment=None, *, scope_confirmation=None):
         """Hand one message to the background runner. One task runs at a time in a project.
@@ -295,6 +359,8 @@ def main():
         attachment is one checked PNG screenshot, as bytes, passed straight on and never put in session state.
         While the attach control is open only the composer sends: a button would start its action without the
         screenshot and drop it unseen, so it starts nothing and says why."""
+        if moved():
+            return
         if S.get("attach_open") and attachment is None:
             flash(V.ATTACH_OPEN)
             return
@@ -311,6 +377,30 @@ def main():
                          selection=selection, **extra)
         except Stop as exc:
             flash(str(exc))
+            return
+        return True
+
+    def submit_on_board(message, attachment):
+        """Send a message from the board: a new chat in the project chosen for it, and never in one that was guessed."""
+        chosen = next((item for item in projects if item["id"] == S.get("board_project")), None)
+        problem = (V.CHOOSE_PROJECT if not chosen else f"{chosen['name']} cannot start work. {board.plain_problem(chosen)[0]}" if chosen["error"]
+                   else f"RockFlow is already working in {chosen['name']}. Send this when it finishes, or choose another project."
+                   if RUNNER.taken(ws, chosen["id"]) else None)
+        if not problem:
+            try:
+                if RUNNER.closing:
+                    raise Stop("RockFlow is about to restart. Send this again when the page is back.")
+                extra = {"attachment": attachment} if attachment is not None else {}
+                RUNNER.start(ws, ws.create_conversation(chosen["id"])["id"], message, S.get("model_saved", AUTOMATIC), **extra)
+            except Stop as exc:
+                problem = str(exc)
+        if problem:
+            S["board_problem"] = problem + " " + V.NOT_SENT
+            return False
+        waits = next((job["waiting"] for job in RUNNER.jobs() if job["project"] == chosen["id"]), False)
+        flash(f"{'Waiting for its turn' if waits else 'Started'} in {chosen['name']}.")
+        S["board_project"] = S["board_pick"] = None  # The next message is for whichever project is chosen then.
+        return True
 
     def submit_message():
         """chat_input callback: runs before the page reruns, so the page shows the task already running.
@@ -318,20 +408,30 @@ def main():
         While the attach control is open the message goes only with a PNG RockFlow accepts, checked again here:
         a file that did not arrive, or is not one, sends nothing, and the reason is shown. So does a connection
         that no longer accepts a screenshot, and a control that was opened somewhere else."""
+        if moved():
+            count_message("refused", drawn["draft"])
+            return
         attaching = bool(S.get("attach_open"))
         message, attachment, problem = V.composer_submission(
             S.get("composer"), attaching, S.get(attach_key()),
-            supported=not attaching or accepts_screenshot(ws, S.get("project")),
-            bound=V.attached_here(S.get("attach_for"), S.get("project"), S.get("conversation")))
+            supported=not attaching or accepts_screenshot(ws, place()[0]),
+            bound=V.attached_here(S.get("attach_for"), *place()))
+        sent = False
         if problem:
             flash(problem)
         elif message:
-            if attaching:
-                close_attach()  # Sent once, with this message only.
-            start(message, attachment=attachment)
+            if S.get("project"):
+                if attaching:
+                    close_attach()  # Sent once, with this message only.
+                sent = start(message, attachment=attachment)
+            else:
+                sent = submit_on_board(message, attachment)
+                if sent and attaching:
+                    close_attach()
+        count_message("sent" if sent else "refused")
 
     def open_reviews():
-        S["review_for"] = (S["project"], S.get("conversation"), S.get("model_saved", AUTOMATIC))
+        S["review_for"] = (*place(), S.get("model_saved", AUTOMATIC))
         S.pop("review_choice", None)
         S.pop("review_focus", None)
         open_sheet("reviews")
@@ -356,63 +456,140 @@ def main():
         elif S.get("view") == "settings":
             settings_page.render(ws, [], None, close_settings)
         else:
-            st.info("No projects are registered yet. Open Settings with the gear above to add one.")
+            with st.container(key="board"):
+                st.html('<h1 class="rf-headline">No projects yet</h1>')
+                st.markdown("Add a Git repository in Settings, and it appears here as a card. "
+                            "RockFlow then works on it when you ask.")
+                st.button("Add a project", key="first-project", type="primary", on_click=open_settings)
         st.stop()
     ids = [p["id"] for p in projects]
+    ready = [p["id"] for p in projects if not p["error"]]
     if "project" not in S and "chat" in st.query_params:  # A page that reopened itself after a restart.
         found = next((c for p in ids for c in ws.conversations(p) if c["id"] == st.query_params["chat"]), None)
         if found:
             S["project"], S["conversation"] = found["project"], found["id"]
         st.query_params.clear()
     if S.get("project") not in ids:
-        S["project"] = ids[0]
-    project = next(p for p in projects if p["id"] == S["project"])
-    conversations = ws.conversations(project["id"])
+        S["project"] = None  # The board is the first page.
+    if S.get("board_project") not in ready:
+        S["board_project"] = None
+    if len(ids) == 1:
+        S["board_project"] = next(iter(ready), None)  # There is only one it can be for, and the page shows it.
+    project = next((p for p in projects if p["id"] == S["project"]), None)
+    target = project or next((p for p in projects if p["id"] == S["board_project"]), None)
+    reader = S.setdefault("board_reader", board.Reader())
+    try:
+        recorded, in_use, recorded_problem = outcomes.said(ws.home), outcomes.used(ws.home), None
+    except Stop as exc:
+        recorded, in_use, recorded_problem = {}, {}, str(exc)
+    working = RUNNER.jobs()  # Before any record is read, so a page that follows them sees whatever changes from here on.
+    cards = [reader.project(ws, item, working, RUNNER.errors) for item in projects]
+    card = next((item for item in cards if project and item["id"] == project["id"]), None)
+    conversations = ws.conversations(project["id"]) if project else []
     known = [c["id"] for c in conversations]
-    if S.get("conversation") not in known and S.get("conversation") is not None:
+    if project and S.get("conversation") not in known and S.get("conversation") is not None:
         S["conversation"] = None
-    if "conversation" not in S:
-        S["conversation"] = known[0] if known else None
+    if project and "conversation" not in S:
+        S["conversation"] = card["conversation"] or (known[0] if known else None)  # The task the board shows for it.
     if not S.get("attach_open"):
         release_uploads()  # Closed: nothing uploaded is kept, even a file that arrived after it was removed.
-    elif not V.attached_here(S.get("attach_for"), S["project"], S["conversation"]):
+    elif not V.attached_here(S.get("attach_for"), *place()):
         # Another project or conversation: what was attached is removed and released before anything is drawn,
         # so it is never shown here and can never be sent to this project's runner.
         leave_attach()
+    drawn.update(place=place(), draft=draft_place())
 
-    def chats_menu():
-        if not conversations:
-            st.caption("No conversations yet.")
-        for entry in conversations:
+    def chat_entries(entries, project_id):
+        for entry in entries:
             current = entry["id"] == S.get("conversation")
             st.button(nav_title(entry["title"]), key=f"conv-{entry['id']}", width="stretch",
-                      type="secondary" if current else "tertiary", on_click=choose_conversation, args=(entry["id"],))
+                      type="secondary" if current else "tertiary", on_click=open_task, args=(project_id, entry["id"]))
 
-    with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
-        st.html('<span class="rf-brand">RockFlow</span>')
-        with st.container(key="project-picker", gap=None):
-            with st.popover(md(nav_title(project["name"], 32)), help="Projects"):
-                st.caption(f"Current project: **{md(project['name'])}**")
-                for item in projects:
-                    st.button(md(item["name"]), key=f"all-project-{item['id']}", width="stretch",
-                              type="secondary" if item == project else "tertiary",
-                              on_click=select_project, args=(item["id"],))
-                st.button("Project notes", key="open-notes", type="tertiary",
-                          on_click=open_sheet, args=("notes",))
-        with st.popover("Chats", icon=":material/chat_bubble_outline:"):
-            chats_menu()
-        st.button("New Chat", icon=":material/add:", key="new-conversation", type="primary", on_click=new_conversation)
-        title = next((c["title"] for c in conversations if c["id"] == S.get("conversation")), "New chat")
-        st.html(f'<div class="rf-chat-title" title="{escape(title)}">{escape(title)}</div>')
-        st.button("Run panel", key="toggle-run", icon=":material/right_panel_open:", on_click=toggle_rail)
-        # At compact widths the same control opens Details directly, without an intervening rail.
-        st.button("Run panel", key="compact-run", icon=":material/right_panel_open:", on_click=toggle_details, args=(None,))
-        gear()
+    def chats_menu():
+        if project:
+            if not conversations:
+                st.caption("No chats yet.")
+            chat_entries(conversations, project["id"])
+            return
+        listed = [(item, ws.conversations(item["id"])) for item in projects]
+        for item, entries in listed:
+            if entries:
+                st.markdown(f"**{md(item['name'])}**")
+                chat_entries(entries[:8], item["id"])
+        if not any(entries for _, entries in listed):
+            st.caption("No chats yet.")
 
-    if S.get("flash"):
-        st.toast(S.pop("flash"))
-    if S.get("restarting") is not None:
-        reopen_after_restart(S["restarting"])
+    def run_text(item, turn):
+        """Everything one task recorded, as Copy all copies it. Put together again only when its records changed."""
+        record = turn.get("run") or {}
+        where = turn["run_directory"]
+        stamp = [turn["status"]["label"], turn["status"]["detail"], item["name"], len(turn["earlier"])]
+        for path in (turn["directory"] / "run.json", item["config"], *((where / "run.json", where / "events.jsonl") if where else ())):
+            try:
+                stamp.append(path.stat().st_mtime_ns)
+            except OSError:
+                stamp.append(None)
+        kept = S.setdefault("copies", {})
+        if kept.get(turn["id"], (None,))[0] != stamp:
+            exact = ws.candidate_patch(item["id"], record["id"]) if record.get("id") else None
+            report = bundle(record, turn_directory=turn["directory"], run_directory=where) if record else ""
+            kept[turn["id"]] = (stamp, run_details.text(turn, project=item["name"], patch=exact, bundle=report,
+                                                        visibility=ws.check_visibility(item)))
+        return kept[turn["id"]][1]
+
+    def copy_frame(text, name, short=True):
+        st.components.v1.html(copy_button(text, theme.palette(look["preset"], look["accent"]), name, short),
+                              height=COPY_SHORT if short else COPY_HEIGHT)
+
+    def finished_task(shown):
+        """The card's task when its records are complete enough to copy, or None."""
+        return shown["task"] if shown["task"] and not shown["job"] and not shown["task"]["status"].get("live") else None
+
+    def copy_top():
+        """Copy all for Copilot: the task on the project's page, or each project's present task on the board."""
+        if project:
+            turn = turns[-1] if turns and not turns[-1]["status"].get("live") else None
+            text = run_text(project, turn) if turn else ""
+        else:
+            texts = [run_text(item, finished_task(shown)) for item, shown in zip(projects, cards) if finished_task(shown)]
+            text = "\n\n".join(texts)
+        if text:
+            copy_frame(text, "Copy all for Copilot")
+        else:
+            st.button("Copy all for Copilot", key="copy-off", disabled=True,
+                      help="Copying is offered when a task has stopped or finished." if working else "Nothing to copy yet.")
+
+    def state_words(shown):
+        return board.STATES[shown["state"]][0]
+
+    def top_bar():
+        with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
+            st.button("RockFlow", key="home", type="tertiary", on_click=open_board)
+            with st.container(key="project-picker", gap=None):
+                with st.popover(md(nav_title(project["name"], 32)) if project else "All projects", icon=":material/folder:"):
+                    st.button("All projects", key="all-projects", width="stretch",
+                              type="tertiary" if project else "secondary", on_click=open_board)
+                    for item, shown in zip(projects, cards):
+                        st.button(f"{md(item['name'])}  :gray[{state_words(shown)}]", key=f"all-project-{item['id']}",
+                                  width="stretch", type="secondary" if item == project else "tertiary",
+                                  on_click=select_project, args=(item["id"],))
+                    if project:
+                        st.button("Project notes", key="open-notes", icon=":material/notes:", type="tertiary",
+                                  on_click=open_sheet, args=("notes",))
+            with st.popover("Chats", icon=":material/chat_bubble_outline:"):
+                chats_menu()
+            if project or len(ids) == 1:
+                st.button("New chat", icon=":material/add:", key="new-conversation", on_click=new_chat_in,
+                          args=(project["id"] if project else ids[0],))
+            else:
+                with st.popover("New chat", icon=":material/add:"):
+                    st.caption("In which project?")
+                    for item in projects:
+                        st.button(md(item["name"]), key=f"new-chat-in-{item['id']}", width="stretch", type="tertiary",
+                                  on_click=new_chat_in, args=(item["id"],), disabled=bool(item["error"]))
+            with st.container(key="copy-top", gap=None):
+                copy_top()
+            gear()
 
     # --------------------------------------------------------------------- conversation
     def latest_status(view, eligibility=None):
@@ -427,11 +604,8 @@ def main():
         return status
 
     def header(view):
-        turn = view["turns"][-1] if view and view["turns"] else None
+        turn = view["turns"][-1]
         with st.container(key="task-head"):
-            if not turn:
-                st.subheader("What would you like to do?", anchor=False)
-                return
             status = view["header_status"]
             if status["live"]:
                 # Intake may still be deciding which model to use. Report a model once the run records one.
@@ -439,9 +613,9 @@ def main():
                 model = (run.get("model_selection") or {}).get("name") or run.get("model")
                 prefix = f"**{md(model)}** · " if model else ""
                 help_text = " · ".join(md(value) for value in (model, status["label"], status["detail"]) if value)
-                st.markdown(prefix + status_line(status), help=help_text)
+                st.markdown(prefix + status_line(dict(status, detail="")), help=help_text)
             else:
-                st.markdown(status_line(status) + f" · :gray[Model: {md(V.model_used(turn))}]")
+                st.markdown(status_line(dict(status, detail="")) + f" · :gray[Model: {md(V.model_used(turn))}]")
 
     def you(text, key, note=""):
         with st.container(key=f"you-{key}"):
@@ -659,7 +833,7 @@ def main():
             st.markdown("  \n".join(lines))
             if latest:
                 st.button("Open the previews" if previews else ("Details" if accepted else
-                          "Why it cannot be accepted" if blocked else "Review and accept…"),
+                          "Why it cannot be accepted" if blocked else "See the decision"),
                           key=f"review-{turn['id']}", on_click=open_sheet,
                           args=("task", turn["id"], "previews" if previews else "decision"))
 
@@ -761,14 +935,14 @@ def main():
                 choice = requested_checks.scope_choice(turn["turn"])
                 if choice and not turn.get("settings_changed"):
                     st.caption(f"If this only asks which project to use, confirm these exact examples for {md(project['name'])}. "
-                               "For a change or another answer, use the chat box.")
+                               "For a change or another answer, use the message box.")
                     rows = requested_checks.requested_examples(turn["message"])
                     st.code("\n".join(map(requested_checks.describe, rows)), language="text", wrap_lines=True)
                     st.button("Use these exact examples in this project", key=f"confirm-scope-{turn['id']}",
                               disabled=bool(taken()), on_click=start, args=(requested_checks.PROJECT_SCOPE_REPLY,),
                               kwargs={"scope_confirmation": choice})
                 else:
-                    st.caption("Answer in the box below.")
+                    st.caption("Answer in the message box above.")
         elif key == "review_blocked":
             with st.container(key=f"candidate-review-{turn['id']}", gap="small"):
                 label("Candidate review")
@@ -829,10 +1003,12 @@ def main():
             reply(turn, latest, live, current)
 
     def thread(view):
-        """Render each turn in the scrolling timeline."""
+        """Every turn of the chat, the newest first: it stands beside the message box and the panel that are about it."""
         turns = view["turns"]
-        for index, turn in enumerate(turns):
+        for index, turn in reversed(list(enumerate(turns))):
             latest = index == len(turns) - 1
+            if index == len(turns) - 2:
+                st.html('<h3 class="rf-earlier">Earlier in this chat</h3>')
             with st.container(key=f"task-{turn['id']}"):
                 if latest:
                     messages(turn, True, view["live"], view.get("header_status"))
@@ -845,41 +1021,27 @@ def main():
             with st.container(key="rf-error"):
                 st.markdown("I stopped: " + md(view["error"]))
 
-    @st.fragment(run_every=1.5)
-    def live_conversation(conversation_id, dock_status):
-        """While a task runs, re-read its records so the header's status follows the engine."""
-        view = ws.view(conversation_id)
-        view["header_status"] = latest_status(view)
-        with dock_status.container():
-            header(view)
-        thread(view)
-        if not view["live"]:
-            st.rerun()
-
-    @st.fragment(run_every=2)
-    def other_work(conversation_id, shown):
-        """What RockFlow is doing beside this conversation, one line each, with the way there."""
-        jobs = RUNNER.jobs()
-        if [(job["conversation"], job["waiting"]) for job in jobs] != shown:
-            st.rerun()  # One started or finished: what this page may start has changed.
-        names = {item["id"]: item["name"] for item in projects}
-        for job in jobs:
-            if job["conversation"] == conversation_id:
+    def own_queue():
+        """What keeps the shown chat's own project from being worked on elsewhere: another of its chats, or a wait."""
+        for job in RUNNER.jobs():
+            if job["project"] != project["id"]:
+                continue
+            if job["conversation"] == S.get("conversation"):
                 if job["waiting"]:
                     with st.container(horizontal=True, key="own-wait", vertical_alignment="center", gap="small"):
                         st.caption("Your message waits: other projects are being worked on. It starts by itself "
                                    "while RockFlow stays open.")
                         st.button("Take it back", key="cancel-wait", type="tertiary",
-                                  on_click=RUNNER.cancel, args=(conversation_id,))
+                                  on_click=RUNNER.cancel, args=(job["conversation"],))
                 continue
-            st.button(f"{'Waiting' if job['waiting'] else 'Working'} in {md(names.get(job['project'], job['project']))}: "
+            st.button(f"{'Waiting' if job['waiting'] else 'Working'} in another chat of this project: "
                       + md(nav_title(job["message"] or "Review", 60)), key=f"other-{job['conversation']}", type="tertiary",
-                      on_click=go_to_job, args=(job["project"], job["conversation"]))
+                      on_click=open_task, args=(job["project"], job["conversation"]))
 
-    def go_to_job(project_id, conversation):
-        if project_id != S.get("project"):
-            select_project(project_id)
-        choose_conversation(conversation)
+    def keep_choice(key, value, options):
+        """Set a drop-down to the choice the session holds. Streamlit forgets it when the options change."""
+        if S.get(key) != value or S.get(key + "_options") != options:
+            S[key], S[key + "_options"] = value, list(options)
 
     def composer(view):
         labels, default = ws.model_options()
@@ -887,15 +1049,17 @@ def main():
         # Until the operator picks a model in this session, the picker follows the default set in Settings.
         if S.get("model_saved") not in labels or (not S.get("model_chosen") and S["model_saved"] != labels[default]):
             S["model_saved"] = labels[default]
-            S["model_pick"] = S["model_saved"]
-        if S.get("model_pick") not in labels:
-            S["model_pick"] = S["model_saved"]
+        keep_choice("model_pick", S["model_saved"], labels)
         turn = view["turns"][-1] if view and view["turns"] else None
         status = turn["status"] if turn else None
         pending = (status and status["key"] in ("needs_answer", "review_blocked", "stopped") and not view["live"]
                    and not status.get("abandoned"))
         busy = taken()
-        if view and view["live"]:
+        if not project:
+            placeholder = "What would you like to do? Choose the project for it below."
+            if len(ids) == 1:
+                placeholder = f"What would you like to do in {projects[0]['name']}?"
+        elif view and view["live"]:
             placeholder = "RockFlow is working…"
         elif busy:
             placeholder = ("RockFlow is about to restart. You can write when the page is back…" if busy is True else
@@ -906,13 +1070,13 @@ def main():
         elif not turn:
             placeholder = f"What would you like to do in {project['name']}?"
         elif status.get("approval"):
-            placeholder = "Approve above to run the checks, or start with --new for a different request…"
+            placeholder = "Approve below to run the checks, or start with --new for a different request…"
         elif status["key"] == "needs_answer":
             placeholder = "Answer RockFlow's question…"
         elif status.get("evidence_missing"):
-            placeholder = "Verification stopped; what is missing is above. Start with --new for a different request…"
+            placeholder = "Verification stopped; what is missing is below. Start with --new for a different request…"
         elif status.get("blocker"):
-            placeholder = ("Decide above" + (": say “continue”, " if status.get("continuable") else ": say ")
+            placeholder = ("Decide below" + (": say “continue”, " if status.get("continuable") else ": say ")
                            + "“abandon”, or “revise: …” with the request as it should be…")
             if not has_candidate(turn.get("run")):
                 placeholder = "Say “revise: …” with the request as it should be, or start a new chat…"
@@ -935,50 +1099,76 @@ def main():
         note = V.model_note(turn, ws.models()["models"]) if pending and (
             status["key"] == "needs_answer" or status.get("continuable")) else ""
         review_turn = bool(turn and "review_preset" in turn["turn"])
-        if review_turn and not (status["key"] == "needs_answer" or status.get("continuable")):
-            st.caption(reviews.SCOPE)
-            return
-        if note:
-            st.caption(":orange[●] " + md(note))
-        disabled = bool(busy) or bool(turn and turn.get("settings_changed")) or bool(project["error"])
+        closed = review_turn and not (status["key"] == "needs_answer" or status.get("continuable"))
+        broken = bool(target and target["error"])
+        # On the board the box takes text before a project is chosen: sending without one says so and keeps it.
+        disabled = bool(project) and (bool(busy) or bool(turn and turn.get("settings_changed")) or broken)
         # One PNG screenshot, only on a connection set up for it. Pressing Attach opens the control, and from then
         # until the operator removes it the message box works only while RockFlow holds a PNG it accepts: a file
         # that is not one, or an upload that did not arrive, cannot let the text go alone.
         # It stays open, in sight, until the operator removes it, sends it or leaves: a connection that stops
         # accepting screenshots meanwhile blocks the message box, and never lets the text go without it.
-        offered = not review_turn and accepts_screenshot(ws, project["id"])
-        attaching = bool(S.get("attach_open"))
+        offered = bool(target) and not broken and not review_turn and accepts_screenshot(ws, target["id"])
+        attaching = bool(S.get("attach_open")) and not closed
         held = None
-        if attaching:
-            with st.container(horizontal=True, key="attach-row", vertical_alignment="center", gap="small"):
-                upload = st.file_uploader("PNG screenshot", type=["png"], key=attach_key(), label_visibility="collapsed")
-                st.button("Remove screenshot", key="attach-remove", icon=":material/close:", on_click=close_attach)
-            held, why = V.held_screenshot(upload, supported=offered)
-            waiting = bool(turn) and pending and not status.get("screenshot_gone")
-            if held is None:
-                st.caption(":orange[●] " + md(why))
-            elif waiting:
-                st.caption("A screenshot goes with a new request. This conversation is waiting for a reply, so start "
-                           "the message with --new.")
-            else:
-                st.caption("Sent with your next message only, for read-only feedback. RockFlow does not keep it.")
-        with st.container(horizontal=True, key="composer-row", vertical_alignment="bottom", gap="small"):
-            if pending:
-                st.selectbox("Model", [V.model_used(turn)], disabled=True, width=170)
-            else:
-                st.selectbox("Model", labels, key="model_pick", disabled=bool(busy), width=170,
-                             on_change=lambda: S.update(model_saved=S["model_pick"], model_chosen=True))
-            if offered and not attaching:
-                st.button("Attach PNG", key="attach-png", icon=":material/image:", help=V.ATTACH_HELP,
-                          disabled=disabled, on_click=open_attach)
-            st.chat_input(placeholder, key="composer", disabled=disabled or (attaching and held is None),
-                          on_submit=submit_message)
+        with st.container(key="message", gap="small"):
+            if note:
+                st.caption(":orange[●] " + md(note))
+            if closed:
+                st.caption(reviews.SCOPE)
+            if attaching:
+                with st.container(horizontal=True, key="attach-row", vertical_alignment="center", gap="small"):
+                    upload = st.file_uploader("PNG screenshot", type=["png"], key=attach_key(), label_visibility="collapsed")
+                    st.button("Remove screenshot", key="attach-remove", icon=":material/close:", on_click=close_attach)
+                held, why = V.held_screenshot(upload, supported=offered)
+                waiting = bool(turn) and pending and not status.get("screenshot_gone")
+                if held is None:
+                    st.caption(":orange[●] " + md(why))
+                elif waiting:
+                    st.caption("A screenshot goes with a new request. This conversation is waiting for a reply, so start "
+                               "the message with --new.")
+                else:
+                    st.caption("Sent with your next message only, for read-only feedback. RockFlow does not keep it.")
+            st.html(drafts.marker(draft_place(), S.get("sent", {}).get(draft_place(), 0),
+                                  S.get("refused", {}).get(draft_place(), 0)))
+            if not closed:
+                st.chat_input(placeholder, key="composer", disabled=disabled or (attaching and held is None),
+                              on_submit=submit_message)
+            problem = S.pop("board_problem", None)
+            if problem and not project:
+                st.html(f'<p class="rf-problem" role="alert">{escape(problem)}</p>')
+            with st.container(horizontal=True, key="composer-row", vertical_alignment="center", gap="small"):
+                if not project:
+                    names = {item["id"]: item["name"] for item in projects}
+                    keep_choice("board_pick", S["board_project"], ready)
+                    st.selectbox("Project for this message", ready, index=None, key="board_pick", width=230,
+                                 format_func=names.get, placeholder="Choose a project", disabled=not ready,
+                                 on_change=lambda: S.update(board_project=S["board_pick"]))
+                if closed:
+                    pass
+                elif pending:
+                    st.selectbox("Model", [V.model_used(turn)], disabled=True, width=170)
+                else:
+                    st.selectbox("Model", labels, key="model_pick", disabled=bool(project and busy), width=170,
+                                 on_change=lambda: S.update(model_saved=S["model_pick"], model_chosen=True))
+                if (offered or not target) and not attaching and not closed:
+                    st.button("Attach PNG", key="attach-png", icon=":material/image:",
+                              help=V.ATTACH_HELP if target else V.CHOOSE_FIRST,
+                              disabled=disabled or not target or bool(busy), on_click=open_attach)
+                st.button("Reviews", key="open-reviews", icon=":material/rate_review:", on_click=open_reviews,
+                          disabled=broken or not target, help=None if target else V.CHOOSE_FIRST)
+                if not target:
+                    st.button(SETUP_LABEL, key="regression-setup-off", disabled=True, help=V.CHOOSE_FIRST)
+                elif not broken:
+                    setup_button(st, ws, target)
+            if target and not broken:
+                setup_panel(st, ws, target, md)
 
     def run_review():
         if S.get("sheet") != "reviews":
             return
         project_id, conversation_id, model = S["review_for"]
-        if (S.get("project"), S.get("conversation")) != (project_id, conversation_id):
+        if place() != (project_id, conversation_id):
             flash("The selected chat changed. Reopen Reviews to use the current project and model.")
             return
         if S.get("attach_open"):
@@ -992,27 +1182,29 @@ def main():
         except Stop as exc:
             flash(str(exc))
         else:
-            choose_conversation(new_chat)
+            open_task(project_id, new_chat)
 
     def reviews_panel():
         panel_head("Reviews", "close-sheet")
         model = S["review_for"][2]
         automatic = ws.models()["automatic"] if model == AUTOMATIC else None
         model_label = f"{model} ({automatic['questions']} for questions)" if automatic else model
-        st.caption(f"{md(project['name'])} · Model: {md(model_label)}")
+        name = next((item["name"] for item in projects if item["id"] == S["review_for"][0]), "")
+        st.caption(f"{md(name)}. Model: {md(model_label)}")
         preset = st.radio("Choose a review", tuple(reviews.PRESETS), index=None, key="review_choice",
                           format_func=lambda key: f"**{reviews.PRESETS[key].title}** · {reviews.PRESETS[key].description}")
         if preset is not None:
             st.text_area(reviews.PRESETS[preset].focus_label + " (optional)", key="review_focus", max_chars=2000)
         st.caption("Run reviews the selected project’s source in a new read-only chat. "
                    "Findings and evidence appear in Details.")
+        broken = not any(item["id"] == S["review_for"][0] and not item["error"] for item in projects)
         attaching, busy = S.get("attach_open"), taken()
         if attaching:
             st.info("Finish or remove the staged screenshot in the composer before starting a review.")
         elif busy:
             st.info("RockFlow is working on a task. Run the review when it finishes.")
         st.button("Run review", key="run-review", type="primary", on_click=run_review,
-                  disabled=preset is None or bool(project["error"]) or bool(attaching) or bool(busy))
+                  disabled=preset is None or broken or bool(attaching) or bool(busy))
 
     # --------------------------------------------------------------------- artifact panel
     def detail_plan(turn, run):
@@ -1419,14 +1611,12 @@ def main():
             top[0].subheader(title, anchor=False)
             top[1].button("Close", key=close_key, type="tertiary", on_click=open_sheet, args=(None,))
 
-    def copy_all(turn, record):
+    def copy_all(turn):
         """One click copies the whole run, to paste into another assistant. A running task has no final record yet."""
         if turn["status"].get("live"):
             st.caption("Copy all is offered when this run stops or finishes.")
             return
-        report = bundle(record, turn_directory=turn["directory"], run_directory=turn["run_directory"]) if record else ""
-        text = run_details.text(turn, project=project["name"], patch=patch, bundle=report, visibility=ws.check_visibility(project))
-        st.components.v1.html(copy_button(text, theme.palette(look["preset"], look["accent"])), height=COPY_HEIGHT)
+        copy_frame(run_text(project, turn), "Copy all", short=False)
 
     def artifact_panel(view):
         if not selected:
@@ -1449,10 +1639,15 @@ def main():
                 st.subheader("Details", anchor=False)
             st.button("Close", key="close-sheet", on_click=open_sheet, args=(None,))
         st.caption(md(turn["title"]))
+        if not latest:
+            st.button("Show the latest task", key="show-latest", type="tertiary",
+                      on_click=open_sheet, args=("task", view["turns"][-1]["id"]))
         if turn["status"]["key"] == "stopped":
             st.markdown(status_line(turn["status"]))
-        with st.container(key="drawer-copy", gap="small"):  # Where the page is too narrow for the Run panel.
-            copy_all(turn, run)
+        if not turn["status"].get("live") and not recorded_problem:
+            st.button("Change what you recorded" if turn["id"] in recorded else "Record how it went", key="record-here",
+                      on_click=open_record, args=(turn["id"],))
+        copy_all(turn)  # This task's, which can be an earlier one than the top bar's.
         if run.get("status") in COMPLETED and not turn["status"].get("live"):
             with st.popover("Copy troubleshooting bundle"):
                 st.code(bundle(run, turn_directory=turn["directory"], run_directory=turn["run_directory"]), language=None)
@@ -1506,43 +1701,410 @@ def main():
                                     + "\n".join(f"- {md(i)}" for i in items))
         st.caption("Read-only. Notes are a small JSON file in the project's run storage.")
 
-    def run_rail():
-        with st.container(key="run-rail"):
-            with st.container(horizontal=True, key="rail-head", vertical_alignment="center"):
-                st.subheader("Run", anchor=False)
-                if selected:
-                    st.button("Details", key="toggle-details", on_click=toggle_details,
-                              args=(selected["id"],))
-                st.button("✕", key="close-rail", help="Close Run panel", on_click=toggle_rail)
-            if selected:
-                latest = selected is turns[-1]
-                if not latest:
-                    st.button("Show the latest task", key="rail-latest", type="tertiary",
-                              on_click=open_sheet, args=("task", turns[-1]["id"]))
-                if run.get("status") == "ready":
-                    status = task_status(selected, eligibility=eligibility)
-                    _, stages = candidate_state(run, latest, status)
-                    show_stages(stages)
-                    if latest and status["key"] != "accepted" and S.get("detail") != "decision":
-                        st.button("Review decision", key="rail-decision", type="primary",
-                                  on_click=open_sheet, args=("task", selected["id"], "decision"))
+    # --------------------------------------------------------------------- the two pages
+    def shown_now(jobs=None):
+        """What decides which page and controls are drawn. A part of the page that follows a running task compares it,
+        and has the whole page drawn again when a click or a task changed any of it."""
+        return ([(job["conversation"], job["waiting"], job.get("stopping")) for job in (RUNNER.jobs() if jobs is None else jobs)],
+                [S.get(name) for name in ("project", "conversation", "sheet", "sheet_task", "detail", "view", "accepting", "releasing", "recording", "noting",
+                                          "attach_open", "flash", "restarting")])
+
+    def follow(body, seconds):
+        """Draw body, and again every so many seconds while something runs. Nothing else on the page is touched then: a
+        half-typed message, an open menu and the drawer stay as they are."""
+        drawn, first = shown_now(working), [True]
+
+        def part():
+            if not first and drawn != shown_now():
+                st.rerun()
+            body(bool(first))
+            first.clear()
+
+        (st.fragment(part, run_every=seconds) if seconds else part)()
+
+    def progress_bar(states):
+        st.html('<ol class="rf-progress" aria-label="Progress">' + "".join(
+            f'<li class="rf-part-{state}"><span class="rf-part-name">{part}</span>'
+            f'<span class="rf-part-word">{board.PART_WORDS[state]}</span></li>' for part, state in states) + "</ol>")
+
+    def state_chip(shown):
+        words, tone = board.STATES[shown["state"]]
+        return f'<span class="rf-state rf-tone-{tone}">{escape(words)}</span>'
+
+    def project_card(item, shown):
+        task = shown["task"]
+        with st.container(key=f"card-{item['id']}", gap="small"):
+            title = task["title"] if task else (shown["job"] or {}).get("message", "")
+            st.html(f'<div class="rf-card-head"><span class="rf-folder" aria-hidden="true"></span>'
+                    f'<h2>{escape(item["name"])}</h2>{state_chip(shown)}</div>'
+                    + (f'<p class="rf-task">{escape(nav_title(title, 110))}</p>' if title else ""))
+            states = board.progress(task)
+            if states:
+                progress_bar(states)
+            sums = outcomes.total(shown["tasks"], recorded)
+            st.html(f'<p class="rf-line">{escape(shown["line"])}</p>'
+                    + (f'<p class="rf-next"><strong>Next:</strong> {escape(shown["next"])}</p>' if shown["next"] else "")
+                    + (f'<p class="rf-tally">{sums["accepted"]} of {V.plural(sums["tried"], "change")} accepted</p>' if sums["tried"] else "")
+                    + (f'<p class="rf-more">{shown["more"]} more {"waits" if shown["more"] == 1 else "wait"} for you in this '
+                       'project.</p>' if shown["more"] else ""))
+            with st.container(horizontal=True, key=f"card-row-{item['id']}", gap="small", vertical_alignment="center"):
+                ready_now = shown["state"] == "ready"
+                behind = next((row["turn"] for row in shown["waiting"] if task and row["turn"] == task["id"] and row["earlier"]), None)
+                st.button("Open to review" if ready_now else "Open", key=f"open-{item['id']}",
+                          type="primary" if ready_now else "secondary", on_click=open_waiting if shown["conversation"] else select_project,
+                          args=(item["id"], shown["conversation"], behind) if shown["conversation"] else (item["id"],))
+                done = finished_task(shown)
+                if done:
+                    with st.container(key=f"copy-card-{item['id']}", gap=None):
+                        copy_frame(run_text(item, done), "Copy all")
                 else:
-                    st.caption(md(selected["title"]))
-                copy_all(selected, run)
-                for key, name, text in rows:
-                    if key in ("answer", "plan", "changes", "checks", "review", "decision"):
-                        st.button(f"**{name}**\n\n{md(text)}", key=f"rail-entry-{name.lower()}",
-                                  type="tertiary", width="stretch", on_click=open_sheet,
-                                  args=("task", selected["id"], key))
-            else:
-                st.caption("Nothing to show yet. Details appear once a request has run.")
+                    st.button("Copy all", key=f"copy-card-off-{item['id']}", disabled=True,
+                              help="Copying is offered when this task stops or finishes." if shown["job"] else "Nothing to copy yet.")
+
+    def verdict(turn):
+        """What the person said about a finished task, for its line."""
+        if recorded_problem:
+            return ""
+        result = recorded.get(turn, {}).get("result")
+        return md(outcomes.RESULTS[result] + ", you said.") if result else "You have not said whether it was right."
+
+    def results_facts(shown):
+        """The four figures under the headline: what was finished, whether it was right, and what it cost the person."""
+        apps, own = ([task for item, found in zip(projects, shown) if board.own_source(item) == mine for task in found["tasks"]]
+                     for mine in (False, True))
+        everything = outcomes.total(apps, recorded, own)
+        if not apps:
+            if own:
+                st.html(f'<p class="rf-line">So far only work on RockFlow itself: {escape(V.plural(len(own), "task"))}.</p>')
+            return
+        saved, basis = board.net_words(everything)
+        facts = (("Changes accepted", board.accepted_words(everything), f"{everything['open']} still open" if everything["open"] else ""),
+                 ("Right, by your word", board.right_words(everything), "of what was finished" if everything["judged"] else ""),
+                 ("Your own time", board.minutes(everything["active"]), f"on {everything['timed']} of {V.plural(everything['tasks'], 'task')}"
+                  if everything["timed"] else "Record it on a project's page."),
+                 ("Net time", saved, basis))
+        with st.container(key="facts", gap="small"):
+            st.html('<dl class="rf-facts">' + "".join(
+                f"<div><dt>{name}</dt><dd>{escape(value)}</dd>" + (f'<dd class="rf-basis">{escape(note)}</dd>' if note else "") + "</div>"
+                for name, value, note in facts) + "</dl>")
+            if recorded_problem:
+                st.error(md(recorded_problem))
+
+    def use_words(project_id):
+        note = in_use.get(project_id)
+        return f"{note['used']} (your note, {when(note['time'])})" if note else board.UNKNOWN
+
+    def came_of(project_id, name, tasks):
+        """One project's results: a mark for each change, the two things that count, and the rest behind a tap."""
+        sums = outcomes.total(tasks, recorded)
+        # Oldest first. Only what the person accepted is filled in: passed checks are not a finished change.
+        marks = [task["outcome"] for task in sorted(tasks, key=lambda task: task["turn"]) if task["change"]][-24:]
+        right = (f"{board.right_words(sums)} right, by your word" if sums["judged"] else
+                 f"{V.plural(sums['done'], 'finished task')} not marked right or wrong yet" if sums["done"] else "")
+        problems = f'<p class="rf-trouble">{escape(board.problems_words(sums))}</p>' if any(
+            sums[name] for name in ("wrong", "regression", "false_check")) else ""
+        count = f"{sums['accepted']} of {V.plural(sums['tried'], 'change')} accepted" if sums["tried"] else "No changes, only questions"
+        bars = "".join(f'<i class="rf-mark-{mark}"></i>' for mark in marks)
+        rest = [("Questions answered", f"{sums['answered']} of {sums['asked']}" if sums["asked"] else "None asked")] + [
+            (label, board.partly(words, known, sums["tasks"])) for label, words, known in (
+                ("Your own time", board.minutes(sums["active"]), sums["timed"]),
+                ("RockFlow worked", board.spent(sums["seconds"]), sums["known"]["seconds"]),
+                ("Model calls", board.number(sums["calls"]), sums["known"]["calls"]),
+                ("Stopped for you", board.UNKNOWN if sums["stops"] is None else V.plural(sums["stops"], "time"), sums["known"]["stops"]))]
+        return (f'<section><h3>{escape(name)}</h3>'
+                + (f'<div class="rf-marks" aria-hidden="true">{bars}</div>' if marks else "")
+                + f'<p class="rf-count">{count}</p>'
+                + (f"<p>{escape(right)}</p>" if right else "") + problems
+                + f"<p>In use: {escape(use_words(project_id))}</p>"
+                + '<details><summary>Time and cost</summary><dl class="rf-cost">'
+                + "".join(f"<div><dt>{label}</dt><dd>{escape(words)}</dd></div>" for label, words in rest) + "</dl></details></section>")
+
+    def results_panel(shown):
+        """What was done with RockFlow and what it took, project by project, from its records and the person's own."""
+        groups = [[(item, found) for item, found in zip(projects, shown) if found["tasks"] and board.own_source(item) == mine]
+                  for mine in (False, True)]
+        if not any(groups):
+            return
+        everything = outcomes.total([task for _, found in groups[0] for task in found["tasks"]], recorded)
+        with st.container(key="results", gap="small"):
+            for title, group in zip(("What came of it, by project", "Work on RockFlow itself"), groups):
+                if group:
+                    st.html(f'<h2>{title}</h2><div class="rf-came">' + "".join(
+                        came_of(item["id"], item["name"], found["tasks"]) for item, found in group) + "</div>")
+            left = sum(found["older"] for found in shown), sum(found["unread"] for found in shown)
+            chosen = {name: count for name, count in everything["prefer"].items() if count}
+            st.caption((("Next time you would choose: " + ", ".join(f"{outcomes.PREFER[name].lower() if name != 'rockflow' else 'RockFlow'} {count}"
+                                                                      for name, count in chosen.items()) + ". ") if chosen else "")
+                       + "From RockFlow's own records. A revised request counts as a new try."
+                       + (f" {V.plural(left[0], 'older chat')} not counted." if left[0] else "")
+                       + (f" {V.plural(left[1], 'chat')} could not be read." if left[1] else ""))
+
+    def cost_panel(view):
+        """What the shown task took, and what the person recorded about it."""
+        turn = view["turns"][-1] if view and view["turns"] else None
+        if not turn:
+            return
+        spent, mine = outcomes.cost(turn), recorded.get(turn["id"], {})
+        rows = [("RockFlow worked", board.spent(spent["seconds"])), ("Model calls", board.number(spent["calls"])),
+                ("Tokens", board.number(spent["tokens"])),
+                ("Stopped for you", board.UNKNOWN if spent["stops"] is None else V.plural(spent["stops"], "time")),
+                ("Your own time", board.minutes(mine.get("active"))),
+                ("Your word on it", outcomes.RESULTS.get(mine.get("result"), board.UNKNOWN))]
+        with st.container(key="cost-panel", gap="small"):
+            st.html("<h2>What it took</h2>" + '<dl class="rf-cost">' + "".join(
+                f"<div><dt>{name}</dt><dd>{escape(value)}</dd></div>" for name, value in rows) + "</dl>")
+            if recorded_problem:
+                st.error(md(recorded_problem))
+            elif not view["live"]:
+                st.button("Change what you recorded" if mine else "Record how it went", key="record-open", width="stretch",
+                          on_click=open_record, args=(turn["id"],))
+
+    def use_panel():
+        """Whether the project is in use: only what the person wrote, never worked out from what RockFlow did."""
+        with st.container(key="use-panel", gap="small"):
+            st.html(f'<h2>In use</h2><p class="rf-line">{escape(use_words(project["id"]))}</p>')
+            if not recorded_problem:
+                st.button("Change this note" if project["id"] in in_use else "Say who uses it", key="note-open", width="stretch",
+                          on_click=open_note, args=(project["id"],))
+
+    @st.dialog("Is it in use?", on_dismiss=close_accept)
+    def note_dialog():
+        st.caption("RockFlow never works this out by itself. Empty means “not recorded”.")
+        with st.form("note-form", border=False):
+            words = st.text_input(f"Who uses {project['name']} now?", in_use.get(project["id"], {}).get("used", ""), max_chars=outcomes.LINE,
+                                  key=f"note-{project['id']}")
+            if st.form_submit_button("Save", key="note-save", type="primary"):
+                try:
+                    outcomes.record_use(ws.home, project["id"], words)
+                except (Stop, OSError) as exc:
+                    st.error(md("\n".join(exc.problems) if isinstance(exc, outcomes.Invalid) else str(exc)))
+                else:
+                    close_accept()
+                    flash("Recorded.")
+                    st.rerun()
+
+    @st.dialog("How did it go?", on_dismiss=close_accept)
+    def record_dialog(turn):
+        mine = recorded.get(turn["id"], {})
+        st.markdown(f"**{md(nav_title(turn['title'], 160))}**")
+        st.caption("Leave out what you do not know. It then stays “not recorded”, and no time is claimed as saved.")
+        with st.form("record-form", border=False):
+            result = st.radio("Was the result right?", list(outcomes.RESULTS), format_func=outcomes.RESULTS.get, key=f"rec-result-{turn['id']}",
+                              index=list(outcomes.RESULTS).index(mine["result"]) if "result" in mine else None)
+            active = st.number_input("Your minutes on it: writing, reviewing, sorting out problems", 0, outcomes.LONGEST, mine.get("active"),
+                                     step=1, key=f"rec-active-{turn['id']}", placeholder="Not recorded")
+            upkeep = st.number_input("Minutes on RockFlow itself, on top: setting up, updating, repairing (0 if none)", 0, outcomes.LONGEST, mine.get("upkeep"),
+                                     step=1, key=f"rec-upkeep-{turn['id']}", placeholder="Not recorded")
+            usual = st.number_input("Minutes the same task takes your usual way", 0, outcomes.LONGEST, mine.get("usual"),
+                                    step=1, key=f"rec-usual-{turn['id']}", placeholder="Not recorded")
+            source = st.radio("How do you know that time?", list(outcomes.SOURCES), format_func=outcomes.SOURCES.get, horizontal=True,
+                              index=list(outcomes.SOURCES).index(mine["usual_from"]) if "usual_from" in mine else None, key=f"rec-source-{turn['id']}")
+            prefer = st.radio("Which would you choose for the next task like this?", list(outcomes.PREFER), format_func=outcomes.PREFER.get,
+                              horizontal=True, index=list(outcomes.PREFER).index(mine["prefer"]) if "prefer" in mine else None, key=f"rec-prefer-{turn['id']}")
+            solved = st.text_input("What problem did this solve? (optional)", mine.get("solved", ""), max_chars=outcomes.LINE,
+                                   key=f"rec-solved-{turn['id']}")
+            if st.form_submit_button("Save", key="record-save", type="primary"):
+                try:
+                    outcomes.record(ws.home, turn["id"], {name: value for name, value in dict(
+                        result=result, active=active, upkeep=upkeep, usual=usual, usual_from=source, prefer=prefer, solved=solved or None).items() if value is not None})
+                except (Stop, OSError) as exc:
+                    st.error(md("\n".join(exc.problems) if isinstance(exc, outcomes.Invalid) else str(exc)))
+                else:
+                    close_accept()
+                    flash("Recorded.")
+                    st.rerun()
+
+    def board_page():
+        def body(first):
+            jobs = working if first else RUNNER.jobs()
+            shown = cards if first else [reader.project(ws, item, jobs, RUNNER.errors) for item in projects]
+            st.html(f'<h1 class="rf-headline">{escape(board.headline(shown))}</h1>')
+            results_facts(shown)
+            with st.container(key="cards"):
+                for item, found in zip(projects, shown):
+                    project_card(item, found)
+            results_panel(shown)
+            accepted = board.finished(shown)
+            if accepted:
+                with st.container(key="finished", gap="small"):
+                    st.html("<h2>Finished earlier</h2>")
+                    for row in accepted:
+                        st.button(f"**{md(nav_title(row['title'], 90))}**  \n{md(row['name'])}, accepted {when(row['time'])}. {verdict(row['turn'])}"
+                                  + (f"  \nSolved: {md(solved)}" if (solved := recorded.get(row["turn"], {}).get("solved")) else ""),
+                                  key=f"finished-{row['turn']}", type="tertiary", width="stretch",
+                                  icon=":material/check_circle:", on_click=open_task, args=(row["project"], row["conversation"]))
+
+        with st.container(key="board"):
+            follow(body, 2 if working else 10)
+
+    def code_excerpt(diff):
+        text, more = board.excerpt(diff)
+        if text:
+            files = V.diff_files(diff)
+            st.html(f'<p class="rf-files">{escape(V.plural(len(files), "file"))} changed: '
+                    f'{escape(", ".join(row[0] for row in files[:3]) + (" and more" if len(files) > 3 else ""))}</p>')
+            st.code(text, language="diff")
+            if more:
+                st.caption(f"{V.plural(more, 'more line')} in the whole change.")
+
+    def exact_patch(turn):
+        """The candidate's exact patch, read again only when the candidate is another one."""
+        record = turn.get("run") or {}
+        if not record.get("id"):
+            return None
+        stamp = (record["id"], record.get("status"), record.get("checkpoint"), record.get("candidate_tree"), record.get("commit"))
+        if S.get("panel_patch", (None,))[0] != stamp:
+            S["panel_patch"] = (stamp, ws.candidate_patch(project["id"], record["id"]))
+        return S["panel_patch"][1]
+
+    def task_panel(view, shown):
+        """The large panel: the chat's latest task, how far it is, and what can be done with it now."""
+        turn = view["turns"][-1] if view and view["turns"] else None
+        with st.container(key="task-panel", gap="small"):
+            own_queue()
+            if not turn:
+                if view and view.get("error"):
+                    st.error(md(view["error"]))
+                job = (view or {}).get("job")
+                st.html(f"<h2>{escape(nav_title(job['message'] or 'Review', 160))}</h2>" if job else
+                        "<h2>This project cannot start</h2>" if project["error"] else "<h2>What would you like to do?</h2>")
+                if job:
+                    st.html(f'<p class="rf-line">{escape(shown["line"])}</p>')
+                else:
+                    st.markdown("You can work here again once that is put right." if project["error"] else
+                                "Ask a question about this project, or describe a change. Write it in the message box above.")
+                return
+            record, status = turn.get("run") or {}, view["header_status"]
+            st.html(f"<h2>{escape(nav_title(turn['title'], 160))}</h2>")
+            header(view)
+            job = view["job"]
+            if view["live"]:
+                st.html(f'<p class="rf-time">Time so far: {escape(board.elapsed(job["started"]))}</p>')
+            elif turn["run_directory"]:
+                spent = time_spent(turn["run_directory"], record.get("base"))
+                if spent:
+                    st.html(f'<p class="rf-time">{escape(spent)}</p>')
+            states = board.progress(dict(turn, status=status))
+            if states:
+                progress_bar(states)
+            stopping = bool(job and job.get("stopping"))
+            st.html(f'<p class="rf-line">'
+                    f'{escape(board.explanation(dict(turn, status=status), project["base"] or "", 900))}</p>')
+            patch = exact_patch(turn) if states else None
+            if patch and patch["diff"]:
+                code_excerpt(patch["diff"])
+            with st.container(horizontal=True, key="panel-actions", gap="small"):
+                if status["key"] == "ready" and record.get("status") == "ready":
+                    if status.get("blocked"):
+                        st.button("Why it cannot be accepted", key="panel-blocked", on_click=open_sheet,
+                                  args=("task", turn["id"], "decision"))
+                    else:
+                        st.button("Review and accept", key="panel-accept", type="primary", disabled=bool(taken()),
+                                  on_click=open_accept, args=(record["id"],))
+                if patch and patch["diff"]:
+                    st.button("See all changes", key="panel-changes", on_click=open_sheet, args=("task", turn["id"], "changes"))
+                st.button("Details", key="toggle-details", on_click=toggle_details, args=(turn["id"],))
+                if view["live"]:
+                    st.button("Stopping…" if stopping else "Stop", key="panel-stop", icon=":material/stop_circle:",
+                              disabled=stopping, on_click=RUNNER.stop, args=(view["conversation"]["id"],),
+                              help="Interrupts this task only. What it has done is kept, and Continue takes it up again.")
+            if stopping:
+                st.caption("The step under way ends first. A model reply that is on its way can take a few minutes.")
+
+    MARKS = {"pass": "✓", "warn": "!", "fail": "✕", "todo": "", "none": "–"}
+
+    def also_waiting(view, shown):
+        """What else in this project waits for the person: in another chat, or before the last question of this one."""
+        now = view["turns"][-1]["id"] if view and view["turns"] else None
+        rows = [item for item in shown["waiting"] if item["turn"] != now]
+        if not rows:
+            return
+        with st.container(key="waiting-panel", gap="small"):
+            st.html("<h2>Also waiting for you</h2>")
+            for item in rows:
+                tone = "green" if item["state"] == "ready" else "orange"
+                st.button(f"**{md(nav_title(item['title'], 90))}**  \n:{tone}[{board.STATES[item['state']][0]}]",
+                          key=f"waiting-{item['turn']}", width="stretch", on_click=open_waiting,
+                          args=(project["id"], item["conversation"], item["turn"] if item["earlier"] else None))
+
+    def checks_panel(view):
+        turn = view["turns"][-1] if view and view["turns"] else None
+        checks = board.check_rows(turn)
+        with st.container(key="checks-panel", gap="small"):
+            st.html('<div class="rf-panel-head"><h2>Checks</h2>'
+                    + (f"<span>{board.checks_done(checks)}</span>" if checks else "") + "</div>")
+            if not checks:
+                st.html('<p class="rf-line">' + (
+                    "This task changes no code, so no checks run." if turn and (turn.get("run") or {}).get("kind") == "analysis" else
+                    "Nothing was changed, so no checks were needed." if turn and turn["status"]["key"] == "no_change" else
+                    "They appear here once RockFlow works on a change.") + "</p>")
+                return
+            st.html('<ul class="rf-checks">' + "".join(
+                f'<li class="rf-check-{row["state"]}"><span class="rf-mark" aria-hidden="true">{MARKS[row["state"]]}</span>'
+                f'<div><strong>{escape(row["name"])}</strong>'
+                f'<span class="rf-sr">{board.CHECK_WORDS[row["state"]]}.</span> <span>{escape(row["text"])}</span></div></li>'
+                for row in checks) + "</ul>")
+            if V.last_with(turn.get("run"), "checks"):
+                st.button("See the test results", key="panel-checks", type="tertiary", on_click=open_sheet,
+                          args=("task", turn["id"], "checks"))
+
+    def other_projects(shown):
+        others = [(item, found) for item, found in zip(projects, shown) if item["id"] != project["id"]]
+        if not others:
+            return
+        with st.container(key="others-panel", gap="small"):
+            st.html("<h2>Other projects</h2>")
+            for item, found in others:
+                tone = {"accent": "blue", "attn": "orange", "ok": "green", "stop": "red"}.get(board.STATES[found["state"]][1], "gray")
+                st.button(f"**{md(item['name'])}**  \n:{tone}[{state_words(found)}]", key=f"other-project-{item['id']}",
+                          icon=":material/folder:", width="stretch",
+                          on_click=open_task if found["conversation"] else select_project,
+                          args=(item["id"], found["conversation"]) if found["conversation"] else (item["id"],))
+
+    def project_page():
+        def body(first):
+            jobs = working if first else RUNNER.jobs()
+            shown = cards if first else [reader.project(ws, item, jobs, RUNNER.errors) for item in projects]
+            mine = next(found for found in shown if found["id"] == project["id"])
+            view = current if first else ws.view(conversation_id) if conversation_id else None
+            if view and view["turns"]:
+                view["header_status"] = latest_status(view, eligibility if first and selected is view["turns"][-1] else None)
+            with st.container(horizontal=True, key="project-head", vertical_alignment="center", gap="small"):
+                st.button("All projects", key="back-to-board", icon=":material/arrow_back:", on_click=open_board)
+                st.html(f'<div class="rf-project"><h1>{escape(project["name"])}</h1>{state_chip(mine)}</div>')
+            raw = project["error"] or mine.get("raw")
+            if raw:
+                st.error(f"{md(mine['line'])}  \n**Next:** {md(mine['next'])}")
+                with st.container(key="problem-details"), st.expander("Details"):
+                    st.code(raw, language=None, wrap_lines=True)
+            with st.container(key="project-grid"):
+                with st.container(key="project-main"):
+                    task_panel(view, mine)
+                    also_waiting(view, mine)
+                    if view and view["turns"]:
+                        with st.container(key="conversation"):
+                            st.html("<h2>Conversation</h2>")
+                            thread(view)
+                with st.container(key="project-side"):
+                    checks_panel(view)
+                    cost_panel(view)
+                    if not project["error"]:
+                        use_panel()
+                    other_projects(shown)
+
+        with st.container(key="project-page"):
+            models = ws.models()
+            if models["error"]:
+                st.warning("The model list could not be read, so only Automatic is offered. " + md(models["error"]))
+            follow(body, (1.5 if any(job["project"] == project["id"] for job in working) else 3) if working else None)
 
     # --------------------------------------------------------------------- layout
-    conversation_id = S.get("conversation")
-    working = RUNNER.jobs()  # Before the conversation is read, so other_work sees whatever changes from here on.
+    conversation_id = S.get("conversation") if project else None
     current = ws.view(conversation_id) if conversation_id else None
     S["_latest_turn"] = current["turns"][-1]["id"] if current and current["turns"] else None
     sheet = S.get("sheet") if S.get("sheet") in ("task", "notes", "reviews") else None
+    if not project and sheet != "reviews":
+        sheet = None
     turns = current["turns"] if current else []
     selected = next((t for t in turns if sheet == "task" and t["id"] == S.get("sheet_task")),
                     turns[-1] if turns else None)
@@ -1555,54 +2117,42 @@ def main():
         # Older runs can lack the checklist. Use the engine's current assessment without rewriting history.
         selected["run"] = dict(run, manual_preview=eligibility["manual_preview"])
     rows = V.summary_rows(selected, diff, eligibility, patch) if selected else []
-    with st.container(horizontal=True, key="workspace", gap=None):
-        with st.container(key="chat-lane"):
-            timeline_shell = st.container(key="timeline-shell")
-            dock = st.container(key="dock")
-            with timeline_shell:
-                with st.container(key="timeline"):
-                    if project["error"]:
-                        st.error(md(project["error"]))
-                    else:
-                        setup_panel(st, ws, project, md)
-                    models = ws.models()
-                    if models["error"]:
-                        st.warning("The model list could not be read, so only Automatic is offered. " + md(models["error"]))
-                    if current and current["live"]:
-                        live_conversation(conversation_id, dock.empty())
-                    elif turns:
-                        current["header_status"] = latest_status(current, eligibility if selected is turns[-1] else None)
-                        thread(current)
-                    elif current and current.get("error"):
-                        st.error(md(current["error"]))
-                    else:
-                        header(None)
-                    if any(job["conversation"] != conversation_id or job["waiting"] for job in working):
-                        other_work(conversation_id, [(job["conversation"], job["waiting"]) for job in working])
-                if sheet or S.get("view") == "settings":
-                    with st.container(key="drawer"):
-                        if S.get("view") == "settings":
-                            settings_page.render(ws, projects, project, close_settings)
-                        elif sheet == "notes":
-                            notes_panel()
-                        elif sheet == "reviews":
-                            reviews_panel()
-                        else:
-                            artifact_panel(current)
-            with dock:
-                if turns and not current["live"]:
-                    header(current)
-                composer(current)
-                st.button("Reviews", key="open-reviews", on_click=open_reviews,
-                          disabled=bool(project["error"]))
-        if S.get("rail_open", True):
-            run_rail()
+    top_bar()
+    if S.get("flash"):
+        st.toast(S.pop("flash"))
+    if S.get("restarting") is not None:
+        reopen_after_restart(S["restarting"])
+    composer(current)
+    if project:
+        project_page()
+    else:
+        board_page()
+    if sheet or S.get("view") == "settings":
+        with st.container(key="drawer"):
+            if S.get("view") == "settings":
+                settings_page.render(ws, projects, target or projects[0], close_settings)
+            elif sheet == "notes":
+                notes_panel()
+            elif sheet == "reviews":
+                reviews_panel()
+            else:
+                artifact_panel(current)
 
-    drawer_dismissal()
+    page_scripts()
 
     # The confirmation dialog stays open across reruns until it is accepted or dismissed.
-    if S.get("accepting"):
+    if not project:
+        pass
+    elif S.get("accepting"):
         accept_dialog(project["id"], S["accepting"])
+    elif S.get("noting") and project and S["noting"] == project["id"]:
+        note_dialog()
+    elif S.get("recording"):
+        found = next((turn for turn in turns if turn["id"] == S["recording"] and not turn["status"]["live"]), None)
+        if found:
+            record_dialog(found)
+        else:
+            close_accept()
     elif S.get("releasing"):
         release_dialog(project["id"], S["releasing"])
 

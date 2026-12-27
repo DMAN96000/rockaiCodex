@@ -1,4 +1,4 @@
-"""What Copy all in the Run panel copies: the whole run in one text, with credentials masked."""
+"""What Copy all copies: the whole run in one text, with credentials masked."""
 import time
 import unittest
 

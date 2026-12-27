@@ -1416,7 +1416,7 @@ fixed tasks.
 
 ### Reading a slow or stopped run
 
-**Copy all** in the Run panel includes this bundle together with the project's code and messages. The bundle alone holds
+**Copy all for Copilot** in the top bar includes this bundle together with the project's code and messages. The bundle alone holds
 only identifiers, fixed labels and numbers.
 
 In Details, **Copy troubleshooting bundle** reads the selected turn and run's

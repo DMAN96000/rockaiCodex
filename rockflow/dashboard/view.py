@@ -294,6 +294,8 @@ SCREENSHOT_HINT = ("This is feedback on a screenshot, so nothing here changes th
 
 CHOOSE_PNG = "Choose a PNG screenshot (up to 5 MiB) to attach, or remove the screenshot to send text only."
 NOT_SENT = "Nothing was sent."
+CHOOSE_PROJECT = "Choose the project this message is for."
+CHOOSE_FIRST = "Choose a project first."
 ATTACH_OPEN = ("A screenshot is attached, and it goes only with a request you type. Nothing was started. Send it with "
                "your request, or remove the screenshot first.")
 ATTACH_UNSUPPORTED = ("This project's model connection is not set up for screenshots now, so the attached one cannot "

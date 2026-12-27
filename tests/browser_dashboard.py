@@ -87,12 +87,14 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
                         if refused:  # A host that blocks the copy command as well.
                             page.add_init_script("Document.prototype.execCommand = () => false;")
                         page.goto(host)
-                        rail = page.frame_locator("iframe").locator(".st-key-run-rail").frame_locator("iframe")
-                        rail.get_by_role("button", name="Copy all").click(timeout=30000)
-                        said = rail.get_by_role("status")
+                        dashboard = page.frame_locator("iframe")
+                        choose_project(dashboard, "pantry-planner", page)
+                        copy = dashboard.locator(".st-key-copy-top").frame_locator("iframe")
+                        copy.get_by_role("button", name="Copy all for Copilot").click(timeout=30000)
+                        said = copy.get_by_role("status")
                         if refused:
                             expect(said).to_contain_text("press Ctrl+C")
-                            expect(rail.get_by_role("textbox", name="Run details")).to_be_focused()
+                            expect(copy.get_by_role("textbox", name="Run details")).to_be_focused()
                             page.keyboard.press("Control+c")
                         else:
                             expect(said).to_contain_text("Copied")
@@ -114,15 +116,16 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
                 Path(directory).mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=Path(directory) / f"{width}-{name}.png", animations="disabled")
 
-        rail = page.locator(".st-key-run-rail")
         drawer = page.locator(".st-key-drawer")
         composer = page.locator(".st-key-composer textarea")
-        opener = button("toggle-details" if width == 1440 else "compact-run")
-        expect(page.locator(".st-key-dock")).to_contain_text("Candidate ready")
-        if width == 1440:
-            expect(rail).to_be_visible()
-        else:
-            expect(rail).to_be_hidden()
+        opener = button("toggle-details")
+        task = page.locator(".st-key-task-panel")
+        choose_project(page, "pantry-planner")
+        expect(task).to_contain_text("Candidate ready")
+        # The checks are beside the task where there is room, and below it where there is not.
+        task_box, checks = task.bounding_box(), page.locator(".st-key-checks-panel").bounding_box()
+        self.assertEqual(checks["x"] > task_box["x"] + task_box["width"], width == 1440)
+        self.assertEqual(checks["y"] > task_box["y"] + task_box["height"], width != 1440)
         prompt = page.locator('[class*="st-key-you-"] details').first
         expect(prompt).not_to_have_attribute("open", "")
         prompt.locator("summary").click()
@@ -135,8 +138,8 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         button("tab-plan").click()
         expect(drawer.get_by_role("heading", name="Plan", exact=True)).to_be_visible()
         bounds = drawer.bounding_box()
-        self.assertEqual(round(bounds["width"]), 660 if width == 1440 else width)
-        self.assertLessEqual(bounds["y"] + bounds["height"], page.locator(".st-key-dock").bounding_box()["y"] + 1)
+        self.assertEqual(round(bounds["width"]), 720 if width == 1440 else width)
+        self.assertEqual((round(bounds["y"]), round(bounds["height"])), (0, 900))
         capture("details")
         button("close-sheet").click()
         expect(drawer).to_have_count(0)
@@ -146,6 +149,7 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         expect(drawer).to_have_count(0)
         opener.click()
         expect(drawer).to_be_visible()
+        expect(button("close-sheet")).to_be_visible()  # Escape presses it, so it must be there.
         if width == 1440:  # On a narrow page the drawer covers the conversation.
             # A button beside the drawer does only its own work. Closing the drawer with the same click sent a second
             # request, which could cut off the first one: then nothing opened.
@@ -155,7 +159,9 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
                 page.locator('[class*="st-key-answer-details-"]').get_by_role("button").first.click()
                 expect(page.locator('[class*="st-key-accept-open-"]')).to_have_count(0)
                 expect(drawer).to_be_visible()
-        page.locator(".rf-brand").click()
+            page.locator(".st-key-project-head h1").click()
+        else:
+            page.keyboard.press("Escape")
         expect(drawer).to_have_count(0)
 
         button("open-settings").click()
@@ -185,17 +191,18 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         button("settings-back").click()
         expect(drawer).to_have_count(0)
 
-        # One row, in this order, drawn and not covered: also in a theme other than the page's native one.
+        # One row where there is room, in this order, drawn and not covered: also in a theme other than the page's native one.
         def header():
             boxes = [page.locator(key).first.bounding_box() for key in (
-                ".rf-brand", ".st-key-project-picker button", ".st-key-topnav [data-testid=stPopover] >> nth=1",
-                ".st-key-new-conversation button", ".st-key-" + ("toggle-run" if width == 1440 else "compact-run") + " button",
-                ".st-key-open-settings button")]
+                ".st-key-home button", ".st-key-project-picker button", ".st-key-topnav [data-testid=stPopover] >> nth=1",
+                ".st-key-new-conversation button", ".st-key-copy-top iframe", ".st-key-open-settings button:visible")]
             middles = [box["y"] + box["height"] / 2 for box in boxes]
-            self.assertLess(max(middles) - min(middles), 6)
-            self.assertEqual([box["x"] for box in boxes], sorted(box["x"] for box in boxes))
-            self.assertLessEqual(boxes[-1]["x"] + boxes[-1]["width"], width)
-            return page.locator(".rf-brand").screenshot()
+            rows = sorted({round(middle / 12) for middle in middles})
+            self.assertEqual(len(rows), 1 if width == 1440 else 2, middles)  # A narrow page wraps them once, in order.
+            places = [(round(middle / 12), box["x"]) for middle, box in zip(middles, boxes)]
+            self.assertEqual(places, sorted(places))
+            self.assertLessEqual(max(box["x"] + box["width"] for box in boxes), width)
+            return page.locator(".st-key-home").screenshot()
 
         self.assertGreater(len(set(Image.open(io.BytesIO(header())).convert("L").getdata())), 20)
         button("open-settings").click()
@@ -205,8 +212,8 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         page.wait_for_timeout(500)
         self.assertGreater(len(set(Image.open(io.BytesIO(header())).convert("L").getdata())), 20)
         capture("ocean")
-        button("preset-light").click()
-        expect(button("preset-light")).to_have_attribute("kind", "primary")
+        button("preset-rockflow").click()
+        expect(button("preset-rockflow")).to_have_attribute("kind", "primary")
         button("settings-back").click()
         expect(drawer).to_have_count(0)
 
@@ -214,25 +221,31 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
             choose_project(page, project)
 
         switch("reading-room")
-        expect(page.locator(".st-key-dock")).to_contain_text("Cause unknown")
+        expect(task).to_contain_text("Cause unknown")
         switch("pantry-planner")
-        expect(page.locator(".st-key-dock")).to_contain_text("Candidate ready")
+        expect(task).to_contain_text("Candidate ready")
         page.set_viewport_size({"width": width, "height": 450})
-        page.locator(".st-key-timeline").hover()
-        page.mouse.wheel(0, 600)
-        page.wait_for_function("document.querySelector('.st-key-timeline').scrollTop > 0")
+        page.locator(".st-key-project-head h1").hover()
+        page.mouse.wheel(0, 200)
+        page.wait_for_function("document.querySelector('[data-testid=stMain]').scrollTop > 0")
         opener.click()
         expect(drawer).to_be_visible()
+        if width != 1440:  # It covers the menu here.
+            button("close-sheet").click()
+            expect(drawer).to_have_count(0)
         switch("reading-room")
         expect(drawer).to_have_count(0)
-        expect(page.locator(".st-key-dock")).to_contain_text("Cause unknown")
+        expect(task).to_contain_text("Cause unknown")
+        page.wait_for_function("document.querySelector('[data-testid=stMain]').scrollTop === 0")  # Its page starts at the top.
         opener.click()
         for fact in ("Stopped", "analysis", "s elapsed", "exit 1", "Cause unknown", "local logs"):
             expect(drawer).to_contain_text(fact)
         expect(page.locator("body")).not_to_contain_text("PRIVATE_FIXTURE_MARKER")
         capture("stopped")
+        if width != 1440:
+            button("close-sheet").click()
         button("new-conversation").click()
         expect(drawer).to_have_count(0)
-        expect(page.locator(".rf-chat-title")).to_have_text("New chat")
+        expect(task.get_by_role("heading", name="What would you like to do?")).to_be_visible()
         expect(composer).to_have_attribute("placeholder", "What would you like to do in reading-room?")
         self.assertEqual(page.evaluate("document.documentElement.scrollWidth"), width)

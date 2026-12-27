@@ -48,8 +48,7 @@ class ContinuingAnswerBrowserTest(DashboardBrowserTestCase):
                         def details(summary):
                             card = page.locator('[class*="st-key-analysis-summary-"]').filter(has_text=summary)
                             if baseline:
-                                page.locator(".st-key-toggle-details button" if width == 1440
-                                             else ".st-key-compact-run button").click()
+                                page.locator(".st-key-toggle-details button").first.click()
                             else:
                                 card.get_by_role("button", name="Details", exact=True).click()
                             expect(panel).to_be_visible()

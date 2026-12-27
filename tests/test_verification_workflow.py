@@ -8,9 +8,11 @@ Model replies are scripted (tests/workflow_apps.py). Git, both projects' unittes
 tree-bound approval and acceptance are real. Nothing here shows how a live model or a hosted dashboard behaves.
 """
 from contextlib import contextmanager
+import html
 import importlib.util
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -416,6 +418,8 @@ class WorkflowDashboardTests(unittest.TestCase):
                 kind = getattr(child, "type", "")
                 if kind in ("markdown", "caption", "warning"):
                     found.append((kind, child.value.replace("\\", "")))
+                elif kind == "html":  # The headline of a task, its progress and what is happening.
+                    found.append((kind, html.unescape(re.sub(r"<[^>]+>", "", child.proto.body))))
                 elif kind == "button":
                     found.append((kind, child.label))
                 walk(child)
@@ -445,7 +449,7 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.assertIn("stopped before asking for any approval. What is missing: the project has no registered example "
                       "file", self.text())
         self.assertEqual((self.buttons("test-review-"), self.buttons("continue-")), ([], []))
-        self.assertIn("what is missing is above", self.at.chat_input(key="composer").placeholder)
+        self.assertIn("what is missing is below", self.at.chat_input(key="composer").placeholder)
         self.assertEqual(self.repo.head("main"), self.base)
 
     def test_ready_setup_is_stated_before_any_request(self):
@@ -465,7 +469,7 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.assertLess(statement, self.position("Approve this candidate to run checks"))
         self.assertEqual([kind for kind, _ in self.page() if kind == "warning"], [])
         self.assertIn("Approve the shown candidate to run its checks. Nothing has run", self.text())
-        self.assertIn("Approve above to run the checks", self.at.chat_input(key="composer").placeholder)
+        self.assertIn("Approve below to run the checks", self.at.chat_input(key="composer").placeholder)
         self.assertFalse(any("checks" in attempt for attempt in pending["attempts"]))
         self.click(key=f"test-review-{pending['id']}-{tree}")
         ready = self.run_record()
