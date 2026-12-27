@@ -76,7 +76,7 @@ _STEPPING = {"next", "map", "filter"}  # They move an iterator on, or call what 
 _ADDING = {"append", "add", "extend", "insert", "update"}
 # What makes an empty value, beside a class. And the classes whose values nothing fills afterwards.
 _MAKING = {"list", "dict", "set", "tuple", "str", "int", "float", "bytes", "bytearray", "defaultdict", "deque", "timedelta"}
-_PLAIN = {"Path", "PurePath", "PurePosixPath", "Decimal", "Fraction", "UUID"}
+_COMPLETE = {"Path", "PurePath", "PurePosixPath", "Decimal", "Fraction", "UUID"}
 # Libraries whose calls change what later code finds: files, settings, the next random number.
 _ELSEWHERE = {"os", "sys", "shutil", "random", "locale", "signal", "tempfile", "socket", "decimal", "warnings"}
 _HELPERS = {"unittest", "mock", "functools", "sys", "builtins", "importlib", "operator", "ctypes", "gc", "inspect", "atexit", "signal"}
@@ -928,10 +928,10 @@ def _empty(value, made=False):
     given = [*value.args, *(word.value for word in value.keywords)]
     if made and any(word.arg == "default_factory" for word in value.keywords):
         return True  # A field of a data class.
-    if made and name not in _PLAIN and (name[:1].isupper() or any(  # An object may start empty whatever it is given.
+    if made and name not in _COMPLETE and (name[:1].isupper() or any(  # An object may start empty whatever it is given.
             _empty(part, made) and (name in _MAKING | {"fromkeys"} or not isinstance(part, ast.Constant)) for part in given)):
         return True
-    if not (name[:1].isupper() or name in _MAKING) or made and name in _PLAIN:
+    if not (name[:1].isupper() or name in _MAKING) or made and name in _COMPLETE:
         return False
     return all(_empty(part) or made and isinstance(part, ast.Constant) or isinstance(part, ast.Name) and hasattr(builtins, part.id)
                for part in given)
