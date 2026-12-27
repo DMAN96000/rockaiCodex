@@ -1,5 +1,29 @@
 # Verification record
 
+## One combined release
+
+**READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
+`00a20abbde09267069664699b89eb180b149e64f`. Branch `review/rockflow-combined-dec27`. Tested commit
+`22d1ad36b85cf10d2b3cafbbd6ecaa7e5db2bfaf`, tree `cc5282c6c2d7d1d657916aa61910e53685fed584`; later commits change only documentation. Model
+replies are scripted, projects fictional. The sections below it are of the parts and of earlier versions.
+
+| Command | Environment | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1966 | 0 | 0 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1772 | 0 | 194 |
+| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 14 | 0 | 0 |
+| `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
+
+All from fresh clones of the tested commit. The skipped tests on 3.13 need Streamlit or setuptools. The offline smoke and its check exit 0.
+The two demos and the conversation replay exit 2, as on the base: they stop at an approval.
+
+One CPU and 2 GB for all processes, `python example/performance/benchmark.py --only B08,B09,B10,B11`, seconds in all, `00a20ab` (measured
+earlier the same day) → this version: 40-second suite 141.6 → 131.2; suite longer than its limit 230.9 (blocked) → 124.3 (correct, four
+Continues); two wrong attempts first 165.4 → 124.1; second change after Accept 163.7 → 123.4. The last three need the settings `workers`
+or `reuse_baseline`; without them the gain is modest. The suites sleep, so this shows what is run and when, not how fast a machine is.
+
+What is in it, findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
+
 ## The project board and a dashboard for each project
 
 **READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
