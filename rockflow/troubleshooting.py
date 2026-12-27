@@ -256,7 +256,7 @@ _LOCAL_STEPS = {
     "git": "Local Git operation started", "git_result": "Local Git operation finished",
     "inspection": "Local source inspection", "inspection_failed": "Local source inspection failed",
     "planned": "Plan recorded", "edit_start": "Applying edits locally", "candidate": "Candidate staged",
-    "tests_collected": "Tests listed, none run", "baseline_reused": "Earlier result of the original used",
+    "tests_collected": "Tests listed, none run", "check_again": "Run again with printed text kept apart", "baseline_reused": "Earlier result of the original used",
     "environment_changed": "Checks run with something else now: earlier results dropped",
     "baseline_not_reusable": "Earlier result of the original not usable",
     "check_progress": "Local check running", "verification_unfinished": "Local check ran out of time",

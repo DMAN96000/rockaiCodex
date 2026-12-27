@@ -116,6 +116,7 @@ class Decision(unittest.TestCase):
                      "from runpy import run_module\nrun_module(mod_name=input())\n",
                      "import importlib\nPAGE = importlib.import_module('.' 'pa' 'ge', 'shop')\n",
                      "PAGE = __import__('shop', None, None, [input()])\n",
+                     "from builtins import __import__ as load\nPAGE = load('shop', None, None, [input()])\n",
                      "import builtins\nPAGE = builtins.__import__('shop', None, None, [input()])\n", "import importlib\ngetattr(importlib, 'import_module')(input())\n",
                      "from importlib.machinery import SourceFileLoader\nSourceFileLoader('x', input()).load_module()\n",
                      "import importlib.util\nSPEC = importlib.util.find_spec(input())\n",
