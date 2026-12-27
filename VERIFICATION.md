@@ -1,5 +1,29 @@
 # Verification record
 
+## Begin a change sooner, verify less often what is already known
+
+**READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
+`00a20abbde09267069664699b89eb180b149e64f`. Branch `review/rockflow-performance-dec27`. Tested code commit
+`7ebe3bc53913562c146ce95ba02a31794b8abb36`, tree `dfa12a85a64a3c5da4fdf11df7265511f84234b3`, from fresh clones; later commits change
+only the offline helper with its test, `REVIEW_NOTE.md` and this file. Model replies are scripted, projects fictional.
+
+| Command | Environment | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1807 | 0 | 0 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1631 | 0 | 176 |
+| six `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 11 | 0 | 0 |
+
+Discovery lists 1812: five tests are found through two modules. 175 of the skipped tests need Streamlit, 1 needs setuptools. The offline
+smoke and its check exit 0. The two demos and the conversation replay exit 2, as on the base: they stop at an approval.
+
+| Test module | Shows |
+| --- | --- |
+| `test_efficiency` | The change written beside a long original and nothing of it run before; files kept for Continue and refused when old, altered or of another tree; an accepted result as the next original; failed files first, and not where order matters; turns between projects; the time line |
+| `test_verification_coverage` | What counts as a reference; a kept result in the wrong place or of another scope is not used |
+| `test_speed_settings` | Two settings added, nothing else changed, the old file kept |
+
+Measurements before and after, causes, findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
+
 ## Verification time, context, two projects at once and a health check
 
 **READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base

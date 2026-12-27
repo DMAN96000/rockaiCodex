@@ -1,8 +1,9 @@
 # Review note: begin a change sooner, verify less often what is already known
 
 - **Branch:** `review/rockflow-performance-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`.
-- **Code commit:** `2d3f9bdca5df0510720b580d7910918633c786c8`, tree `e03103281e3727a8c93587302b4571a4dcf9d242`.
-- **Status: RUNS STILL GOING.** The code is ready to read. Rows marked "running" below are not results yet.
+- **Tested code commit:** `7ebe3bc53913562c146ce95ba02a31794b8abb36`, tree `dfa12a85a64a3c5da4fdf11df7265511f84234b3`. It follows `2d3f9bd`
+  with the fixes of the last review. Later commits change only the offline helper with its test, this note and `VERIFICATION.md`.
+- **Status: READY FOR REVIEW.**
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 - The note for the release before this one is `REVIEW_NOTE.md` at `00a20ab`.
 
@@ -10,11 +11,32 @@
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1806 | 0 | 0 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | running | | |
-| the whole suite in one process on one CPU, before and after | Python 3.9.25, Git 2.25.1 | running | | |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1807 | 0 | 0 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1631 | 0 | 176 |
+| six `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 11 | 0 | 0 |
 
-<!-- benchmarks -->
+Discovery lists 1812: five tests are found through two modules. 175 of the skipped tests need Streamlit, 1 needs setuptools. The offline
+smoke and its check exit 0. The two demos and the conversation replay exit 2, as on the base: they stop at an approval.
+
+## Before and after, on one CPU and 2 GB of memory
+
+The same tasks, scripted engineer and required tests on `00a20ab` and `7ebe3bc`, one after the other, with one CPU and a 2 GB memory limit for all processes
+together (peak used: 91 MB): `python example/performance/benchmark.py --only B08,B09,B10,B11`. The suites sleep, so this shows what
+is run and when, not how fast a machine is. Every change is judged by its committed code.
+
+| Task | Setting | Seconds, all | Seconds until it is being written | Tests run | Correct |
+| --- | --- | ---: | ---: | ---: | --- |
+| B08 40-second suite, model answers in 10 s | none | 141.7 → 131.3 | 70 → 51 | 21 → 21 | yes → yes |
+| B09 50-second suite, 25-second limit | `workers: 1` | 232.3 → 124.7 | never → 20 | 45 → 25 | **no** → yes |
+| B10 two wrong attempts first | `workers: 1` | 165.9 → 124.5 | 41 → 20 | 41 → 33 | yes → yes |
+| B11 a second change after Accept | `reuse_baseline: []` | 163.8 → 123.7 | 41 → 20 | 44 → 34 | yes → yes |
+
+In B09 the old version is still blocked after eight Continues; the new one is done after four. In B11 ten tests are answered from the kept result
+of the accepted candidate; everything counted under "tests run" really ran. Quick tasks (B01, B04) send the same bytes and take about as long.
+
+RockFlow's whole suite in one process on one CPU, side by side: 1,763 tests in 2,341 s before, 1,806 in 2,190 s after (on `2d3f9bd`), 218 and 201 MB. In both,
+one test of a hang-up signal could not run because `nohup` blocks that signal; it passes in the table above. Before also failed the page-area test Dot reported.
+By default the total gain is modest: without `workers` or `reuse_baseline` every required test still runs on both versions.
 
 ## What was slow, and what changed
 
@@ -53,9 +75,9 @@ For a checkout that already holds the release before this one (`d821c53`) and lo
    `reuse_baseline: ["git"]`. `--uses` names other programs the tests run. With `--write` it keeps the old file beside the new one,
    and saves only if the checkout's own rules accept it and no other setting changes, time limits included. Do it while no change is in progress.
 
-Rehearsed on fictional local work with edits in two of the changed files and a raised time limit: 60 targeted tests passed, the
-patch gave exactly the tested tree, both settings were added and the raised limit stayed. These two files and their tests
-came after the code commit and are not part of its table: `test_offline_integration` and `test_speed_settings`, 27 passed.
+Rehearsed on fictional local work with edits in two of the changed files and a raised time limit: 62 targeted tests passed, the
+patch gave exactly the tested tree, both settings were added and the raised limit stayed. The helper for this
+release came after the code commit: `test_offline_integration`, 23 passed on both Python versions.
 
 ## Kept evidence: Dot's second finding
 
@@ -66,12 +88,14 @@ for the results a run keeps for its own Continue. Records written by earlier ver
 
 ## Findings of the independent reviews, all fixed
 
-Three reviewers without part in the code, two on `6b35b79` and one on the fixes (local commits, now squashed):
+Four reviewers without part in the code: two on the first version, one on the fixes, one on `2d3f9bd` and the settings step. The last one
+found no blocker; its findings are fixed in `7ebe3bc`.
 
 - A data file (`.json`, `.patch`, `.css`) that names a changed module was followed to its readers only. A program that finds it by a
   pattern was missed and a wrong candidate became ready. Taken back: such a file runs everything, as on `00a20ab`.
 - A result put together from kept files, or kept before a Continue, was dated anew. It now has the time of its oldest part, or is not kept.
-- Failed files first refused a right correction when a suite in one process depends on order. It now needs `workers`.
+- Failed files first refused a right correction when a suite in one process depends on order. It now asks how the
+  complete check of this candidate runs, and only then applies.
 - Two suites with workers gave each other one file at a time and could run out of time. Hence the 30 seconds and the credit.
 - The page did not say that a task waits for another project's checks, and could lose its stage. The time line miscounted overlap.
 - Docstrings, style comments, and code on a docstring's line count as references, as before. A damaged kept result runs the check.
