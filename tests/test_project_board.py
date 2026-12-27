@@ -1,6 +1,7 @@
 """The project board and a project's dashboard: what they say about a task, and that opening, switching, writing,
 copying and stopping reach the right project and no other. Scripted models; Git, checks and records are real."""
 import copy
+from dataclasses import replace
 import html
 import importlib.util
 import json
@@ -13,8 +14,8 @@ import unittest
 from unittest.mock import patch
 
 from example.dashboard import scripted
-from rockflow import release
-from rockflow.core import load, save
+from rockflow import capacity, release
+from rockflow.core import LocalRunner, load, save
 from rockflow.dashboard import board, drafts, theme
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, STOPPED, task_status
@@ -319,6 +320,26 @@ class Stopping(TwoProjects):
         self.runner.start(self.ws, key, "continue")
         self.assertTrue(self.runner.wait(120))
         self.assertEqual(self.run_of(key)["status"], "ready")
+
+    def test_a_stopped_check_ends_its_program_and_frees_its_place(self):
+        started, actual, begun = self.root / "started", LocalRunner.run, []
+
+        def slow(runner, check, snapshot, **options):
+            if begun:
+                return actual(runner, check, snapshot, **options)
+            begun.append(True)
+            code = f"import os, time; open({str(started)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+            return actual(runner, replace(check, argv=("{python}", "-c", code)), snapshot, **options)
+        key = self.chat()
+        with patch.object(LocalRunner, "run", slow):
+            self.runner.start(self.ws, key, scripted.MOCKUPS)
+            self.until(lambda: started.exists() and started.read_text())
+            self.assertTrue(self.runner.stop(key))
+            self.assertTrue(self.runner.wait(20))
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(started.read_text()), 0)
+        self.assertEqual(capacity.SHARED.in_use(), {"model_requests": 0, "checks": 0})
+        self.assertEqual(self.run_of(key)["status"], "interrupted")
 
     def test_nothing_else_can_be_stopped(self):
         self.assertFalse(self.runner.stop("no-such-chat"))

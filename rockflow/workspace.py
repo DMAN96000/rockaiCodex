@@ -21,7 +21,6 @@ This module never imports Streamlit.
 """
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
-import ctypes
 import json
 import os
 from pathlib import Path
@@ -34,7 +33,7 @@ from .capacity import SHARED
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
                            separate, smaller_step, started)
 from .engine import has_candidate  # noqa: F401  (the dashboard asks it of a run)
-from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, text
+from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, stoppable, text
 from .git import GitRepo
 from .behavior_examples import STALE
 from .case_data import evidence_setup, regression_preflight
@@ -513,19 +512,16 @@ class TaskRunner:
             if attachment is not None:
                 job["screenshot"], extra["attachment"] = True, attachment
 
+            asked = threading.Event()  # Set by stop().
+
             def work():
                 try:
-                    try:
-                        with self._guard:
-                            entry["thread"] = threading.get_ident()  # From here on stop() can reach it.
+                    with stoppable(asked):
                         workspace.send(conversation_id, message, model, selection=selection, **extra)
-                    except KeyboardInterrupt:  # Stopped before or after the engine's own handling of it.
-                        self.errors[conversation_id] = STOPPED
-                    except Exception as exc:  # Report it to the dashboard; never take the server down.
-                        self.errors[conversation_id] = str(exc) or type(exc).__name__
-                    self._unreachable(entry)
-                except KeyboardInterrupt:  # stop() came as the work ended. It interrupts a task only once.
-                    self._unreachable(entry)
+                except KeyboardInterrupt:  # Stopped before or after the engine's own handling of it.
+                    self.errors[conversation_id] = STOPPED
+                except Exception as exc:  # Report it to the dashboard; never take the server down.
+                    self.errors[conversation_id] = str(exc) or type(exc).__name__
                 finally:
                     with self._guard:
                         self._jobs.pop(conversation_id, None)
@@ -534,7 +530,7 @@ class TaskRunner:
 
             SHARED.configure(limits)
             self._projects = limits["projects"]
-            entry = {"job": job, "uses": uses, "work": work, "running": False, "thread": None}
+            entry = {"job": job, "uses": uses, "work": work, "running": False, "stop": asked}
             self._jobs[conversation_id] = entry
             self._start_next()
             return job
@@ -568,35 +564,22 @@ class TaskRunner:
         """Interrupt the task of this conversation, and no other, as Ctrl-C interrupts one on the command line: the engine
         records it as interrupted and keeps the checkout, so Continue can take it up. True once it was asked.
 
-        The interruption arrives when the thread takes its next Python step. A running check or a model program that RockFlow
-        started ends within about a second. A model call that waits inside other code is answered first, and the first wait
-        for the original's tests is up to 20 seconds, so the task can go on for a while: job["stopping"] says so until it
-        ends. As with Ctrl-C, one that arrives in the instant a program is being started can leave that program running."""
+        The task looks for it where it waits or records a step (rockflow.core.stoppable), so it never arrives in the
+        middle of taking a lock or a place. A running check or a model program that RockFlow started ends within about a
+        second. A model call that waits inside other code is answered first, so the task can go on for a while:
+        job["stopping"] says so until it ends."""
         with self._guard:
             entry = self._jobs.get(conversation_id)
             if not entry or not entry["running"]:
                 return False
-            if not entry["job"].get("stopping") and entry["thread"] is not None:
-                entry["job"]["stopping"] = True
-                _interrupt(entry["thread"], KeyboardInterrupt)
-            return bool(entry["job"].get("stopping"))
-
-    def _unreachable(self, entry):
-        """The task is over: nothing may interrupt its thread any more, and an interruption not delivered yet is dropped."""
-        with self._guard:
-            ident, entry["thread"] = entry["thread"], None
-        if ident is not None:
-            _interrupt(ident, None)
+            entry["job"]["stopping"] = True
+            entry["stop"].set()
+            return True
 
     def wait(self, timeout=None):
         """Wait until nothing runs or waits any more."""
         with self._guard:
             return self._changed.wait_for(lambda: not self._jobs, timeout)
-
-
-def _interrupt(ident, kind):
-    """Raise kind in the thread as it takes its next step. None takes back one that has not arrived."""
-    ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(ident), ctypes.py_object(kind) if kind else None)
 
 
 def _shares(one, other):
