@@ -377,7 +377,7 @@ def main():
     def submit_on_board(message, attachment):
         """Send a message from the board: a new chat in the project chosen for it, and never in one that was guessed."""
         chosen = next((item for item in projects if item["id"] == S.get("board_project")), None)
-        problem = (V.CHOOSE_PROJECT if not chosen else f"{chosen['name']} cannot start work. {chosen['error']}" if chosen["error"]
+        problem = (V.CHOOSE_PROJECT if not chosen else f"{chosen['name']} cannot start work. {board.plain_problem(chosen)[0]}" if chosen["error"]
                    else f"RockFlow is already working in {chosen['name']}. Send this when it finishes, or choose another project."
                    if RUNNER.taken(ws, chosen["id"]) else None)
         if not problem:
@@ -1780,25 +1780,39 @@ def main():
             if recorded_problem:
                 st.error(md(recorded_problem))
 
+    def came_of(name, tasks):
+        """One project's results: a mark for each change, the two things that count, and the rest behind a tap."""
+        sums = outcomes.total(tasks, recorded)
+        # Oldest first. Only what the person accepted is filled in: passed checks are not a finished change.
+        marks = [task["outcome"] for task in sorted(tasks, key=lambda task: task["turn"]) if task["change"]][-24:]
+        right = (f"{board.right_words(sums)} right, by your word" if sums["judged"] else
+                 f"{V.plural(sums['done'], 'finished task')} not marked right or wrong yet" if sums["done"] else "")
+        problems = f'<p class="rf-trouble">{escape(board.problems_words(sums))}</p>' if any(
+            sums[name] for name in ("wrong", "regression", "false_check")) else ""
+        count = f"{sums['accepted']} of {V.plural(sums['tried'], 'change')} accepted" if sums["tried"] else "No changes, only questions"
+        bars = "".join(f'<i class="rf-mark-{mark}"></i>' for mark in marks)
+        rest = [("Questions answered", f"{sums['answered']} of {sums['asked']}" if sums["asked"] else "None asked")] + [
+            (label, board.partly(words, known, sums["tasks"])) for label, words, known in (
+                ("Your own time", board.minutes(sums["active"]), sums["timed"]),
+                ("RockFlow worked", board.spent(sums["seconds"]), sums["known"]["seconds"]),
+                ("Model calls", board.number(sums["calls"]), sums["known"]["calls"]),
+                ("Stopped for you", board.UNKNOWN if sums["stops"] is None else V.plural(sums["stops"], "time"), sums["known"]["stops"]))]
+        return (f'<section><h3>{escape(name)}</h3>'
+                + (f'<div class="rf-marks" aria-hidden="true">{bars}</div>' if marks else "")
+                + f'<p class="rf-count">{count}</p>'
+                + (f"<p>{escape(right)}</p>" if right else "") + problems
+                + '<details><summary>Time and cost</summary><dl class="rf-cost">'
+                + "".join(f"<div><dt>{label}</dt><dd>{escape(words)}</dd></div>" for label, words in rest) + "</dl></details></section>")
+
     def results_panel(shown):
         """What was done with RockFlow and what it took, project by project, from its records and the person's own."""
-        rows = [(item["name"], outcomes.total(found["tasks"], recorded)) for item, found in zip(projects, shown) if found["tasks"]]
-        if not rows:
-            return
         everything = outcomes.total([task for found in shown for task in found["tasks"]], recorded)
+        if not everything["tasks"]:
+            return
         with st.container(key="results", gap="small"):
             st.html("<h2>What came of it, by project</h2>")
-            head = ("Project", "Changes accepted", "Questions answered", "Right, by your word", "Problems", "RockFlow worked", "Model calls",
-                    "Stopped for you", "Your own time")
-            body = [(name, board.accepted_words(sums), f"{sums['answered']} of {sums['asked']}" if sums["asked"] else "None asked",
-                     board.right_words(sums), board.problems_words(sums), *(
-                         board.partly(words, known, sums["tasks"]) for words, known in (
-                             (board.spent(sums["seconds"]), sums["known"]["seconds"]), (board.number(sums["calls"]), sums["known"]["calls"]),
-                             (board.UNKNOWN if sums["stops"] is None else V.plural(sums["stops"], "time"), sums["known"]["stops"]),
-                             (board.minutes(sums["active"]), sums["timed"])))) for name, sums in rows]
-            st.html('<table class="rf-results"><thead><tr>' + "".join(f'<th scope="col">{name}</th>' for name in head) + "</tr></thead><tbody>"
-                    + "".join("<tr>" + "".join((f'<th scope="row">{escape(cell)}</th>' if at == 0 else f'<td data-name="{head[at]}">{escape(cell)}</td>')
-                                               for at, cell in enumerate(cells)) + "</tr>" for cells in body) + "</tbody></table>")
+            st.html('<div class="rf-came">' + "".join(came_of(item["name"], found["tasks"]) for item, found in zip(projects, shown)
+                                                      if found["tasks"]) + "</div>")
             left = sum(found["older"] for found in shown), sum(found["unread"] for found in shown)
             chosen = {name: count for name, count in everything["prefer"].items() if count}
             st.caption((("Next time you would choose: " + ", ".join(f"{outcomes.PREFER[name].lower() if name != 'rockflow' else 'RockFlow'} {count}"
@@ -1908,11 +1922,12 @@ def main():
                     st.error(md(view["error"]))
                 job = (view or {}).get("job")
                 st.html(f"<h2>{escape(nav_title(job['message'] or 'Review', 160))}</h2>" if job else
-                        "<h2>What would you like to do?</h2>")
+                        "<h2>This project cannot start</h2>" if project["error"] else "<h2>What would you like to do?</h2>")
                 if job:
                     st.html(f'<p class="rf-line">{escape(shown["line"])}</p>')
                 else:
-                    st.markdown("Ask a question about this project, or describe a change. Write it in the message box above.")
+                    st.markdown("You can work here again once that is put right." if project["error"] else
+                                "Ask a question about this project, or describe a change. Write it in the message box above.")
                 return
             record, status = turn.get("run") or {}, view["header_status"]
             st.html(f"<h2>{escape(nav_title(turn['title'], 160))}</h2>")
@@ -2012,8 +2027,11 @@ def main():
             with st.container(horizontal=True, key="project-head", vertical_alignment="center", gap="small"):
                 st.button("All projects", key="back-to-board", icon=":material/arrow_back:", on_click=open_board)
                 st.html(f'<div class="rf-project"><h1>{escape(project["name"])}</h1>{state_chip(mine)}</div>')
-            if project["error"]:
-                st.error(md(project["error"]))
+            raw = project["error"] or mine.get("raw")
+            if raw:
+                st.error(f"{md(mine['line'])}  \n**Next:** {md(mine['next'])}")
+                with st.container(key="problem-details"), st.expander("Details"):
+                    st.code(raw, language=None, wrap_lines=True)
             with st.container(key="project-grid"):
                 with st.container(key="project-main"):
                     task_panel(view, mine)

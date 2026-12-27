@@ -141,7 +141,7 @@ class BoardBrowserTest(DashboardBrowserTestCase):
                     page.keyboard.press("Escape")
                     expect(form).to_have_count(0)
                     page.locator(".st-key-home button:visible").click()
-                    for place in (".rf-facts dt", ".rf-facts dd", ".rf-facts dd.rf-basis", ".rf-results td", ".rf-next", ".rf-tally"):
+                    for place in (".rf-facts dt", ".rf-facts dd", ".rf-facts dd.rf-basis", ".rf-came h3", ".rf-count", ".rf-came summary", ".rf-next", ".rf-tally"):
                         self.readable(page, page.locator(place).first)
                     page.close()
             browser.close()
@@ -180,7 +180,7 @@ class BoardBrowserTest(DashboardBrowserTestCase):
                             .filter(node => node.getBoundingClientRect().height < 43.5)
                             .map(node => (node.textContent || node.title) + ' ' + node.getBoundingClientRect().height)""")
                         self.assertEqual(small, [])
-                        off = page.evaluate("""width => [...document.querySelectorAll('.stApp button, .stApp h1, .stApp h2, .stApp iframe, .rf-state, .rf-results td, .rf-facts dd, .rf-cost dd')]
+                        off = page.evaluate("""width => [...document.querySelectorAll('.stApp button, .stApp h1, .stApp h2, .stApp iframe, .rf-state, .rf-came h3, .rf-came p, .rf-facts dd, .rf-cost dd')]
                             .map(node => [node, node.getBoundingClientRect()]).filter(([_, box]) => box.width)
                             .filter(([_, box]) => box.left < -1 || box.right > width + 1).map(([node]) => node.textContent)""", width)
                         self.assertEqual(off, [])

@@ -226,8 +226,9 @@ Review, Ready) and one line on what is happening. **Open** opens the project; a 
 was accepted recently. What waits in an older chat counts too: the project's page lists it under
 **Also waiting for you**.
 
-Under the headline and in **What came of it, by project**, the board says what the work led to: changes accepted of
-those tried, questions answered, problems, how long RockFlow worked, its model calls and how often it stopped for you.
+Under the headline and in **What came of it, by project**, the board says what the work led to. Each change has a mark:
+filled when you accepted it, outlined while it is open. **Time and cost** opens the rest: questions answered, your own
+time, how long RockFlow worked, its model calls and how often it stopped for you.
 These come from the run records. A revised request counts as a new try. What no record can know you add yourself with
 **Record how it went**, on a project's page or in Details: whether the result was right, your own minutes, minutes spent on
 RockFlow itself, and what your usual way takes. It is kept in `outcomes.json` in the dashboard home. Whatever is missing

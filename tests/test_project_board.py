@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import time
 import unittest
@@ -275,6 +276,25 @@ class Records(Cards):
         self.assertEqual(board.excerpt(""), ("", 0))
 
 
+class Problems(unittest.TestCase):
+    def test_a_project_that_cannot_start_says_what_is_wrong_in_plain_words(self):
+        whole = {"repo": "r", "storage": "s", "base": "main", "write": ["*"], "checks": "none"}
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "project.json"
+            for text, words, step in (
+                    (None, "not there any more", "Put the file back"), ('{"repo": "x"\n "base": 1}', "near line 2", "Correct its settings file"),
+                    ("[]", "does not describe a project", "Correct"), ("{}", "does not say anything", "add it again"),
+                    ('{"repo": "r", "base": "main", "checks": []}', "do not say where RockFlow keeps its work or which files", "Add that"),
+                    (json.dumps({**whole, "checks": None, "base": "main"}).replace(', "checks": null', ""), "do not say which checks to run.", "Add"),
+                    (json.dumps(whole), "not valid", "Correct")):
+                with self.subTest(text):
+                    config.write_text(text, encoding="utf-8") if text is not None else None
+                    line, following = board.plain_problem({"config": config})
+                    self.assertIn(words, line)
+                    self.assertIn(step, following)
+                    self.assertNotIn(folder, line + following)
+
+
 class Stopping(TwoProjects):
     def test_stop_ends_one_project_only_and_continue_takes_it_up(self):
         arrived = self.held()
@@ -480,7 +500,10 @@ class Pages(Page):
         self.assertNotIn("lost", self.at.selectbox(key="board_pick").options)
         self.press("open-lost")
         self.assertTrue(self.at.chat_input(key="composer").disabled)
-        self.assertTrue(self.at.error)
+        said = " ".join(error.value for error in self.at.error)
+        self.assertIn("not there any more", said)
+        self.assertNotIn("nowhere.json", said)  # The exact message and the path are in Details.
+        self.assertIn(str(self.root / "nowhere.json"), " ".join(code.value for code in self.at.code))
 
     def test_a_finished_change_is_opened_from_its_card_and_accepted_only_inside_the_project(self):
         key, run = self.change()

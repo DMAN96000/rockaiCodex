@@ -4,6 +4,7 @@ Every state here is one RockFlow recorded. A part of a task counts as done only 
 has now: a check that did not run, was skipped or belongs to another revision is never shown as passed.
 """
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 
@@ -239,6 +240,36 @@ def explanation(view, target="", limit=240):
     return V.clip(status["detail"], limit)
 
 
+# The parts of a project's settings that must be there, as the person knows them.
+NEEDED = {"repo": "where its code is", "storage": "where RockFlow keeps its work", "base": "which branch to start from",
+          "write": "which files may be changed", "checks": "which checks to run"}
+
+
+def plain_problem(project):
+    """(what is wrong, what to do) for a project whose settings cannot be used. The exact message stays in its Details."""
+    correct = "Correct its settings file. Open the project: Details has the file and the exact problem."
+    try:
+        value = json.loads(Path(project["config"]).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ("Its settings file is not there any more.",
+                "Put the file back, or unregister the project in Settings. Open the project: Details says where it was.")
+    except OSError:
+        return "Its settings file cannot be opened.", "Allow RockFlow to read it. Open the project: Details has its path."
+    except ValueError as exc:
+        at = f" The mistake is near line {exc.lineno}." if isinstance(exc, json.JSONDecodeError) else ""
+        return "Its settings file has a typing mistake, so it cannot be read." + at, correct
+    if not isinstance(value, dict):
+        return "Its settings file does not describe a project.", correct
+    missing = [words for name, words in NEEDED.items() if name not in value]
+    if len(missing) == len(NEEDED):
+        return ("Its settings file does not say anything about the project.",
+                "Unregister the project in Settings and add it again. Open it to see the file under Details.")
+    if missing:
+        return ("Its settings do not say " + (", ".join(missing[:-1]) + " or " if missing[1:] else "") + missing[-1] + ".",
+                "Add that to its settings file. Open the project: Details has its path.")
+    return "Something in its settings is not valid, so nothing can start.", correct
+
+
 def next_step(view):
     """What the person does next about a task that is not running, or "" when it asks for nothing."""
     status = view["status"]
@@ -321,7 +352,8 @@ class Reader:
         try:
             return self._project(ws, project, jobs, errors or {})
         except Exception as exc:
-            return dict(self._card(project), state="error", line=f"Its records cannot be read ({type(exc).__name__}).")
+            return dict(self._card(project), state="error", line="Its records cannot be read, so its tasks are not shown.",
+                        next="Open it and look in Details.", raw=f"{type(exc).__name__}: {exc}")
 
     @staticmethod
     def _card(project):
@@ -331,7 +363,8 @@ class Reader:
     def _project(self, ws, project, jobs, errors):
         card = self._card(project)
         if project["error"]:
-            return dict(card, state="error", line=project["error"], next="Correct this project in Settings.")
+            line, step = plain_problem(project)
+            return dict(card, state="error", line=line, next=step)
         entries = ws.conversations(project["id"])
         card["older"], entries = max(0, len(entries) - RECENT), entries[:RECENT]
         job = next((job for job in jobs if job["project"] == project["id"]), None)
@@ -380,7 +413,8 @@ class Reader:
             return dict(card, state="stopped", conversation=failed[0], line=V.clip(failed[1], 240),
                         next="Open it and send the message again.")
         elif damaged:
-            return dict(card, state="stopped", conversation=damaged, line="The records of its newest chat cannot be read.")
+            return dict(card, state="stopped", conversation=damaged, line="The records of its newest chat cannot be read.",
+                        next="Start a new chat. The old one is left as it is.")
         elif newest:
             conversation, task = newest
             state = project_state(task) if newest[0] == found[0][0] else "idle"
