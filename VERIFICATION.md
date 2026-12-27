@@ -2,15 +2,15 @@
 
 ## One combined release
 
-**READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
+**DRAFT: browser tests and benchmark still running, their numbers below are of `22d1ad3`. Not merged, not deployed, no live model, private runner or notebook host used.** Base
 `00a20abbde09267069664699b89eb180b149e64f`. Branch `review/rockflow-combined-dec27`. Tested commit
-`22d1ad36b85cf10d2b3cafbbd6ecaa7e5db2bfaf`, tree `cc5282c6c2d7d1d657916aa61910e53685fed584`; later commits change only documentation. Model
+`446dacd3020acdf79e590d92edb0099fa2c2c20f`, tree `80da67aa3109b5528cec7a7d2dde853d799bf279`; later commits change only documentation. Model
 replies are scripted, projects fictional. The sections below it are of the parts and of earlier versions.
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1966 | 0 | 0 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1772 | 0 | 194 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1974 | 0 | 0 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1780 | 0 | 194 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 14 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 
