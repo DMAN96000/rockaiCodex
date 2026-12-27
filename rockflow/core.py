@@ -686,8 +686,7 @@ class _Program:
         self.running.add(self)
         try:
             if self.wanted():
-                self.process = subprocess.Popen(self.argv, stderr=subprocess.STDOUT, start_new_session=os.name == "posix",
-                                                **self.options)
+                self.process = subprocess.Popen(self.argv, start_new_session=os.name == "posix", **self.options)
                 try:
                     self.result = self.work(self)
                 finally:
@@ -762,11 +761,14 @@ class _Program:
 atexit.register(_Program.end_all)
 
 
-def capture_check(argv, cwd, timeout, env, progress=None):
+def capture_check(argv, cwd, timeout, env, progress=None, errors_only=False):
     """Drain the complete combined check stream up to the evidence limit; stop on overflow.
 
     progress, when given, is called about once a second with what the check has printed so far.
+    errors_only: read the error stream alone, where unittest reports, and drop what is printed.
     """
+    streams = (dict(stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) if errors_only else
+               dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
     data = bytearray()
     errors, stopped = [], []
 
@@ -775,7 +777,7 @@ def capture_check(argv, cwd, timeout, env, progress=None):
 
         def collect():
             try:
-                with proc.stdout as stream:
+                with proc.stderr if errors_only else proc.stdout as stream:
                     while len(data) <= CHECK_OUTPUT_BYTES:
                         chunk = stream.read1(min(65536, CHECK_OUTPUT_BYTES + 1 - len(data)))  # As it is printed.
                         if not chunk:
@@ -800,7 +802,7 @@ def capture_check(argv, cwd, timeout, env, progress=None):
             reader.join(timeout=2)
         return proc.returncode, not reader.is_alive()
 
-    code, complete = _Program(work, argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).run(
+    code, complete = _Program(work, argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, **streams).run(
         progress and (lambda: progress(bytes(data))))
     if not complete or errors:
         return Result(None, "", errors[0] if errors else "Incomplete check output.", tuple(argv),
@@ -832,7 +834,7 @@ def capture(argv, cwd, timeout, env, *, input_text=None, limit=12000):
         return program.process.returncode, "" if finished else f"Timed out after {timeout} seconds"
 
     with tempfile.TemporaryFile() as output:
-        code, error = _Program(work, argv, cwd=cwd, env=env, stdout=output, stdin=(
+        code, error = _Program(work, argv, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT, stdin=(
             subprocess.PIPE if input_text is not None else subprocess.DEVNULL)).run()
         size = output.seek(0, os.SEEK_END)
         output.seek(max(0, size - limit))
@@ -907,10 +909,13 @@ class LocalRunner:
             listed, error = self.collect(check, empty, dict(start=None, environment=True))
         return dict(found, **listed["environment"]) if listed else dict(found, complete=False, error=error[:300])
 
-    def run(self, check, cwd, *, observe=None, progress=None):
+    def run(self, check, cwd, *, observe=None, progress=None, apart=False):
+        """apart: a unittest run whose printed text is kept out of the lines that report its results."""
         with tempfile.TemporaryDirectory(prefix="rockflow-test-", dir=cwd.parent) as scratch:
             env = self.environment(scratch)
             argv = tuple(sys.executable if arg == "{python}" else arg for arg in check.argv)
+            if apart and not {"-b", "--buffer"} & set(argv):
+                argv += ("-b",)
             # Resolve bare executables on the host, before entering the candidate directory.
             executable, refused = check_program(check)
             if refused:
@@ -918,7 +923,7 @@ class LocalRunner:
             try:
                 command = (str(Path(executable).absolute()), *argv[1:])
                 if not observe:
-                    return capture_check(command, cwd, check.timeout, env, progress)
+                    return capture_check(command, cwd, check.timeout, env, progress, errors_only=apart)
                 if (check.argv[1:4] != ("-m", "unittest", "discover") or not check.always or not check.baseline
                         or check.kind != "behavioral" or check.visibility != "visible" or not _python_module(argv, "unittest")):
                     return Result(None, "", "Call observations need the project's mandatory visible unittest discovery.")

@@ -872,6 +872,12 @@ After raising a limit or adding `workers`, revalidate the kept candidate (see be
 When a run goes on, RockFlow first compares what its checks run with. If the interpreter, an installed file, an
 environment variable or a program listed in `reuse_baseline` changed or cannot be told, the results it kept are dropped and both versions are observed again.
 
+**Tests that print.** unittest reports each result on a line that whatever a test prints can break up. When a completed run counted more
+tests than its lines show, RockFlow's own runner repeats it once in a fresh checkout with `-b` and without the program's
+standard output. The second run answers only when it ends with the same exit status, the same number of tests and a result for
+every test. Otherwise the check stays incomplete and stops the run, as before. With `-b` in the registered command most suites need no second run.
+A check with `failure_line` or `ui_probe` is not repeated: what it prints is its evidence.
+
 **Stopping a task.** Ctrl-C, or code that runs a task on a thread of its own inside `with rockflow.core.stoppable(event):` and sets the
 event, interrupts it: the run is recorded as `interrupted`, the checkout stays and Continue takes it up. The event is looked at
 where RockFlow waits or records a step, never in the middle of taking a place. Do not raise an exception in the thread from outside:

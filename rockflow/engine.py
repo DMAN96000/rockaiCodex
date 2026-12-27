@@ -19,7 +19,7 @@ from . import guidance as specialist
 from .attachments import CAPABILITY as PNG_ATTACHMENTS
 from .core import (
     CHECK_OUTPUT_BYTES, Aside, Budgets, LocalDeadline, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, checkpoint, load, lock, matches, now, object_keys, pause, run_id, save,
-    pytest_command, scoped, strings, text,
+    _python_module, pytest_command, scoped, strings, text,
 )
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
                         observed_cases, record_case_comparison)
@@ -1424,6 +1424,7 @@ class Engine:
         suite = module_argv is None and not observe and not ui_tests and admission.suite_options()
         groups, listed, whole = {}, None, ""
         progress = self._progress(record, tree, admission)
+        apart, printed_in = None, None  # Whether a second run answered, and where. None: there was no need for one.
         try:
             if not self._check_permitted(repo, record, tree, admission, reviewed_paths):
                 raise Stop("This snapshot contains material outside this check's approved inputs.", category="policy")
@@ -1458,6 +1459,14 @@ class Engine:
                     result = self.runner.run(check, snapshot, observe=observe)
                 else:
                     result = self._runner_result(check, snapshot, progress)
+                    if not ui_tests and self._hides_results(check, result):
+                        record.note("check_again", name=check.name, tree=tree, reason="Printed text hid results.")
+                        with repo.snapshot(tree, record.directory) as fresh:
+                            again = self._valid_result(self.runner.run(check, fresh, progress=progress, apart=True))
+                        apart = (again.code == result.code and again.output_complete and not self._hides_results(check, again)
+                                 and check_evidence(check, again)["tests_run"] == check_evidence(check, result)["tests_run"])
+                        if apart:
+                            result, printed_in = again, fresh
                 elapsed = round(time.monotonic() - started - turn.waited, 1)
             result = self._valid_result(result)
         except Stop as exc:
@@ -1483,8 +1492,10 @@ class Engine:
             outcome["output"] = suites.shown(rows, 14000)
             outcome["result"] = check_setup.classify(check, result, outcome)
         else:
-            outcome = self._row(check, tree, result, invoked, elapsed, snapshot=snapshot if invoked else None,
+            outcome = self._row(check, tree, result, invoked, elapsed, snapshot=printed_in or snapshot if invoked else None,
                                 examples=examples, ui_tests=ui_tests, observe=observe)
+            if apart is False and "inventory_diagnostic" in outcome:
+                outcome["inventory_diagnostic"] += self.RAN_AGAIN
             if outcome["code"] is None and result.partial and outcome["verification_evidence"] == "unittest":
                 self._keep_partial(record, check, tree, partial_run(result.partial, elapsed), outcome,
                                    len(listed["tests"]) if listed else None)
@@ -1511,6 +1522,18 @@ class Engine:
         """Records that this task waits for a place another one holds, for which, and that it goes on."""
         who = {"role": role} if role else {}
         return lambda limit: record.note("waiting", waiting_for=limit, **who) if limit else record.note("waited", **who)
+
+    RAN_AGAIN = " RockFlow ran it once more with printed text kept apart, and that run did not show every result either."
+
+    def _hides_results(self, check, result):
+        """Whether a completed unittest run counted more tests than its lines show: a test printed into its result line.
+        Such a run is repeated once, with printed text kept apart. Its results count only when it ends the same way and
+        every test has reported. Not where the printed text itself is read as evidence."""
+        if (type(self.runner) is not LocalRunner or check.failure_line or check.ui_probe or not _python_module(check.argv, "unittest")
+                or not isinstance(result, Result) or not result.output_complete or result.code not in (0, 1)):
+            return False
+        evidence = check_evidence(check, result)
+        return evidence["verification_evidence"] == "unittest" and (evidence["tests_run"] or 0) > len(test_outcomes(result.output))
 
     def _runner_result(self, check, snapshot, progress):
         # Only RockFlow's own runner reports what a check printed so far. An adapter's runner keeps its own contract.
@@ -1669,7 +1692,7 @@ class Engine:
         # The longest first, by an earlier measurement or by their number of tests, so that none is left for last.
         waiting = sorted(groups.keys() - rows.keys(), key=lambda path: (-known.get(path, 0), -len(groups[path]), path))
         size, deadline = max(1, min(check.workers or 1, len(waiting))), time.monotonic() + check.timeout
-        printed, ended = {}, []
+        printed, ended, hidden = {}, [], {}
 
         def group(path, snapshot):
             def reported(output):
@@ -1679,12 +1702,13 @@ class Engine:
 
             left = max(1, int(deadline - time.monotonic()))
             part, began = replace(check, argv=suites.group_command(check, path), timeout=left), time.monotonic()
-            result = self._valid_result(self.runner.run(part, snapshot, progress=reported))
+            result = self._valid_result(self.runner.run(part, snapshot, progress=reported, **(
+                {"apart": True} if path in hidden else {})))
             row = self._row(part, tree, result, True, round(time.monotonic() - began, 1), snapshot=snapshot)
             if row["code"] is None and result.partial:
                 row["partial_run"] = partial_run(result.partial, row["elapsed_seconds"])
             row["stopped"] = result.stopped
-            return row
+            return row, self._hides_results(part, result)
 
         with ExitStack() as stack:
             checkouts = stack.enter_context(ExitStack())
@@ -1709,8 +1733,18 @@ class Engine:
                     deadline += (time.monotonic() - since) * (size - busy) / size
                 for future in ready:
                     path, checkout = running.pop(future)
-                    rows[path] = future.result()
+                    row, hides = future.result()
                     checkout.close()  # Refuses a group that changed a tracked file, then removes the checkout.
+                    if hides and path not in hidden and time.monotonic() < deadline:
+                        hidden[path] = row
+                        waiting.insert(0, path)
+                        record.note("check_again", name=check.name, tree=tree, module=path, reason="Printed text hid results.")
+                        continue
+                    first = hidden.get(path)
+                    if first and (hides or not row["inventory_complete"] or (row["code"], row["tests_run"]) != (
+                            first["code"], first["tests_run"])):
+                        row = dict(first, inventory_diagnostic=first.get("inventory_diagnostic", "") + self.RAN_AGAIN)
+                    rows[path] = row
                     suites.keep_file(stores, path, rows[path])
                 done = sum(len(row["unittest_outcomes"]) for row in rows.values())
                 progress(b"", done + sum(len(test_outcomes(text.decode("utf-8", "replace")))
