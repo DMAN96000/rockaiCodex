@@ -1,15 +1,23 @@
 # Review note: the project board and a dashboard for each project
 
-- **Branch:** `review/rockflow-dashboard-dec27`, on `f6b9302424bb15cffbcefdb8e644a84f6995a8e0` of `review/rockflow-performance-dec27` (merged in).
-- **Tested code commit:** `42237a3b6ea7ee2fab6d0d859a44ac6370bbc2af`, tree `b7d48c5542e9057116cbc58e7d8ec379b9ab21e2`. Later commits change only
+- **Branch:** `review/rockflow-dashboard-dec27`, on `bbd6f6abfdeb74589b42fe5d5d3c73e7a294ac6f` of `review/rockflow-performance-dec27` (merged in).
+- **Tested code commit:** `0b634469459cb55a8ccae7be92f8c3b95c21d23a`, tree `2d0b008696bd4203211c57630c090d6e028eb032`. Later commits change only
   notes.
 - **Status: READY FOR REVIEW.**
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
 ## Tests on the code commit
 
-The full suite and the browser tests are running on this commit; the results follow here. On the code before the last merge
-(`e8b27d9`), 1870 tests passed, and 13 of 14 browser tests at first. The last one was a slip in the test's timing, corrected since.
+| Command | Environment | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1901 | 0 | 0 |
+| seven `tests/browser_*.py` scripts in Chromium | same | 14 | 0 | 0 |
+
+- On an earlier commit, `browser_dashboard` failed once: it pressed Escape in the instant before the panel's close button was there. The
+  test now waits for the button.
+- One merge before this commit, the offline smoke and its check exited 0. The two demos and the conversation replay exited 2, where the
+  performance branch stops too (compared at `531992e`): at an approval or for want of a before-and-after case.
+- Not run on the final code: Python 3.13. `test_outcomes` ran there on an earlier commit: 20 passed, 3 skipped (no Streamlit).
 
 ## Newest part: what came of the work
 
@@ -26,6 +34,9 @@ Streamlit) reads them. The engine writes nothing new.
 
 - A missing figure reads "not recorded". A sum that lacks some tasks says from how many it is. Passing checks never count as "right".
 - Each card has a **Next** line, and a project's page has **What it took**.
+- **By project** the board shows a mark for each change (filled only when the person accepted it), what they said about the results, and
+  the rest behind **Time and cost**.
+- A project that cannot start says what is wrong and what to do in plain words. The exact message and the path are in **Details** on its page.
 - The board now reads 100 chats a project instead of 30, and says when there are older ones. 100 small chats took 0.2 s the first
   time and 5 ms after.
 - A revised request counts as a new try. The first try is then "revised", so neither accepted nor open.
@@ -40,6 +51,8 @@ opened page lost its earlier results; two dashboards could lose a record; a chan
 | `test_outcomes.Recorded` | The person's record: kept, changed, removed; nonsense refused; a damaged file never overwritten; two processes keep both |
 | `test_outcomes.Net` | Nothing is called saved without every figure; losses, upkeep and partial sums are said |
 | `test_outcomes.Costs` | The figures against real runs: crash, lost log, tokens, settings change, revision, merge outside RockFlow |
+| `test_project_board.Problems` | Each way a project's settings can be unusable has its own plain words, without a path |
+| `test_project_board.Stopping` (extended) | Stop from the dashboard ends a running check's program and frees its place |
 | `test_outcomes.Recording` | The form and the board together in the page; a damaged file offers no form |
 | `browser_board` (extended) | The form and figures readable in four color choices, and nothing runs off at three widths |
 
