@@ -165,6 +165,8 @@ class Capacity:
     def _leave(self, kind, place):
         with self._turn:
             self._held[kind].discard(place)
+            if place in self._line[kind]:
+                self._line[kind].remove(place)
             self._turn.notify_all()
 
     @contextmanager

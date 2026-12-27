@@ -882,7 +882,7 @@ A check with `failure_line` or `ui_probe` is not repeated: what it prints is its
 event, interrupts it: the run is recorded as `interrupted`, the checkout stays and Continue takes it up. The event is looked at
 where RockFlow waits or records a step, never in the middle of taking a place. Do not raise an exception in the thread from outside:
 that can arrive while it holds a lock. A check or a program started through `rockflow.core.capture` ends with everything it started before
-the task is over, also when RockFlow's own process ends (but not when that is killed outright). A model call inside an adapter's own code is answered first.
+the task is over, also when RockFlow's main thread ends, whatever other threads still do (but not when the process is killed outright). It takes about two seconds. A model call inside an adapter's own code is answered first.
 
 ### Continuing, abandoning or revising a stopped candidate
 

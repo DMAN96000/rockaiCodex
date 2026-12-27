@@ -1,7 +1,7 @@
 """Configuration, subprocess execution, and durable run records."""
 import _thread
 import atexit
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -107,6 +107,9 @@ class Record:
     # only when something else changed since it was last written: always before the command, so a stop loses nothing.
     QUIET = ("git", "git_result")
 
+    # A stop waits for the next step after these: a result is kept first, and a run that begins can record a stop only then.
+    FIRST = ("check_result", "started", "resumed", "running")
+
     def note(self, stage, **details):
         time_ = now()
         if stage not in self.QUIET or stage == "git" and self._contents() != self._written or not self.path.exists():
@@ -114,7 +117,7 @@ class Record:
             save(self.path, self.state)
             self._written = self._contents()
         self._event({"time": time_, "stage": stage, **details})
-        if self.state.get("status") == "running" and stage != "check_result":  # A result is kept first.
+        if self.state.get("status") == "running" and stage not in self.FIRST:
             checkpoint()
 
     def _contents(self):
@@ -817,25 +820,19 @@ def capture_check(argv, cwd, timeout, env, progress=None, errors_only=False):
 
 
 def capture(argv, cwd, timeout, env, *, input_text=None, limit=12000):
-    """Spool output to disk and tear down a POSIX process group on exit."""
+    """Spool input and output to disk and tear down a POSIX process group on exit."""
     def work(program):
-        sent = [None if input_text is None else input_text.encode("utf-8")]
+        if program.wait(timeout, lambda left: program.process.wait(timeout=left)):
+            return program.process.returncode, ""
+        return None, f"Timed out after {timeout} seconds"
 
-        def step(left):
-            program.process.communicate(sent.pop() if sent else None, timeout=left)
-        finished = program.wait(timeout, step)
-        program.kill()
-        program.process.wait()
-        if program.process.stdin and not program.process.stdin.closed:
-            try:
-                program.process.stdin.close()
-            except OSError:  # It ended without reading all of its input.
-                pass
-        return program.process.returncode, "" if finished else f"Timed out after {timeout} seconds"
-
-    with tempfile.TemporaryFile() as output:
-        code, error = _Program(work, argv, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT, stdin=(
-            subprocess.PIPE if input_text is not None else subprocess.DEVNULL)).run()
+    # From a file, a program can read its input whenever it is ready, and nobody has to stay to hand it over.
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() if input_text is not None else nullcontext() as given:
+        if given:
+            given.write(input_text.encode("utf-8"))
+            given.seek(0)
+        code, error = _Program(work, argv, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
+                               stdin=given or subprocess.DEVNULL).run()
         size = output.seek(0, os.SEEK_END)
         output.seek(max(0, size - limit))
         report = output.read().decode("utf-8", errors="replace")
