@@ -835,7 +835,7 @@ them, and only RockFlow's own runner applies them. The model cannot choose or wi
   every planned file is in an area. The whole suite runs for anything else: a file in no area, an existing test, a
   dependency or build file, a file that cannot be read, or any file outside the area that imports or names a changed
   one and is not in `unaffected`. So does a file outside the area that loads modules by a name that cannot be read from it (`import_module`,
-  `__import__`, `runpy`, `spec_from_file_location` with a joined, read or relative name). Comment lines in Python files do not count. A data file does, also when nothing
+  `__import__`, `runpy`, `find_spec`, `spec_from_file_location`, `SourceFileLoader`, `loadTestsFromName` with a joined, read or relative name). Comment lines in Python files do not count. A data file does, also when nothing
   refers to it by name: a program can find it by a pattern. Files that refer to one of the area's test modules count as well, and so does a weekly
   repair: the check that reproduced the defect runs whole. The whole suite is still listed on both versions, so a test
   that disappears stops the candidate. The approval question, the reviewer, Details and the coverage statement say
@@ -858,7 +858,7 @@ Two more things happen by themselves:
 
 `python -m rockflow check --collect-only` lists the tests without running one. With file names it also says what a change
 of exactly those files would run and why, which is the way to write an area. What a reference search cannot see is the
-owner's to know, because the search is not complete: a command or a file name put together at run time, `exec`, a plugin system, a test that reads every file, and whatever depends on a file listed
+owner's to know, because the search is not complete: a command, a patch target or a file name put together at run time, `exec`, `pkgutil`, a plugin system, a notebook, a test that reads every file, and whatever depends on a file listed
 under `unaffected`. Leave such code out of areas.
 [`example/self_update/regression_check.json`](example/self_update/regression_check.json) is RockFlow's own.
 

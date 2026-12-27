@@ -305,6 +305,8 @@ class KeptTestFiles(coverage.Focused):
             code=lambda row: row.update(code=False), error=lambda row: row.update(error="Stopped"),
             incomplete=lambda row: row.update(inventory_complete=False), command=lambda row: row.update(argv=["true"]),
             check=lambda row: row.update(check_id="other"), tree=lambda row: row.update(tree="0" * 40),
+            no_cases=lambda row: row.pop("unittest_outcomes"),
+            no_tests=lambda row: (row.pop("unittest_outcomes"), row.update(tests_run=0, inventory_complete=False, test_counts={})),
             result=lambda row: row.update(result="failed"), started=lambda row: row.update(runner_invoked=False))
         for name, damage in dict(damages, environment=None, digest=None).items():
             with self.subTest(name):
@@ -325,6 +327,53 @@ class KeptTestFiles(coverage.Focused):
                 before, after = [run["attempts"][-1]["checks"][0] for run in (blocked, again)]
                 for field in ("tests_run", "tests_skipped", "test_counts", "unittest_outcomes", "tree", "argv", "result"):
                     self.assertEqual(after[field], before[field], field)
+
+    def one_process(self):
+        self.configure()
+        raw = load(self.config)
+        del raw["checks"][0]["workers"]
+        save(self.config, raw)
+
+    def test_a_suite_in_one_process_that_lost_a_test_runs_again(self):
+        self.one_process()
+        blocked, path = self.interrupted_after_its_checks()
+        kept = load(path)
+        for record in kept.values():
+            row = record["outcome"]
+            row["unittest_outcomes"].popitem()
+            row["tests_run"] = row["test_counts"]["passed"] = len(row["unittest_outcomes"])
+            record["digest"] = suites.record_digest(record)
+        save(path, kept)
+        again = self.ws.send(self.chat, "continue")
+        self.assertEqual(again["status"], "ready", again.get("error"))
+        self.assertNotIn("check_reused", self.stages(again))
+
+    def test_skips_and_expected_failures_do_not_keep_a_whole_suite_from_being_used(self):
+        self.extra_files = dict(self.extra_files, **{"tests/test_mixed.py": (
+            "import unittest\n\n\n@unittest.skip('later')\nclass Later(unittest.TestCase):\n    def test_a(self):\n        pass\n\n\n"
+            "class Mixed(unittest.TestCase):\n    def test_sub(self):\n        \"\"\"Said in words.\"\"\"\n        with self.subTest(1):\n"
+            "            pass\n\n    def test_skip(self):\n        self.skipTest('now')\n\n    @unittest.expectedFailure\n"
+            "    def test_known(self):\n        self.fail()\n")})
+        for name, text in self.extra_files.items():
+            (self.repo.root / name).write_text(text)
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-qm", "Tests of every kind")
+        self.base = self.repo.head("main")
+        self.one_process()
+        self.interrupted_after_its_checks()
+        again = self.ws.send(self.chat, "continue")
+        self.assertEqual(again["status"], "ready", again.get("error"))
+        self.assertIn("check_reused", self.stages(again))
+
+    def test_a_file_nobody_can_read_and_a_full_disk_run_the_check_again(self):
+        blocked, path = self.interrupted_after_its_checks()
+        path.write_text("[" * 200000)
+        again = self.ws.send(self.chat, "continue")
+        self.assertEqual(again["status"], "ready", again.get("error"))
+        self.interrupted_after_its_checks()
+        with patch.object(engine.Engine, "_kept_identity", side_effect=[OSError("No space left"), dict(key="x")]):
+            again = self.ws.send(self.chat, "continue")
+        self.assertEqual(again["status"], "ready", again.get("error"))
 
     def test_a_declared_program_that_cannot_be_found_leaves_no_kept_result(self):
         self.configure(reuse_baseline=["a-program-that-is-not-here"])

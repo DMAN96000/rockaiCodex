@@ -1409,7 +1409,8 @@ class Engine:
             **({"modules": coverage["modules"]} if coverage and coverage["level"] == "focused" else {})))
         if kept_as and record.state.get("resume") and self._check_permitted(repo, record, tree, admission, reviewed_paths):
             # Only a run the operator resumed in place looks here, and admission was decided again just now.
-            suite = module_argv is None and not ui_tests and admission.suite_options()
+            suite = (module_argv is None and not ui_tests and measures_inventory(admission)
+                     and type(self.runner) is LocalRunner)
             kept = self._kept_check(repo, record, tree, check, kept_as, admission if suite else None, coverage)
             if kept:
                 record.note("check_reused", tree=tree, name=check.name, kind=check.kind)
@@ -2150,7 +2151,7 @@ class Engine:
         path = record.directory / self.KEPT_CHECKS
         try:
             kept = load(path) if path.exists() else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return {}  # An unreadable memo reuses nothing. The checks run.
         return kept if isinstance(kept, dict) else {}
 
@@ -2171,7 +2172,9 @@ class Engine:
                     or (row["name"], row["tree"], row["argv"], row["check_id"]) != (
                         check.name, tree, list(check.argv), self.check_ids[check.name])
                     or type(row["code"]) is not int or row["code"] != 0 or row["error"] or row["runner_invoked"] is not True
-                    or row["result"] not in check_setup.VERIFIED):
+                    or row["result"] not in check_setup.VERIFIED or not row.get("inventory_complete", True)
+                    or measures_inventory(check) and "unittest_outcomes" not in row
+                    or check.kind == "behavioral" and not (row["tests_run"] or 0) > (row["tests_skipped"] or 0)):
                 return None
             if "unittest_outcomes" in row:
                 cases, counts = row["unittest_outcomes"], row["test_counts"]
@@ -2179,16 +2182,16 @@ class Engine:
                 expected = cases
                 if suite:
                     groups, listed, _ = self._groups(repo, record, tree, suite, coverage)
-                    if type(self.runner) is LocalRunner and not listed:
+                    if not listed:
                         return None
-                    expected = [name for names in groups.values() for name in names] if groups else listed["tests"] if listed else cases
+                    expected = [name for names in groups.values() for name in names] if groups else listed["tests"]
                 skipped = sum(status.startswith("skipped") for status in statuses)
                 if (not suites.passed(row, expected) or "ok" not in statuses or row["tests_skipped"] != skipped
                         or row["count_source"].startswith("unittest") and [counts[key] for key in (
                             "passed", "skipped", "failed", "errored")] != [statuses.count("ok"), skipped, 0, 0]):
                     return None
             return row
-        except (KeyError, TypeError, AttributeError, ValueError, Stop):
+        except (KeyError, TypeError, AttributeError, ValueError, OSError, RecursionError, Stop):
             return None
 
     def _check_context(self, results):

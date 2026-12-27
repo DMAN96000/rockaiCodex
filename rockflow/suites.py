@@ -86,10 +86,10 @@ def _unaccounted(changed, areas, modules, files, read):
         return str(exc)
     own = [pattern for area in areas for pattern in area.paths]
     unaffected = [pattern for area in areas for pattern in area.unaffected]
-    pending, seen, left = list(changed), set(changed), set()
+    pending, seen, left, named = list(changed), set(changed), set(), set()
     while pending:
         target = pending.pop()
-        for path in _referring(target, sources):
+        for path, by_name in _referring(target, sources):
             if path in seen:
                 continue
             if path in modules or matches(path, own) and not test_module(path):
@@ -97,12 +97,12 @@ def _unaccounted(changed, areas, modules, files, read):
                 pending.append(path)
             elif not matches(path, unaffected):
                 left.add(path)
-    unread = sorted(path for path in left if sources[path][2])
-    if left and len(unread) == len(left):
-        return (f"{unread[0]} loads modules by a name that cannot be read from it, so it can depend on the change. "
+                named.update([path] if by_name else [])
+    if left and not named:
+        return (f"{min(left)} loads modules by a name that cannot be read from it, so it can depend on the change. "
                 "Its area can list it as unaffected.")
     if left:
-        named = sorted(left)
+        named = sorted(named) + sorted(left - named)
         return ("Files outside the area refer to the changed ones: " + ", ".join(named[:6])
                 + (f" and {len(named) - 6} more" if len(named) > 6 else "") + ".")
     return ""
@@ -127,7 +127,8 @@ def _sources(files, read):
         if path.endswith(".py"):
             try:
                 module = ast.parse(raw)
-                imports, unread, text = _imports(path, module), _loads_unread(module), _uncommented(text, module)
+                imports, (unread, loaded) = _imports(path, module), _loads(module)
+                text = _uncommented(text, module) + "".join(f'"{name}"\n' for name in loaded)
             except (SyntaxError, ValueError, RecursionError):
                 raise ValueError(f"{path} cannot be read as Python, so what it depends on is not known.") from None
         found[path] = (text, imports, unread)
@@ -147,11 +148,13 @@ def _uncommented(text, module):
 
 
 # The standard ways to load a module by name or path, with how many of their arguments say which one.
-LOADERS = {"import_module": 1, "__import__": 1, "run_module": 1, "run_path": 1, "resolve_name": 1, "spec_from_file_location": 2}
+LOADERS = {"import_module": 1, "__import__": 1, "run_module": 1, "run_path": 1, "resolve_name": 1, "find_spec": 1,
+           "loadTestsFromName": 1, "loadTestsFromNames": 1, "spec_from_file_location": 2, "SourceFileLoader": 2}
 
 
-def _loads_unread(module):
-    """Whether the file uses one of LOADERS with anything but a whole name written out: joined, read or passed on."""
+def _loads(module):
+    """(whether the file uses one of LOADERS with anything but a whole name written out, the names that are). The names
+    are what Python makes of them: one written in pieces does not show in the text."""
     names = dict(LOADERS)
     for node in ast.walk(module):
         if isinstance(node, ast.ImportFrom):
@@ -159,14 +162,19 @@ def _loads_unread(module):
 
     def loader(node):
         return names.get(node.id) if isinstance(node, ast.Name) else LOADERS.get(node.attr) if isinstance(node, ast.Attribute) else None
-    read = set()
+    read, loaded = set(), []
     for node in ast.walk(module):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in LOADERS:
+            return True, loaded  # Fetched by its name, as with getattr.
         if isinstance(node, ast.Call) and loader(node.func):
             said = node.args[:loader(node.func)]
-            if len(said) == loader(node.func) and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            # __import__ with more than a name can load parts of what it names.
+            whole = getattr(node.func, "id", "") != "__import__" or len(node.args) == 1 and not node.keywords
+            if whole and len(said) == loader(node.func) and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str)
                                                       and not arg.value.startswith(".") for arg in said):
                 read.add(node.func)
-    return any(loader(node) and node not in read for node in ast.walk(module))
+                loaded += [arg.value for arg in said]
+    return any(loader(node) and node not in read for node in ast.walk(module)), loaded
 
 
 def _imports(path, module):
@@ -188,9 +196,9 @@ def _imports(path, module):
 
 
 def _referring(target, sources):
-    """The files that import target or name it: by its path, its file name, its dotted name, or its last name where
-    that can reach it. A search by text finds too many rather than too few. A file that loads modules by a name that
-    cannot be read there counts as well. A name put together for anything else, such as a command, is not found."""
+    """(file, True) for the files that import target or name it: by its path, its file name, its dotted name, or its last name where
+    that can reach it. A search by text finds too many rather than too few. (file, False) for one that loads modules by a
+    name that cannot be read there: it can be this one. A name put together for anything else, such as a command, is not found."""
     path = PurePosixPath(target)
     package = path.name == "__init__.py"
     parts = (path.parent if package else path.with_suffix("")).parts if path.suffix == ".py" else ()
@@ -213,9 +221,12 @@ def _referring(target, sources):
     beside = (path.parent.parent if package else path.parent) / "__init__.py"
     word = parts[-1] if parts else path.stem  # Part of every pattern above, so most files need no search.
     for name, (text, imports, unread) in sources.items():
-        if name != target and (unread or imports is not None and dotted & imports or word in text and (named.search(text) or parts and (
-                name == beside.as_posix() or imports is not None and above & imports) and member.search(text))):
-            yield name
+        if name == target:
+            continue
+        by_name = bool(imports is not None and dotted & imports or word in text and (named.search(text) or parts and (
+            name == beside.as_posix() or imports is not None and above & imports) and member.search(text)))
+        if by_name or unread:
+            yield name, by_name
 
 
 # ---------------------------------------------------------------------------------------------- collecting and grouping
