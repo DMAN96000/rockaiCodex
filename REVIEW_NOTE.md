@@ -39,6 +39,24 @@
 Core modules of RockFlow itself are reached by most of its test files through real imports, so areas cannot make a change of
 those small. For such a project the gains come from 1 to 4 and 7.
 
+**Without any setting:** 1, 5, 7, 8, 9. **With `workers`** (1 on one CPU): 2, 4, 6. **With `reuse_baseline`:** 3, and an unchanged
+original that passed within 24 hours.
+
+## Trying it on a local checkout
+
+For a checkout that already holds the release before this one (`d821c53`) and local edits. Two files, no network:
+
+1. `python -B rockflow_offline_integration.py --repo CHECKOUT --expected-local-sha COMMIT --config PROJECT_JSON` tries this code on a
+   disposable copy and checks it there. A clash stops it with every file named; nothing local is replaced. After success, look at
+   `tested-integration.patch` in the folder it names. It applies to that commit with `git apply --index`.
+2. `python -B rockflow_speed_settings.py --repo CHECKOUT --config PROJECT_JSON` shows what it would add: `workers: 1` and
+   `reuse_baseline: ["git"]`. `--uses` names other programs the tests run. With `--write` it keeps the old file beside the new one,
+   and saves only if the checkout's own rules accept it and no other setting changes, time limits included. Do it while no change is in progress.
+
+Rehearsed on fictional local work with edits in two of the changed files and a raised time limit: 60 targeted tests passed, the
+patch gave exactly the tested tree, both settings were added and the raised limit stayed. These two files and their tests
+came after the code commit and are not part of its table: `test_offline_integration` and `test_speed_settings`, 27 passed.
+
 ## Kept evidence: Dot's second finding
 
 A kept result now names the key it was stored under and the time it was observed. To be used it must show exactly the tests this

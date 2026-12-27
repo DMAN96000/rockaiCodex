@@ -374,7 +374,8 @@ class Published(unittest.TestCase):
         if any(git("cat-file", "-e", sha + "^{commit}").returncode for sha in (helper.FOUNDATION, helper.PUBLIC)):
             self.skipTest("this checkout does not hold both public commits")
         changed = git("diff", "--name-only", "--no-renames", helper.FOUNDATION, helper.PUBLIC).stdout.decode().split()
-        self.assertEqual(sorted(held["files"]), sorted(set(changed) - {"REVIEW_NOTE.md", "VERIFICATION.md"}))
+        self.assertEqual(sorted(held["files"]), sorted(set(changed) - {
+            "REVIEW_NOTE.md", "VERIFICATION.md", "rockflow_offline_integration.py", "tests/test_offline_integration.py"}))
         for path, row in held["files"].items():
             for commit, text in zip((helper.FOUNDATION, helper.PUBLIC), row[1:]):
                 done = git("cat-file", "blob", commit + ":" + path)
