@@ -1,7 +1,7 @@
 """Configuration, subprocess execution, and durable run records."""
 import _thread
 import atexit
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -107,6 +107,9 @@ class Record:
     # only when something else changed since it was last written: always before the command, so a stop loses nothing.
     QUIET = ("git", "git_result")
 
+    # A stop waits for the next step after these: a result is kept first, and a run that begins can record a stop only then.
+    FIRST = ("check_result", "started", "resumed", "running")
+
     def note(self, stage, **details):
         time_ = now()
         if stage not in self.QUIET or stage == "git" and self._contents() != self._written or not self.path.exists():
@@ -114,7 +117,7 @@ class Record:
             save(self.path, self.state)
             self._written = self._contents()
         self._event({"time": time_, "stage": stage, **details})
-        if self.state.get("status") == "running" and stage != "check_result":  # A result is kept first.
+        if self.state.get("status") == "running" and stage not in self.FIRST:
             checkpoint()
 
     def _contents(self):
@@ -686,8 +689,7 @@ class _Program:
         self.running.add(self)
         try:
             if self.wanted():
-                self.process = subprocess.Popen(self.argv, stderr=subprocess.STDOUT, start_new_session=os.name == "posix",
-                                                **self.options)
+                self.process = subprocess.Popen(self.argv, start_new_session=os.name == "posix", **self.options)
                 try:
                     self.result = self.work(self)
                 finally:
@@ -762,11 +764,14 @@ class _Program:
 atexit.register(_Program.end_all)
 
 
-def capture_check(argv, cwd, timeout, env, progress=None):
+def capture_check(argv, cwd, timeout, env, progress=None, errors_only=False):
     """Drain the complete combined check stream up to the evidence limit; stop on overflow.
 
     progress, when given, is called about once a second with what the check has printed so far.
+    errors_only: read the error stream alone, where unittest reports, and drop what is printed.
     """
+    streams = (dict(stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) if errors_only else
+               dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
     data = bytearray()
     errors, stopped = [], []
 
@@ -775,7 +780,7 @@ def capture_check(argv, cwd, timeout, env, progress=None):
 
         def collect():
             try:
-                with proc.stdout as stream:
+                with proc.stderr if errors_only else proc.stdout as stream:
                     while len(data) <= CHECK_OUTPUT_BYTES:
                         chunk = stream.read1(min(65536, CHECK_OUTPUT_BYTES + 1 - len(data)))  # As it is printed.
                         if not chunk:
@@ -800,7 +805,7 @@ def capture_check(argv, cwd, timeout, env, progress=None):
             reader.join(timeout=2)
         return proc.returncode, not reader.is_alive()
 
-    code, complete = _Program(work, argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE).run(
+    code, complete = _Program(work, argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, **streams).run(
         progress and (lambda: progress(bytes(data))))
     if not complete or errors:
         return Result(None, "", errors[0] if errors else "Incomplete check output.", tuple(argv),
@@ -815,25 +820,19 @@ def capture_check(argv, cwd, timeout, env, progress=None):
 
 
 def capture(argv, cwd, timeout, env, *, input_text=None, limit=12000):
-    """Spool output to disk and tear down a POSIX process group on exit."""
+    """Spool input and output to disk and tear down a POSIX process group on exit."""
     def work(program):
-        sent = [None if input_text is None else input_text.encode("utf-8")]
+        if program.wait(timeout, lambda left: program.process.wait(timeout=left)):
+            return program.process.returncode, ""
+        return None, f"Timed out after {timeout} seconds"
 
-        def step(left):
-            program.process.communicate(sent.pop() if sent else None, timeout=left)
-        finished = program.wait(timeout, step)
-        program.kill()
-        program.process.wait()
-        if program.process.stdin and not program.process.stdin.closed:
-            try:
-                program.process.stdin.close()
-            except OSError:  # It ended without reading all of its input.
-                pass
-        return program.process.returncode, "" if finished else f"Timed out after {timeout} seconds"
-
-    with tempfile.TemporaryFile() as output:
-        code, error = _Program(work, argv, cwd=cwd, env=env, stdout=output, stdin=(
-            subprocess.PIPE if input_text is not None else subprocess.DEVNULL)).run()
+    # From a file, a program can read its input whenever it is ready, and nobody has to stay to hand it over.
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() if input_text is not None else nullcontext() as given:
+        if given:
+            given.write(input_text.encode("utf-8"))
+            given.seek(0)
+        code, error = _Program(work, argv, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
+                               stdin=given or subprocess.DEVNULL).run()
         size = output.seek(0, os.SEEK_END)
         output.seek(max(0, size - limit))
         report = output.read().decode("utf-8", errors="replace")
@@ -907,10 +906,13 @@ class LocalRunner:
             listed, error = self.collect(check, empty, dict(start=None, environment=True))
         return dict(found, **listed["environment"]) if listed else dict(found, complete=False, error=error[:300])
 
-    def run(self, check, cwd, *, observe=None, progress=None):
+    def run(self, check, cwd, *, observe=None, progress=None, apart=False):
+        """apart: a unittest run whose printed text is kept out of the lines that report its results."""
         with tempfile.TemporaryDirectory(prefix="rockflow-test-", dir=cwd.parent) as scratch:
             env = self.environment(scratch)
             argv = tuple(sys.executable if arg == "{python}" else arg for arg in check.argv)
+            if apart and not {"-b", "--buffer"} & set(argv):
+                argv += ("-b",)
             # Resolve bare executables on the host, before entering the candidate directory.
             executable, refused = check_program(check)
             if refused:
@@ -918,7 +920,7 @@ class LocalRunner:
             try:
                 command = (str(Path(executable).absolute()), *argv[1:])
                 if not observe:
-                    return capture_check(command, cwd, check.timeout, env, progress)
+                    return capture_check(command, cwd, check.timeout, env, progress, errors_only=apart)
                 if (check.argv[1:4] != ("-m", "unittest", "discover") or not check.always or not check.baseline
                         or check.kind != "behavioral" or check.visibility != "visible" or not _python_module(argv, "unittest")):
                     return Result(None, "", "Call observations need the project's mandatory visible unittest discovery.")

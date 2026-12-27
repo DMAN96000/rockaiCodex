@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from rockflow import check_setup, configure
 from rockflow.core import Check, LocalRunner, Result, Settings, Stop, check_evidence, load
@@ -73,6 +74,53 @@ class Outcomes(Case):
     def test_skipped_tests_are_counted_beside_the_ones_that_passed(self):
         row = self.only(MIXED)
         self.assertEqual((row["result"], row["tests_run"], row["tests_skipped"]), ("passed_with_skips", 2, 1))
+
+    PRINTS = PASSING.replace("import unittest\n", "import os\nimport sys\nimport unittest\n")
+
+    def prints(self, statement):
+        return self.PRINTS.replace("        self.assert", f"        {statement}\n        self.assert") + (
+            "\n    def test_zoo(self):\n        pass\n")
+
+    def test_text_a_test_prints_into_its_result_line_does_not_hide_the_result(self):
+        """By print, without a line end, on the error stream, and by a program the test starts."""
+        for number, statement in enumerate((
+                "print('loading', flush=True)", "print('loading', end='', flush=True)", "sys.stderr.write('loading\\n')",
+                "os.system('echo loading')", "print('test_zoo (test_counts.Counts) ... ok' , flush=True)")):
+            for workers in ({}, dict(workers=1)):
+                with self.subTest(statement=statement, **workers):
+                    self.root = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+                    row = self.only(self.prints(statement), **workers)
+                    self.assertEqual((row["result"], row["tests_run"], sorted(row["unittest_outcomes"])),
+                                     ("passed", 2, ["test_counts.Counts.test_two", "test_counts.Counts.test_zoo"]),
+                                     row.get("inventory_diagnostic"))
+
+    def test_a_failure_beside_printed_text_is_still_a_failure_with_its_place(self):
+        row = self.only(self.prints("print('loading', flush=True)").replace("pass\n", "self.fail('closed')\n"))
+        self.assertEqual((row["result"], row["code"], row["inventory_complete"]), ("failed", 1, True))
+        self.assertEqual(row["unittest_outcomes"]["test_counts.Counts.test_zoo"]["status"], "FAIL")
+        self.assertIn("closed", row["output"])
+        self.assertTrue(row["assertion_sites"])
+
+    def test_a_suite_whose_results_show_is_run_once(self):
+        ran, actual = [], LocalRunner.run
+
+        def run(runner, check, cwd, **options):
+            ran.append(check.argv)
+            return actual(runner, check, cwd, **options)
+        with patch.object(LocalRunner, "run", run):
+            self.only(PASSING)
+        self.assertEqual(len(ran), 1)
+
+    def test_a_suite_that_ends_otherwise_the_second_time_stays_incomplete(self):
+        """A test that needs the real output stream, or anything that differs: the second run answers nothing."""
+        row = self.only(self.prints("print('loading', sys.stdout.fileno(), flush=True)"))
+        self.assertEqual((row["code"], row["result"], row["verified"]), (0, "incomplete_collection", False))
+        self.assertIn("once more", row["inventory_diagnostic"])
+
+    def test_a_test_that_never_reports_stays_missing(self):
+        source = self.prints("self._outcome.result.addSuccess = lambda test: None")
+        row = self.only(source)
+        self.assertEqual((row["result"], row["verified"]), ("incomplete_collection", False))
 
     def test_a_module_that_cannot_be_imported_is_not_a_failed_assertion(self):
         row = self.only(BROKEN)
@@ -262,6 +310,18 @@ class BeforeWork(DemoProject):
         self.assertEqual(state["status"], "blocked")
         self.assertIn("original unittest inventory is incomplete", state["error"])
         self.assertNotIn("implement", model.calls)
+
+    def test_a_change_of_a_project_whose_tests_print_goes_through(self):
+        config = self.configured("-s", "tests")
+        (self.config.repo / "tests" / "test_loud.py").write_text(
+            "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        print('loading the plants', flush=True)\n")
+        self.repo.git("add", "tests")
+        self.repo.git("-c", "user.name=Someone", "-c", "user.email=someone@example.com", "commit", "-m", "Add a loud test")
+        engine, model = self.engine(self.plan, config=config)
+        state = engine.change(REQUEST)
+        self.assertNotIn("inventory is incomplete", state.get("error") or "")
+        self.assertIn("implement", model.calls)
+        self.assertIn("test_loud.T.test_a", state["baseline_checks"]["regression"]["unittest_outcomes"])
 
     def plan(self, role, context):
         if role == "plan" and context["observations"]:
