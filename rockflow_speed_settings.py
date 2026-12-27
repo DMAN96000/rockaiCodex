@@ -30,7 +30,7 @@ def without(settings):
     found = asdict(settings)
     for check in found["checks"]:
         for field in ADDED:
-            check.pop(field)
+            check.pop(field, None)
     return found
 
 

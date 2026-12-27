@@ -39,7 +39,7 @@
 Core modules of RockFlow itself are reached by most of its test files through real imports, so areas cannot make a change of
 those small. For such a project the gains come from 1 to 4 and 7.
 
-**Without any setting:** 1, 5, 7, 8, 9. **With `workers`** (1 on one CPU): 2, 4, 6. **With `reuse_baseline`:** 3, and an unchanged
+**Without any setting:** 1, 7, 8, 9. **With `workers`** (1 on one CPU), or while an area runs: 2, 4, 6. **With areas** (`focused`): 5. **With `reuse_baseline`:** 3, and an unchanged
 original that passed within 24 hours.
 
 ## Trying it on a local checkout

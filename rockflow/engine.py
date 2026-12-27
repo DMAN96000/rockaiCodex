@@ -1469,7 +1469,7 @@ class Engine:
             outcome.update(suites.merged(rows, [name for names in groups.values() for name in names], waiting))
             outcome["error"] = (result.error or outcome["error"])[:2000]
             if carried:
-                outcome["files_kept"] = carried
+                outcome.update(files_kept=carried, ran_seconds=elapsed)
                 # What the whole suite takes, so that a later estimate or comparison is not told a part of it.
                 outcome["elapsed_seconds"] = round(elapsed + carried["seconds"] / max(1, admission.workers), 1)
             outcome["groups"] = [dict(module=path, **{key: rows[path][key] for key in (
@@ -1847,6 +1847,9 @@ class Engine:
         last = next((attempt["checks"] for attempt in reversed(record.state["attempts"][:-1]) if attempt.get("checks")), ())
         for row in last:
             check = self.checks[row["name"]]
+            covered = (record.state.get("verification_coverage") or {}).get(check.name) or {}
+            if not (check.workers or covered.get("level") == "focused"):
+                continue  # The complete check of this candidate is one process, also when the last one was not.
             if (check not in selected or not measures_inventory(check) or check.visibility == "hidden" or check.regression_cases
                     or check.ui_probe or row["code"] != 1 or (row.get("suite_seconds") or row["elapsed_seconds"] or 0) < SUITE_SECONDS
                     or type(self.runner) is not LocalRunner or not (row.get("groups") or row.get("narrowed"))):
@@ -2008,7 +2011,7 @@ class Engine:
         """What helps a check that ran out of time, from what this run of it showed and how the owner lets it run."""
         if row.get("groups"):
             slowest = sorted(row["groups"], key=lambda group: -(group["elapsed_seconds"] or 0))[:3]
-            said = (f" The {len([g for g in row['groups'] if g['code'] is not None])} test files that finished are kept: "
+            said = (f" The {len([g for g in row['groups'] if g['code'] == 0])} test files that passed are kept: "
                     "Continue runs only the others. Slowest: " + ", ".join(
                         f"{group['module']} ({group['elapsed_seconds'] or 0:.0f} s)" for group in slowest) + ".")
         elif measures_inventory(check) and check.visibility == "visible" and not check.workers:

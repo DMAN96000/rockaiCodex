@@ -406,7 +406,7 @@ def _time_spent(lines, base):
         at, stage = datetime.fromisoformat(event["time"]), event["stage"]
         first, last = first or at, at
         if stage == "check_result" and event.get("elapsed_seconds"):
-            spent["original" if event.get("tree") == base else "candidate"] += event["elapsed_seconds"]
+            spent["original" if event.get("tree") == base else "candidate"] += event.get("ran_seconds", event["elapsed_seconds"])
         if event.get("beside"):
             ended = at if stage == "check_result" else None
             continue

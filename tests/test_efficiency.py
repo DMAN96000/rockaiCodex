@@ -243,7 +243,7 @@ class KeptTestFiles(Focused):
         with patch.object(engine.Engine, "_out_of_time", lambda engine, rows, baseline: rows):
             blocked = self.ws.send(self.chat, approval(pending))
         self.assertEqual(blocked["status"], "blocked", blocked.get("error"))
-        self.assertIn("test files that finished are kept", blocked["error"])
+        self.assertIn("test files that passed are kept", blocked["error"])
         return blocked, original, list(self.files)
 
     def test_continue_runs_only_the_files_that_did_not_finish(self):
@@ -253,6 +253,7 @@ class KeptTestFiles(Focused):
         self.assertEqual((ready["status"], ready["candidate_tree"]), ("ready", blocked["checkpoint"]), ready.get("error"))
         row = ready["attempts"][-1]["checks"][0]
         self.assertEqual(row["files_kept"]["files"], len(first) - 1)
+        self.assertLess(row["ran_seconds"], row["elapsed_seconds"])
         self.assertEqual(self.files[0], first[1])
         self.assertFalse(set(self.files) & set(first) - {first[1], "test_requested_label.py"})  # That one is compared too.
         self.assertTrue(row["inventory_complete"])
@@ -558,6 +559,45 @@ class FailedFirst(Stopped):
         self.assertFalse(any("narrowed" in row for attempt in ready["attempts"] for row in attempt["checks"]))
 
 
+class Widened(Focused):
+    """The first attempt ran an area file by file. The corrected one needs the whole suite, in one process."""
+    corrections = 3
+
+    def test_a_correction_whose_complete_check_is_one_process_runs_it(self):
+        class Replans(pinned.Model):
+            asked, plans = False, 0
+
+            def complete(self, role, system, ctx):
+                if role == "plan" and ctx["observations"]:
+                    self.contexts[role], self.plans = ctx, self.plans + 1
+                    return dict(summary="Add a helper", steps=["Add it"], checks=[], paths=[
+                        pinned.SOURCE, "tests/test_shout.py", *(["other.py"] if self.plans > 1 else [])])
+                if role == "implement" and ctx["observations"] and self.implement_calls == 1 and not self.asked:
+                    self.asked = True
+                    return {"replan": "It needs other.py too."}
+                return super().complete(role, system, ctx)
+
+        for name, text in {"registry.py": "PLANTS = []\n", "tests/test_aaa.py": PASSING.replace(
+                "import unittest\n", "import unittest\nimport registry\n\nregistry.PLANTS.append('fern')\n")}.items():
+            (self.repo.root / name).write_text(text)
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-qm", "One test needs what another did")
+        self.base = self.repo.head("main")
+        self.configure()
+        wrong = dict(path=pinned.SOURCE, old="    return text.capitalize()\n", new="    return 'wrong'\n")
+        right = dict(path=pinned.SOURCE, old="    return 'wrong'\n",
+                     new="    import registry\n    return text.capitalize() if registry.PLANTS else text\n")
+        model = Replans([], rounds=[[wrong, self.HELPER, self.HELPER_TEST], [right, dict(
+            path="other.py", old="VALUE = 1\n", new="VALUE = 2\n")]])
+        with patch("rockflow.conversation.load_model", return_value=model), patch.object(engine, "SUITE_SECONDS", 0):
+            state = self.ws.send(self.chat, self.SHOUT["request"])
+            while state["status"] == "needs_input" and state.get("test_review_tree"):
+                state = self.ws.send(self.chat, approval(state))
+        first, second = [attempt["checks"][0] for attempt in state["attempts"] if attempt.get("checks")][:2]
+        self.assertEqual((first["code"], bool(first.get("groups"))), (1, True))
+        self.assertEqual((second["code"], "narrowed" in second), (0, False), second["output"])
+
+
 class TimeSpent(unittest.TestCase):
     def test_each_part_of_a_run_is_named_with_its_time(self):
         def at(second, stage, **details):
@@ -601,6 +641,12 @@ class TimeSpent(unittest.TestCase):
                                                 "1m 20s of it while the change was written")
         self.assertIn("2m 40s of it", self.spent(*first(0), *first(300)))  # A revised plan needed other checks.
 
+    def test_files_kept_from_before_a_continue_are_counted_once(self):
+        said = self.spent(dict(time=0, stage="started"), dict(time=1800, stage="check_result", tree="c", elapsed_seconds=1800.0),
+                          dict(time=1801, stage="blocked"), dict(time=2000, stage="resumed"),
+                          dict(time=2300, stage="check_result", tree="c", elapsed_seconds=1800.0, ran_seconds=300.0))
+        self.assertIn("candidate's checks 35m 0s", said)
+
     def test_the_operators_time_is_no_overlap(self):
         said = self.spent(dict(time=0, stage="original_beside"), dict(time=0, stage="model_call", role="implement"),
                           dict(time=30, stage="needs_input"), dict(time=3000, stage="resumed"),
@@ -625,6 +671,7 @@ class TimeSpent(unittest.TestCase):
 
 for _name in [name for name in vars(Focused) if name.startswith("test_")]:
     setattr(KeptTestFiles, _name, None)  # Focused's own tests run once.
+    setattr(Widened, _name, None)
 
 
 if __name__ == "__main__":
