@@ -115,6 +115,10 @@ class Decision(unittest.TestCase):
                      "NAME = input()\nPAGE = __import__(NAME)\n", "import runpy\nrunpy.run_path(input())\n",
                      "from runpy import run_module\nrun_module(mod_name=input())\n",
                      "import importlib\nPAGE = importlib.import_module('.' 'pa' 'ge', 'shop')\n",
+                     "PAGE = __import__('shop', None, None, [input()])\n", "import importlib\ngetattr(importlib, 'import_module')(input())\n",
+                     "from importlib.machinery import SourceFileLoader\nSourceFileLoader('x', input()).load_module()\n",
+                     "import importlib.util\nSPEC = importlib.util.find_spec(input())\n",
+                     "import unittest\nunittest.defaultTestLoader.loadTestsFromName(input())\n",
                      "import importlib.util\nSPEC = importlib.util.spec_from_file_location('x', input())\n"):
             with self.subTest(text=text):
                 files = dict(FILES, **{"tests/test_api.py": text})
@@ -124,6 +128,15 @@ class Decision(unittest.TestCase):
                      "X = __import__('shutil').which('git')\n"):
             with self.subTest(text=text):
                 self.assertEqual(self.decide("shop/page.py", files=dict(FILES, **{"tests/test_api.py": text}))["level"], "focused")
+
+    def test_a_name_written_in_pieces_is_found_and_a_named_reference_is_said_first(self):
+        for text in ("import importlib\nPAGE = importlib.import_module('shop.' 'pa' 'ge')\n",
+                     "import importlib\nPAGE = importlib.import_module('shop.p\\x61ge')\n",
+                     "import runpy\nrunpy.run_path('shop/pa' 'ge.py')\n",
+                     "import importlib\nfrom shop import page\nimportlib.import_module(input())\n"):
+            with self.subTest(text=text):
+                self.assert_full("Files outside the area refer to the changed ones: tests/test_api.py", "shop/page.py",
+                                 files=dict(FILES, **{"tests/test_api.py": text}))
 
     def test_a_file_that_builds_on_the_areas_own_test_module_runs_everything(self):
         files = dict(FILES, **{"tests/test_api.py": "from tests.test_page import Page\n"})
