@@ -74,7 +74,7 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
             browser.close()
 
     def exercise(self, page):
-        dock = page.locator(".st-key-dock")
+        dock = page.locator(".st-key-message")
         box = page.locator(".st-key-composer textarea")
         attach = page.locator(".st-key-attach-png").get_by_role("button").first
         remove = page.locator(".st-key-attach-remove").get_by_role("button").first
@@ -84,8 +84,8 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         def choose(name):
             chooser.set_input_files(str(self.files / name))
 
-        # While a run is redrawing the dock, the message box of the page before it and the new one are both there
-        # for a moment. A step that changed the dock's rows waits for the run to finish before it reads the box.
+        # While a run is redrawing the page, the message box of the page before it and the new one are both there
+        # for a moment. A step that changed its rows waits for the run to finish before it reads the box.
         idle = page.locator('[data-testid="stApp"][data-test-script-state="notRunning"]')
 
         def gone():
@@ -99,6 +99,7 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
             send.click(force=True)  # And pressing send on the disabled box sends nothing either.
 
         # A connection that is not set up for screenshots has no attach control at all.
+        choose_project(page, "pantry-planner")
         expect(box).to_be_enabled()
         expect(attach).to_have_count(0)
         choose_project(page, "reading-room")
@@ -143,7 +144,7 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         self.uploads([])  # Remove releases it: the server keeps neither the file nor its name.
         box.fill(PLAIN)
         box.press("Enter")
-        expect(page.locator(".st-key-timeline")).to_contain_text(screenshot_project.READ, timeout=60000)
+        expect(page.locator(".st-key-conversation")).to_contain_text(screenshot_project.READ, timeout=60000)
         self.assertEqual([call["attachments"] for call in self.calls()], [[]] * len(self.calls()))
         self.assertEqual(self.turns()[-1]["run"]["inspected_files"], [screenshot_project.SOURCE])
         self.assertNotIn("attachment", self.turns()[-1]["turn"])
@@ -156,7 +157,7 @@ class ScreenshotComposerBrowserTest(DashboardBrowserTestCase):
         expect(box).to_be_enabled()
         box.fill(ASK)
         box.press("Enter")
-        timeline = page.locator(".st-key-timeline")
+        timeline = page.locator(".st-key-conversation")
         expect(timeline).to_contain_text(screenshot_project.SEEN, timeout=60000)
         expect(timeline).to_contain_text("Screenshot attached (not kept)")
         expect(timeline).to_contain_text(V.SCREENSHOT_HINT)

@@ -4,10 +4,10 @@
    Colors are --rf-* variables that app.py defines from theme.py first, so an appearance preset
    recolors them live. */
 
-/* Top navigation: the one row of controls, with a hairline below it. */
-.st-key-topnav { border-bottom: 1px solid var(--rf-rule); }
-.rf-brand { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; font-size: 20px;
-  font-weight: 600; color: var(--rf-ink); margin-right: 10px; white-space: nowrap; }
+/* The serif of the headings, also for the headings this dashboard writes itself. */
+.rf-brand, .st-key-home button p, .st-key-board h1, .st-key-board h2, .st-key-project-page h1, .st-key-project-page h2,
+.st-key-project-page h3, [role="dialog"] h2 { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+.rf-brand { font-size: 21px; font-weight: 600; color: var(--rf-ink); white-space: nowrap; }
 
 /* Menu entries in Chats: one line each, long titles end in an ellipsis. */
 [class*="st-key-conv-"] button { justify-content: flex-start; min-width: 0; max-width: 100%; }
@@ -20,9 +20,8 @@
 /* A restrained task heading: one or two lines, not a page title. */
 .st-key-task-head h3, .st-key-panel-head h3 { font-size: 1.3rem; line-height: 1.35; padding: 0.15rem 0 0.25rem; }
 
-/* Small-caps labels in the artifact panel. */
-.rf-label { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; font-size: 11.5px;
-  font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--rf-ink3); }
+/* Labels in the evidence drawer and above a group of options. */
+.rf-label { font-size: .84rem; font-weight: 600; color: var(--rf-ink3); }
 
 /* Conversation surfaces use the active appearance preset. */
 [class*="st-key-you-"], [class*="st-key-analysis-summary-"], [class*="st-key-option-card-"],
@@ -46,7 +45,7 @@
 .rf-review-stages li { font-size: .8rem; font-weight: 600; }
 
 /* A little air between tasks, without boxes. */
-[class*="st-key-task-"]:not(.st-key-task-head) { padding-top: 0.5rem; }
+[class*="st-key-task-"]:not(.st-key-task-head):not(.st-key-task-panel) { padding-top: 0.5rem; }
 
 /* A product question reads as a question. */
 .rf-question { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
@@ -62,92 +61,195 @@
 [class*="st-key-preset-"] button::before, [class*="st-key-accent-"] button::before {
   content: ""; display: inline-block; flex: none; width: 1rem; height: 1rem; border-radius: 50%; margin-right: .45rem; }
 
-/* C2 keeps the project switcher, conversation controls and dock in view while each reading pane scrolls. */
-[data-testid="stMainBlockContainer"] { padding: 0; max-width: none; }
+/* The page scrolls as a whole below the top bar. Panels are raised from it: a lighter ground, rounded corners and a
+   soft shadow. Controls people press are at least 44 px high. */
+[data-testid="stMainBlockContainer"] { padding: 0 0 56px; max-width: none; }
 /* Streamlit's own header lies over the top row. A color of its own would hide every control there. */
 [data-testid="stHeader"] { height: 0; background: transparent; }
 [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] { gap: 0; }
-.st-key-topnav { height: 54px; margin: 0; padding: 0 18px; gap: 6px; flex-wrap: nowrap; background: var(--rf-paper2); }
-.st-key-topnav button, .st-key-rail-head button,
-.st-key-settings-head button, .st-key-tab-row button { min-height: 30px; padding: 2px 8px; }
-.st-key-topnav [data-testid="stHtml"], .st-key-rail-head [data-testid="stHeading"] { width: auto; }
+.stApp button[data-testid^="stBaseButton-"], .stApp [data-testid="stPopoverButton"], [role="dialog"] button[data-testid^="stBaseButton-"],
+[data-testid="stPopoverBody"] button, .stApp [data-testid="stDownloadButton"] button { min-height: 44px; }
+.stApp button:focus-visible, [data-testid="stPopoverBody"] button:focus-visible, [role="dialog"] button:focus-visible,
+.stApp summary:focus-visible, .stApp a:focus-visible { outline: 3px solid var(--rf-accent); outline-offset: 2px; box-shadow: none; }
+
+/* Top bar. It stays in sight. */
+[data-testid="stLayoutWrapper"]:has(> .st-key-topnav) { position: sticky; top: 0; z-index: 90; }
+.st-key-topnav { background: var(--rf-topbar); padding: 6px 20px; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--rf-rule);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--rf-shade) 45%, transparent); }
+.st-key-topnav > * { width: auto; flex: 0 0 auto; }
+.st-key-topnav button { white-space: nowrap; }
 .st-key-topnav button p { white-space: nowrap; }
-.st-key-project-picker button { max-width: 260px; font-weight: 600; }
-.st-key-project-picker button p { overflow: hidden; text-overflow: ellipsis; }
+.st-key-topnav button[data-testid="stBaseButton-secondary"], .st-key-topnav [data-testid="stPopoverButton"] {
+  background: transparent; border-color: transparent; }
+.st-key-topnav .st-key-project-picker [data-testid="stPopoverButton"] { background: var(--rf-surface); border-color: var(--rf-rule); }
+.st-key-topnav button[data-testid="stBaseButton-secondary"]:hover, .st-key-topnav [data-testid="stPopoverButton"]:hover {
+  background: var(--rf-surface); color: var(--rf-ink); border-color: var(--rf-rule2); }
+.st-key-home button { padding: 0 10px 0 0; }
+.st-key-home button p { font-size: 21px; font-weight: 600; }
+.st-key-project-picker [data-testid="stPopoverButton"] { max-width: 280px; font-weight: 600; }
+.st-key-project-picker [data-testid="stPopoverButton"] p { overflow: hidden; text-overflow: ellipsis; }
+.st-key-topnav > :has(> .st-key-copy-top) { margin-left: auto; }
+.st-key-copy-top { width: 186px; position: relative; }
+.st-key-copy-top button { width: 100%; }
 /* The gear shows its icon only. Its name stays for screen readers. */
+.st-key-topnav .st-key-open-settings button { min-width: 44px; }
 .st-key-topnav .st-key-open-settings button [data-testid="stMarkdownContainer"] {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .st-key-topnav .st-key-open-settings button span { margin: 0; }
-.st-key-workspace { height: calc(100dvh - 54px); flex-wrap: nowrap; align-items: stretch; overflow: hidden; }
-.st-key-chat-lane { flex: 1 1 0; height: 100%; min-width: 0; gap: 0; }
-.st-key-topnav > * { width: auto; flex: 0 0 auto; }
-.st-key-topnav > :has(.rf-chat-title) { min-width: 0; flex: 1 1 0; overflow: hidden; }
-.rf-chat-title { padding-left: 8px; color: var(--rf-ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.st-key-compact-run { display: none; }
-.st-key-timeline-shell { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
-.st-key-timeline { height: 100%; overflow-y: auto; padding: 16px max(16px, calc((100% - 960px) / 2)); }
-.st-key-dock { border-top: 1px solid var(--rf-rule); padding: 7px max(16px, calc((100% - 960px) / 2)) 12px; gap: 4px; }
-.st-key-composer-row { flex-wrap: nowrap; }
-/* One PNG screenshot: the uploader and its Remove button sit above the composer row. Streamlit's own size line is
+/* Entries of the menus in the top bar start at the left edge. */
+[data-testid="stPopoverBody"] [class*="st-key-all-project"] button, [data-testid="stPopoverBody"] [class*="st-key-new-chat-in-"] button {
+  justify-content: flex-start; }
+[data-testid="stPopoverBody"] [data-testid="stVerticalBlock"] { gap: 4px; }
+
+/* The width of the page, the same for the message box and what is below it. */
+.st-key-message, .st-key-board, .st-key-project-page { width: 100%; max-width: 1360px; margin: 0 auto; padding: 0 20px; }
+
+/* Message box. */
+.st-key-message { padding-top: 18px; }
+.st-key-message [data-testid="stHtml"]:has(> .rf-draft) { display: none; }
+.st-key-message [data-testid="stChatInput"] { border: 1px solid var(--rf-rule2); border-radius: 12px; background: var(--rf-surface);
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--rf-shade) 30%, transparent); }
+.st-key-message [data-testid="stChatInput"]:focus-within { border-color: var(--rf-accent); box-shadow: 0 0 0 2px var(--rf-accent); }
+.st-key-message [data-testid="stChatInput"] > div { border: 0; min-height: 62px; align-items: center; background: transparent; }
+.st-key-message [data-testid="stChatInput"] textarea { font-size: 1.05rem; }
+.st-key-message [data-testid="stChatInput"] [data-baseweb="textarea"], .st-key-message [data-testid="stChatInput"] [data-baseweb="base-input"] {
+  border-color: transparent !important; box-shadow: none !important; background: transparent; }
+.st-key-message [data-testid="stChatInputSubmitButton"] { min-width: 46px; min-height: 44px; margin: 0 8px 8px 0; border-radius: 8px;
+  background: var(--rf-accent); color: var(--rf-on-accent); }
+.st-key-message [data-testid="stChatInputSubmitButton"]:disabled { background: transparent; color: var(--rf-ink3); }
+.st-key-composer-row { flex-wrap: wrap; }
+.st-key-composer-row > * { flex: 0 0 auto; }
+.st-key-composer-row [data-testid="stWidgetLabel"] { position: absolute; clip-path: inset(50%); }
+.st-key-composer-row [data-baseweb="select"] > div { min-height: 44px; align-items: center; }
+.st-key-composer-row button[data-testid="stBaseButton-secondary"] { background: transparent; }
+.rf-more { margin: 6px 0 0; color: var(--rf-attn); font-weight: 600; }
+.rf-problem { margin: 0; color: var(--rf-attn); font-weight: 600; }
+/* One PNG screenshot: the uploader and its Remove button sit above the message box. Streamlit's own size line is
    hidden because RockFlow's limit (5 MiB) is the one that applies, and the caption beneath states it. */
-.st-key-attach-row { flex-wrap: nowrap; align-items: flex-start; }
+.st-key-attach-row { flex-wrap: wrap; align-items: flex-start; }
 .st-key-attach-row > * { width: auto; flex: 0 0 auto; }
-.st-key-attach-row > :has([data-testid="stFileUploader"]) { min-width: 0; flex: 1 1 0; }
+.st-key-attach-row > :has([data-testid="stFileUploader"]) { min-width: 0; flex: 1 1 260px; }
 .st-key-attach-row [data-testid="stFileUploaderDropzone"] { padding: 6px 10px; min-height: 0; }
 .st-key-attach-row [data-testid="stFileUploaderDropzoneInstructions"] > div > span:last-child { display: none; }
-.st-key-dock [data-testid="stWidgetLabel"] { position: absolute; clip-path: inset(50%); }
-.st-key-dock .st-key-task-head { padding: 0; }
-.st-key-dock .st-key-task-head p { font-size: .84rem; }
-.st-key-run-rail { flex: 1; width: 260px; height: 100%; overflow-y: auto; background: var(--rf-paper2);
-  border-left: 1px solid var(--rf-rule); padding: 0 12px 12px; gap: 8px; }
-.st-key-rail-head, .st-key-settings-head, .st-key-drawer-head, .st-key-panel-head { min-height: 50px; border-bottom: 1px solid var(--rf-rule); }
-.st-key-rail-head h3, .st-key-panel-head h3 { font-size: 1.1rem; padding: 0; }
-.st-key-rail-head > :first-child, .st-key-settings-head > :first-child, .st-key-drawer-head > :first-child { flex: 1; }
-.st-key-run-rail [class*="st-key-rail-entry-"] button { justify-content: start; text-align: left; border-radius: 0;
-  border-bottom: 1px solid var(--rf-rule); padding: 4px 6px 9px; }
-[class*="st-key-rail-entry-"] button p:first-child { font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; }
-[class*="st-key-rail-entry-"] button p:last-child { font-size: .86rem; display: -webkit-box; -webkit-line-clamp: 5;
-  -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.st-key-drawer { position: absolute; inset: 0 0 0 auto; z-index: 3; width: min(660px, 100%); height: 100%; overflow: auto;
-  overscroll-behavior: contain; padding: 0 18px 18px; background: var(--rf-surface); border-left: 1px solid var(--rf-rule2);
-  box-shadow: -10px 0 24px color-mix(in srgb, var(--rf-ink) 14%, transparent); }
-.st-key-panel-head, .st-key-settings-head, .st-key-drawer-head { position: sticky; top: 0; z-index: 1; padding: 6px 0; background: var(--rf-surface); }
+
+/* Raised panels: the project cards, the panels of a project, and what was finished earlier. */
+[class*="st-key-card-"]:not([class*="st-key-card-row-"]), .stApp .st-key-task-panel, .stApp .st-key-checks-panel,
+.stApp .st-key-others-panel, .stApp .st-key-waiting-panel, .stApp .st-key-finished {
+  background: var(--rf-surface); border: 1px solid var(--rf-rule); border-radius: 16px; padding: 20px;
+  box-shadow: 0 14px 32px color-mix(in srgb, var(--rf-shade) 38%, transparent), inset 0 1px 0 color-mix(in srgb, var(--rf-ink) 7%, transparent); }
+.stApp .st-key-task-panel { padding: 24px 26px; }
+.st-key-board h1, .st-key-board h2, .st-key-project-page h1, .st-key-project-page h2, .st-key-project-page h3 {
+  margin: 0; padding: 0; font-weight: 600; letter-spacing: 0; color: var(--rf-ink); }
+.rf-headline { font-size: clamp(1.65rem, 1.1rem + 2vw, 2.35rem) !important; line-height: 1.2; padding: 26px 0 20px !important; text-wrap: balance; }
+.st-key-board h2, .st-key-project-side h2, .st-key-conversation > * h2 { font-size: 1.24rem; line-height: 1.3; }
+.st-key-task-panel h2 { font-size: 1.65rem; line-height: 1.25; text-wrap: balance; }
+.rf-earlier { font-size: 1.08rem; padding-top: 14px !important; }
+.st-key-board p, .st-key-project-page p { overflow-wrap: anywhere; }
+
+/* The board: a card for each project. */
+.st-key-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); gap: 22px; align-items: stretch; }
+.st-key-cards > * { width: auto; min-width: 0; height: 100%; }
+[class*="st-key-card-"]:not([class*="st-key-card-row-"]) { height: 100%; }
+[class*="st-key-card-"]:not([class*="st-key-card-row-"]) > :last-child { margin-top: auto; }
+.rf-card-head { display: flex; align-items: center; gap: 10px; }
+.rf-card-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rf-folder { flex: none; width: 22px; height: 22px; background: var(--rf-accent);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8z'/%3E%3C/svg%3E") center / contain no-repeat; }
+.rf-task { margin: 10px 0 0; font-size: 1.03rem; font-weight: 600; line-height: 1.4; color: var(--rf-ink); }
+.rf-line { margin: 0; color: var(--rf-ink2); line-height: 1.5; max-width: 76ch; }
+.rf-time, .rf-files { margin: 0; color: var(--rf-ink3); font-size: .92rem; font-variant-numeric: tabular-nums; }
+[class*="st-key-copy-card-"] { width: 104px; position: relative; }
+[class*="st-key-card-row-"] button { min-width: 88px; }
+
+/* A state in words, in its own color. */
+.rf-state { flex: none; display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 999px;
+  font-size: .86rem; font-weight: 600; white-space: nowrap; color: var(--tone); background: var(--rf-paper); border: 1px solid var(--rf-rule); }
+.rf-state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
+.rf-tone-ok { --tone: var(--rf-ok); } .rf-tone-attn { --tone: var(--rf-attn); } .rf-tone-stop { --tone: var(--rf-stop); }
+.rf-tone-accent { --tone: var(--rf-accent); } .rf-tone-ink2 { --tone: var(--rf-ink2); }
+
+/* The five parts of a change, in order. */
+.rf-progress { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; list-style: none; margin: 4px 0; padding: 0; }
+.rf-progress li { margin: 0; padding: 9px 0 0; border-top: 6px solid var(--track); border-radius: 3px; font-size: .84rem; line-height: 1.3;
+  color: var(--rf-ink3); min-width: 0; --track: var(--rf-rule); }
+.rf-progress li.rf-part-done { --track: var(--rf-ok); color: var(--rf-ink); }
+.rf-progress li.rf-part-now { --track: var(--rf-accent); color: var(--rf-ink); }
+.rf-progress li.rf-part-wait { --track: var(--rf-attn); color: var(--rf-ink); }
+.rf-progress li.rf-part-stop { --track: var(--rf-stop); color: var(--rf-ink); }
+.rf-part-name { display: block; font-weight: 600; }
+.rf-part-word { display: block; font-size: .78rem; color: var(--rf-ink3); }
+@media (prefers-reduced-motion: no-preference) {
+  .rf-progress li.rf-part-now { animation: rf-now 1.8s ease-in-out infinite alternate; }
+  @keyframes rf-now { to { border-top-color: color-mix(in srgb, var(--rf-accent) 45%, var(--rf-rule)); } }
+}
+
+.st-key-finished { margin-top: 26px; }
+.st-key-finished button, .st-key-others-panel button, .st-key-waiting-panel button { justify-content: flex-start; text-align: left; }
+.st-key-finished button > div, .st-key-others-panel button > div, .st-key-waiting-panel button > div { justify-content: flex-start; }
+.st-key-finished button { border-top: 1px solid var(--rf-rule); border-radius: 0; padding: 8px 4px; }
+.st-key-finished button p, .st-key-others-panel button p, .st-key-waiting-panel button p { text-align: left; line-height: 1.45; }
+.st-key-finished [data-testid="stIconMaterial"] { color: var(--rf-ok); }
+
+/* A project: the panel about its task beside the checks and the other projects. */
+.st-key-project-head { padding: 22px 0 16px; flex-wrap: wrap; }
+.st-key-project-head > * { width: auto; flex: 0 1 auto; }
+.rf-project { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; padding-left: 6px; }
+.rf-project h1 { font-size: 1.75rem !important; line-height: 1.2; overflow-wrap: anywhere; }
+.st-key-project-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 22px; align-items: start; }
+.st-key-project-grid > * { width: auto; min-width: 0; }
+.st-key-project-main, .st-key-project-side { gap: 22px; }
+.st-key-conversation { padding: 6px 2px; }
+.st-key-task-head p { font-size: .95rem; }
+.st-key-panel-actions { flex-wrap: wrap; padding-top: 6px; }
+.rf-panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.rf-panel-head span { color: var(--rf-ink2); font-variant-numeric: tabular-nums; }
+.rf-checks { list-style: none; margin: 0; padding: 0; }
+.rf-checks li { display: flex; gap: 12px; margin: 0; padding: 12px 0; border-top: 1px solid var(--rf-rule); line-height: 1.4; }
+.rf-checks strong { display: block; color: var(--rf-ink); font-weight: 600; }
+.rf-checks div > span { color: var(--rf-ink2); font-size: .92rem; overflow-wrap: anywhere; }
+.rf-mark { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+  color: var(--rf-surface); background: var(--tone); }
+.rf-check-pass { --tone: var(--rf-ok); } .rf-check-warn { --tone: var(--rf-attn); } .rf-check-fail { --tone: var(--rf-stop); }
+.rf-check-none .rf-mark { color: var(--rf-ink3); background: transparent; }
+.rf-check-todo .rf-mark { background: transparent; border: 2px solid var(--rf-rule2); }
+.rf-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* The evidence, the notes, the reviews and Settings open in a drawer over the page. */
+.st-key-settings-head, .st-key-drawer-head, .st-key-panel-head { min-height: 56px; border-bottom: 1px solid var(--rf-rule);
+  position: sticky; top: 0; z-index: 1; padding: 6px 0; background: var(--rf-surface); }
+.st-key-panel-head h3 { font-size: 1.1rem; padding: 0; }
+.st-key-settings-head > :first-child, .st-key-drawer-head > :first-child { flex: 1; min-width: 0; }
+.st-key-drawer { position: fixed; inset: 0 0 0 auto; z-index: 100; width: min(720px, 100%); height: 100dvh; overflow: auto;
+  overscroll-behavior: contain; padding: 0 20px 20px; background: var(--rf-surface); border-left: 1px solid var(--rf-rule2);
+  box-shadow: -18px 0 44px color-mix(in srgb, var(--rf-shade) 55%, transparent); }
+[data-testid="stLayoutWrapper"]:has(> .st-key-drawer) { display: contents; }
+[data-testid="stPopoverBody"] [data-testid="stBaseButton-tertiary"] { padding-left: .75rem; padding-right: .75rem; }
 .st-key-tab-row, .st-key-settings-sections { gap: 4px; }
+.st-key-tab-row button { padding: 2px 10px; }
 .st-key-drawer-head { flex-wrap: nowrap; }
-.st-key-drawer-head .st-key-tab-row { flex-wrap: nowrap; overflow-x: auto; }
+.st-key-drawer-head .st-key-tab-row { flex-wrap: nowrap; overflow-x: auto; padding: 4px; }
 [class*="st-key-you-"] { width: min(620px, 92%); margin-left: auto; padding: 0; background: var(--rf-accent-wash); border: 0; }
 [class*="st-key-you-"] summary p, [class*="st-key-rf-"] summary p,
 [class*="st-key-rfq-"] summary p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-@media (max-width: 859px) {
-  .st-key-run-rail, .st-key-toggle-run { display: none; }
-  .st-key-compact-run { display: block; }
-  .st-key-drawer { width: 100%; }
-  .st-key-topnav { padding: 0 10px; overflow-x: auto; }
-}
-@media (min-width: 860px) { .st-key-drawer-copy { display: none; } }
-@media (max-width: 760px) {
-  .st-key-topnav { gap: 3px; }
-  .st-key-topnav button { padding: 2px 5px; }
-  .st-key-topnav > :not(.st-key-open-settings) button > span:has([data-testid="stIconMaterial"]),
-  .st-key-topnav [data-testid="stPopoverButton"] > div > span:has([data-testid="stIconMaterial"]) { display: none; }
-  .st-key-topnav > :has(.rf-chat-title) { visibility: hidden; }
-  .rf-brand { margin-right: 4px; }
-  .st-key-project-picker button { max-width: 150px; }
-}
-@media (max-width: 480px) {
-  .st-key-topnav > :has(.rf-brand) { display: none; }
-  .st-key-project-picker button { max-width: 105px; }
-}
 
-/* Streamlit 1.50 wraps each container in a flex item. Size the item that participates in its parent layout. */
-[data-testid="stLayoutWrapper"]:has(> .st-key-topnav) { height: 54px; }
-[data-testid="stLayoutWrapper"]:has(> .st-key-workspace) { height: calc(100dvh - 54px); }
-.st-key-workspace > :has(> .st-key-run-rail) { flex: 0 0 260px; min-width: 0; }
-.st-key-workspace > :has(> .st-key-chat-lane),
-.st-key-chat-lane > :has(> .st-key-timeline-shell),
-.st-key-timeline-shell > :has(> .st-key-timeline) { flex: 1 1 0; min-height: 0; min-width: 0; }
-.st-key-timeline-shell > :has(> .st-key-drawer) { display: contents; }
-@media (max-width: 859px) {
-  .st-key-workspace > :has(> .st-key-run-rail) { display: none; }
+/* One column: the task, its checks, the conversation, then the other projects. */
+@media (max-width: 980px) {
+  .st-key-project-grid { grid-template-columns: minmax(0, 1fr); }
+  .st-key-project-main, .st-key-project-side, .st-key-project-grid > :has(> .st-key-project-main), .st-key-project-grid > :has(> .st-key-project-side) { display: contents; }
+  .st-key-project-grid :has(> .st-key-task-panel) { order: 1; } .st-key-project-grid :has(> .st-key-checks-panel) { order: 2; }
+  .st-key-project-grid :has(> .st-key-waiting-panel) { order: 1; }
+  .st-key-project-grid :has(> .st-key-conversation) { order: 3; } .st-key-project-grid :has(> .st-key-others-panel) { order: 4; }
 }
-.st-key-dock .st-key-task-head p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 640px) {
+  .st-key-topnav { padding: 6px 12px; gap: 4px; }
+  .st-key-topnav > :has(> .st-key-copy-top) { margin-left: 0; }
+  .st-key-topnav button { padding-left: 6px; padding-right: 6px; }
+  .st-key-topnav .st-key-home button { padding-left: 0; }
+  .st-key-message, .st-key-board, .st-key-project-page { padding-left: 12px; padding-right: 12px; }
+  .stApp .st-key-task-panel, [class*="st-key-card-"]:not([class*="st-key-card-row-"]), .stApp .st-key-checks-panel, .stApp .st-key-others-panel,
+  .stApp .st-key-waiting-panel, .stApp .st-key-finished { padding: 16px; }
+  .st-key-task-panel h2 { font-size: 1.35rem; }
+  .st-key-composer-row > :has([data-testid="stSelectbox"]) { flex: 1 1 100%; }
+  .rf-part-word { display: none; }
+  .rf-progress li.rf-part-wait .rf-part-word, .rf-progress li.rf-part-stop .rf-part-word, .rf-progress li.rf-part-now .rf-part-word { display: block; }
+}

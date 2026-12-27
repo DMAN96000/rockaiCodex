@@ -276,15 +276,14 @@ class RegisteredProbe(unittest.TestCase):
             self.skipTest(report["error"])
         self.assertNotIn("error", report)
         rows = {row["id"]: row.get("row") for row in report["elements"]}
-        controls = {"projects", "chats", "new-chat", "run-panel-toggle", "settings", "reviews"}
-        self.assertLessEqual({"rockflow-title", "chat-title", *controls}, set(rows))
+        controls = {"rockflow-title", "projects", "chats", "new-chat", "settings", "reviews"}
+        self.assertLessEqual(controls, set(rows))
         self.assertTrue(all(isinstance(row, int) for row in rows.values()), rows)
-        offered = ["pantry-planner", "reading-room", "Project notes"]
+        offered = ["All projects", "pantry-planner Nothing running", "reading-room Nothing running", "Project notes"]
         self.assertEqual(report["actions"]["projects"], {
-            "before": {"current": "Current project: pantry-planner", "offered": offered},
-            "after": {"current": "Current project: reading-room", "offered": offered}})
-        self.assertEqual(report["actions"]["run-panel-toggle"],
-                         {"before": {"run panel": True}, "after": {"run panel": False, "pressed again": True}})
+            "before": {"current": "pantry-planner", "offered": offered},
+            "after": {"current": "reading-room", "offered": offered}})
+        self.assertEqual(report["actions"]["rockflow-title"], {"before": {"board": False}, "after": {"board": True}})
         self.assertEqual(set(report["actions"]), controls)
         self.assertTrue(all(seen["before"] != seen["after"] for seen in report["actions"].values()))
         if rows["reviews"] == rows["rockflow-title"]:
@@ -308,6 +307,7 @@ class NoProbe(unittest.TestCase):
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(ws.home)}), \
                 patch.object(scripted.PantryModel, "_intake", staticmethod(lambda ctx: {"action": "change", "target": ctx["selected_name"]})):
             at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
+            at.button(key="all-project-pantry-planner").click().run()  # The board is the first page.
             at.chat_input(key="composer").set_value(REQUEST).run()
             self.assertTrue(RUNNER.wait(60))
             at.run()

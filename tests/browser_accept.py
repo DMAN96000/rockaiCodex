@@ -47,11 +47,15 @@ class DashboardBrowserTestCase(unittest.TestCase):
         self.fail("Streamlit did not become ready")
 
 
-def choose_project(page, project):
-    """Switch projects through the projects menu, as a person does. It carries the open project's name."""
+def choose_project(page, project, frame=None):
+    """Switch projects through the projects menu, as a person does. It carries the open project's name, or All projects
+    on the board. frame: the page that shows the dashboard in a frame, when page is that frame's contents."""
     menu = page.locator(".st-key-project-picker").get_by_role("button").first
     body = page.locator('[data-testid="stPopoverBody"]:visible')
-    page.wait_for_function("window.rockflowMenus")  # The page has been drawn once.
+    if frame:
+        menu.wait_for(timeout=30000)
+    else:
+        page.wait_for_function("window.rockflowMenus")  # The page has been drawn once.
     if not body.count():
         menu.click()
     page.locator(f".st-key-all-project-{project}").get_by_role("button").first.click()
@@ -94,8 +98,9 @@ class BrowserAcceptTest(DashboardBrowserTestCase):
             print(f"Chromium {browser.version}", flush=True)
             page = browser.new_page(viewport={"width": 1500, "height": 1000})
             page.goto(url)
+            choose_project(page, project)
             idle = page.locator('[data-testid="stApp"][data-test-script-state="notRunning"]')
-            page.get_by_role("button", name="Details", exact=True).click()
+            page.locator(".st-key-toggle-details").get_by_role("button").first.click()
             decision = page.get_by_role("button", name="Decision", exact=True)
             decision.wait_for()
             expect(idle).to_be_visible()
@@ -140,9 +145,11 @@ class BrowserAcceptTest(DashboardBrowserTestCase):
                               if e["stage"] == "accepted"], [("refs/heads/main", b, c)])
             repo.git("commit", "--allow-empty", "-m", "External advancement")
             page.reload()
+            choose_project(page, project)
             expect(page.get_by_text(re.compile("currently contains")).first).to_be_visible()
             repo.git("reset", "--hard", a)
             page.reload()
+            choose_project(page, project)
             expect(page.get_by_text(re.compile("no longer contains")).first).to_be_visible()
             self.assertEqual(repo.head("main"), a)
             self.assertEqual(files(directory), records)

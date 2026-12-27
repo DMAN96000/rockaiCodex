@@ -470,7 +470,7 @@ class Page(TwoProjects):
         self.until(lambda: "Look at the shelves?" in self.arrived)
         self.assertEqual([job["waiting"] for job in RUNNER.jobs()], [False, False])
         self.at.run()
-        self.press("other-" + busy)
+        self.press("other-project-pantry-planner")
         self.assertEqual((self.at.session_state["project"], self.at.session_state["conversation"]), ("pantry-planner", busy))
         self.assertTrue(self.at.chat_input(key="composer").disabled)  # One task at a time in this project.
         self.press("new-conversation")

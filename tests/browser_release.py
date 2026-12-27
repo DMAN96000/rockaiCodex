@@ -113,13 +113,14 @@ class HeaderCandidates(unittest.TestCase):
                 self.assertNotEqual(status, ui_requests.VERIFIED, reason)
 
     def test_the_wrong_header_is_stopped_although_its_source_names_every_control(self):
-        moved = '        st.button("Reviews", key="open-reviews", on_click=open_reviews, disabled=bool(project["error"]))\n'
-        dock = "                composer(current)\n"
+        moved = ('            st.button("Reviews", key="open-reviews", on_click=open_reviews, '
+                 'disabled=not target or bool(target["error"]))\n')
+        below = "                if not target:\n                    st.button(SETUP_LABEL"
         for edits, said in (
                 # Something nobody asked for comes with it.
-                ([(moved, moved + '        st.button("All reviews", key="shortcut")\n')], "other-"),
+                ([(moved, moved + '            st.button("All reviews", key="shortcut")\n')], "other-"),
                 # Moved, but only to the other end of where it was.
-                ([(moved, ""), (dock, "        " + moved + dock)], 'Reviews (button "reviews") is not on the same row as'),
+                ([(moved, ""), (below, "    " + moved + below)], 'Reviews (button "reviews") is not on the same row as'),
                 # A button on the right row that opens nothing.
                 ([(moved, moved.replace("on_click=open_reviews, ", ""))], "Reviews")):
             with self.subTest(said=said):
@@ -204,7 +205,7 @@ class SelfUpdate(unittest.TestCase):
         self.shown(page, approve)
         self.picture(page, "approve")
         approve.click()
-        return self.shown(page, page.get_by_role("button", name="Review decision"))
+        return self.shown(page, page.get_by_role("button", name="Review and accept"))
 
     def shown(self, page, control):
         """Wait for a control, or fail with what the last request ended with."""
@@ -235,9 +236,9 @@ class SelfUpdate(unittest.TestCase):
             return box["y"] + box["height"] / 2
 
         found = {name: middle(page.locator("button:visible", has_text=name).first)
-                 for name in ("Chats", "New Chat", "Run panel", "Settings", "Reviews")}
+                 for name in ("Chats", "New chat", "Settings", "Reviews")}
         found["projects"] = middle(page.locator(".st-key-project-picker").get_by_role("button").first)
-        return dict(found, RockFlow=middle(page.locator(".rf-brand")), title=middle(page.locator(".rf-chat-title")))
+        return dict(found, RockFlow=middle(page.locator(".st-key-home").get_by_role("button").first))
 
     def test_the_engine_never_offers_a_header_whose_page_hides_a_control(self):
         """The requested edits plus one style rule, through the real engine: the program is right, the page is not."""
@@ -287,7 +288,7 @@ class SelfUpdate(unittest.TestCase):
             before = self.until(lambda state: state["status"] == "deployed")
             self.assertEqual(before["loaded"]["commit"], self.first)
             choose_project(page, "rockflow")
-            expect(page.locator(".rf-chat-title")).to_be_visible()
+            expect(page.locator(".st-key-project-page")).to_be_visible()
             rows = self.rows(page)
             self.assertGreater(rows["Reviews"] - rows["RockFlow"], 30)
             self.picture(page, "before")
@@ -346,11 +347,7 @@ class SelfUpdate(unittest.TestCase):
                 expect(page.locator(f".st-key-all-project-{name}").get_by_role("button")).to_be_visible()
             self.picture(page, "picker")
             page.locator(".st-key-all-project-rockflow").get_by_role("button").click()
-            expect(page.locator(".st-key-run-rail")).to_be_visible()
-            page.locator(".st-key-toggle-run").get_by_role("button").click()
-            expect(page.locator(".st-key-run-rail")).to_have_count(0)
-            page.locator(".st-key-toggle-run").get_by_role("button").click()
-            expect(page.locator(".st-key-run-rail")).to_be_visible()
+            expect(page.locator(".st-key-task-panel")).to_be_visible()
             self.assertEqual({path: path.read_bytes() for path in kept}, kept)
 
             if page.locator(".st-key-drawer").count():
@@ -358,7 +355,7 @@ class SelfUpdate(unittest.TestCase):
             # A commit nobody reviewed gets onto the source branch, and then another candidate is accepted on top.
             (self.source / "README.md").write_text("Edited by hand\n")
             manual = self.commit("Not reviewed")
-            page.locator("button:visible", has_text="New Chat").first.click()
+            page.locator("button:visible", has_text="New chat").first.click()
             page.wait_for_timeout(1000)
             self.accept(page, self.ask(page, NOTE))
             expect(card).to_contain_text("Accepted, not released", timeout=60000)

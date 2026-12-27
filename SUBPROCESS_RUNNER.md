@@ -380,7 +380,7 @@ nor a saved answer names the directory or the file. Replies to calls without a
 screenshot are returned exactly as before.
 
 In the dashboard a staged screenshot belongs to the project and conversation
-it was attached in: leaving either removes it, and so does New Chat from a
+it was attached in: leaving either removes it, and so does New chat from a
 draft that was never sent. Remove, sending, and leaving
 each delete the uploaded file and its name from the dashboard server's upload
 store, which would otherwise keep them until the browser session ends. If the

@@ -24,7 +24,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |
 | `rockflow/workspace.py` | Dashboard API: project and model lists, conversation index, task status, background runner |
 | `rockflow/configure.py` | Settings layer: appearance, project registration and edits (through `onboarding`), model list and Model Test, with backups and atomic writes |
-| `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` and `settings_page.py` are the only Streamlit imports; `app.main()` is the entry point), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags, `.streamlit/config.toml` and the live presets), `style.css` and `appearance.css` |
+| `rockflow/dashboard/` | Optional Streamlit dashboard (`app.py` and `settings_page.py` are the only Streamlit imports; `app.main()` is the entry point), `board.py` (what the board and a project's page say about a task, read from its records), `drafts.py` (unsent text kept per page), preview sanitizer, launcher, `theme.py` (the one theme definition behind the flags, `.streamlit/config.toml` and the live presets), `style.css` and `appearance.css` |
 | `example/dashboard/` | Fictional dashboard projects and the scripted model used by its tests and `--demo` |
 | `example/conversations/options.py` | The two-option fixture: two eligible changes to the same UI file, a scripted implementer that can write the wrong one and a reviewer that reads the diff; `tests/test_options_journey.py` drives it |
 
@@ -76,5 +76,5 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
   test checks against the installed Streamlit. After a Streamlit upgrade, recheck the presets in a
   browser.
 - Keep Streamlit out of the engine, CLI and `rockflow/workspace.py`. The
-  dashboard's AppTest tests (`tests/test_dashboard_app.py`) skip without
+  dashboard's AppTest tests (`tests/test_dashboard_app.py`, `tests/test_project_board.py`) skip without
   Streamlit; after dashboard changes, run them in an environment that has it.

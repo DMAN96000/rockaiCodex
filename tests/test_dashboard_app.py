@@ -5,6 +5,7 @@ module launcher execute it, and once from the notebook's two-line entry point, a
 App runs it. Skipped when Streamlit is not installed: the engine and its tests never need it. Model
 replies are scripted (a test double); Git, checks, review records and acceptance are real.
 """
+import html
 import importlib.util
 import json
 import os
@@ -63,6 +64,7 @@ class DashboardAppTests(unittest.TestCase):
         self.AppTest = AppTest
         self.at = self.make_app()
         self.run_app()
+        self.click(key="all-project-pantry-planner")  # The board is the first page.
 
     def make_app(self):
         """The dashboard as `streamlit run rockflow/dashboard/app.py` executes it."""
@@ -100,15 +102,24 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual([e.value for e in self.at.exception], [])
 
     def page(self):
-        return "\n".join(m.value for m in [*self.at.subheader, *self.at.markdown])
+        return "\n".join([m.value for m in [*self.at.subheader, *self.at.markdown]] + self.written())
+
+    def written(self, tag=None):
+        """The text of what the dashboard writes itself, or only of its elements of one kind."""
+        bodies = [b.proto.body for b in self.blocks() if b.type == "html"]
+        if tag:
+            bodies = [found for body in bodies for found in re.findall(f"<{tag}[ >].*?</{tag}>", body, re.S)]
+        return [html.unescape(re.sub(r"<[^>]+>", " ", body)).strip() for body in bodies]
 
     def titles(self):
-        return [s.value.replace("\\", "") for s in self.at.subheader]
+        return [s.value.replace("\\", "") for s in self.at.subheader] + self.written("h1") + self.written("h2")
 
     def header(self):
+        """The panel's status line and the sentence below it that says what is happening."""
         heads = self.keyed("task-head")
-        return next((m.value for h in heads for m in self.blocks(h)
-                     if m.type == "markdown" and "●" in m.value), "")
+        line = next((m.value for h in heads for m in self.blocks(h) if m.type == "markdown" and "●" in m.value), "")
+        said = [b.proto.body for p in self.keyed("task-panel") for b in self.blocks(p) if b.type == "html" and "rf-line" in b.proto.body]
+        return "\n".join([line, *(html.unescape(re.sub(r"<[^>]+>", "", body)) for body in said)]) if line else ""
 
     def blocks(self, node=None):
         """Every element below node, in page order."""
@@ -142,14 +153,16 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.at.sidebar.children, {})
         self.assertEqual(len(self.keyed("topnav")), 1)
         self.assertEqual(self.menus(), ["pantry-planner", "Chats"])
+        self.assertEqual([b.label.replace("\\", "") for b in self.in_popover("pantry-planner", "all-project")],
+                         ["All projects", "pantry-planner  :gray[Nothing running]", "reading-room  :gray[Nothing running]"])
         # One row, in this order.
         bar = self.keyed("topnav")[0]
         controls = [b.key if b.type == "button" else b.proto.popover.label.replace("\\", "")
                     for b in self.blocks(bar) if b.type in ("popover", "button") and not (b.type == "button" and any(
                         b in self.blocks(menu) for menu in self.at.get("popover")))]
-        # Reviews is below the composer here. The sample header change moves it into this row, and may.
+        # Reviews is beside the message box here. The sample header change moves it into this row, and may.
         controls = [key for key in controls if key != "open-reviews"]
-        self.assertEqual(controls, ["pantry-planner", "Chats", "new-conversation", "toggle-run", "compact-run", "open-settings"])
+        self.assertEqual(controls, ["home", "pantry-planner", "Chats", "new-conversation", "copy-off", "open-settings"])
         self.assertEqual(self.keyed("conversation-bar") + self.keyed("project-tabs"), [])
         self.assertTrue(self.in_popover("pantry-planner", "open-notes"))
         self.click(key="all-project-reading-room")  # The menu is named after the project that is open.
@@ -187,7 +200,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("**Option ", self.page())
 
     def project_names(self):
-        return [b.label.replace("\\", "") for b in self.buttons("all-project-")]
+        return [b.label.replace("\\", "").partition("  :gray[")[0] for b in self.buttons("all-project-")]
 
     def test_project_selection_and_conversations_resume(self):
         self.assertEqual(self.project_names(), ["pantry-planner", "reading-room"])
@@ -203,9 +216,9 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("reading-room", self.at.chat_input(key="composer").placeholder)
         self.click(key="all-project-pantry-planner")
         self.assertIn("**Answered**", self.header())  # The project's most recent conversation opens again.
-        self.click("New Chat", key="new-conversation")
+        self.click("New chat", key="new-conversation")
         self.assertEqual(self.header(), "")
-        self.assertIn("What would you like to do", self.titles()[0])
+        self.assertIn("What would you like to do?", self.titles())
         self.click(title)
         self.assertIn("**Answered**", self.header())
         reloaded = self.make_app()  # A new browser session resumes it too.
@@ -244,12 +257,12 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.buttons("history-"), [])
         self.chats()[-1].click().run()
         self.assertIn("**Candidate ready**", self.header())
-        self.assertEqual(len(self.keyed("workspace")), 1)
+        self.assertEqual(len(self.keyed("project-page")), 1)
         self.click(key=self.buttons("answer-details-")[0].key)  # The first task of that chat, not its latest one.
         self.assertEqual(self.at.session_state["detail"], "answer")
 
     def copied(self):
-        """The text the Run panel's Copy all button copies."""
+        """The text each Copy all button on the page copies, the top bar's first."""
         found = [frame.proto.srcdoc for frame in self.at.get("iframe") if 'id="copy-all"' in frame.proto.srcdoc]
         return [json.loads(re.search(r"const text = (.*);\n", source)[1]) for source in found]
 
@@ -267,7 +280,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("Holds project code", self.at.get("iframe")[0].proto.srcdoc)
         before = text
         self.click(key="toggle-details")
-        self.assertEqual(set(self.copied()), {before})  # Also in Details, for a page too narrow for the panel.
+        self.assertEqual(set(self.copied()), {before})  # Also in Details, for the task shown there.
 
     def test_copied_text_cannot_leave_its_script(self):
         path = "</script><script>alert(1)</script>\u2028<!--"
@@ -283,7 +296,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("Project notes · pantry-planner", self.titles())
         self.assertIn("**Decisions**", self.page())
         self.assertIn("Only the same recipe counts", self.page())
-        self.assertTrue(self.keyed("drawer") and self.keyed("timeline"))
+        self.assertTrue(self.keyed("drawer") and self.keyed("conversation"))
         self.click(key="close-notes")
         self.assertEqual((self.at.session_state["sheet"], self.keyed("drawer")), (None, []))
 
@@ -294,16 +307,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(self.at.session_state["detail"], "answer")
         self.click(key="close-sheet")
         self.assertFalse(self.keyed("drawer"))
-        self.assertTrue(self.keyed("run-rail"))
-
-    def test_run_panel_can_be_hidden_without_losing_the_conversation(self):
-        self.say(scripted.ASK)
-        self.click(key="toggle-run")
-        self.assertFalse(self.keyed("run-rail"))
-        self.assertTrue(self.keyed("timeline") and self.keyed("dock"))
-        self.click(key="toggle-run")
-        self.assertTrue(self.keyed("run-rail"))
-        self.assertIn("**Answered**", self.header())
+        self.assertTrue(self.keyed("task-panel") and self.keyed("checks-panel"))
 
     def test_composer_follows_the_task_and_locks_while_working(self):
         composer = lambda: self.at.chat_input(key="composer")  # noqa: E731
@@ -352,7 +356,7 @@ class DashboardAppTests(unittest.TestCase):
                 self.assertTrue(current["live"])
                 self.assertTrue(current["detail"])
                 self.assertIn("**Birch Large**", self.header())
-                self.assertIn(V.md(current["detail"].split(" · ")[0]), self.header())
+                self.assertIn(current["detail"].split(" · ")[0], self.header())
                 self.assertTrue(self.at.chat_input(key="composer").disabled)
             finally:
                 gate.set()
@@ -983,6 +987,7 @@ class DashboardAppTests(unittest.TestCase):
         """A freshly started dashboard: new session, nothing kept from the earlier one."""
         self.at = self.make_app()
         self.run_app()
+        self.click(key="all-project-pantry-planner")
 
     def open_changes(self):
         """Open Changes and return (page text, code blocks, each download offered as (file name, bytes))."""
@@ -1117,8 +1122,6 @@ class DashboardAppTests(unittest.TestCase):
         self.click("Implement option 2")
         self.wait()
         self.click(key="toggle-details")
-        self.assertEqual([b.key for b in self.buttons("rail-entry-")],
-                         ["rail-entry-" + key for key in ("plan", "changes", "checks", "review", "decision")])
         expected = {"plan": "Selected approach", "changes": "scale_recipe", "checks": "| `regression` | Passed |",
                     "review": "Two things to know", "proof": "No before/after test expected",
                     "decision": "Eligible for acceptance now", "process": "**Attempt 1**"}
@@ -1129,7 +1132,7 @@ class DashboardAppTests(unittest.TestCase):
                     l for e in self.at.get("html") for l in [str(e.proto)])
                 self.assertIn(text, shown)
         self.click(key="close-sheet")
-        self.click(key="rail-entry-checks")
+        self.click(key="panel-checks")
         self.assertTrue(self.keyed("drawer"))
         self.assertEqual(self.button(key="tab-checks").proto.type, "primary")
         self.assertIn("| `regression` | Passed |", self.page())
@@ -1302,8 +1305,8 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("Registration: The settings of this project cannot be read", captions())
 
     def test_appearance_applies_at_once_and_survives_a_restart(self):
-        self.assertNotIn("Live appearance", self.styles())  # Concept A is the native theme: no override CSS.
-        self.assertIn("--rf-paper: #f6f3ed;", self.styles())
+        self.assertIn("--rf-paper: #0b2a45;", self.styles())  # The default colors, which the native theme has too.
+        self.assertIn("--rf-accent: #ffb083;", self.styles())
         self.open_settings("appearance")
         self.click(key="preset-red")
         self.click(key="accent-amber")
@@ -1324,7 +1327,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(load(self.home / "appearance.json"), {"preset": "#204060", "accent": "#ff00ff"})
         self.click(key="preset-light")
         self.click(key="accent-teal")
-        self.assertNotIn("Live appearance", self.styles())
+        self.assertIn("--rf-paper: #f6f3ed;", self.styles())
 
     def test_projects_are_added_edited_unregistered_and_registered_again(self):
         app = self.root / "seed-tracker"
@@ -1476,7 +1479,8 @@ class DashboardAppTests(unittest.TestCase):
     def test_without_projects_settings_offer_to_add_one(self):
         save(self.home / "projects.json", {"projects": []})
         self.run_app()
-        self.assertIn("Open Settings with the gear", self.notices())
+        self.assertIn("Add a Git repository in Settings", self.page())
+        self.assertTrue(self.button("Add a project"))
         self.click(key="open-settings")
         self.assertTrue(self.button(key="project-add"))
 
@@ -1660,7 +1664,7 @@ class DashboardAppTests(unittest.TestCase):
             self.click(key=leave)
             self.assertEqual((opened(), toasts()), (["attach-png"], [V.ATTACH_MOVED]), leave)
             self.click(key=f"conv-{first}")
-        # Looking at Details or the Run panel is not leaving: the control stays as it was.
+        # Looking at Details is not leaving: the control stays as it was.
         self.click(key="attach-png")
         self.click(key="toggle-details")
         self.assertEqual((opened(), toasts()), (["attach-remove"], []))
@@ -1764,7 +1768,8 @@ class EntryPointTests(unittest.TestCase):
             with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(home)}):
                 at = AppTest.from_string(notebook_source(), default_timeout=60)
                 at.run()
-        self.assertEqual([b.label for b in at.button if (b.key or "").startswith("all-project-")], ["Reading room"])
+        self.assertEqual([b.label for b in at.button if (b.key or "").startswith("all-project-")],
+                         ["Reading room  :gray[Nothing running]"])
 
     def test_the_checkout_theme_is_what_streamlit_loads_from_its_working_directory(self):
         from rockflow.dashboard.theme import options
@@ -1778,16 +1783,18 @@ class EntryPointTests(unittest.TestCase):
 @unittest.skipUnless(HAS_STREAMLIT, "the optional dashboard needs Streamlit (developed against 1.50.0)")
 class AppearanceCouplingTests(unittest.TestCase):
     def test_colored_text_rules_match_the_installed_streamlit_palette(self):
-        """appearance.css recolors Streamlit's colored text by its inline light-base color: fail loudly if it moves."""
+        """appearance.css recolors Streamlit's colored text by its inline color, of the dark base this theme names and of
+        the light one: fail loudly if either moves."""
         import streamlit
         bundle = "".join(p.read_text(encoding="utf-8", errors="replace")
                          for p in (Path(streamlit.__file__).parent / "static" / "static" / "js").glob("index.*.js"))
         css = (ROOT / "rockflow" / "dashboard" / "appearance.css").read_text(encoding="utf-8")
         for name, hex_value in (("green90", "#158237"), ("orange95", "#e2660c"), ("red90", "#bd4043"),
-                                ("blue90", "#0054a3"), ("gray85", "#31333F")):
+                                ("blue90", "#0054a3"), ("gray85", "#31333F"), ("green50", "#5ce488"),
+                                ("orange60", "#ffbd45"), ("red60", "#ff6c6c"), ("blue60", "#3d9df3"), ("gray10", "#fafafa")):
             self.assertIn(f'{name}:"{hex_value}"', bundle)
             rgb = ", ".join(str(int(hex_value[i:i + 2], 16)) for i in (1, 3, 5))
-            self.assertIn(f"rgb{'a' if name == 'gray85' else ''}({rgb}", css)
+            self.assertIn(f"rgb{'a' if name.startswith('gray') else ''}({rgb}", css)
         for color, shade in (("green", "green90"), ("orange", "orange95"), ("red", "red90"), ("blue", "blue90")):
             self.assertIn(f"{color}TextColor:colors$2.{shade}", bundle)
         self.assertIn("grayTextColor:transparentize(colors$2.gray85", bundle)

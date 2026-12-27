@@ -27,7 +27,7 @@ from rockflow.git import GitRepo  # noqa: E402
 from rockflow.workspace import RUNNER, Workspace  # noqa: E402
 
 FEATURE = apps.INITIATIVES["feature_on_existing"]
-ACTIONS = ("test-review-", "review-", "continue-", "accept-", "do-", "rail-decision")
+ACTIONS = ("test-review-", "review-", "continue-", "accept-", "do-", "panel-")
 
 
 class Session:

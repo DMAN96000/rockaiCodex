@@ -219,27 +219,45 @@ off. The page uses system fonts and made no requests beyond the local server in
 testing. Keep the address local: the dashboard has no sign-in and can move the
 target branch.
 
-The page has one row of controls: the RockFlow title, the projects menu, which
-shows the open project's name, **Chats** and **New Chat**, with **Run panel** and
-the Settings gear to the right. The projects menu also opens the read-only
-project notes. Chats lists the selected project's conversations, and every
-earlier task is in its chat.
+The first page is the **project board**. Its headline counts what needs you and what runs. Each
+project has a card with its state, its present task, a bar with five parts (Plan, Change, Checks,
+Review, Ready) and one line on what is happening. **Open** opens the project; a finished change has
+**Open to review** instead. Accepting happens only inside the project. **Finished earlier** lists what
+was accepted recently.
 
-**Copy all** in the Run panel copies the whole run in one click, to paste into
+A project's page shows its present task: the time so far, the same bar, the start of the code change,
+and **Review and accept** once the change is ready. **See all changes** and **Details** open the
+evidence. Beside it, **Checks** lists the original code's tests, the new test before and after the
+change, and the full run, each with its recorded result. A check that did not run says so. The
+conversation, with its questions, options and approvals, is below. **Other projects** shows the rest
+with their state and switches to them. Switching never stops or restarts a task.
+
+**Stop** interrupts the task of that project only, as Ctrl+C does on the command line. The step under
+way ends first, which can take a few minutes for a model reply. What was done is kept, and **Continue**
+takes it up again.
+
+The bar at the top is the same on every page: RockFlow opens the board, the folder menu switches
+projects and opens the read-only project notes, then **Chats**, **New chat**, **Copy all for Copilot**
+and the Settings gear. The message box below it writes to the open project. On the board, choose the
+project beside it first; without one nothing is sent. Text you have not sent yet stays with its page
+until you send it or reload the browser.
+
+**Copy all for Copilot** copies the whole run in one click, to paste into
 another assistant for help: the request, questions and answers, plan, complete
 patch, check results with the output of what failed, review, proof, why it
-stopped and the troubleshooting bundle. It holds project code and test output.
+stopped and the troubleshooting bundle. On the board it copies the present task of
+every project, and **Copy all** on a card copies that project's. It holds project code and test output.
 Text that looks like a credential is masked, but that is a pattern match, so
 paste it only where the project's code is allowed. Very long parts are cut and
 say so. Where the page may not copy, the text is shown selected for Ctrl+C.
 
-**Settings > Appearance** has light and dark themes, accents and a color picker
+**Settings > Appearance** has the RockFlow colors, light and dark themes, accents and a color picker
 for a background and an accent of your own. Text stays readable: a picked color
 that would prevent it is made a little lighter or darker. Settings puts **Add project** and
 **Add model** before their respective lists. The composer shows the recorded
 model and step while work is running, once that information is available.
 
-**Reviews**, below the composer, opens four read-only presets. Choose
+**Reviews**, below the message box, opens four read-only presets. Choose
 **Simplify**, **Find bugs**, **Review UX** or **Check product fit**, and add
 an optional area, journey or app purpose. **Run review** starts a new review
 chat in the selected project using the composer’s model choice. With Automatic,
@@ -248,7 +266,7 @@ next steps in **Details**.
 
 The pilot reviews source. If a screenshot is staged in the composer, finish
 or remove it there before running a preset. A review can be clarified or
-retried in its own chat. Use **New Chat** for a separate request and **Reviews**
+retried in its own chat. Use **New chat** for a separate request and **Reviews**
 to run another preset.
 
 A finished change reads as one line each in the conversation: checks, review
@@ -305,7 +323,7 @@ same holds when the connection stops accepting screenshots while one is
 attached: the message box stays blocked, with the reason, until you remove the
 screenshot yourself. A screenshot stays with the project and conversation it
 was attached in. Leaving for another project or conversation removes it and
-says so, so it never reaches another project's runner. **New Chat** does the
+says so, so it never reaches another project's runner. **New chat** does the
 same, also from a draft that was never sent. Remove, sending, and leaving each
 release the uploaded file and its name from the dashboard server.
 
@@ -442,11 +460,10 @@ read-only.
 
 ### Settings
 
-The gear at the end of the top bar opens Settings in place of the
-conversation; **Back to conversation** returns to the same conversation, panel
-and model choice. Settings has four sections:
+The gear at the end of the top bar opens Settings over the
+page; **Close** returns to the same page, conversation and model choice. Settings has four sections:
 
-- **Appearance**: Light (the Concept A theme), Dark, Grey and Red background,
+- **Appearance**: RockFlow (the default), Light, Dark, Grey and Red background,
   and an accent color. A choice applies at once and is kept in
   `appearance.json` in the dashboard home. Streamlit's own configuration is not
   changed: the presets are CSS over the native theme, so a few native details

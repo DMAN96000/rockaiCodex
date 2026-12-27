@@ -889,7 +889,7 @@ class Dashboard(OrchardProject):
     def test_the_manual_checklist_stays_visible_but_accept_is_unavailable(self):
         with self.dashboard(SKIPPED_TEST) as (at, button, run):
             def shown():
-                return [m.value.replace(chr(92), "") for m in at.markdown]
+                return [m.value.replace(chr(92), "") for m in at.markdown] + [item.proto.body for item in at.get("html")]
 
             self.assertEqual((run["status"], run["proof_of_fix"]["status"]), ("ready", "manual_preview"), run.get("error"))
             self.assertTrue(any("A manual Preview check is listed: the UI behavior was not verified by automation" in text
