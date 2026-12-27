@@ -347,6 +347,8 @@ class WhatACallerLoses(unittest.TestCase):
                 ("a second name for it", ["out = {}", "rows = out['rows'] = []"], ["label(ts, rows)"], ["return out"], ""),
                 ("read by locals", [], ["title = label(ts)"], ["return '{title}'.format(**locals())"], ""),
                 ("a sorted one by position", ["out = [ts]"], ["out.append(label(ts))"], ["return sorted(out)[1]"], ""),
+                ("another name for it", ["out = []", "rows = out"], ["label(ts, rows)"], ["return out"], ""),
+                ("printed, and filled", ["out = []"], ["print(label(ts, out))"], ["return out"], ""),
                 ("what was printed", ["b = io.StringIO()"], ["with redirect_stdout(b):", "    label(ts)"], ["return b.getvalue()"],
                  "import io\nfrom contextlib import redirect_stdout\n"),
                 ("as many as there are places", ["out = [ts]"], ["out.append(label(ts))"], ["return '%s %s' % tuple(out)"], ""),
@@ -375,6 +377,23 @@ class WhatACallerLoses(unittest.TestCase):
             with self.subTest(name):
                 self.assertIs(self.only_removes(start + before + line + rest, line), expected)
 
+    def test_a_value_declared_outside_the_function(self):
+        use, more = "    label(ts, FOUND)\n", "\n\ndef more(t):\n    FOUND.append(t)\n"
+        page = "class Page:\n    rows{}\n\n    def fill(self, ts):\n        label(ts, self.rows)\n        return self.rows\n"
+        for name, body, gone, head, expected in (
+                ("of the module", "FOUND = []\n\n\ndef f(ts):\n" + use + "    return FOUND\n", use, "", False),
+                ("by a line of the module", "FOUND = {}\nlabel(FOUND)\n\n\ndef f(t):\n    return FOUND[t]\n", "label(FOUND)\n", "", False),
+                ("a local one of that name elsewhere", "FOUND = []\n\n\ndef f(ts):\n" + use + "    return FOUND\n\n\ndef g():\n"
+                 "    FOUND = []\n    FOUND.append(1)\n    return FOUND\n", use, "", False),
+                ("of the class", page.format(" = []"), "        label(ts, self.rows)\n", "", False),
+                ("of a data class", page.format(": list = field(default_factory=list)"), "        label(ts, self.rows)\n",
+                 "from dataclasses import field\n", False),
+                ("which other code fills", "FOUND = []\n\n\ndef f(ts):\n" + use + "    return FOUND\n" + more, use, "", True),
+                ("a fixed text", "NAME = 'tea'\n\n\ndef f():\n    print(label(NAME))\n    return NAME\n", "    print(label(NAME))\n", "", True),
+        ):
+            with self.subTest(name):
+                self.assertIs(self.only_removes(body, gone, head), expected)
+
     def test_only_the_line_of_the_feature_itself_is_missing(self):
         for name, before, line, after, head in (
                 ("one more line", ["out = [ts]"], ["out.append(label(ts))"], ["return ', '.join(out)"], ""),
@@ -393,6 +412,8 @@ class WhatACallerLoses(unittest.TestCase):
                 ("an optional value passed on", [], ["label(ts, other)"], ["return other"], ""),
                 ("a summary of a filled list", ["out = []", "for t in ts:", "    out.append(t)"], ["print(label(out))"], ["return out"], ""),
                 ("a value from other code", ["order = tidy(ts)"], ["print(label(order))"], ["return order"], ""),
+                ("an object only shown", ["page = Page(ts)"], ["print(label(page))"], ["return page"], ""),
+                ("a record with a zero only shown", ["s = {'name': ts, 'n': 0}"], ["print(label(s))"], ["return s"], ""),
                 ("a record with content", ["s = {'name': ts}"], ["print(label(s))"], ["return s"], ""),
                 ("a list made from another", ["out = [t for t in ts]"], ["print(label(out))"], ["return out"], ""),
                 ("a list nothing else reads", ["out = []"], ["label(ts, out)"], ["return ts"], ""),

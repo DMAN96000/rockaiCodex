@@ -609,12 +609,18 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         if new is not None and _stored(statement)[0] and any(isinstance(node, ast.Call) and getattr(
                 node.func, "id", None) in ("locals", "vars", "eval") for node in ast.walk(new)):
             return False  # It reads every name.
+        given, attributes = handed(statement, local)
+        if attributes & here[3]:
+            return False
         if new is not None:  # Whether the removed code was given an empty value to fill.
-            given, attributes = handed(statement, local)
+            given |= {value.id for node in ast.walk(new) if isinstance(node, ast.Assign) for target, value in _given(node)
+                      if getattr(target, "id", None) in given and isinstance(value, ast.Name) and value.id in local}
+            made = "shown" if isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call) and not names_removed(
+                statement.value.func, local) else True
             twice = {target.id for node in ast.walk(new) if isinstance(node, ast.Assign) and len(node.targets) > 1  # Two names for one.
                      for target, value in _given(node) if isinstance(target, ast.Name) and _empty(value, True)}
-            if attributes & here[3] or given & twice or "self" in given and "self" not in attributes and here[3] or any(
-                    not _has_content(new, name, made=True) or _emptied(new, name) for name in given & _reads(new)):
+            if given & twice or "self" in given and "self" not in attributes and here[3] or any(
+                    not _has_content(new, name, made) or _emptied(new, name) for name in given & _reads(new)):
                 return False
         inner = [part for part in ast.iter_child_nodes(statement) if isinstance(part, (ast.stmt, ast.ExceptHandler))]
         if inner:
@@ -683,7 +689,7 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
 
     def handed(code, local):
         """The local names something removed is given as they are, or by a method or attribute of theirs, so that it can fill
-        them; and those attributes, with "self" among them if it is given no more than its attributes."""
+        them; and those attributes and names of the module, with "self" among them if it is given no more than its attributes."""
         found, attributes, whole = set(), set(), False  # What a "with" is about can take what the code in it prints.
         for part in ast.walk(code):
             if isinstance(part, (ast.With, ast.AsyncWith)):
@@ -692,7 +698,9 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
                 part.func, local) else []
             while waiting:
                 item = waiting.pop()
-                if isinstance(item, ast.Name) and item.id in local:
+                if isinstance(item, ast.Name) and item.id not in local:
+                    attributes.add(item.id)
+                elif isinstance(item, ast.Name):
                     found.add(item.id)
                     whole = whole or item.id == "self"
                 elif isinstance(item, ast.Attribute):
@@ -700,8 +708,8 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
                     root = item
                     while isinstance(root, (ast.Attribute, ast.Subscript)):
                         root = root.value
-                    if isinstance(root, ast.Name) and root.id in local:
-                        found.add(root.id)
+                    if isinstance(root, ast.Name):
+                        (found if root.id in local else attributes).add(root.id)
                 elif isinstance(item, (ast.Subscript, ast.Starred)):
                     waiting.append(item.value)
                 elif isinstance(item, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.IfExp, ast.BoolOp)):
@@ -918,6 +926,8 @@ def _empty(value, made=False):
         return False
     name = getattr(value.func, "attr", getattr(value.func, "id", ""))
     given = [*value.args, *(word.value for word in value.keywords)]
+    if made and any(word.arg == "default_factory" for word in value.keywords):
+        return True  # A field of a data class.
     if made and name not in _PLAIN and (name[:1].isupper() or any(  # An object may start empty whatever it is given.
             _empty(part, made) and (name in _MAKING | {"fromkeys"} or not isinstance(part, ast.Constant)) for part in given)):
         return True
@@ -933,9 +943,10 @@ def _has_content(function, name, made=False):
     it before that, in whatever kind of statement, is a use.
 
     made: for a value that is only handed over. Then a plain number, text or None is no empty value: nothing can fill it.
+    "shown": what the code it is handed to makes of it is printed, so only a value with nothing in it at all is empty.
     """
     def empty(value):
-        return _empty(value, made) and not (made and isinstance(value, ast.Constant))
+        return _empty(value, made is True) and not (made and isinstance(value, ast.Constant))
 
     args = function.args
     places = [*args.posonlyargs, *args.args]
@@ -1004,22 +1015,36 @@ def _emptied(function, name):
 
 
 def _never_filled(module):
-    """The attributes this file gives an empty value and reads, and to which no code in it gives any content."""
+    """The attributes, and the names of the module or a class, that this file gives an empty value and reads, and to which
+    no code in it gives any content."""
     empty, filled, read = set(), set(), set()
-    for node in ast.walk(module):
+
+    def visit(node, local):
+        if isinstance(node, _FUNCTIONS):
+            shared = {name for part in ast.walk(node) if isinstance(part, ast.Global) for name in part.names}
+            local = (local or frozenset()) | (_stored(node)[0] | {
+                part.arg for part in ast.walk(node.args) if isinstance(part, ast.arg)}) - shared
+
+        def known(part):
+            """The name or attribute this is, unless only the function around it has it."""
+            return part.attr if isinstance(part, ast.Attribute) else part.id if isinstance(part, ast.Name) and part.id not in (
+                local or ()) else None
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             for target, value in _given(node):
-                if isinstance(target, ast.Attribute):
-                    (empty if _empty(value, True) else filled).add(target.attr)
-                elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Attribute):
-                    filled.add(target.value.attr)
-        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute):
-            filled.add(node.target.attr)
-        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            read.add(node.attr)
-            if node.attr in _ADDING and isinstance(node.value, ast.Attribute):
-                filled.add(node.value.attr)
-    return (empty & read) - filled
+                if isinstance(target, ast.Subscript):
+                    filled.add(known(target.value))
+                elif not isinstance(target, ast.Name) or not isinstance(value, ast.Constant):
+                    (empty if _empty(value, True) else filled).add(known(target))
+        elif isinstance(node, ast.AugAssign):
+            filled.add(known(node.target))
+        elif isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
+            read.add(known(node))
+            if isinstance(node, ast.Attribute) and node.attr in _ADDING:
+                filled.add(known(node.value))
+        for part in ast.iter_child_nodes(node):
+            visit(part, local)
+    visit(module, None)
+    return (empty & read) - filled - {None}
 
 
 def _is_list(function, name):
