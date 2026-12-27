@@ -160,6 +160,9 @@ def _loads(module):
         if isinstance(node, ast.ImportFrom):
             names.update({alias.asname: LOADERS[alias.name] for alias in node.names if alias.asname and alias.name in LOADERS})
 
+    many = {"__import__"} | {alias.asname for node in ast.walk(module) if isinstance(node, ast.ImportFrom)
+                             for alias in node.names if alias.name == "__import__"}
+
     def loader(node):
         return names.get(node.id) if isinstance(node, ast.Name) else LOADERS.get(node.attr) if isinstance(node, ast.Attribute) else None
     read, loaded = set(), []
@@ -169,7 +172,7 @@ def _loads(module):
         if isinstance(node, ast.Call) and loader(node.func):
             said = node.args[:loader(node.func)]
             # __import__ with more than a name can load parts of what it names.
-            whole = "__import__" not in (getattr(node.func, "id", ""), getattr(node.func, "attr", "")) or len(node.args) == 1 and not node.keywords
+            whole = not many & {getattr(node.func, "id", ""), getattr(node.func, "attr", "")} or len(node.args) == 1 and not node.keywords
             if whole and len(said) == loader(node.func) and all(isinstance(arg, ast.Constant) and isinstance(arg.value, str)
                                                       and not arg.value.startswith(".") for arg in said):
                 read.add(node.func)

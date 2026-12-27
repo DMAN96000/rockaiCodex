@@ -101,6 +101,66 @@ class Outcomes(Case):
         self.assertIn("closed", row["output"])
         self.assertTrue(row["assertion_sites"])
 
+    def test_a_second_run_that_contradicts_the_first_answers_nothing(self):
+        """The first run is the evidence. The second only names what a printed line hid, and only when nothing differs."""
+        source = ("import os\nimport sys\nimport unittest\n\n\nclass Counts(unittest.TestCase):\n    @classmethod\n"
+                  "    def setUpClass(cls):\n        cls.again = os.path.exists(FLAG)\n        open(FLAG, 'w').close()\n\n"
+                  "    def test_a(self):\n        A\n\n    def test_b(self):\n        B\n\n"
+                  "    def test_c(self):\n        print('loading', flush=True)\n")
+        for name, a, b, code in (
+                ("another one fails", "self.assertTrue(self.again)", "self.assertFalse(self.again)", 1),
+                ("a skip becomes a pass", "self.again or self.skipTest('no')", "pass", 0),
+                ("buffering fails a sound one", "self.assertIs(sys.stdout, sys.__stdout__)", "self.fail()", 1)):
+            for workers in ({}, dict(workers=1)):
+                with self.subTest(name, **workers):
+                    self.root = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+                    row = self.only(source.replace("FLAG", repr(str(self.root / "ran"))).replace("  A\n", f"  {a}\n").replace(
+                        "  B\n", f"  {b}\n"), **workers)
+                    self.assertEqual((row["code"], row["inventory_complete"], row["verified"]), (code, False, False))
+                    self.assertNotIn("test_counts.Counts.test_c", row["unittest_outcomes"])
+                    first = row["unittest_outcomes"]["test_counts.Counts.test_a"]["status"]
+                    self.assertEqual(first.split()[0], {"another one fails": "FAIL", "a skip becomes a pass": "skipped"}.get(name, "ok"))
+
+    def test_a_listed_failure_is_never_replaced(self):
+        """Also when the test printed a line that reads like its own result, so that its row alone says nothing."""
+        source = ("import os\nimport unittest\n\n\nclass Counts(unittest.TestCase):\n    @classmethod\n"
+                  "    def setUpClass(cls):\n        cls.again = os.path.exists(FLAG)\n        open(FLAG, 'w').close()\n\n"
+                  "    def test_a(self):\n        print('\\ntest_a (test_counts.Counts) ... ok', flush=True)\n"
+                  "        self.assertTrue(self.again)\n\n"
+                  "    def test_b(self):\n        print('loading', flush=True)\n        self.assertFalse(self.again)\n")
+        for workers in ({}, dict(workers=1)):
+            with self.subTest(**workers):
+                self.root = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+                row = self.only(source.replace("FLAG", repr(str(self.root / "ran"))), **workers)
+                self.assertEqual((row["code"], row["inventory_complete"]), (1, False))
+                self.assertNotEqual(row["unittest_outcomes"]["test_counts.Counts.test_a"]["status"], "ok")
+
+    def test_a_printed_traceback_does_not_move_the_place_of_a_failure(self):
+        source = self.PRINTS + ("\n    def test_place(self):\n        import traceback\n        try:\n            raise ValueError\n"
+                                "        except ValueError:\n            traceback.print_exc()\n        self.assertEqual(1, 2)\n")
+        row = self.only(source.replace("        self.assertEqual(1 + 1", "        print('x', flush=True)\n        self.assertEqual(1 + 1"))
+        line = source.replace("        self.assertEqual(1 + 1", "        print('x', flush=True)\n        self.assertEqual(1 + 1"
+                              ).splitlines().index("        self.assertEqual(1, 2)") + 1
+        self.assertTrue(row["inventory_complete"], row.get("inventory_diagnostic"))
+        self.assertIn(("tests/test_counts.py", line, "test_place"), [
+            tuple(place) for places in row["assertion_sites"].values() for place in places])
+        self.assertNotIn("Stdout:", row["output"])
+
+    def test_both_runs_share_the_one_time_limit(self):
+        row = self.only(self.prints("__import__('time').sleep(2); print('x', flush=True)"), timeout=3)
+        self.assertEqual((row["code"], row["inventory_complete"]), (0, False))
+        self.assertLess(row["elapsed_seconds"], 4)
+
+    def test_a_command_that_does_not_list_its_tests_is_run_once(self):
+        ran, actual = [], LocalRunner.run
+
+        def run(runner, check, cwd, **options):
+            ran.append(check.argv)
+            return actual(runner, check, cwd, **options)
+        with patch.object(LocalRunner, "run", run):
+            self.only(PASSING, argv=["{python}", "-m", "unittest", "tests/test_counts.py"])
+        self.assertEqual(len(ran), 1)
+
     def test_a_suite_whose_results_show_is_run_once(self):
         ran, actual = [], LocalRunner.run
 
@@ -115,7 +175,7 @@ class Outcomes(Case):
         """A test that needs the real output stream, or anything that differs: the second run answers nothing."""
         row = self.only(self.prints("print('loading', sys.stdout.fileno(), flush=True)"))
         self.assertEqual((row["code"], row["result"], row["verified"]), (0, "incomplete_collection", False))
-        self.assertIn("once more", row["inventory_diagnostic"])
+        self.assertIn("did not settle it", row["inventory_diagnostic"])
 
     def test_a_test_that_never_reports_stays_missing(self):
         source = self.prints("self._outcome.result.addSuccess = lambda test: None")
