@@ -6,6 +6,7 @@ tests make them meet at a barrier, so nothing here depends on timing.
 from pathlib import Path
 import importlib.util
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -16,7 +17,7 @@ from fixture_review import approve_scripted_candidates
 
 from example.dashboard import fixture, scripted
 from rockflow import capacity, engine, release
-from rockflow.core import LocalRunner, Stop, load, save
+from rockflow.core import LocalRunner, Stop, load, lock, save
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER, TaskRunner, Workspace
 
@@ -81,6 +82,30 @@ class TwoProjects(unittest.TestCase):
 
     def run_of(self, chat):
         return self.ws.view(chat, self.runner)["turns"][-1]["run"]
+
+
+class Locks(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "Only a forked program has a copy of the lock")
+    def test_a_program_just_starting_for_another_project_does_not_keep_a_lock(self):
+        """Between fork and exec a new program has a copy of every open file of this process, that of the lock too."""
+        with tempfile.TemporaryDirectory() as folder:
+            path, started = Path(folder) / "run.lock", Path(folder) / "started"
+
+            def slowly():
+                started.touch()
+                time.sleep(1.5)
+            other = threading.Thread(target=lambda: subprocess.run(["true"], preexec_fn=slowly, check=True))
+            with lock(path):
+                other.start()
+                while not started.exists():
+                    time.sleep(0.01)
+                with self.assertRaises(Stop):
+                    with lock(path):
+                        pass
+            with lock(path):
+                pass
+            self.assertTrue(other.is_alive())
+            other.join()
 
 
 class SideBySide(TwoProjects):

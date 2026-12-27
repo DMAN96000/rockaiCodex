@@ -90,7 +90,12 @@ def lock(path):
                 fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise Stop(f"Already active in {path.parent}") from exc
-        yield
+        try:
+            yield
+        finally:
+            if os.name != "nt":
+                # Closing alone is not enough: a program another thread is just starting has a copy of the file until it runs.
+                fcntl.flock(stream, fcntl.LOCK_UN)
 
 
 class Record:
