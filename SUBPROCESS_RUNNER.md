@@ -181,8 +181,9 @@ How a reply that cannot be used is handled:
     503, 504 or 529 (overloaded) is read as the provider being temporarily unavailable. It is retried
     after a 2 second wait, then a 5 second wait.
   - Nothing else is retried automatically: other statuses (including 400, 401,
-    403 and 501), a named cause such as `invalid_api_key` or
-    `permission_denied`, a non-zero exit without such a status, a runner ended
+    403 and 501), a cause RockFlow knows by its code (`invalid_api_key`,
+    `permission_denied`, `insufficient_quota`, `context_length_exceeded` and
+    the like; an unknown code beside a temporary status is retried), a non-zero exit without such a status, a runner ended
     by a signal, a rate limit or exhausted quota (these stop and wait for you,
     as before), and an invalid reply (corrected with a changed request).
   - Each temporary failure, whether it was retried, and the final cause are
