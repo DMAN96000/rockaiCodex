@@ -13,7 +13,8 @@ from unittest.mock import patch
 from rockflow import behavior_examples
 from rockflow.core import load, save
 from rockflow.dashboard import view
-from test_everyday_tasks import ORDERS, TESTS, Engineer, EverydayTasks, edit, tested
+import test_everyday_tasks as everyday
+from test_everyday_tasks import ORDERS, Engineer, edit, tested
 from test_verification_workflow import approval
 
 REQUEST = "An order of exactly 50 is charged shipping. It should ship free."
@@ -43,7 +44,7 @@ class Reviewer(Engineer):
         return reply
 
 
-class Shop(EverydayTasks):
+class Shop(everyday.EverydayTasks):
     test_every_task_finishes_in_either_wording = None
 
     def run_fix(self, *edits, judge=confirmed, request=REQUEST):
