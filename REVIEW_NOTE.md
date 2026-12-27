@@ -1,14 +1,26 @@
 # Review note: the project board and a dashboard for each project
 
 - **Branch:** `review/rockflow-dashboard-dec27`, on `3db3ffe466e8b1b05acc48b438a58701790d51f3` of `review/rockflow-performance-dec27`.
-- **Code commit:** `9fdfe3ed9706d6f6b98874ab5790d6bfa6e0364d`, tree `754118f57b968d4cb94450616b58f7957c0151f2`. Later commits change only this file, `README.md` and `VERIFICATION.md`.
+- **Tested code commit:** `9fdfe3ed9706d6f6b98874ab5790d6bfa6e0364d`, tree `754118f57b968d4cb94450616b58f7957c0151f2`. Later commits change only `tests/browser_release.py`,
+  `README.md`, `VERIFICATION.md` and this file, and merge `5cfc929`, the performance branch's final notes.
+- **Status: READY FOR REVIEW.**
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 - The note of the performance branch is `REVIEW_NOTE.md` at `3db3ffe466e8b1b05acc48b438a58701790d51f3`.
 
 ## Tests on the code commit
 
-**STILL RUNNING. No result is claimed here yet.** The full suite and the seven `tests/browser_*.py` scripts run on a clean copy of the
-code commit with Python 3.9.25, Streamlit 1.50.0 and Git 2.25.1. The counts go here when they finish.
+| Command | Environment | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1846 | 0 | 0 |
+| seven `tests/browser_*.py` scripts in Chromium | same | 14 | 0 | 0 |
+
+- Two of the 1846 were skipped at first because the test environment had no `wheel`. They passed once it was installed.
+- The self-update rehearsal failed on the code commit: it still pressed a button that **Review and accept** no longer needs. The
+  script was corrected in `125e83a` and passed when run again. No code of the page changed for it.
+- The first full run also had one failure, in `test_subprocess_adapter`: two tests running side by side shared one temporary folder.
+  With a folder for each it passes.
+- The offline smoke and its check exit 0. The two demos and the conversation replay exit 2, as on the base: they stop at an approval.
+- Not run on the final code: the whole suite on Python 3.13. There only `test_project_board.Records` and `.Stopping` ran: 21 passed.
 
 ## What changed
 
