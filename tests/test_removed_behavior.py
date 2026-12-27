@@ -335,6 +335,18 @@ class WhatACallerLoses(unittest.TestCase):
                 ("empty when missing", ["if other is None:", "    other = []"], ["label(ts, other)"], ["return other"], ""),
                 ("an attribute just emptied", ["ts.rows = []"], ["label(ts.rows)"], ["return ts.rows"], ""),
                 ("an object with one", ["ts.rows = []"], ["label(ts)"], ["return ts.rows"], ""),
+                ("two attributes just emptied", ["ts.rows, ts.count = [], 0"], ["label(ts.rows)"], ["return ts.rows"], ""),
+                ("an attribute cleared", ["ts.rows.clear()"], ["label(ts.rows)"], ["return ts.rows"], ""),
+                ("empty groups", ["out = {t: [] for t in ts}"], ["label(ts, out)"], ["return out"], ""),
+                ("empty rows", ["out = [[] for t in ts]"], ["label(ts, out)"], ["return out"], ""),
+                ("zeros by name", ["out = {t: 0 for t in ts}"], ["label(ts, out)"], ["return out"], ""),
+                ("a record made by a call", ["out = dict(name=ts, bad=[])"], ["label(out)"], ["return out['bad']"], ""),
+                ("zeros made by a call", ["out = dict.fromkeys(ts, 0)"], ["label(out)"], ["return out"], ""),
+                ("an object with an empty list", ["out = Page(ts, [])"], ["label(out)"], ["return out.rows"], ""),
+                ("an object that may start empty", ["out = Page(ts)"], ["label(out)"], ["return out.rows"], ""),
+                ("a second name for it", ["out = {}", "rows = out['rows'] = []"], ["label(ts, rows)"], ["return out"], ""),
+                ("read by locals", [], ["title = label(ts)"], ["return '{title}'.format(**locals())"], ""),
+                ("a sorted one by position", ["out = [ts]"], ["out.append(label(ts))"], ["return sorted(out)[1]"], ""),
                 ("what was printed", ["b = io.StringIO()"], ["with redirect_stdout(b):", "    label(ts)"], ["return b.getvalue()"],
                  "import io\nfrom contextlib import redirect_stdout\n"),
                 ("as many as there are places", ["out = [ts]"], ["out.append(label(ts))"], ["return '%s %s' % tuple(out)"], ""),
@@ -347,6 +359,21 @@ class WhatACallerLoses(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertFalse(self.leaves(before, line, after, head))
+
+    def test_an_attribute_another_method_reads(self):
+        start = "class Shelf:\n    def __init__(self, names):\n        self.names = names\n        self.rows = []\n"
+        read = "\n    def all(self):\n        return self.rows\n"
+        fill = "\n    def add(self, row):\n        self.rows.append(row)\n"
+        for name, line, rest, expected in (
+                ("only the removed code filled it", "        label(names, self.rows)\n", read, False),
+                ("through the object", "        label(self)\n", read, False),
+                ("in another method", "    def fill(self):\n        print('Filling')\n@        label(self.names, self.rows)\n", read, False),
+                ("other code fills it", "        label(names, self.rows)\n", fill + read, True),
+                ("another attribute", "        print(label(self.names))\n", read, True),
+        ):
+            before, at, line = line.rpartition("@")
+            with self.subTest(name):
+                self.assertIs(self.only_removes(start + before + line + rest, line), expected)
 
     def test_only_the_line_of_the_feature_itself_is_missing(self):
         for name, before, line, after, head in (
@@ -365,6 +392,9 @@ class WhatACallerLoses(unittest.TestCase):
                 ("a number nothing can fill", ["n = 0"], ["print(label(n))"], ["return n"], ""),
                 ("an optional value passed on", [], ["label(ts, other)"], ["return other"], ""),
                 ("a summary of a filled list", ["out = []", "for t in ts:", "    out.append(t)"], ["print(label(out))"], ["return out"], ""),
+                ("a value from other code", ["order = tidy(ts)"], ["print(label(order))"], ["return order"], ""),
+                ("a record with content", ["s = {'name': ts}"], ["print(label(s))"], ["return s"], ""),
+                ("a list made from another", ["out = [t for t in ts]"], ["print(label(out))"], ["return out"], ""),
                 ("a list nothing else reads", ["out = []"], ["label(ts, out)"], ["return ts"], ""),
         ):
             with self.subTest(name):

@@ -606,9 +606,16 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         """
         if not callers or isinstance(statement, _FUNCTIONS + (ast.ClassDef,)):
             return False
-        if new is not None and any(not _has_content(new, name, made=True) or _emptied(new, name)
-                                   for name in handed(statement, local) & _reads(new)):
-            return False  # The removed code was given an empty value to fill.
+        if new is not None and _stored(statement)[0] and any(isinstance(node, ast.Call) and getattr(
+                node.func, "id", None) in ("locals", "vars", "eval") for node in ast.walk(new)):
+            return False  # It reads every name.
+        if new is not None:  # Whether the removed code was given an empty value to fill.
+            given, attributes = handed(statement, local)
+            twice = {target.id for node in ast.walk(new) if isinstance(node, ast.Assign) and len(node.targets) > 1  # Two names for one.
+                     for target, value in _given(node) if isinstance(target, ast.Name) and _empty(value, True)}
+            if attributes & here[3] or given & twice or "self" in given and "self" not in attributes and here[3] or any(
+                    not _has_content(new, name, made=True) or _emptied(new, name) for name in given & _reads(new)):
+                return False
         inner = [part for part in ast.iter_child_nodes(statement) if isinstance(part, (ast.stmt, ast.ExceptHandler))]
         if inner:
             looped = looped or isinstance(statement, (ast.For, ast.While))
@@ -675,8 +682,9 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
                    for part in ast.walk(code))
 
     def handed(code, local):
-        """The local names something removed is given as they are, or by a method of theirs, so that it can fill them."""
-        found = set()  # What a "with" is about can take what the code in it prints.
+        """The local names something removed is given as they are, or by a method or attribute of theirs, so that it can fill
+        them; and those attributes, with "self" among them if it is given no more than its attributes."""
+        found, attributes, whole = set(), set(), False  # What a "with" is about can take what the code in it prints.
         for part in ast.walk(code):
             if isinstance(part, (ast.With, ast.AsyncWith)):
                 found |= {name for item in part.items for name in _reads(item.context_expr) & local}
@@ -686,11 +694,19 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
                 item = waiting.pop()
                 if isinstance(item, ast.Name) and item.id in local:
                     found.add(item.id)
-                elif isinstance(item, (ast.Attribute, ast.Subscript, ast.Starred)):
+                    whole = whole or item.id == "self"
+                elif isinstance(item, ast.Attribute):
+                    attributes |= {step.attr for step in ast.walk(item) if isinstance(step, ast.Attribute)}
+                    root = item
+                    while isinstance(root, (ast.Attribute, ast.Subscript)):
+                        root = root.value
+                    if isinstance(root, ast.Name) and root.id in local:
+                        found.add(root.id)
+                elif isinstance(item, (ast.Subscript, ast.Starred)):
                     waiting.append(item.value)
                 elif isinstance(item, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.IfExp, ast.BoolOp)):
                     waiting.extend(ast.iter_child_nodes(item))
-        return found
+        return found, attributes if whole else attributes | {"self"}
 
     def bare(value, local):
         """Whether this is a call of something removed and nothing else, or that for each item of a list."""
@@ -711,7 +727,7 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         within: this is what the removed code is given, or a condition, which may read values and clean up a text. own:
         the names this statement gives a new value, which it may read.
         """
-        path, imported, defined = here
+        path, imported, defined, _ = here
 
         def ours(name):
             return any("/".join(name.split(".")[:cut]) in removed.files for cut in range(1, name.count(".") + 2))
@@ -758,7 +774,7 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
                                              and not code.func.id.startswith("__")) and rest(code.func, *given))
 
     def uses_removed(statement, local):
-        path, imported, _ = here
+        path, imported, *_ = here
         for part in ast.walk(statement):
             if isinstance(part, ast.ImportFrom) and any(_defined(removed, f"{source(path, part)}.{a.name}") for a in part.names):
                 return len(part.names) == 1
@@ -866,7 +882,7 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
             f"{source(path, node)}.{alias.name}" if isinstance(node, ast.ImportFrom) else
             alias.name if alias.asname else alias.name.split(".")[0])
             for node in ast.walk(old) if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}, {
-            node.name for node in ast.walk(old) if isinstance(node, _FUNCTIONS + (ast.ClassDef,))}
+            node.name for node in ast.walk(old) if isinstance(node, _FUNCTIONS + (ast.ClassDef,))}, _never_filled(new)
         only = only and subset(old.body, new.body, new)
     return removed, only and bool(gone)
 
@@ -896,13 +912,19 @@ def _empty(value, made=False):
         return any(_empty(part, made) for part in value.values)
     if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult):
         return _empty(value.left, made) or _empty(value.right, made)
+    if made and isinstance(value, (ast.ListComp, ast.SetComp, ast.DictComp)):
+        return _empty(value.value if isinstance(value, ast.DictComp) else value.elt, made)
     if not isinstance(value, ast.Call):
         return False
     name = getattr(value.func, "attr", getattr(value.func, "id", ""))
+    given = [*value.args, *(word.value for word in value.keywords)]
+    if made and name not in _PLAIN and (name[:1].isupper() or any(  # An object may start empty whatever it is given.
+            _empty(part, made) and (name in _MAKING | {"fromkeys"} or not isinstance(part, ast.Constant)) for part in given)):
+        return True
     if not (name[:1].isupper() or name in _MAKING) or made and name in _PLAIN:
         return False
     return all(_empty(part) or made and isinstance(part, ast.Constant) or isinstance(part, ast.Name) and hasattr(builtins, part.id)
-               for part in [*value.args, *(word.value for word in value.keywords)])
+               for part in given)
 
 
 def _has_content(function, name, made=False):
@@ -937,9 +959,7 @@ def _has_content(function, name, made=False):
             if adds:
                 holds = True
             elif isinstance(node, (ast.Assign, ast.AnnAssign)) and name in _stored(node)[0]:
-                single = any(getattr(target, "id", None) == name for target in getattr(node, "targets", None) or [node.target])
-                values = [node.value] if single or not isinstance(node.value, (ast.Tuple, ast.List)) else node.value.elts
-                holds = node.value is not None and not any(map(empty, values))
+                holds = node.value is not None and not any(empty(value) for target, value in _given(node) if name in _stored(target)[0])
             elif isinstance(node, ast.If):
                 holds = all([after(node.body, holds), after(node.orelse, holds)])
             elif isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)):
@@ -957,16 +977,49 @@ def _has_content(function, name, made=False):
     return not used
 
 
+def _given(node):
+    """[(target, value)] of an assignment, each place of a written-out pair with its own value."""
+    pairs = [(target, node.value) for target in getattr(node, "targets", None) or [node.target]] if node.value else []
+    found = []
+    while pairs:
+        target, value = pairs.pop()
+        if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts):
+            pairs.extend(zip(target.elts, value.elts))
+        else:
+            found.append((target, value))
+    return found
+
+
 def _emptied(function, name):
-    """Whether this function gives an attribute or item of this name's value an empty value and reads it."""
+    """Whether this function gives an attribute or item of this name's value an empty value, or clears it, and reads it."""
     def of(node):
         root = node
         while isinstance(root, (ast.Attribute, ast.Subscript)):
             root = root.value
         return root is not node and getattr(root, "id", None) == name
     kept = {_dump(target).replace("Store()", "Load()") for node in ast.walk(function) if isinstance(node, (ast.Assign, ast.AnnAssign))
-            and node.value is not None and _empty(node.value, True) for target in getattr(node, "targets", None) or [node.target] if of(target)}
+            for target, value in _given(node) if of(target) and _empty(value, True)}
+    kept |= {_dump(node.value) for node in ast.walk(function) if isinstance(node, ast.Attribute) and node.attr == "clear" and of(node.value)}
     return bool(kept) and any(_dump(node) in kept for node in ast.walk(function) if isinstance(node, (ast.Attribute, ast.Subscript)))
+
+
+def _never_filled(module):
+    """The attributes this file gives an empty value and reads, and to which no code in it gives any content."""
+    empty, filled, read = set(), set(), set()
+    for node in ast.walk(module):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target, value in _given(node):
+                if isinstance(target, ast.Attribute):
+                    (empty if _empty(value, True) else filled).add(target.attr)
+                elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Attribute):
+                    filled.add(target.value.attr)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute):
+            filled.add(node.target.attr)
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            read.add(node.attr)
+            if node.attr in _ADDING and isinstance(node.value, ast.Attribute):
+                filled.add(node.value.attr)
+    return (empty & read) - filled
 
 
 def _is_list(function, name):
@@ -982,7 +1035,8 @@ def _by_position(function, name):
     def it(node):
         return isinstance(node, ast.Name) and node.id == name
     for node in ast.walk(function):
-        if isinstance(node, (ast.Subscript, ast.Starred)) and it(node.value):
+        if isinstance(node, (ast.Subscript, ast.Starred)) and (it(node.value) or isinstance(node.value, ast.Call) and any(
+                map(it, node.value.args))):
             return True
         if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("tuple", "zip", "enumerate") and any(map(it, node.args)):
             return True
