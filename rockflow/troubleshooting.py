@@ -23,7 +23,8 @@ PRIOR_DIFF = "prior candidate to reviewed tree"
 RUNNER_FAILURES = ("timeout", "process", "runner_failure", "rate_limit", "quota_exhausted", "context_limit",
                    "provider_unavailable")
 # Provider answers that are temporary by definition. A status outside this table is never retried on its own.
-TRANSIENT_STATUS = {408: "request timed out", 502: "bad gateway", 503: "service unavailable", 504: "gateway timed out"}
+TRANSIENT_STATUS = {408: "request timed out", 500: "internal server error", 502: "bad gateway", 503: "service unavailable",
+                    504: "gateway timed out", 529: "overloaded"}
 # Transport states an adapter reports for a failure it identified as temporary. Of these only provider_unavailable is
 # retried: a timeout is the adapter's own deadline, and the same request would meet it again.
 TEMPORARY_STATES = ("timeout", "provider_unavailable")

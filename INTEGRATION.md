@@ -371,7 +371,7 @@ for the operator. Ordinary adapter errors stop the model call sequence.
 The engine never guesses that an error was temporary: only `TemporaryFailure`
 is retried, unless its reported cause is the adapter's own deadline, within `temporary_retries`, and only the failed call is sent
 again. An adapter that sets `last_call = {"category": "provider_unavailable",
-"status_code": 503}` (any of 408, 502, 503, 504) before raising it gets a
+"status_code": 503}` (any of 408, 500, 502, 503, 504, 529) before raising it gets a
 2 second and then a 5 second wait between tries; no reported cause is retried
 at once. `"category": "timeout"` means the adapter's own deadline, which it can
 name with `"deadline_seconds"`: that call is never retried, because the same
