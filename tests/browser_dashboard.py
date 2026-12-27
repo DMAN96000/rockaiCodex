@@ -149,6 +149,7 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         expect(drawer).to_have_count(0)
         opener.click()
         expect(drawer).to_be_visible()
+        expect(button("close-sheet")).to_be_visible()  # Escape presses it, so it must be there.
         if width == 1440:  # On a narrow page the drawer covers the conversation.
             # A button beside the drawer does only its own work. Closing the drawer with the same click sent a second
             # request, which could cut off the first one: then nothing opened.

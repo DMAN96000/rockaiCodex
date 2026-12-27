@@ -3,25 +3,23 @@
 ## The project board and a dashboard for each project
 
 **READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
-`3db3ffe` of `review/rockflow-performance-dec27`. Branch `review/rockflow-dashboard-dec27`. Tested code commit
-`9fdfe3ed9706d6f6b98874ab5790d6bfa6e0364d`, tree `754118f57b968d4cb94450616b58f7957c0151f2`, from a clean clone. Model replies are scripted, projects fictional.
+`531992e` of `review/rockflow-performance-dec27`. Branch `review/rockflow-dashboard-dec27`. Tested code commit
+`e8b27d9b66eabe5d87e1f52b57b607f8901e6d6f`, tree `ebd73265663b80f8d8ab2c826167bc32f06b1d77`, from a clean clone. Model replies are scripted, projects fictional.
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1846 | 0 | 0 |
+| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1870 | 0 | 0 |
 | seven `tests/browser_*.py` scripts in Chromium | same | 14 | 0 | 0 |
 
-- Two of the 1846 were skipped at first because the test environment had no `wheel`. They passed once it was installed.
-- The self-update rehearsal failed on the code commit: it still pressed a button that **Review and accept** no longer needs. The
-  script was corrected in `125e83a` and passed when run again. No code of the page changed for it.
-- The first full run also had one failure, in `test_subprocess_adapter`: two tests running side by side shared one temporary folder.
-  With a folder for each it passes.
-- The offline smoke and its check exit 0. The two demos and the conversation replay exit 2, as on the base: they stop at an approval.
-- Not run on the final code: the whole suite on Python 3.13. There only `test_project_board.Records` and `.Stopping` ran: 21 passed.
+- One browser test, `browser_dashboard`, failed once on the code commit: it pressed Escape in the instant before the panel's close
+  button was there. It passed four of four reruns unchanged. The test now waits for the button, and passed twice more.
+- The offline smoke and its check exit 0. The two demos and the conversation replay exit 2 at the same place as on `531992e`.
+- Not run on the final code: the whole suite on Python 3.13. There only `test_outcomes` ran: 20 passed, 3 skipped (no Streamlit).
 
 | Test module | Shows |
 | --- | --- |
 | `test_project_board` | Each state and check row against real records; opening, switching, choosing a project, Copy all, Stop |
+| `test_outcomes` | What was accepted and what it took, against real records; nothing claimed without a record; the person's own record |
 | `browser_board` | Unsent text over switching; readable help and text in four color choices; 44 px, focus, no overflow at three widths |
 
 Tests changed on purpose, review findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
