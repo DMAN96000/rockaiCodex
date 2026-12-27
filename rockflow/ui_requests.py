@@ -97,6 +97,9 @@ _RELATIONS = (("onto the same row as", "same row"), ("on the same row as", "same
 _SIDE = {"above": -1, "before": -1, "below": 1, "after": 1, "next to": 0}
 _RELATION = re.compile(r"\b(" + "|".join(re.escape(words) for words, _ in _RELATIONS) + r")\b", re.I)
 _INSTEAD = re.compile(r"[,;]?\s*\b(?:in place of|instead of)\s+", re.I)
+_QUANTITY = re.compile(r"\s*[$€£]?\d")
+_CONTROL_WORD = re.compile(r"\b(?:buttons?|links?|menus?|toolbar|sidebar|toggles?|icons?|checkbox(?:es)?|dropdowns?|tabs?|shortcuts?|"
+                           r"controls?|widgets?)\b", re.I)
 _REPLACE_WITH = re.compile(r"^\s*replac(?:e|ing)\s+(.+?)\s+with\s+(.+)$", re.I)
 # Where a noun phrase ends: a relative clause, a coordinated clause or punctuation.
 _PHRASE_END = re.compile(r"\s*(?:[,;:]|\b(?:that|which|so|and|where|while|but|when|then|to be)\b).*$", re.I | re.S)
@@ -327,7 +330,8 @@ def parse(text):
                 relation = _RELATION.match(tail.strip())
                 if relation:
                     earlier = _place(relation.group(1), tail.strip()[relation.end():])
-                else:
+                elif not (_QUANTITY.match(tail) and re.search(r"\d", head) and not _CONTROL_WORD.search(sentence)):
+                    # "20 percent instead of 10" compares two values, not two controls.
                     replaced = tail
         relation = _RELATION.search(head)
         place = _place(relation.group(1), head[relation.end():]) if relation else None

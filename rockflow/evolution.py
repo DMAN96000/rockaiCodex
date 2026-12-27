@@ -70,6 +70,8 @@ _SKIPS = {"skip", "skipIf", "skipUnless", "skipTest", "SkipTest", "expectedFailu
 _UNSAFE_NAMES = _SKIPS | {"setattr", "delattr", "getattr", "exec", "eval", "compile", "globals", "locals", "vars", "exit", "quit",
                           "super", "breakpoint", "patch"}
 # Libraries that can put something in the place of a function for the rest of the suite, or end or skip it.
+# Python's own functions that can reach the program or a file without naming it. So can its names with underscores.
+_REACHING = {"eval", "exec", "compile", "open", "getattr", "setattr", "delattr", "globals", "locals", "vars"}
 _HELPERS = {"unittest", "mock", "functools", "sys", "builtins", "importlib", "operator", "ctypes", "gc", "inspect", "atexit", "signal"}
 _UNSAFE_ATTRIBUTES = _SKIPS | (_HELPERS - {"operator", "signal"}) | {"modules", "start", "update_wrapper", "wraps", "mro"}
 # What a named tuple offers, although it starts with an underscore.
@@ -553,9 +555,13 @@ def _segment(module, node):
     return (ast.get_source_segment(module.source.decode("utf-8"), node) or "").strip()
 
 
-def _removed_names(repo, base, tree, paths, entries, now):
+def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
     """(names, only): what the original's changed program files define at module level and the candidate defines or
-    imports nowhere in them, as {(file, name)}, and whether removing definitions is all the candidate does to them."""
+    imports nowhere in them, as {(file, name)}, and whether removing definitions is all the candidate does to them.
+
+    callers: also count statements that leave another function because they use something removed: they cannot stay.
+    Then everything else that leaves must be one of the removed definitions, or an import nothing uses any more.
+    """
     def names(module, imports=False):
         found = set()
         for node in module.body if not imports else ast.walk(module):
@@ -563,6 +569,8 @@ def _removed_names(repo, base, tree, paths, entries, now):
                 found.add(node.name)
             elif isinstance(node, ast.Assign):
                 found.update(target.id for target in node.targets if isinstance(target, ast.Name))
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                found.add(node.target.id)
             elif imports and isinstance(node, (ast.Import, ast.ImportFrom)):
                 found.update(alias.asname or alias.name for alias in node.names)
         return found
@@ -575,22 +583,95 @@ def _removed_names(repo, base, tree, paths, entries, now):
             return {item.value for item in statement.value.elts}
         return None
 
-    def subset(old, new):
+    def source(path, node):
+        """What an import statement of this file imports from, dotted."""
+        parts = PurePosixPath(path).parts[:-1]
+        return ".".join([*(parts[:len(parts) - node.level + 1] if node.level else ()), *filter(None, [node.module])])
+
+    def left_out(statement, local=frozenset()):
+        """Whether a statement cannot stay: it, or each statement in it, uses a removed definition."""
+        if not callers or isinstance(statement, _FUNCTIONS + (ast.ClassDef,)):
+            return False
+        inner = [part for part in ast.iter_child_nodes(statement) if isinstance(part, (ast.stmt, ast.ExceptHandler))]
+        if inner:
+            return all(isinstance(part, ast.stmt) and left_out(part, local) for part in inner)
+        path, imported = here
+        for part in ast.walk(statement):
+            if isinstance(part, ast.ImportFrom) and any(_defined(removed, f"{source(path, part)}.{a.name}") for a in part.names):
+                return len(part.names) == 1
+            chain, root = [], part
+            while isinstance(root, ast.Attribute):
+                chain.insert(0, root.attr)
+                root = root.value
+            if not isinstance(root, ast.Name) or not isinstance(getattr(part, "ctx", None), ast.Load) or root.id in local:
+                continue
+            if (not chain and (path, root.id) in gone) or (
+                    root.id in imported and _defined(removed, ".".join([imported[root.id], *chain]))):
+                return True
+        return False
+
+    def unused(alias, new):
+        """Whether an import may leave with the code that needed it: nothing in the candidate's file names it."""
+        name = alias.asname or alias.name.split(".")[0]
+        return not any(name in (getattr(part, "id", None), getattr(part, "value", None)) for part in ast.walk(new))
+
+    def may_leave(statement, module):
+        """Whether a statement of the module itself may be gone. module is the candidate's file, None inside a class."""
+        if not callers or left_out(statement):
+            return True
+        if module is None:
+            return False
+        if isinstance(statement, (ast.Import, ast.ImportFrom)):
+            return all(unused(alias, module) for alias in statement.names)
+        defined = names(ast.Module(body=[statement], type_ignores=[]))
+        return bool(defined) and all((here[0], name) in gone for name in defined)
+
+    def shorter_import(old, new, module):
+        """Whether new is this import without names nothing uses any more."""
+        if not (callers and module is not None and isinstance(old, ast.ImportFrom) and isinstance(new, ast.ImportFrom)
+                and (old.module, old.level) == (new.module, new.level)):
+            return False
+        kept = [_dump(alias) for alias in new.names]
+        return kept == [_dump(alias) for alias in old.names if _dump(alias) in kept] and all(
+            unused(alias, module) for alias in old.names if _dump(alias) not in kept)
+
+    def without_calls(old, new):
+        """Whether new is this function without statements that name something removed."""
+        if not (callers and isinstance(old, _FUNCTIONS) and type(old) is type(new) and old.name == new.name
+                and _signature(old) == _signature(new) and _same(old.decorator_list, new.decorator_list)):
+            return False
+        local = _stored(old)[0] | {part.arg for part in ast.walk(old) if isinstance(part, ast.arg)}
+        rest = iter(old.body)
+        for statement in new.body:
+            for candidate in rest:
+                if _dump(candidate) == _dump(statement):
+                    break
+                if not left_out(candidate, local):
+                    return False
+            else:
+                return False
+        return all(left_out(candidate, local) for candidate in rest)
+
+    def subset(old, new, module=None):
         rest = iter(old)
         for statement in new:
             for candidate in rest:
-                if _dump(candidate) == _dump(statement) or (
+                if _dump(candidate) == _dump(statement) or without_calls(candidate, statement) or (
                         isinstance(candidate, ast.ClassDef) and isinstance(statement, ast.ClassDef)
                         and candidate.name == statement.name and _same(candidate.bases, statement.bases)
                         and _same(candidate.decorator_list, statement.decorator_list) and subset(candidate.body, statement.body)):
                     break
                 if exported(candidate) is not None and exported(statement) is not None and exported(statement) <= exported(candidate):
                     break
+                if shorter_import(candidate, statement, module):
+                    break
+                if not may_leave(candidate, module):
+                    return False
             else:
                 return False
-        return True
+        return all(may_leave(candidate, module) for candidate in rest)
 
-    before, after, only = set(), set(), True
+    before, after, only, bodies = set(), set(), True, []
     for path in paths:
         if test_module(path) or "tests" in PurePosixPath(path).parts[:-1]:
             continue
@@ -603,45 +684,72 @@ def _removed_names(repo, base, tree, paths, entries, now):
             old, new = (bounded_parse(repo.git("cat-file", "blob", revision + ":" + path, max_stdout=300001) if path in files else b"")
                         for revision, files in ((base, entries), (tree, now)))
         except (SyntaxError, ValueError, RecursionError, MemoryError):
-            return set(), False
+            return _Removed(frozenset(), {}), False
         before |= {(path, name) for name in names(old)}
         after |= names(new, imports=True)
-        only = only and subset(old.body, new.body)
+        bodies.append((path, old, new))
     gone = {(path, name) for path, name in before if name not in after}
-    return _Removed(gone, entries), only and bool(gone)
+    removed = _Removed(gone, _by_suffix(entries))
+    for path, old, new in bodies if only else ():
+        here = path, {alias.asname or alias.name.split(".")[0]: (
+            f"{source(path, node)}.{alias.name}" if isinstance(node, ast.ImportFrom) else
+            alias.name if alias.asname else alias.name.split(".")[0])
+            for node in ast.walk(old) if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+        only = only and subset(old.body, new.body, new)
+    return removed, only and bool(gone)
 
 
-# names: {(file, name)} no longer defined. files: the original's tree, to tell which file an import means.
+def _by_suffix(entries):
+    """{every way an import can end that means a file: the files it can mean}, for the Python files of a tree."""
+    found = {}
+    for path in entries:
+        if path.endswith(".py"):
+            parts = path[:-len("/__init__.py")].split("/") if path.endswith("/__init__.py") else path[:-3].split("/")
+            for start in range(len(parts)):
+                found.setdefault("/".join(parts[start:]), []).append(path)
+    return found
+
+
+def _stored(code):
+    """(the names this code assigns, the names only a comprehension in it binds)"""
+    inside = {id(name) for node in ast.walk(code) if isinstance(node, ast.comprehension) for name in ast.walk(node.target)}
+    names = [node for node in ast.walk(code) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)]
+    return {node.id for node in names if id(node) not in inside}, {node.id for node in names if id(node) in inside}
+
+
+# names: {(file, name)} no longer defined. files: _by_suffix of the original's tree, to tell which file an import means.
 _Removed = namedtuple("_Removed", "names files")
 
 
-def _only_uses(module, function, removed):
-    """The removed names a test uses, when it uses nothing else of the program. Otherwise empty.
+def _defined(removed, dotted):
+    """The removed name this dotted reference reaches, or None."""
+    parts = dotted.split(".")
+    for cut in range(len(parts) - 1, 0, -1):
+        files = removed.files.get("/".join(parts[:cut]))
+        if files:
+            return parts[cut] if len(files) == 1 and (files[0], parts[cut]) in removed.names else None
+    return None
 
-    The first missing name stops the test, so nothing after it runs: any other use would be coverage lost unseen.
-    """
+
+def _uses(module, code, removed, stored=None):
+    """(the removed names this code of a test module uses, whether it uses anything else of the program, whether it
+    asserts). stored: the local names, when code is only a part of the function that has them."""
     imports = {}
-    for node in [*module.tree.body, *ast.walk(function)]:
+    for node in [*module.tree.body, *ast.walk(code)]:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 imports[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
         elif isinstance(node, ast.ImportFrom) and not node.level:
             imports.update({alias.asname or alias.name: f"{node.module}.{alias.name}" for alias in node.names})
-    stored = {n.id for n in ast.walk(function) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-
-    def defined(dotted):
-        """The removed name this dotted reference reaches, or None."""
-        parts = dotted.split(".")
-        for cut in range(len(parts) - 1, 0, -1):
-            tail = "/".join(parts[:cut])
-            files = [f for f in removed.files if any(f == tail + end or f.endswith("/" + tail + end) for end in (".py", "/__init__.py"))]
-            if files:
-                return parts[cut] if len(files) == 1 and (files[0], parts[cut]) in removed.names else None
-        return None
-
-    inner = {id(node.value) for node in ast.walk(function) if isinstance(node, ast.Attribute)}
-    used, asserts = set(), False
-    for node in ast.walk(function):
+    assigned, looped = _stored(code)
+    stored = assigned if stored is None else stored
+    # A name the module defines is not Python's own, whatever it is called, and a comprehension hides it only inside.
+    own = {n.name for n in module.tree.body if isinstance(n, _FUNCTIONS + (ast.ClassDef,))}.union(
+        *(_stored(n)[0] for n in module.tree.body if not isinstance(n, _FUNCTIONS + (ast.ClassDef,))), imports)
+    inner = {id(node.value) for node in ast.walk(code) if isinstance(node, ast.Attribute)}
+    used, other, asserts = set(), False, False
+    for node in ast.walk(code):
+        other = other or isinstance(node, (ast.Global, ast.Nonlocal))
         if isinstance(node, ast.stmt):
             asserts = asserts or bool(_assertion(node) or _raises(node))
         if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in inner or not isinstance(node.ctx, ast.Load):
@@ -653,16 +761,24 @@ def _only_uses(module, function, removed):
         if not isinstance(root, ast.Name):
             continue  # Read from a value: what gave the value is looked at by itself.
         if root.id == "self":
-            if len(chain) != 1 or not (chain[0].startswith("assert") or chain[0] == "subTest"):
-                return set()
-        elif root.id in stored or (root.id not in imports and hasattr(builtins, root.id)):
+            other = other or len(chain) != 1 or not (chain[0].startswith("assert") or chain[0] == "subTest")
+        elif root.id in stored or (root.id not in own and (root.id in looped or (
+                hasattr(builtins, root.id) and root.id not in _REACHING and not root.id.startswith("__")))):
             continue
         else:
-            found = defined(".".join([imports.get(root.id, root.id), *chain]))
-            if found is None:
-                return set()
-            used.add(found)
-    return used if asserts else set()
+            found = _defined(removed, ".".join([imports.get(root.id, root.id), *chain]))
+            other = other or found is None
+            used |= {found} - {None}
+    return used, other, asserts
+
+
+def _only_uses(module, function, removed):
+    """The removed names a test uses, when it uses nothing else of the program. Otherwise empty.
+
+    The first missing name stops the test, so nothing after it runs: any other use would be coverage lost unseen.
+    """
+    used, other, asserts = _uses(module, function, removed)
+    return used if asserts and not other else set()
 
 
 _KIND = r"(?:function|class|constant|method|helper|feature|command|api)s?"
@@ -863,10 +979,13 @@ def _module_rows(path, old, new, wording, removed):
 class Plan:
     """The accepted changes of one candidate. rows hold syntax nodes; tests() is what is recorded and reviewed."""
 
-    def __init__(self, repo, base, tree, paths, rows, modules, only_removes):
+    def __init__(self, repo, base, tree, paths, rows, modules, only_removes, pruned=None, removed=()):
         self.repo, self.base, self.tree, self.paths, self.rows = repo, base, tree, list(paths), rows
         self.modules, self.only_removes = modules, only_removes
+        self.pruned = pruned or {}  # {path: removed names its imports named}, for the tests RockFlow retires itself.
+        self.removed = sorted(removed)  # Every name the candidate no longer defines, also what no test uses.
         entries, now = repo.entries(base), repo.entries(tree)
+        self.gone = [path for path in self.paths if path not in now]  # Test files that held nothing else.
         # Files the candidate adds beside the tests: absent from every tree the original tests are judged on.
         self.beside = sorted(p for p in now if p not in entries and (test_module(p) or "tests" in PurePosixPath(p).parts[:-1]))
         # The test modules among them. They run on the original as well, and each of their tests is reviewed.
@@ -876,7 +995,7 @@ class Plan:
     @property
     def kind(self):
         changes = {row["change"] for row in self.rows}
-        return "behavior_change" if "behavior_change" in changes else "retirement" if "retired" in changes else "refactor"
+        return "behavior_change" if "behavior_change" in changes else "retirement" if changes & {"retired", "narrowed"} else "refactor"
 
     def tests(self):
         found = []
@@ -893,6 +1012,8 @@ class Plan:
                                             new=_segment(new, u.new)) for u in row["units"]]
             if "removed_names" in row:
                 entry["removed_names"] = row["removed_names"]
+            if "dropped" in row:
+                entry["removed_checks"] = row["dropped"]
             found.append(entry)
         return found
 
@@ -909,7 +1030,8 @@ class Plan:
 
     def inventory(self):
         """A digest of exactly what was accepted, for comparison with the same reading of the same trees later."""
-        blobs = {path: [self.repo.output("rev-parse", revision + ":" + path) for revision in (self.base, self.tree)]
+        blobs = {path: [None if revision == self.tree and path in self.gone else self.repo.output("rev-parse", revision + ":" + path)
+                        for revision in (self.base, self.tree)]
                  for path in self.paths}
         return digest([VERSION, self.base, self.tree, blobs, self.tests()])
 
@@ -975,9 +1097,9 @@ class Plan:
             # A strengthened assertion stays as the original wrote it: it must still hold on the candidate.
             return self.rows[r]["units"][u].kind == "revised"
 
-        blobs = {path: self.modules[path][1].source for path in self.paths}
+        blobs = {path: self.modules[path][1].source for path in self.paths if path not in self.gone}
         blobs.update({path: repo.git("cat-file", "blob", self.tree + ":" + path) for path in self.beside})
-        runs.append(("revised", "original", repo.compose_tree(self.base, blobs, (), directory), {
+        runs.append(("revised", "original", repo.compose_tree(self.base, blobs, self.gone, directory), {
             r: [(u.new_site.lineno, u.new_site.end_lineno) for u in row["units"]] for r, row in enumerate(self.rows)}))
         tree, sites = module_tree(self.tree, lambda r, u: False)
         runs.append(("original", "candidate", tree, {
@@ -1005,12 +1127,24 @@ def preserving(wording):
         re.match(r"\s*(?:[.,;:!?)]|$)", wording[found.end():]) for found in _PRESERVE.finditer(wording)))
 
 
-def plan(repo, base, tree, paths, changed, *, wording="", preserving=False):
-    """The Plan of a candidate's edits to eligible test modules, or Refused with what to correct. Nothing runs."""
+def plan(repo, base, tree, paths, changed, *, wording="", preserving=False, retired=None):
+    """The Plan of a candidate's edits to eligible test modules, or Refused with what to correct. Nothing runs.
+
+    retired: the Proposal of rockflow.retirement for these trees. Its files must be exactly what it wrote.
+    """
     entries, now = repo.entries(base), repo.entries(tree)
-    removed, only = _removed_names(repo, base, tree, changed, entries, now)
+    removed, only = _removed_names(repo, base, tree, changed, entries, now, callers=bool(retired))
     rows, modules, problems = [], {}, []
     for path in sorted(paths):
+        if retired and path in retired.files:
+            content = retired.files[path]
+            staged = repo.git("cat-file", "blob", tree + ":" + path, max_stdout=2000001) if path in now else None
+            if staged != content or now.get(path, entries[path]) != entries[path]:
+                problems.append(f"{path}: is not the change RockFlow wrote for the removed behavior")
+                continue
+            modules[path] = read_module(repo.git("cat-file", "blob", base + ":" + path, max_stdout=2000001)), read_module(content or b"")
+            rows += [row for row in retired.rows if row["path"] == path]
+            continue
         try:
             if now.get(path) != entries[path]:
                 raise Refused("is removed or changes its file mode")
@@ -1038,7 +1172,8 @@ def plan(repo, base, tree, paths, changed, *, wording="", preserving=False):
             continue
         modules[path] = read_module(b""), module
         rows += [dict(path=path, change="added", key=key, was=None, units=[], fresh=True) for key in module.methods]
-    found = Plan(repo, base, tree, sorted(paths), rows, modules, only)
+    found = Plan(repo, base, tree, sorted(paths), rows, modules, only, retired.pruned if retired else None,
+                 {name for _, name in removed.names})
     if not problems and preserving and found.kind == "behavior_change":
         problems.append("The request is behavior-preserving, but " + ", ".join(
             r["path"] + "::" + ".".join(r["key"]) for r in rows if r["change"] == "behavior_change")
@@ -1075,10 +1210,32 @@ def _unloaded(plan_, check, result):
             and not any(other.startswith(name + ".") for other in result["unittest_outcomes"])}
 
 
+def _unimported(plan_, check, result):
+    """{placeholder: module} where the original's tests cannot load on the candidate because they import a removed
+    name. Their other tests are the same in the candidate, and pass there."""
+    found = {}
+    blocks = {_test_id(method, owner): text for method, owner, text in _BLOCK.findall(result["output"])} if plan_.pruned else {}
+    for path, names in plan_.pruned.items():
+        module = discovered_module(check, path)
+        placeholder = "unittest.loader._FailedTest." + (module or "").rpartition(".")[2]
+        if module and names and result["unittest_outcomes"].get(placeholder, {}).get("status") == "ERROR" and any(
+                m["name"] in names for m in _MISSING.finditer(blocks.get(placeholder, ""))):
+            found[placeholder] = module
+    return found
+
+
 def reconciled(plan_, check):
     """Identities the candidate no longer has because their test was renamed, or retired with its feature."""
     return {name for row in plan_.rows if row["change"] == "retired" or (row["was"] and row["was"] != row["key"])
             for name in _names(plan_, check, row, False)}
+
+
+def unproven(plan_, check, original):
+    """[(test, status)] of the tests this plan retires or narrows that did not pass on the original."""
+    outcomes = original.get("unittest_outcomes") or {}
+    return [(name, outcomes.get(name, {}).get("status", "not collected")) for row in plan_.rows
+            if row["change"] in ("retired", "narrowed") for name in _names(plan_, check, row, False)
+            if outcomes.get(name, {}).get("status") != "ok"]
 
 
 def _unmapped(plan_, check, original, candidate):
@@ -1140,6 +1297,9 @@ def judge(plan_, check, tests, code, sites, result, original, candidate):
             expected |= set() if row["change"] == "retired" else set(_names(plan_, check, row, True))
         for name in ([] if new and row["change"] == "retired" else _names(plan_, check, row, new)):
             mine[name] = (r, row)
+    unloaded = _unimported(plan_, check, result) if code == "candidate" else {}
+    for placeholder, module in unloaded.items():
+        expected = {name for name in expected if not name.startswith(module + ".")} | {placeholder}
     if set(outcomes) != expected:
         return where + "other tests were collected: " + ", ".join(sorted(set(outcomes) ^ expected)[:8])
     blocks = {}
@@ -1147,7 +1307,7 @@ def judge(plan_, check, tests, code, sites, result, original, candidate):
         blocks.setdefault(_test_id(method, owner), []).append(text)
     for name in sorted(outcomes):
         status = outcomes[name]["status"]
-        if name in fresh:
+        if name in fresh or name in unloaded:
             continue  # On the original code a new test may pass, fail or need what is new.
         if name not in mine:
             wanted = before[name]["status"] if code == "original" else after.get(name, {}).get("status")
@@ -1157,7 +1317,7 @@ def judge(plan_, check, tests, code, sites, result, original, candidate):
         r, row = mine[name]
         if row["change"] == "added":
             continue  # On the original code a new test may pass, fail or need what is new.
-        if row["change"] == "retired" and code == "candidate":
+        if row["change"] in ("retired", "narrowed") and code == "candidate":
             missing = {m["name"] or m["attr"] or m["member"] for text in blocks.get(name, ()) for m in _MISSING.finditer(text)}
             if status != "ERROR" or not missing & set(row["removed_names"]):
                 return where + f"{name} does not fail for the removed " + ", ".join(row["removed_names"])
@@ -1256,10 +1416,13 @@ def describe(entry):
     """One sentence for the operator about one changed test."""
     name = entry["test"].split("::")[-1]
     words = {"behavior_change": "expects another result", "strengthened": "asserts more", "renamed": "is renamed",
-             "retired": "is removed with " + ", ".join(entry.get("removed_names", ())), "added": "is new"}[entry["change"]]
+             "retired": "is removed with " + ", ".join(entry.get("removed_names", ())),
+             "narrowed": "no longer checks " + ", ".join(entry.get("removed_names", ())), "added": "is new"}[entry["change"]]
     text = f"{name} {words}"
     if entry.get("was"):
         text += " (was " + entry["was"].split("::")[-1] + ")"
+    if entry.get("removed_checks"):
+        text += ": without " + "; ".join(line[:200] for line in entry["removed_checks"][:6])
     shown = [f"{a['old'][:200]} becomes {a['new'][:200]}" if a["old"] else f"adds {a['new'][:200]}" for a in entry.get("assertions", ())]
     if shown:
         text += ": " + "; ".join(shown[:6]) + (f"; and {len(shown) - 6} more" if len(shown) > 6 else "")

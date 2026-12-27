@@ -301,6 +301,9 @@ def task_status(view, *, live=False, eligibility=None):
         return result("needs_answer", "Approve the shown change to a protected test expectation to run the checks. "
                                       "Nothing has run", question=state.get("question", ""), approval=True,
                       protected_expectation=True)
+    if status == "needs_input" and state and state.get("test_review_tree") and state.get("retirement_review"):
+        return result("needs_answer", "Say whether the shown tests may go with the removed behavior. Nothing has run",
+                      question=state.get("question", ""), approval=True, test_retirement=True)
     if status == "needs_input" and state and state.get("test_review_tree"):
         # Not a question: the candidate is built and described, and nothing runs until its exact tree is approved.
         return result("needs_answer", "Approve the shown candidate to run its checks. Nothing has run",

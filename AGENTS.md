@@ -19,6 +19,7 @@ mechanics only. If the two disagree, follow `CLAUDE.md` and flag the conflict.
 | `rockflow/check_setup.py` | What a configured check would collect, read from its command and the tracked files; the one name for what a run of it showed; what that supports about the whole suite |
 | `rockflow/candidates.py` | The durable copy of every candidate's source (a ref and a patch), its recovery and its comparison with the target. It holds no evidence |
 | `rockflow/evolution.py` | Existing tests the project owner declared as its own (`project_tests`): which files open, what may change in them, the isolated runs that show it, and the binding checked again at Accept |
+| `rockflow/retirement.py` | Existing tests of behavior the owner asked to remove, in any project: which they are, the only edit offered (written by RockFlow, never by the implementer), and the one question to the owner. `evolution.py` proves it |
 | `rockflow/git.py` | Task worktrees, scoped reads and edits, check exports, and ref CAS |
 | `rockflow/model.py`, `rockflow/subprocess_adapter.py` | Model roles and the host-neutral runner adapter |
 | `rockflow/core.py`, `rockflow/onboarding.py` | Config, command runner, run records, and `register` |

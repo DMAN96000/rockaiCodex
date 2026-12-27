@@ -24,6 +24,7 @@
         "tests/test_regression_setup.py",
         "tests/test_regression_setup_repair.py",
         "tests/test_release.py",
+        "tests/test_removed_behavior.py",
         "tests/test_requested_checks.py",
         "tests/test_settings.py",
         "tests/test_two_projects.py",
@@ -39,9 +40,9 @@
         "tests/test_actions.py", "tests/test_labels_pilot.py", "tests/test_pilot_recovery.py", "tests/test_pilot_scope.py",
         "tests/test_regression_evolution.py", "tests/test_reproduction.py", "tests/test_resume_blocked.py",
         "tests/test_studio_repair_reliability.py", "tests/test_verification_time.py",
-        "tests/test_characterization_intent.py", "tests/test_check_discovery.py", "tests/test_efficiency.py", "tests/test_explorer.py",
+        "tests/test_characterization_intent.py", "tests/test_check_discovery.py", "tests/test_efficiency.py", "tests/test_everyday_tasks.py", "tests/test_explorer.py",
         "tests/test_layout_and_additive.py", "tests/test_verification_coverage.py",
-        "tests/test_offline_integration.py", "tests/test_performance_benchmark.py", "tests/test_speed_settings.py", "tests/test_stopping.py", "tests/test_usability.py"
+        "tests/test_offline_integration.py", "tests/test_own_test_evidence.py", "tests/test_performance_benchmark.py", "tests/test_speed_settings.py", "tests/test_stopping.py", "tests/test_usability.py"
       ]
     }
   ]

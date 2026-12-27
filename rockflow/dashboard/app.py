@@ -19,7 +19,7 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import candidates, outcomes, protected_expectations, release, requested_checks, reviews
+from rockflow import candidates, outcomes, protected_expectations, release, requested_checks, retirement, reviews
 from rockflow.configure import accepts_screenshot, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import board, drafts, run_details, settings_page, theme
@@ -860,6 +860,24 @@ def main():
         else:
             st.warning("The recorded review diff is unavailable. Start a fresh request.")
 
+    def retirement_review(run):
+        """The tests that go with removed behavior, by name, with the complete diff and the one yes that names them."""
+        decision = run["retirement_review"]
+        st.markdown("**These tests go with the behavior you asked to remove**")
+        st.markdown(md(retirement.statement(decision, run["request"])))
+        replaced, _, _ = V.approval_notes(run)
+        if replaced:
+            st.markdown(":orange[●] " + md(replaced))
+        st.caption("Nothing has run yet. Your yes covers exactly these tests in this candidate, and runs its checks. "
+                   "Accepting the change is a separate decision.")
+        diff = ws.diff(project["id"], run["id"])
+        if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
+            st.code(diff, language="diff")
+            st.button("Remove these tests and run checks", key=f"retirement-review-{run['id']}-{decision['digest'][:16]}",
+                      disabled=bool(taken()), on_click=start, args=(retirement.reply(decision),))
+        else:
+            st.warning("The recorded review diff is unavailable. Start a fresh request.")
+
     def recovery(turn, run, report):
         """What is kept of a candidate whose evidence no longer counts, and the explicit ways on. Nothing starts."""
         st.markdown("\n".join(f"- {md(line)}" for line in candidates.describe(report)))
@@ -907,6 +925,9 @@ def main():
                           on_click=open_sheet, args=("task", turn["id"], "answer"))
             options_block(turn, latest, cards=True, summary=summary)
         elif key == "needs_answer":
+            if run.get("test_review_tree") and latest and run.get("retirement_review"):
+                retirement_review(run)
+                return
             if run.get("test_review_tree") and latest and run.get("protected_expectation_review"):
                 expectation_review(run)
                 return

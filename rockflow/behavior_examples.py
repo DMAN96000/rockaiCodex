@@ -1,6 +1,20 @@
 """Unregistered unittest outcomes report test transitions, without standalone call observations."""
 
-from .core import Stop
+import ast
+
+from .core import Stop, object_keys, text
+
+# A project's own new test that the independent review confirmed (see own_tests and confirm).
+CONFIRMED = "request_test_confirmed"
+REVIEW_OWN_TESTS = (
+    "request_tests.tests lists each new test that failed at its own assertion on the original and passed on this candidate. "
+    "Return request_findings with one row per entry, in the same order: {\"test\":\"copied\",\"shows_request\":true or false,"
+    "\"evidence\":\"the exact assertion, and why it does or does not show the request\"}. shows_request is true only when the "
+    "assertion checks the behavior the request asks for, so that a candidate without that behavior fails it. A test of "
+    "something else, or of only a side effect, is false. So is one that reports a missing name or another exception as a "
+    "failure, and, when the request states a call and its result, one that does not assert exactly that. Without one confirmed test the request stays unverified.")
+OWN_TEST_RULE = ("A new test here is proof only when it fails at its own assertion on the original and passes on this "
+                 "candidate, and the independent review confirms that it shows your request.")
 
 SETUP_ACTION = ("For a direct string comparison, state each module.function with its quoted input and expected return. "
                 "For fixture-dependent behavior, use Set up regression testing to bind the intended example. "
@@ -25,6 +39,96 @@ def evolved_evidence(proof):
     if revised:
         return revised <= set(proof["fail_to_pass"])
     return record["kind"] == "retirement" and record["only_removes"]
+
+
+def _own_case(rows, path, case):
+    """The rows of exactly this test: unittest names it by its module, and another folder can hold the same file name."""
+    module = "." + path[:-3].replace("/", ".")
+    names = [name for name in rows if name.endswith("." + case) and module.endswith("." + name[:-len(case) - 1])]
+    return rows[max(names, key=len)] if names else None
+
+
+def _reports_an_exception(module, line):
+    """Whether this line of a test only runs once something raised."""
+    return any(isinstance(node, ast.ExceptHandler) and node.lineno <= line <= node.end_lineno for node in ast.walk(module))
+
+
+def own_tests(proof, added, load):
+    """The new tests that may count: each failed on the original only by its own assertions, and passes on the candidate,
+    in every check that ran it.
+
+    added: the test files the original does not have. load: a parsed file of the candidate, or None. An error, also one the
+    test reports as a failure, a failure raised by a helper or the program, and one without a readable location do not count.
+    """
+    if proof.get("incomplete") or proof.get("not_discovered"):
+        return []
+    found, otherwise = set(), set()
+    for pair in proof.get("comparisons") or []:
+        before = pair["baseline_with_tests"]
+        for label, sides in pair["cases"].items():
+            path, _, case = label.partition("::")
+            method, module = case.rsplit(".", 1)[-1], load(path)
+            outcome = _own_case(before.get("unittest_outcomes") or {}, path, case) or {}
+            frames = _own_case(before.get("assertion_sites") or {}, path, case) or []
+            if (path in added and label in proof["fail_to_pass"] and (sides["baseline"], sides["candidate"]) == ("FAIL", "ok")
+                    and module is not None and not outcome.get("errors") and frames and len(frames) == outcome.get("failures")
+                    and all((where, name) == (path, method) and not _reports_an_exception(module, line)
+                            for where, line, name in frames)):
+                found.add(label)
+            else:
+                otherwise.add(label)
+    return sorted(found - otherwise)
+
+
+def read_findings(rows, tests):
+    """The reviewer's rows about own_tests, or Stop when they do not say what was assessed."""
+    if not isinstance(rows, list) or len(rows) != len(tests):
+        raise Stop("Return one request_findings row for each entry of request_tests.tests, in the same order.")
+    for row, test in zip(rows, tests):
+        object_keys(row, ("test", "shows_request", "evidence"))
+        if row["test"] != test or type(row["shows_request"]) is not bool:
+            raise Stop("Each request finding names its test and says true or false.")
+        if len(text(row["evidence"], "Request finding evidence", 2000).split()) < 4:
+            raise Stop(f"{test}: evidence must say what was assessed, not only a verdict.")
+
+
+def _confirmed(review, tests):
+    if review.get("verdict") != "pass" or "request_findings" not in review:
+        return []
+    read_findings(review["request_findings"], tests)
+    return [row["test"] for row in review["request_findings"] if row["shows_request"]]
+
+
+def confirm(proof, tests, review, base, tree):
+    """Count the tests the passed review confirmed. Whether there is one."""
+    counted = _confirmed(review, tests)
+    if not counted:
+        proof["reason"] = "The independent review did not confirm that a new test shows this request. " + proof["reason"]
+        return False
+    proof.update(status=CONFIRMED, reason_code="request_test_confirmed", request_coverage="independent_review",
+                 request_tests=dict(base=base, tree=tree, tests=tests, confirmed=counted),
+                 reason=", ".join(name.split("::")[-1] for name in counted) + " failed at its own assertion on the original and "
+                 "passes on the candidate, and the independent review confirmed that it shows the request.")
+    return True
+
+
+def confirmation_matches(state, proof):
+    """Whether the recorded confirmation is still about this base, candidate, comparison and review."""
+    try:
+        return _still_confirmed(state, proof)
+    except (Stop, AttributeError, KeyError, IndexError, TypeError):
+        return False  # A damaged record confirms nothing.
+
+
+def _still_confirmed(state, proof):
+    record, tree = proof["request_tests"], state["candidate_tree"]
+    counted, review = record["confirmed"], state["attempts"][-1]["review"]
+    shown = {name: [(run["cases"][name]["baseline"], run["cases"][name]["candidate"]) for run in proof["runs"] if name in run["cases"]]
+             for name in counted}
+    return (proof.get("status") == CONFIRMED and bool(tree) and tree == state.get("approved_test_tree")
+            and (record["base"], record["tree"]) == (state["base"], tree) and bool(counted)
+            and counted == _confirmed(review, record["tests"]) and set(counted) <= set(proof["fail_to_pass"])
+            and not proof.get("incomplete") and all(set(rows) == {("FAIL", "ok")} for rows in shown.values()))
 
 
 def assertion_evidence(proof, required, action=SETUP_ACTION):

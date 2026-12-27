@@ -2,6 +2,7 @@
 import json
 import re
 
+from .behavior_examples import OWN_TEST_RULE
 from .core import Stop, matches, pytest_command, scoped
 from .evolution import describe
 from .setup_examples import scope_text
@@ -195,7 +196,11 @@ def evidence_statement(plan):
                      "original revision, and the revised assertion must fail there for that value and pass on this candidate.")
         tests = [name for name in tests if name != edit["label"]]
     evolved = (plan.get("test_evolution") or {}).get("tests") or []
-    if evolved:
+    if plan.get("test_retirement"):
+        lines.append(plan["test_retirement"] + " RockFlow runs the original and the remaining tests on both versions: the "
+                     "removed ones must fail on this candidate for exactly that reason, and every other test must pass.")
+        tests = []
+    elif evolved:
         lines.append("The candidate changes existing project tests: " + ". ".join(describe(row) for row in evolved[:8])
                      + (". And more" if len(evolved) > 8 else "") + ". RockFlow runs the original and the revised tests "
                      "on the original code and on this candidate, with each revised assertion also on its own. Approval "
@@ -250,7 +255,7 @@ def evidence_statement(plan):
                 lines.append(f'{row["operation"]}({json.dumps(row["input"])}) should return {json.dumps(row["expected"])}.')
         elif plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples") and not plan.get("ui_request"):
             # A request that names a control already said above what shows it: never unittest examples.
-            lines.append("The check will report test outcomes. To measure a standalone string example, name the "
+            lines.append(OWN_TEST_RULE + " To measure a standalone string example instead, name the "
                          "function, quoted input and expected return. For fixture-dependent behavior, use Set up regression testing. "
                          "Numbers and other values need an example check the project owner registered, and a "
                          "named test that asserts the value directly.")
