@@ -47,17 +47,32 @@ class Recorded(unittest.TestCase):
         self.assertEqual((self.home / outcomes.FILE).read_bytes(), before)
 
     def test_saves_of_two_dashboards_keep_both_records(self):
-        code = ("import sys, time\nfrom rockflow import outcomes\nread = outcomes.said\n"
-                "outcomes.said = lambda home: (read(home), time.sleep(0.4))[0]\n"
+        code = ("import sys, time\nfrom rockflow import outcomes\nread = outcomes._read\n"
+                "outcomes._read = lambda home: (read(home), time.sleep(0.4))[0]\n"
                 "for _ in range(50):\n    try:\n        outcomes.record(sys.argv[1], sys.argv[2], {'active': 1})\n        break\n"
                 "    except outcomes.Stop:\n        time.sleep(0.1)\n")
         both = [subprocess.Popen([sys.executable, "-c", code, str(self.home), name], cwd=Path(__file__).parents[1]) for name in "ab"]
         self.assertEqual([one.wait(30) for one in both], [0, 0])
         self.assertEqual(sorted(outcomes.said(self.home)), ["a", "b"])
 
+    def test_what_it_solved_and_who_uses_it_are_kept_apart_and_only_in_the_persons_words(self):
+        outcomes.record(self.home, "a", {"solved": "  Doubled\ndinners "})
+        self.assertEqual(outcomes.used(self.home), {})  # A solved problem does not say that anybody uses it.
+        outcomes.record_use(self.home, "garden", "Two people at the front desk")
+        outcomes.record(self.home, "b", {"active": 3})
+        self.assertEqual(outcomes.said(self.home)["a"]["solved"], "Doubled dinners")
+        self.assertEqual(outcomes.used(self.home)["garden"]["used"], "Two people at the front desk")
+        for bad in ("x" * 201, "\ud800", 7):
+            with self.assertRaises(Stop):
+                outcomes.record_use(self.home, "garden", bad)
+            with self.assertRaises(Stop):
+                outcomes.record(self.home, "a", {"solved": bad})
+        outcomes.record_use(self.home, "garden", " ")
+        self.assertEqual((outcomes.used(self.home), sorted(outcomes.said(self.home))), ({}, ["a", "b"]))
+
     def test_a_damaged_file_is_never_read_as_empty_or_written_over(self):
         path = self.home / outcomes.FILE
-        for damage in ("{", "[]", '{"tasks": []}', '{"tasks": {"a": {"active": "ten"}}}'):
+        for damage in ("{", "[]", '{"tasks": []}', '{"tasks": {"a": {"active": "ten"}}}', '{"tasks": {}, "projects": {"a": {}}}'):
             path.write_text(damage, encoding="utf-8")
             with self.subTest(damage):
                 with self.assertRaises(Stop):
@@ -97,7 +112,7 @@ class Net(unittest.TestCase):
         words, basis = board.net_words(sums)
         self.assertEqual(words, "35 min lost")
         self.assertIn("2 of 4 tasks", basis)
-        self.assertIn("5 min of RockFlow upkeep", basis)
+        self.assertIn("5 min on RockFlow itself", basis)
         self.assertIn("estimate", basis)
         self.assertEqual(board.right_words(sums), "1 of 2, 1 not said")
         self.assertEqual(board.problems_words(sums), "1 wrong, 1 verified but wrong")  # Also what was noticed before accepting.
@@ -108,6 +123,12 @@ class Net(unittest.TestCase):
         sums = outcomes.total([task("a"), task("b", "open")], {"a": FULL, "b": {"upkeep": 100}})
         self.assertEqual((sums["net"], sums["upkeep"]), (-75, 105))
         self.assertIsNone(outcomes.total([task("b", "open")], {"b": {"upkeep": 100}})["net"])
+
+    def test_work_on_rockflow_itself_is_upkeep_and_never_a_result(self):
+        own = [task("r"), task("s")]
+        sums = outcomes.total([task("a")], {"a": FULL, "r": FULL}, own)
+        self.assertEqual((sums["tried"], sums["accepted"], sums["active"], sums["upkeep"], sums["net"]), (1, 1, 10, 20, 10))
+        self.assertIn("1 task on RockFlow itself has no minutes", board.net_words(sums)[1])
 
     def test_a_sum_over_some_tasks_says_how_many(self):
         sums = outcomes.total([task("a"), task("b", seconds=None)], {})
@@ -275,6 +296,34 @@ class Recording(pages.Page):
         self.press("home")
         self.assertIn("20 min saved", self.written())
         self.assertFalse(RUNNER.jobs())
+
+    def test_who_uses_it_is_not_recorded_until_the_person_says_so(self):
+        key, run = self.change()
+        self.ws.accept("pantry-planner", run["id"], run["commit"])
+        outcomes.record(self.home, self.ws.view(key)["turns"][-1]["id"], {"solved": "Doubled dinners"})
+        self.show()
+        self.assertIn("In use: not recorded", self.written())
+        self.assertTrue([button for button in self.at.button if "Solved: Doubled dinners" in button.label])
+        self.press("open-pantry-planner")
+        self.press("note-open")
+        self.at.text_input(key="note-pantry-planner").set_value("Both cooks")
+        save, = [button for button in self.at.button if button.label == "Save"]
+        save.click().run()
+        self.assertEqual([e.value for e in self.at.exception], [])
+        self.press("home")
+        self.assertIn("In use: Both cooks (your note", self.written())
+
+    def test_rockflows_own_source_is_counted_apart(self):
+        self.change()
+        own = Path(self.ws.project("pantry-planner")["repo"]) / "rockflow"
+        self.show()
+        self.assertNotIn("Work on RockFlow itself", self.written())
+        own.mkdir()
+        for name in ("engine.py", "release.py"):
+            (own / name).touch()
+        self.show()
+        self.assertIn("Work on RockFlow itself", self.written())
+        self.assertIn("So far only work on RockFlow itself: 2 tasks", self.written())
 
     def test_an_earlier_task_of_a_chat_can_be_recorded_from_its_details(self):
         key, _ = self.change()

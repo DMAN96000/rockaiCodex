@@ -503,13 +503,20 @@ def number(count):
     return UNKNOWN if count is None else f"{count:,}"
 
 
+def own_source(project):
+    """Whether a project is RockFlow's own source. Work on it is upkeep, not something done with RockFlow."""
+    return bool(project["repo"]) and all((Path(project["repo"]) / "rockflow" / name).is_file() for name in ("engine.py", "release.py"))
+
+
 def net_words(sums):
     """The net time by the person's own figures, and on how many tasks it rests. Never a claim without them."""
     if sums["net"] is None:
         return UNKNOWN, "Needs your minutes, any on RockFlow itself, whether it was right, and your usual way's time."
     words = f"{minutes(abs(sums['net']))} {'saved' if sums['net'] >= 0 else 'lost'}"
     return words, (f"By your own figures for {sums['netted']} of {V.plural(sums['tasks'], 'task')}, "
-                   + ("no RockFlow upkeep recorded." if sums["upkeep"] is None else f"{minutes(sums['upkeep'])} of RockFlow upkeep taken off.")
+                   + ("no RockFlow upkeep recorded." if sums["upkeep"] is None else f"{minutes(sums['upkeep'])} on RockFlow itself taken off.")
+                   + (f" {V.plural(sums['unsaid'], 'task')} on RockFlow itself {'has' if sums['unsaid'] == 1 else 'have'} no minutes, so the "
+                      "real figure is lower." if sums["unsaid"] else "")
                    + (" The time of your usual way is partly an estimate." if sums["estimated"] else ""))
 
 

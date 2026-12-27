@@ -32,6 +32,10 @@ Streamlit) reads them. The engine writes nothing new.
 | Right or wrong, own minutes, RockFlow upkeep, usual way, which to choose | **Record how it went**, a short form. Kept in `outcomes.json` in the dashboard home |
 | Net time | Usual way minus own minutes, only for finished tasks called right with every figure given. A task that failed counts as lost minutes. All recorded upkeep comes off |
 
+- Work on RockFlow's own source (a project with `rockflow/engine.py` and `rockflow/release.py`) is listed apart and is in none of the
+  results. The person's minutes on it come off the net time.
+- Two lines of the person's own words: what problem a task solved (**Finished earlier**), and who uses a project now (**In use**).
+  Neither is ever worked out from records.
 - A missing figure reads "not recorded". A sum that lacks some tasks says from how many it is. Passing checks never count as "right".
 - Each card has a **Next** line, and a project's page has **What it took**.
 - **By project** the board shows a mark for each change (filled only when the person accepted it), what they said about the results, and

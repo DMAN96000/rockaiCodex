@@ -11,7 +11,7 @@ from pathlib import Path
 import threading
 
 from .configure import Invalid, _write_json, settings_guard
-from .core import Stop, load, now
+from .core import Stop, load, now, text
 from .model import usage_counts
 
 FILE = "outcomes.json"
@@ -22,13 +22,14 @@ PREFER = {"rockflow": "RockFlow", "usual": "My usual way", "unsure": "Not sure"}
 SOURCES = {"measured": "I measured it", "estimate": "It is an estimate"}
 MINUTES = ("active", "upkeep", "usual")
 LONGEST = 6000  # Minutes: 100 hours on one task is a typing mistake.
+LINE = 200  # Characters of a line of the person's own words.
 _LOCK = threading.Lock()
 
 
 # --------------------------------------------------------------------- what the person says
 def _checked(value):
     problems, kept = [], {}
-    if not isinstance(value, dict) or set(value) - {*MINUTES, "result", "prefer", "usual_from", "time"}:
+    if not isinstance(value, dict) or set(value) - {*MINUTES, "result", "prefer", "usual_from", "solved", "time"}:
         raise Invalid(["This is not a record of a task."])
     for name, words in zip(MINUTES, ("Your minutes on the task", "Minutes on RockFlow itself", "Minutes your usual way takes")):
         minutes = value.get(name)
@@ -48,32 +49,77 @@ def _checked(value):
         kept.pop("usual_from", None)
     elif "usual_from" not in kept:
         problems.append("Say whether the time of your usual way was measured or is an estimate.")
+    try:
+        kept.update({"solved": solved} if (solved := _line(value.get("solved"), "The problem it solved")) else {})
+    except Invalid as exc:
+        problems += exc.problems
     if problems:
         raise Invalid(problems)
     return kept
 
 
-def said(home):
-    """{turn id: what the person recorded}. A damaged file is refused, never read as "nothing recorded"."""
+def _line(value, label):
+    """One line of the person's own words, or "" for none."""
+    if value is None or value == "":
+        return ""
+    try:
+        return " ".join(text(value, label, LINE).split()) if str(value).strip() else ""
+    except Stop as exc:
+        raise Invalid([f"{exc}."]) from exc
+
+
+def _read(home):
+    """(tasks, projects) as kept. A damaged file is refused, never read as "nothing recorded"."""
     path = Path(home) / FILE
     if not path.exists():
-        return {}
+        return {}, {}
     try:
-        tasks = load(path)["tasks"]
-        return {key: dict(_checked(value), time=str(value.get("time", ""))) for key, value in tasks.items()}
+        value = load(path)
+        tasks = {key: dict(_checked(one), time=str(one.get("time", ""))) for key, one in value["tasks"].items()}
+        return tasks, {key: {"used": _line(one["used"], "The note"), "time": str(one.get("time", ""))}
+                       for key, one in value.get("projects", {}).items()}
     except (Stop, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Stop(f"What you recorded about earlier tasks cannot be read, and is left as it is: {path}") from exc
 
 
+def said(home):
+    """{turn id: what the person recorded}."""
+    return _read(home)[0]
+
+
+def used(home):
+    """{project id: {"used", "time"}}: who uses it now, in the person's own words. Nothing else says that it is in use."""
+    return _read(home)[1]
+
+
+def _keep(home, change):
+    path = Path(home) / FILE
+    with _LOCK, settings_guard([path], required=False):  # The guard also holds off another dashboard on this home.
+        tasks, projects = _read(home)
+        change(tasks, projects)
+        _write_json(home, path, {"tasks": tasks, **({"projects": projects} if projects else {})})
+
+
 def record(home, task, value):
     """Keep what the person says about one task. Nothing said at all removes the record."""
-    kept, path = _checked(value), Path(home) / FILE
-    with _LOCK, settings_guard([path], required=False):  # The guard also holds off another dashboard on this home.
-        tasks = said(home)
+    kept = _checked(value)
+
+    def change(tasks, _):
         tasks.pop(task, None)
         if kept:
             tasks[task] = dict(kept, time=now())
-        _write_json(home, path, {"tasks": tasks})
+    _keep(home, change)
+
+
+def record_use(home, project, words):
+    """Keep who uses a project now. No words remove the note."""
+    words = _line(words, "The note")
+
+    def change(_, projects):
+        projects.pop(project, None)
+        if words:
+            projects[project] = {"used": words, "time": now()}
+    _keep(home, change)
 
 
 # --------------------------------------------------------------------- what the records say
@@ -202,8 +248,10 @@ def net(task, mine):
     return mine["usual"] - mine["active"] if "usual" in mine and "upkeep" in mine else None
 
 
-def total(tasks, recorded):
-    """The sums over some tasks. A sum of which no part is recorded is None. known: how many tasks each sum rests on."""
+def total(tasks, recorded, own=()):
+    """The sums over some tasks. A sum of which no part is recorded is None. known: how many tasks each sum rests on.
+    own: the tasks on RockFlow itself. They are in no sum, but the person's minutes on them are upkeep. unsaid: how many of
+    them have no minutes, so the upkeep is more than it says."""
     changes = [task for task in tasks if task["change"]]
     asked = [task for task in tasks if not task["change"]]
     mine = [(task, recorded[task["turn"]]) for task in tasks if task["turn"] in recorded]
@@ -215,7 +263,8 @@ def total(tasks, recorded):
         values = [value for value in values if value is not None]
         return sum(values) if values else None
 
-    upkeep = add(one.get("upkeep") for _, one in mine)
+    spent = [recorded.get(task["turn"], {}) for task in own]
+    upkeep = add([one.get("upkeep") for _, one in mine] + [one.get(name) for one in spent for name in ("active", "upkeep")])
     done = [task for task in tasks if task["outcome"] in ("accepted", "answered")]
     judged = [recorded[task["turn"]]["result"] for task in done if recorded.get(task["turn"], {}).get("result")]
     # A wrong result that was noticed before it was accepted is still a wrong result.
@@ -228,7 +277,7 @@ def total(tasks, recorded):
             **{name: add(task[name] for task in tasks) for name in figures},
             "known": {name: sum(task[name] is not None for task in tasks) for name in figures},
             "active": add(one.get("active") for _, one in mine), "timed": sum("active" in one for _, one in mine),
-            "upkeep": upkeep,
+            "upkeep": upkeep, "own": len(spent), "unsaid": sum("active" not in one for one in spent),
             # Upkeep is RockFlow's, whatever became of the task it was recorded with: all of it comes off.
             "net": sum(minutes for minutes, _ in nets) - (upkeep or 0) if nets else None, "netted": len(nets), "tasks": len(tasks),
             "estimated": any(one.get("usual_from") == "estimate" and one.get("result") == "right" for _, one in nets),

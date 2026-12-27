@@ -122,7 +122,7 @@ class BoardBrowserTest(DashboardBrowserTestCase):
                                   ".st-key-panel-accept button p", ".st-key-task-panel .token.unchanged.line", ".rf-state",
                                   ".rf-checks strong", ".st-key-other-project-reading-room button p"):
                         self.readable(page, page.locator(place).first)
-                    for place in (".rf-cost dt", ".rf-cost dd"):
+                    for place in (".rf-cost dt", ".rf-cost dd", ".st-key-use-panel .rf-line"):
                         self.readable(page, page.locator(place).first)
                     page.locator(".st-key-record-open button").click()
                     form = page.get_by_role("dialog")

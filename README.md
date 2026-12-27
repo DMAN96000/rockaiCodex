@@ -234,7 +234,11 @@ These come from the run records. A revised request counts as a new try. What no 
 RockFlow itself, and what your usual way takes. It is kept in `outcomes.json` in the dashboard home. Whatever is missing
 is shown as "not recorded". **Net time** uses only tasks with complete figures of yours: the usual way's time counts for a
 finished task you called right and for which you gave the minutes on RockFlow itself, if only 0. Your own minutes and all
-recorded upkeep are taken off.
+recorded upkeep are taken off. Work on RockFlow's own source is listed apart as **Work on RockFlow itself**: it is in none of the
+results above, and your minutes on it come off the net time.
+
+A task's record can also say what problem it solved, shown under **Finished earlier**. A project's page has **In use**: who uses it
+now, in your words. RockFlow never works that out from what it did.
 
 A project's page shows its present task: the time so far, the same bar, the start of the code change,
 and **Review and accept** once the change is ready. **See all changes** and **Details** open the
