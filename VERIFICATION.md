@@ -1,5 +1,27 @@
 # Verification record
 
+## Tests that no longer describe the project, and what proves a fix
+
+**READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Branch
+`review/rockflow-test-handling-dec27`. Tested code commit `21991f35dd4304ef3b6c028c4cfe752602b9a382`, tree `f1875bf6706fe31e17273532d40f088564e67071`, from a fresh clone; later commits
+change only `REVIEW_NOTE.md` and this file. Model replies are scripted, projects fictional.
+
+| Command | Environment | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1892 | 0 | 3 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1718 | 0 | 177 |
+
+The three skipped on 3.9 need Playwright (1) or `wheel` (2) in that Python. The offline smoke and its check exit 0. The two demos
+and the conversation replay exit 2, as on the base: they stop at an approval.
+
+| Test module | Shows |
+| --- | --- |
+| `test_removed_behavior` | One question for exactly the tests of a removed feature; what is retired, what stays, what stops before the question; the yes bound to one candidate |
+| `test_own_test_evidence` | When a project's own new test proves a fix, and each case that must still stop |
+| `test_everyday_tasks` | Five ordinary requests, in two wordings, finished with one approval and Accept |
+
+What changed as evidence, findings and limits: [REVIEW_NOTE.md](REVIEW_NOTE.md).
+
 ## Begin a change sooner, verify less often what is already known
 
 **SUPERSEDED by `review/rockflow-combined-dec27`. Not merged, not deployed, no live model, private runner or notebook host used.** Base
