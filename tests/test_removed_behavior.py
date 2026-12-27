@@ -142,6 +142,37 @@ class WhatIsRetired(Removal):
                 run = self.unrun(self.send(GONE, request=REMOVE), why if more else "setup")
                 self.assertEqual(run["blocker"]["code"], "removed_behavior_still_tested")
 
+    def test_a_check_of_kept_code_is_never_dropped_or_cut_in_half(self):
+        """Each test also checks slug, in a way that is easy to overlook. RockFlow names the test and asks nothing."""
+        helper = TESTS.replace("import notes\n", "import notes\n\n\ndef format(text):\n    return notes.slug(text)\n")
+        direct = TESTS.replace("import notes\n", "import notes\nfrom notes import slug\n")
+        kept = '        self.assertEqual(notes.tidy(" x "), "x")\n'
+        for name, head, body in (
+                ("a value derived from it", TESTS, '        raw = notes.slug("A B")\n        shown = raw.strip()\n'
+                 '        self.assertEqual([shown, notes.label("fern")], ["a_b", "Fern"])\n' + kept),
+                ("a list it was added to", TESTS, '        seen = []\n        seen.append(notes.slug("A B"))\n'
+                 '        self.assertEqual([*seen, notes.label("fern")], ["a_b", "Fern"])\n' + kept),
+                ("a list both were added to", TESTS, '        seen = []\n        seen.append(notes.slug("A B"))\n'
+                 '        seen.append(notes.label("fern"))\n        self.assertEqual(seen, ["a_b", "Fern"])\n' + kept),
+                ("a helper named like a builtin", helper, '        self.assertEqual(notes.label("fern"), "Fern")\n'
+                 '        self.assertEqual((format("A B"), notes.label("a")), ("a_b", "A"))\n'),
+                ("a name a comprehension reuses", direct, '        self.assertEqual([notes.label(slug) for slug in ("fern",)], ["Fern"])\n'
+                 '        self.assertEqual((slug("A B"), notes.label("a")), ("a_b", "A"))\n'),
+                ("an import by name", TESTS, '        self.assertEqual((notes.label("a"), __import__("notes").slug("A B")), ("A", "a_b"))\n')):
+            with self.subTest(name):
+                self.again()
+                self.commit(NOTES, head + "\n    def test_both(self):\n" + body)
+                run = self.unrun(self.send(GONE, request=REMOVE), "test_both")
+                self.assertEqual(run["blocker"]["code"], "removed_behavior_still_tested")
+
+    def test_a_check_beside_it_keeps_its_place(self):
+        head = TESTS.replace("import notes\n", "import notes\n\n\ndef format(text):\n    return notes.slug(text)\n")
+        test = "\n    def test_both(self):\n{}" + '        self.assertEqual(format("A B"), "a_b")\n'
+        self.commit(NOTES, head + test.format('        self.assertEqual([notes.label(name) for name in ("fern",)], ["Fern"])\n'))
+        run = self.removed()
+        self.assertEqual(self.changes(run), [(NOTES + "::Notes.test_both", "narrowed")])
+        self.assertEqual(self.content(run), head + test.format(""))
+
     def test_a_test_that_did_not_pass_on_the_original_is_not_offered(self):
         self.commit(NOTES, TESTS + LABEL.replace("    def", "    @unittest.skip('later')\n    def"))
         self.unrun(self.send(GONE, request=REMOVE), "test_label")
@@ -156,6 +187,29 @@ class WhatStaysProtected(Removal):
         run = self.send(CODE, VALUE, request="Remove the outer spaces and join the words of a plant name with a hyphen.")
         self.unrun(run, "Existing regression files are protected")
 
+    def test_a_removal_word_in_an_ordinary_request_changes_nothing(self):
+        """The plan names a protected test, and no edit touches it."""
+        save(self.config, dict(load(self.config), corrections=2))
+        clean = dict(path=SOURCE, old="text.strip().lower()", new='text.strip().lower().replace("#", "")')
+        more = dict(path="tests/test_more.py", old="", new="import unittest\nimport notes\n\n\nclass More(unittest.TestCase):\n"
+                    "    def test_hash(self):\n        self.assertEqual(notes.tidy('a#'), 'a')\n")
+        for request in ("tidy leaves out every # sign in a plant name.", "tidy removes every # sign from a plant name."):
+            with self.subTest(request):
+                self.again()
+                run = self.send(clean, more, request=request, plan=[SOURCE, NOTES, "tests/test_more.py"])
+                self.assertIn("test_review_tree", run, run.get("error"))
+                self.assertNotIn("retirement_review", run)
+                self.assertNotIn(NOTES, run["plan"]["paths"])
+                self.assertEqual(self.repo.git("cat-file", "blob", run["test_review_tree"] + ":" + NOTES).decode(), self.tests)
+
+    def test_a_test_edit_nothing_asked_for_is_sent_back_once(self):
+        save(self.config, dict(load(self.config), corrections=2))
+        self.again()
+        run = self.send(rounds=[[CODE, VALUE], [dict(path=SOURCE, old=BEFORE, new=BEFORE + "\n# tidy\n")]],
+                        request="Remove the outer spaces of a plant name.")
+        said = ["were left out" in json.dumps(feedback) for feedback in self.model.feedback]
+        self.assertEqual((said[:2], sum(said)), ([False, True], 1))
+
     def test_another_change_to_the_code_stops_before_the_owner_is_asked(self):
         both = BEFORE.replace(GONE["old"], "").replace('replace(" ", "_")', 'replace(" ", "+")')
         run = self.unrun(self.send(dict(path=SOURCE, old=BEFORE, new=both), request=REMOVE), "changes other code")
@@ -168,6 +222,34 @@ class WhatStaysProtected(Removal):
         self.again()
         self.unrun(self.send(GONE, dict(path=SOURCE, old="    print(label(text))\n    return tidy(text)", new="    return text"),
                              request=REMOVE), "changes other code")
+
+    def test_only_statements_that_used_the_removed_definition_may_go(self):
+        """An attribute or a method with the same name is something else, and so is a line of the module itself."""
+        for name, extra, old, new in (
+                ("an attribute", "\n\ndef show(plant):\n    plant.label = tidy(plant.name)\n    return plant\n", "    plant.label = tidy(plant.name)\n", ""),
+                ("a method", "\n\nclass Plant:\n    def show(self):\n        return label('a')\n\n    def name(self):\n        return 'a'\n",
+                 "    def show(self):\n        return label('a')\n\n", ""),
+                ("a call of the module", "\n\nPLANTS = {}\nPLANTS.update(fern=1)\n", "PLANTS.update(fern=1)\n", ""),
+                ("a block with more in it", "\n\ndef show(text):\n    if text:\n        label(text)\n        text = tidy(text)\n    return text\n",
+                 "    if text:\n        label(text)\n        text = tidy(text)\n", "")):
+            with self.subTest(name):
+                self.again()
+                self.commit(SOURCE, BEFORE + extra)
+                run = self.unrun(self.send(GONE, dict(path=SOURCE, old=old, new=new), request=REMOVE), "changes other code")
+                self.assertEqual(run["blocker"]["code"], "more_than_a_removal")
+
+    def test_an_import_only_the_removed_code_needed_goes_with_it(self):
+        self.commit(SOURCE, "import string\nfrom os import path, sep\n\n\n" + BEFORE.replace("text.title()", "string.capwords(text) + sep[:0]")
+                    + "\n\ndef base(text):\n    return path.basename(text)\n")
+        self.removed(dict(path=SOURCE, old="def label(text):\n    return string.capwords(text) + sep[:0]\n\n\n", new=""),
+                     dict(path=SOURCE, old="import string\nfrom os import path, sep\n", new="from os import path\n"))
+
+    def test_the_owner_is_told_everything_that_goes_also_what_no_test_describes(self):
+        water = "\n\ndef water(text):\n    return text\n"
+        self.commit(SOURCE, BEFORE + water)
+        run = self.pending(GONE, dict(path=SOURCE, old=water, new=""))
+        self.assertIn("removes label, water", run["question"])
+        self.assertIn("does not mention water", run["question"])
 
     def test_a_kept_test_that_fails_still_stops_it(self):
         """Something no comparison of names can see: a kept test that reads the program's own list of functions."""
@@ -196,11 +278,17 @@ class Binding(Removal):
     def test_a_changed_decision_or_record_is_refused(self):
         run = self.pending()
         path = self.record()
-        state = load(path)
+        state, intact = load(path), load(path)
         state["retirement_review"]["tests"] = []
         save(path, state)
         with self.assertRaisesRegex(Stop, "no longer matches"):
             self.agree(run)
+        for change in (lambda s: s.pop("evolved_tests"), lambda s: s["retirement_review"].pop("run")):
+            damaged = json.loads(json.dumps(intact))
+            change(damaged)
+            save(path, damaged)
+            with self.assertRaises(Stop):
+                self.agree(run)
 
     def test_accept_refuses_a_candidate_without_its_yes(self):
         run = self.removed()
@@ -212,6 +300,12 @@ class Binding(Removal):
             change(state)
             save(path, state)
             self.assertFalse(self.ws.acceptance("garden", run["id"])["eligible"])
+        # Every trace of the decision gone at once: Git still shows that a protected test left.
+        state = json.loads(json.dumps(original))
+        del state["approved_retirement"], state["retired_tests"], state["proof_of_fix"]["test_evolution"]
+        state["evolved_tests"], state["proof_of_fix"]["status"] = [], "not_applicable"
+        save(path, state)
+        self.assertFalse(self.ws.acceptance("garden", run["id"])["eligible"])
         save(path, original)
         self.assertTrue(self.ws.acceptance("garden", run["id"])["eligible"])
 
@@ -252,7 +346,7 @@ class Binding(Removal):
         (checkout / SOURCE).write_text(BEFORE.replace(GONE["old"], ""))
         repo.git("add", SOURCE, cwd=checkout)
         tree, paths = repo.candidate(checkout, record.state["branch"], self.base, record.state["plan"]["paths"])
-        tree, paths, stuck = engine._retire(repo, record, checkout, tree, paths)
+        tree, paths, stuck, _ = engine._retire(repo, record, checkout, tree, paths)
         self.assertEqual((paths, stuck, record.state["retired_tests"]), ([SOURCE, NOTES], "", [NOTES]))
         self.assertEqual((checkout / TAGS).read_text(), TAG_TESTS)
 
@@ -266,6 +360,20 @@ class Binding(Removal):
         done = self.agree(again)
         self.assertEqual(done["status"], "ready", done.get("error"))
         self.assertEqual(self.content(done), TESTS)
+
+
+    def test_a_test_file_the_target_dropped_meanwhile_is_not_brought_back(self):
+        self.commit(NOTES, TESTS)
+        self.commit("tests/test_labels.py", "import unittest\nfrom notes import label\n\n\nclass L(unittest.TestCase):\n"
+                    "    def test_one(self):\n        self.assertEqual(label('a'), 'A')\n")
+        run = self.pending()
+        self.repo.git("rm", "tests/test_labels.py")
+        self.repo.git("commit", "-m", "The fictional author dropped the test")
+        self.assertNotEqual(self.agree(run)["status"], "ready")
+        again = self.ws.send(self.chat, "continue")
+        self.assertNotIn("Git", again.get("error") or "")
+        self.assertNotIn("retirement_review", again)
+        self.assertEqual(again.get("retired_tests"), [])
 
 
 @unittest.skipUnless(HAS_STREAMLIT, "Streamlit is not installed")

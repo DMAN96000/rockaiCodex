@@ -3201,8 +3201,8 @@ class Engine:
             raise Stop("The approved protected expectation does not match this project, base, candidate and checks. "
                        "Run a fresh request.", category="outdated_proof")
         touched = self._touched_project_tests(state)
-        if (state.get("retired_tests") or state.get("approved_retirement")) and state.get("candidate_tree"):
-            touched = sorted({*touched, *self._changed_tests(state)})
+        if state.get("candidate_tree"):
+            touched = sorted({*touched, *self._changed_protected_tests(state)})
         if ((touched or proof.get("test_evolution") or proof.get("status") == evolution.STATUS
              or (state.get("evolved_tests") and state.get("candidate_tree")))
                 and not self._evolution_current(state, proof, touched)):
@@ -3247,11 +3247,18 @@ class Engine:
         changed = repo.names("diff", "--name-only", "--no-renames", "-z", base, tree)
         return sorted(evolution.eligible(repo, base, self.cfg, self.hidden_paths).intersection(changed))
 
-    def _changed_tests(self, state):
-        """Every existing test module this candidate changes or removes, asked of Git."""
+    def _changed_protected_tests(self, state):
+        """Asked of Git, not of the record: every existing test module under protection that this candidate changes or
+        removes, but for the one expectation whose own approval is checked before (rockflow.protected_expectations)."""
+        checks = self.checks.values()
+        if not any(c.protect_baseline_tests or c.protected_paths for c in checks):
+            return []
         repo, base, tree = self.repository(self.cfg.repo), state["base"], state["candidate_tree"]
-        entries = repo.entries(base)
-        return [p for p in repo.names("diff", "--name-only", "--no-renames", "-z", base, tree) if p in entries and test_module(p)]
+        entries, everything = repo.entries(base), any(c.protect_baseline_tests for c in checks)
+        own = ((state.get("approved_expectation") or {}).get("edit") or {}).get("path")
+        return [p for p in repo.names("diff", "--name-only", "--no-renames", "-z", base, tree)
+                if p in entries and test_module(p) and p != own
+                and (everything or p in (state.get("retired_tests") or ()) or any(matches(p, c.protected_paths) for c in checks))]
 
     def _retirement(self, repo, state, tree):
         """What RockFlow writes for the tests it recorded as retired, read again from the two trees. None without any."""
@@ -3262,7 +3269,9 @@ class Engine:
                                   self.cfg.checks)
 
     def _retire(self, repo, record, checkout, tree, paths):
-        """Stage RockFlow's own edit of the existing tests that need what this candidate removes. (tree, paths, stuck)
+        """Stage RockFlow's own edit of the existing tests that need what this candidate removes.
+
+        Returns (tree, paths, why a test cannot be separated or "", why the implementer's own test edits cannot stay or "").
 
         Derived from the program change alone, so a corrected candidate gets its own, and a test an earlier candidate
         would have retired comes back. Nothing the implementer wrote is in these files.
@@ -3270,13 +3279,18 @@ class Engine:
         state = record.state
         base, earlier = state["base"], state.get("retired_tests") or []
         if not (self.retirable or earlier):
-            return tree, paths, ""
-        found = retirement.propose(self.repository(self.cfg.repo), base, tree, paths, self.retirable, self.cfg.checks)
-        aside = state.get("tests_set_aside")
+            return tree, paths, "", ""
+        found, refused = retirement.propose(self.repository(self.cfg.repo), base, tree, paths, self.retirable, self.cfg.checks), ""
+        aside = state.pop("tests_set_aside", None)
         if aside and not found.names:
-            self._ensure_unprotected(aside)  # Nothing is removed, so the plan's test edits are what they look like.
+            try:
+                self._ensure_unprotected(aside)  # Nothing is removed, so these test edits are what they look like.
+                refused = "Existing tests change only with what a request removes, and this candidate removes nothing"
+            except Stop as exc:
+                refused = str(exc)
         contents = {} if found.stuck else found.files
-        restored = {path: repo.git("cat-file", "blob", base + ":" + path) for path in earlier if path not in contents}
+        kept = repo.entries(base)  # A resumed run can stand on a later original, which may have dropped a test file.
+        restored = {path: repo.git("cat-file", "blob", base + ":" + path) for path in earlier if path not in contents and path in kept}
         wanted = repo.compose_tree(tree, {**restored, **{p: c for p, c in contents.items() if c is not None}},
                                    [p for p, c in contents.items() if c is None], record.directory)
         state["plan"] = dict(state["plan"], paths=sorted({*state["plan"]["paths"]} - {*earlier} | {*contents}))
@@ -3287,7 +3301,7 @@ class Engine:
             repo.git("read-tree", "--reset", "-u", wanted, cwd=checkout)
             state.pop("mid_write")
         tree, paths = repo.candidate(checkout, state["branch"], base, state["plan"]["paths"])
-        return tree, paths, retirement.stuck(found) if found.stuck else ""
+        return tree, paths, retirement.stuck(found) if found.stuck else "", refused
 
     @staticmethod
     def _evolution_wording(state):
@@ -3344,7 +3358,7 @@ class Engine:
                     state.pop("approved_expectation", None)
                 state.pop("approved_retirement", None)
                 if removal:
-                    found = evolution.plan(repo, state["base"], tree, state["evolved_tests"], repo.names(
+                    found = evolution.plan(repo, state["base"], tree, state.get("evolved_tests") or [], repo.names(
                         "diff", "--name-only", "--no-renames", "-z", state["base"], tree), wording=self._evolution_wording(state),
                         retired=self._retirement(repo, state, tree))
                     if removal != json.loads(json.dumps(retirement.grant(
@@ -3902,8 +3916,7 @@ class Engine:
                     **shared, "repository": explorer.overview(), "write_scope": self.cfg.write,
                     "checks": check_catalog, "required_checks": state["forced_checks"], **given,
                     **({"searches_already_made": state["searches_made"]} if given and state.get("searches_made") else {}),
-                }, explorer, record, lambda v: self._plan(self._set_aside(state, v), state["forced_checks"]), inspect=True,
-                    carried=carried)
+                }, explorer, record, lambda v: self._plan(v, state["forced_checks"]), inspect=True, carried=carried)
             state.pop("searches_made", None)
             if "question" in plan:
                 return self._question(record, plan["question"])
@@ -4047,8 +4060,17 @@ class Engine:
             tree, paths = repo.candidate(checkout, state["branch"], state["base"], plan["paths"])
             in_the_way = ""
             if implemented and paths and not reply.get("more_edits"):
-                tree, paths, in_the_way = self._retire(repo, record, checkout, tree, paths)
+                tree, paths, in_the_way, refused = self._retire(repo, record, checkout, tree, paths)
                 plan = state["plan"]
+                if refused:
+                    if not self._may_correct(state) or state.get("requested_kept_tests"):
+                        raise Stop(refused, category="policy")
+                    state.update(verify_checkpoint=False, requested_kept_tests=True, feedback={"existing_tests": refused
+                                 + " Your edits to existing tests were left out. Continue without them, or add a new test module."})
+                    attempt.update(tree=tree, paths=paths)
+                    state.setdefault("staged_summaries", []).append(reply["summary"])
+                    record.note("verification_incomplete", reason="existing_tests_left_out", problem=refused)
+                    continue
             attempt.update(tree=tree, paths=paths)
             failed_before = (state.get("failed_trees") or {}).get(tree)
             if implemented and (failed_before or tree in state.get("blocked_trees", [])):
@@ -4910,12 +4932,6 @@ class Engine:
         check = next(c for c in supported if discovered_module(c, rows[0]["path"]))
         return dict(rows[0], check=check.name, identity=f"{discovered_module(check, rows[0]['path'])}.{rows[0]['test']}")
 
-    def _set_aside(self, state, value):
-        """Remember which existing tests a plan for a removal named. They are not the implementer's to change."""
-        if isinstance(value, dict) and isinstance(value.get("paths"), list):
-            state["tests_set_aside"] = sorted(self.retirable.intersection(p for p in value["paths"] if isinstance(p, str)))
-        return value
-
     def _only_removal(self, record, evolved, selected, baseline, reply, attempt):
         """Before the owner is asked: whether the yes could lead anywhere. True when the implementer is asked once more."""
         state = record.state
@@ -5544,7 +5560,7 @@ class Engine:
         previous = state["plan"]
 
         def validate(value):
-            plan = self._plan(self._set_aside(state, value), state["forced_checks"])
+            plan = self._plan(value, state["forced_checks"])
             if "question" in plan:
                 return plan
             if "paths" in plan:

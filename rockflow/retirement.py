@@ -14,7 +14,7 @@ import copy
 import re
 
 from . import evolution
-from .core import matches, scoped
+from .core import Stop, matches, scoped
 from .verification import discovered_module, measures_inventory, test_module
 
 VERSION = 1
@@ -95,13 +95,33 @@ def _lost_imports(nodes, removed):
     return found
 
 
-def _names(node, *contexts):
-    return {part.id for part in ast.walk(node) if isinstance(part, ast.Name) and isinstance(part.ctx, contexts)}
+def _names(node):
+    """(the names this statement reads or changes, the names it assigns)"""
+    names = [part for part in ast.walk(node) if isinstance(part, ast.Name)]
+    grown = {id(part.target) for part in ast.walk(node) if isinstance(part, ast.AugAssign)}
+    return ({part.id for part in names if not isinstance(part.ctx, ast.Store) or id(part) in grown},
+            {part.id for part in names if isinstance(part.ctx, ast.Store)})
+
+
+def _values(function):
+    """The local names that only ever hold a written-out text, number or the like: no call can change those."""
+    plain, stored = set(), []
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant):
+            plain.update(id(target) for target in node.targets)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            stored.append(node)
+    return {node.id for node in stored} - {node.id for node in stored if id(node) not in plain}
 
 
 def _narrow(label, module, function, removed):
-    """The statements of a test that are only about what was removed, when the rest stands and still asserts."""
-    stored = _names(function, ast.Store)
+    """The statements of a test that are only about what was removed, when the rest stands and still asserts.
+
+    A local name belongs to the removed code (lost) or to other code (results) once a statement about that code
+    assigned it, or read it and so may have changed it. A statement about both cannot be cut.
+    """
+    stored = evolution._stored(function)[0]
+    shared = _names(function)[1] - _values(function)
     head = ast.Module(body=[], type_ignores=[])
     head.body = [ast.Expr(value=node) for node in [*function.decorator_list, *function.args.defaults]]
     if evolution._uses(module, head, removed)[0]:
@@ -109,19 +129,23 @@ def _narrow(label, module, function, removed):
     dropped, lost, results = [], set(), set()
     for statement in evolution._body(function):
         used, other, _ = evolution._uses(module, statement, removed, stored)
-        read, written = _names(statement, ast.Load), _names(statement, ast.Store)
+        read, written = _names(statement)
+        asserts = evolution._asserts_something(statement)
+        rest = other or bool(read & results)
         imported = _lost_imports([statement], removed)
         if not (used or imported or read & lost or _lost_imports(ast.walk(statement), removed)):
-            lost -= written
-            results = (results - written) | (written if other else set())
+            if isinstance(statement, ast.Assign):
+                results, lost = results - written, lost - written
+            if rest:
+                results |= written | (set() if asserts and not other else read & shared)
             continue
         plain = (isinstance(statement, (ast.Expr, ast.Assert)) or evolution._raises(statement)
                  or (isinstance(statement, ast.Assign) and all(isinstance(t, ast.Name) for t in statement.targets))
                  or (imported and len(imported[0][1]) == len(statement.names)))
-        if other or not plain or read & results:
+        if rest or not plain:
             raise _Stuck(label, f"line {statement.lineno} is about what was removed and about something else")
         dropped.append(statement)
-        lost |= written | {alias.asname or alias.name for _, gone in imported for alias in gone}
+        lost |= written | (set() if asserts and not used else read & shared) | {alias.asname or alias.name for _, gone in imported for alias in gone}
     kept = [statement for statement in evolution._body(function) if not any(statement is other for other in dropped)]
     if not any(evolution._asserts_something(node) for statement in kept for node in ast.walk(statement) if isinstance(node, ast.stmt)):
         raise _Stuck(label, "it also runs other code of the program, and nothing would be left that checks it")
@@ -225,6 +249,9 @@ def _cut(source, cuts):
     for node, instead in sorted(cuts, key=lambda cut: cut[0].lineno, reverse=True):
         first = min([node.lineno, *(part.lineno for part in getattr(node, "decorator_list", ()))]) - 1
         last = node.end_lineno
+        if not instead and isinstance(node, ast.ImportFrom):
+            del lines[first:last]  # A comment above an import can be the file's own.
+            continue
         if instead:
             end = b"\r" if lines[last - 1].endswith(b"\r") else b""
             names = [alias.name + (" as " + alias.asname if alias.asname else "") for alias in instead.names]
@@ -257,24 +284,25 @@ def stuck(proposal):
 def grant(run, project, base, tree, checks, names, plan):
     """What the owner's yes covers. Its digest changes with the project, base, candidate, checks or any of the tests."""
     body = dict(version=VERSION, run=run, project=project, base=base, tree=tree, checks=checks, check_names=sorted(names),
-                inventory=plan.inventory(), tests=plan.tests())
+                inventory=plan.inventory(), tests=plan.tests(), removed=plan.removed)
     return dict(body, digest=evolution.digest(body))
 
 
 def reply(review):
+    if not all(isinstance(review.get(field), str) for field in ("run", "digest")):
+        raise Stop("The recorded question about these tests is damaged. Start a fresh request.")
     return f"{REPLY} {review['run']} {review['digest']}"
 
 
 def unnamed(review, wording):
     """The removed names the request does not mention, in any spelling with spaces or underscores."""
     said = re.sub(r"[\s_-]+", "", wording).casefold()
-    names = sorted({name for row in review["tests"] for name in row.get("removed_names", ())})
-    return [name for name in names if name.replace("_", "").casefold() not in said]
+    return [name for name in review["removed"] if name.replace("_", "").casefold() not in said]
 
 
 def statement(review, wording):
     """The decision in plain words: which tests, why, and what stays."""
-    names = sorted({name for row in review["tests"] for name in row.get("removed_names", ())})
+    names = review["removed"]
     rows = [row["test"] + (" is removed" if row["change"] == "retired" else " keeps its other checks and loses: "
                            + "; ".join(line[:200] for line in row["removed_checks"][:6])) for row in review["tests"]
             if row["change"] in ("retired", "narrowed")]

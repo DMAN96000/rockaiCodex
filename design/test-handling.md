@@ -53,6 +53,22 @@ There is no new setting. The existing `project_tests` setting keeps working and 
    structured record replaces it next.
 3. Case 3: one file at a time as the default for RockFlow's own runner, and answer 3 above in place of the stop.
 
+## How we know it works
+
+`python tests/test_everyday_tasks.py --measure` runs five fictional requests on one small shop, and counts those that finish
+with nothing from the owner but one approval and Accept. The model's work is scripted and correct.
+
+| | Finished |
+| --- | --- |
+| Before (`471db17`) | 1 of 5 |
+| Now | 2 of 5 |
+| Now, the same changes worded as "Add ..." | 5 of 5 |
+
+The other three stop after the owner's approval. A request read as a fix does not accept a new project test that failed
+before and passes after, unless the project registered examples. **Needs the owner's decision**, because it changes what
+counts as evidence: accept that test when it failed at its own assertion on the original, passes on the candidate, and the
+independent review confirms that it shows the request. Stop this work when all five finish in either wording.
+
 ## What does not change
 
 Exact candidate checks, fail-before and pass-after evidence, protected tests changed only with the owner's yes,
