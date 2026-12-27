@@ -4,6 +4,7 @@ The processes are real, each with one it started itself. The interruptions are p
 """
 import ctypes
 from dataclasses import replace
+import linecache
 import os
 from pathlib import Path
 import signal
@@ -253,7 +254,10 @@ class Places(unittest.TestCase):
             def trace(frame, event, arg):
                 if frame.f_code.co_filename != capacity.__file__:
                     return None
-                if event == "line":
+                # Newer Pythons also report the moment between two protected blocks, on the bare line that opens one. No
+                # code can guard that, and a stop never comes there: it is raised by checkpoint().
+                if event == "line" and not (shared._turn._is_owned() and linecache.getline(
+                        capacity.__file__, frame.f_lineno).strip().startswith(("try:", "with "))):
                     seen[0] += 1
                     if seen[0] == step:
                         raise KeyboardInterrupt
