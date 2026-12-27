@@ -223,7 +223,8 @@ The first page is the **project board**. Its headline counts what needs you and 
 project has a card with its state, its present task, a bar with five parts (Plan, Change, Checks,
 Review, Ready) and one line on what is happening. **Open** opens the project; a finished change has
 **Open to review** instead. Accepting happens only inside the project. **Finished earlier** lists what
-was accepted recently.
+was accepted recently. What waits in an older chat counts too: the project's page lists it under
+**Also waiting for you**.
 
 A project's page shows its present task: the time so far, the same bar, the start of the code change,
 and **Review and accept** once the change is ready. **See all changes** and **Details** open the

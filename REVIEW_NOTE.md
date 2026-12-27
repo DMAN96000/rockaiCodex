@@ -1,88 +1,97 @@
-# Review note: begin a change sooner, verify less often what is already known
+# Review note: the project board and a dashboard for each project
 
-- **Branch:** `review/rockflow-performance-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`.
-- **Code commit:** `2d3f9bdca5df0510720b580d7910918633c786c8`, tree `e03103281e3727a8c93587302b4571a4dcf9d242`.
-- **Status: RUNS STILL GOING.** The code is ready to read. Rows marked "running" below are not results yet.
+- **Branch:** `review/rockflow-dashboard-dec27`, on `3db3ffe466e8b1b05acc48b438a58701790d51f3` of `review/rockflow-performance-dec27`.
+- **Code commit:** `9fdfe3ed9706d6f6b98874ab5790d6bfa6e0364d`, tree `754118f57b968d4cb94450616b58f7957c0151f2`. Later commits change only this file, `README.md` and `VERIFICATION.md`.
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
-- The note for the release before this one is `REVIEW_NOTE.md` at `00a20ab`.
+- The note of the performance branch is `REVIEW_NOTE.md` at `3db3ffe466e8b1b05acc48b438a58701790d51f3`.
 
 ## Tests on the code commit
 
-| Command | Environment | Passed | Failed | Skipped |
-| --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1806 | 0 | 0 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | running | | |
-| the whole suite in one process on one CPU, before and after | Python 3.9.25, Git 2.25.1 | running | | |
+**STILL RUNNING. No result is claimed here yet.** The full suite and the seven `tests/browser_*.py` scripts run on a clean copy of the
+code commit with Python 3.9.25, Streamlit 1.50.0 and Git 2.25.1. The counts go here when they finish.
 
-<!-- benchmarks -->
+## What changed
 
-## What was slow, and what changed
+| File | Change |
+| --- | --- |
+| `rockflow/dashboard/app.py` | The board, the project page, the top row and the message box. The Run panel, its toggles and the chat title are gone |
+| `rockflow/dashboard/board.py` (new) | What the pages say about a task: progress, the four checks, state, headline. Read from the records, no Streamlit |
+| `rockflow/dashboard/drafts.py` (new) | Unsent text stays with its page. Kept in the browser page's memory only, gone after a reload |
+| `style.css`, `appearance.css`, `theme.py`, `.streamlit/config.toml` | The new look, the RockFlow colors as the default, the fixed help box |
+| `copy_button.py`, `setup_panel.py`, `view.py` | A short Copy all button; the setup button apart from its panel; two texts |
+| `rockflow/workspace.py` | `TaskRunner.stop`, below |
 
-1. **A small change waited for the whole original suite before anything was written.** The change is now written while a long
-   original suite still runs (RockFlow's own runner; the first 20 seconds are still waited for). Its result is complete before
-   anything of the candidate runs, is offered for approval or is reviewed. A failing or incomplete original stops the run as
-   before. See `_observe_original`, `_join_original`, `_require_original` in `rockflow/engine.py`.
-2. **A suite that ran out of time started over with every Continue, so it could never finish.** With `workers` (1 is enough) each
-   test file that finished and passed is kept in the run, and Continue runs only the others.
-3. **The next request ran the original again although it was the candidate just accepted.** Where the owner allows
-   `reuse_baseline`, a candidate's complete passing suite is kept. The accepted tree is the next original.
-4. **A correction ran the whole suite to be told the same failure.** Where a suite runs file by file and took over 30 seconds,
-   the files that failed run first. While one fails, that is the answer; when they pass, the complete check runs and alone decides.
-5. **False dependencies.** A comment line in a Python file no longer counts as a reference. RockFlow's own area for the page lists
-   the offline helper, whose list of test names Dot found to widen a style change to all 77 modules. Everything else in doubt still runs everything.
-6. **Two projects.** A long check that runs file by file gives its place to another project's check after 30 seconds. The wait, and
-   workers left idle for it, do not count against its limit.
-7. **Record keeping.** `run.json` was written and synced twice for every Git command. It is now written when it changes.
-8. **Where the time went:** one line in Details and Copy all, for example `Time: 17m 3s in all | planning 1m 0s | writing 2m 0s | ...`.
-9. **Context:** the implementer no longer gets the printed list of passing tests.
+`engine.py` and everything else outside `rockflow/dashboard` and `workspace.py` is untouched.
 
-Core modules of RockFlow itself are reached by most of its test files through real imports, so areas cannot make a change of
-those small. For such a project the gains come from 1 to 4 and 7.
+## Please look at this one: Stop is new behavior
 
-**Without any setting:** 1, 7, 8, 9. **With `workers`** (1 on one CPU), or while an area runs: 2, 4, 6. **With areas** (`focused`): 5. **With `reuse_baseline`:** 3, and an unchanged
-original that passed within 24 hours.
+RockFlow had no way to stop a running task from the page. `TaskRunner.stop` raises `KeyboardInterrupt` in that task's own thread, which
+is what Ctrl+C does on the command line. The engine already handles it: the run is recorded as interrupted, its checkout is kept
+and **Continue** takes it up. No branch moves. A model call that is under way is answered first, so stopping can take minutes; the
+page says so. A message that still waits for its turn is taken back with the button that was already there.
 
-## Trying it on a local checkout
+## Choices worth knowing
 
-For a checkout that already holds the release before this one (`d821c53`) and local edits. Two files, no network:
+- **Your saved colors stay.** Only someone who never chose colors sees the new default.
+- **A question has no bar and no checks.** They belong to a change. The panel says so.
+- **"Done" in the Checks panel means it has a result.** Each row says which: passed, failed, skipped, or not needed for this change. A
+  result that belongs to an earlier version of the change counts as not run.
+- **An older chat that only stopped** does not count as needing you; one that waits for an answer, an approval or a decision does.
+- **An older finished change that can no longer be accepted** (the branch moved) does not keep its project at "Needs you". It is in Chats.
+- **Copy all on the board** copies each project's present task, one after another. While a task runs there is nothing to copy yet, as before.
+- **Sending from the board** starts a new chat in the chosen project and stays on the board.
+- **On a narrow window** Details and Settings cover the page, top row included, until they are closed.
 
-1. `python -B rockflow_offline_integration.py --repo CHECKOUT --expected-local-sha COMMIT --config PROJECT_JSON` tries this code on a
-   disposable copy and checks it there. A clash stops it with every file named; nothing local is replaced. After success, look at
-   `tested-integration.patch` in the folder it names. It applies to that commit with `git apply --index`.
-2. `python -B rockflow_speed_settings.py --repo CHECKOUT --config PROJECT_JSON` shows what it would add: `workers: 1` and
-   `reuse_baseline: ["git"]`. `--uses` names other programs the tests run. With `--write` it keeps the old file beside the new one,
-   and saves only if the checkout's own rules accept it and no other setting changes, time limits included. Do it while no change is in progress.
+## Tests changed because the layout changed on purpose
 
-Rehearsed on fictional local work with edits in two of the changed files and a raised time limit: 60 targeted tests passed, the
-patch gave exactly the tested tree, both settings were added and the raised limit stayed. These two files and their tests
-came after the code commit and are not part of its table: `test_offline_integration` and `test_speed_settings`, 27 passed.
+| Test | What changed |
+| --- | --- |
+| `test_dashboard_app`: set-up and `restart` | Opens the project first; the board is now the first page |
+| `test_top_navigation_replaces_the_sidebar` | The new controls of the top row, and the menu's entries with their state |
+| `test_project_selection_and_conversations_resume`, `test_new_conversation_starts_empty_and_is_listed_once_named`, `EntryPointTests.test_the_dashboard_reads_the_configured_home` | "New chat"; menu entries carry a state |
+| `test_every_earlier_task_is_reached_through_its_chat`, `test_notes_open_and_close_over_the_same_conversation`, `test_details_drawer_opens_for_the_current_task_and_closes` | The names of the page's parts |
+| `test_artifact_details_open_from_the_summary` | The Run panel's five links are gone: Details has the same tabs, and the Checks panel opens the results |
+| `test_run_panel_can_be_hidden_without_losing_the_conversation` | **Removed.** There is no Run panel |
+| `test_live_composer_shows_the_recorded_model_and_step` | The step is in the line under the bar instead of the status line |
+| `test_appearance_applies_at_once_and_survives_a_restart`, `test_settings` (default colors, damaged choice) | The new default colors |
+| `test_without_projects_settings_offer_to_add_one` | The page without projects has its own button |
+| `AppearanceCouplingTests` | Also checks the colors Streamlit uses on a dark base |
+| `test_two_projects` (`Page`), `test_verification_workflow`, `test_ui_observations` (`Dashboard`) | The other project's button; "below" instead of "above"; the explanation is read where it is now |
+| `test_dashboard_header` (`RegisteredProbe`, `NoProbe`), `tests/ui_probe_dashboard.py` | The probe opens the project first, reads no chat title, and also operates RockFlow, which opens the board |
+| `example/self_update/` | The rehearsed request and patch, rewritten for the new top row; the list of page tests has the new module |
+| `browser_accept`, `browser_continuity`, `browser_dashboard`, `browser_release`, `browser_reviews`, `browser_screenshot`, `workflow_audit.py` | Open the project first; the new places. The top row may take two lines on a 680 px window |
 
-## Kept evidence: Dot's second finding
+## New tests
 
-A kept result now names the key it was stored under and the time it was observed. To be used it must show exactly the tests this
-run needs, each with an outcome a pass can have, and matching counts. Dot's case (an intact record of a narrower scope copied over
-the full one) fails on the earlier code and runs the original again on this one. The same holds for single files and
-for the results a run keeps for its own Continue. Records written by earlier versions are not used.
+| Test | Shows |
+| --- | --- |
+| `test_project_board.Records` | Each check row against a real run's records. Not run, unfinished, partial, of another version, waiting for approval, failed and skipped never look passed. What waits is counted in every chat. Damaged records stay on their own card. States, headline, time, preview |
+| `test_project_board.Stopping` | Stop ends one project's task only, keeps the checkout, moves no branch, frees its place, and Continue finishes the work. A stop that arrives as a task ends does no harm |
+| `test_project_board.Pages` | No, one, idle and broken projects; opening and switching with two tasks running; a message without a project, or from a page that is being left, sends nothing; Copy all on cards, board and project; Accept only inside the project |
+| `test_project_board.Colors` | Every state is readable in every preset and accent |
+| `browser_board` | In Chromium: unsent text over switching, refusal and sending; the help box and other text at 4.5:1 or better in four color choices; controls of 44 px, the focus ring and no overflow at 1440, 820 and 390 px |
 
-## Findings of the independent reviews, all fixed
+## The independent review
 
-Three reviewers without part in the code, two on `6b35b79` and one on the fixes (local commits, now squashed):
+A helper that had not written the code read the first complete version and ran its own probes. It found no weakened test and no
+fault in the engine's side of Stop, in Accept or in the escaping of names. What it found, and what became of it:
 
-- A data file (`.json`, `.patch`, `.css`) that names a changed module was followed to its readers only. A program that finds it by a
-  pattern was missed and a wrong candidate became ready. Taken back: such a file runs everything, as on `00a20ab`.
-- A result put together from kept files, or kept before a Continue, was dated anew. It now has the time of its oldest part, or is not kept.
-- Failed files first refused a right correction when a suite in one process depends on order. It now needs `workers`.
-- Two suites with workers gave each other one file at a time and could run out of time. Hence the 30 seconds and the credit.
-- The page did not say that a task waits for another project's checks, and could lose its stage. The time line miscounted overlap.
-- Docstrings, style comments, and code on a docstring's line count as references, as before. A damaged kept result runs the check.
+| Finding | Now |
+| --- | --- |
+| Stopped between two checks, the panel called the first one's result the full run | It says "1 of 2 checks finished", and Checks is not done. A test failed before the fix |
+| Before a change is ready, a run of only some tests, or one that reported none, looked like a full pass | It says so with a note |
+| "Nothing needs you" while an older chat waited for an answer, or a finished change had a later question behind it | Both count, and are listed under **Also waiting for you** |
+| A message sent in the moment the next project loads could go to that project | Nothing is sent, the page says so, and the text stays where it was typed. Buttons too |
+| A request that failed before anything was recorded was missing from the board | Its card says why |
+| One damaged record could take down every page | Only its own card says so |
+| Reading files in a later step moved the bar back to Plan; "nothing to change" looked like a failure | Fixed |
+| A Stop in the instant a check or model program is being started can leave that program running | **Open.** Ctrl+C has the same gap. Closing it means changing `core.py`, which this work leaves alone. The same instant can also keep a place in the check queue taken until a restart (read in the code, not reproduced) |
 
-## For the owner to judge
+## Not shown by these tests
 
-- **A suite can be longer than its time limit.** Every file passes within the limit on the identical tree, over several Continues.
-  Nothing is skipped, but the limit no longer bounds the suite as a whole. Without `workers` nothing changes.
-- A result kept in a project's storage is protected against mix-ups, not against someone who can write there and recompute its digest.
+- A live model, a private runner and a hosted notebook Preview. Try there: two projects at once, switch while both run, Stop one,
+  Continue it; Copy all inside the Preview's frame; half-typed text on each page.
+- A screen reader, and browsers other than Chromium.
 
-## Not verified here
-
-A live model, a notebook host, and a real suite of an hour. Try there: a two-file change with `workers: 1`; let the check run out of time, press
-Continue, and see `files_kept` grow; Accept, then a second request, whose original should be answered from the first.
+A private adapter needs no change. Stop reaches an adapter as `KeyboardInterrupt` after the call under way returns; an adapter that
+catches `BaseException` would swallow it.
