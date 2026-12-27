@@ -1461,10 +1461,10 @@ class Engine:
                     result = self._runner_result(check, snapshot, progress)
                     hidden = not ui_tests and self._hides_results(check, result)
                     if hidden:
-                        record.note("check_again", name=check.name, tree=tree, reason="Printed text hid results.")
                         # Within the check's one time limit. What the first run showed stays the evidence.
                         left = int(check.timeout - (time.monotonic() - started - turn.waited))
                         if left >= 1:
+                            record.note("check_again", name=check.name, tree=tree, reason="Printed text hid results.")
                             with repo.snapshot(tree, record.directory) as fresh:
                                 again = self._valid_result(self.runner.run(replace(check, timeout=left), fresh, progress=progress, apart=True))
                             filled = self._filled(check, result, again)
@@ -1524,7 +1524,7 @@ class Engine:
         who = {"role": role} if role else {}
         return lambda limit: record.note("waiting", waiting_for=limit, **who) if limit else record.note("waited", **who)
 
-    HIDDEN = " Text that a test prints into its result line can hide the result. A run with printed text kept apart did not settle it."
+    HIDDEN = " Text that a test prints into its result line can hide the result. A second run with printed text kept apart did not settle it, or there was no time for one."
 
     def _hides_results(self, check, result):
         """Whether a completed unittest run counted more tests than its lines show: a test printed into its result line.
@@ -1547,8 +1547,11 @@ class Engine:
                 for name, case in cases.items()}
         if not again.output_complete:
             return None
+        def listed(cases, name):  # unittest lists every failure below the results, where a printed line hides none.
+            return tuple(cases.get(name, {}).get(kind, 0) for kind in ("failures", "errors"))
         (whole, shown), (repeated, every) = seen(first), seen(again)
         if (whole != repeated or len(every) != whole[2] or any(case["status"] == "ambiguous" for case in every.values())
+                or any(listed(every, name) != listed(shown, name) for name in set(every) | set(shown))
                 or any(every.get(name) != case for name, case in shown.items() if case["status"] != "ambiguous")):
             return None
         return dict(test_outcomes(again.output), **{

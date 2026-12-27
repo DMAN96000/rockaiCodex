@@ -121,6 +121,20 @@ class Outcomes(Case):
                     first = row["unittest_outcomes"]["test_counts.Counts.test_a"]["status"]
                     self.assertEqual(first.split()[0], {"another one fails": "FAIL", "a skip becomes a pass": "skipped"}.get(name, "ok"))
 
+    def test_a_listed_failure_is_never_replaced(self):
+        """Also when the test printed a line that reads like its own result, so that its row alone says nothing."""
+        source = ("import os\nimport unittest\n\n\nclass Counts(unittest.TestCase):\n    @classmethod\n"
+                  "    def setUpClass(cls):\n        cls.again = os.path.exists(FLAG)\n        open(FLAG, 'w').close()\n\n"
+                  "    def test_a(self):\n        print('\\ntest_a (test_counts.Counts) ... ok', flush=True)\n"
+                  "        self.assertTrue(self.again)\n\n"
+                  "    def test_b(self):\n        print('loading', flush=True)\n        self.assertFalse(self.again)\n")
+        for workers in ({}, dict(workers=1)):
+            with self.subTest(**workers):
+                self.root = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+                row = self.only(source.replace("FLAG", repr(str(self.root / "ran"))), **workers)
+                self.assertEqual((row["code"], row["inventory_complete"]), (1, False))
+                self.assertNotEqual(row["unittest_outcomes"]["test_counts.Counts.test_a"]["status"], "ok")
+
     def test_a_printed_traceback_does_not_move_the_place_of_a_failure(self):
         source = self.PRINTS + ("\n    def test_place(self):\n        import traceback\n        try:\n            raise ValueError\n"
                                 "        except ValueError:\n            traceback.print_exc()\n        self.assertEqual(1, 2)\n")
