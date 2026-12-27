@@ -1,7 +1,7 @@
 # Review note: the project board and a dashboard for each project
 
 - **Branch:** `review/rockflow-dashboard-dec27`, on `bbd6f6abfdeb74589b42fe5d5d3c73e7a294ac6f` of `review/rockflow-performance-dec27` (merged in).
-- **Tested code commit:** `0b634469459cb55a8ccae7be92f8c3b95c21d23a`, tree `2d0b008696bd4203211c57630c090d6e028eb032`. Later commits change only
+- **Tested code commit:** `1a136f211ad1ece8df8e6c231510df657d0797d3`, tree `8cfddfeaaca4d0ef7d6d2ddda27b4e0fa85734b2`. Later commits change only
   notes.
 - **Status: READY FOR REVIEW.**
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
@@ -10,14 +10,29 @@
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1901 | 0 | 0 |
+| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1905 | 0 | 0 |
 | seven `tests/browser_*.py` scripts in Chromium | same | 14 | 0 | 0 |
 
 - On an earlier commit, `browser_dashboard` failed once: it pressed Escape in the instant before the panel's close button was there. The
   test now waits for the button.
-- One merge before this commit, the offline smoke and its check exited 0. The two demos and the conversation replay exited 2, where the
+- On an earlier commit, the offline smoke and its check exited 0. The two demos and the conversation replay exited 2, where the
   performance branch stops too (compared at `531992e`): at an approval or for want of a before-and-after case.
 - Not run on the final code: Python 3.13. `test_outcomes` ran there on an earlier commit: 20 passed, 3 skipped (no Streamlit).
+
+## Independent retest, and what is still open
+
+The retest on issue 1 (2026-12-27 07:18 UTC) covered `0b63446`, the version before the last additions. It found the four earlier blockers
+fixed: a conditional go for a disposable pilot on Python 3.9, from the exact checkout. It does not cover this code commit. It holds the
+final bundle for two things, neither changed here:
+
+- `rockflow_offline_integration.py` was built from the performance branch and lacks the dashboard's new files. Do not install this version
+  with it. It has to be built from the final merged commit.
+- `test_stopping.Places.test_no_step_of_a_check_keeps_its_place` hangs on Python 3.12 and 3.13. The normal Stop passes on 3.9.
+
+`review/rockflow-performance-dec27` has since moved to `d3f8012`. That is not merged here: its tested version is not on issue 1 yet.
+
+Choices made in the last additions: a project counts as RockFlow itself when its folder has `rockflow/engine.py` and
+`rockflow/release.py`; a note is one line of at most 200 characters; the minutes on RockFlow's own tasks count as upkeep.
 
 ## Newest part: what came of the work
 

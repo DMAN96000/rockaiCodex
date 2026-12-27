@@ -4,16 +4,16 @@
 
 **READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
 `bbd6f6a` of `review/rockflow-performance-dec27`. Branch `review/rockflow-dashboard-dec27`. Tested code commit
-`0b634469459cb55a8ccae7be92f8c3b95c21d23a`, tree `2d0b008696bd4203211c57630c090d6e028eb032`, from a clean clone. Model replies are scripted, projects fictional.
+`1a136f211ad1ece8df8e6c231510df657d0797d3`, tree `8cfddfeaaca4d0ef7d6d2ddda27b4e0fa85734b2`, from a clean clone. Model replies are scripted, projects fictional.
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1901 | 0 | 0 |
+| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1905 | 0 | 0 |
 | seven `tests/browser_*.py` scripts in Chromium | same | 14 | 0 | 0 |
 
 - On an earlier commit, `browser_dashboard` failed once: it pressed Escape in the instant before the panel's close button was there. The
   test now waits for the button.
-- One merge before this commit, the offline smoke and its check exited 0. The two demos and the conversation replay exited 2, where the
+- On an earlier commit, the offline smoke and its check exited 0. The two demos and the conversation replay exited 2, where the
   performance branch stops too (compared at `531992e`): at an approval or for want of a before-and-after case.
 - Not run on the final code: Python 3.13. `test_outcomes` ran there on an earlier commit: 20 passed, 3 skipped (no Streamlit).
 
