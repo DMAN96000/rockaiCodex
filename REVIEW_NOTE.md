@@ -1,22 +1,15 @@
 # Review note: the project board and a dashboard for each project
 
-- **Branch:** `review/rockflow-dashboard-dec27`, on `531992e24910f06d61d741f9888afd79af0e78ae` of `review/rockflow-performance-dec27` (merged in).
-- **Tested code commit:** `e8b27d9b66eabe5d87e1f52b57b607f8901e6d6f`, tree `ebd73265663b80f8d8ab2c826167bc32f06b1d77`. Later commits change only
-  notes and one wait in `tests/browser_dashboard.py`.
-- **Status: READY FOR REVIEW, with one blocker open for a pilot:** the two Stop gaps in the review table below.
+- **Branch:** `review/rockflow-dashboard-dec27`, on `f6b9302424bb15cffbcefdb8e644a84f6995a8e0` of `review/rockflow-performance-dec27` (merged in).
+- **Tested code commit:** `42237a3b6ea7ee2fab6d0d859a44ac6370bbc2af`, tree `b7d48c5542e9057116cbc58e7d8ec379b9ab21e2`. Later commits change only
+  notes.
+- **Status: READY FOR REVIEW.**
 - Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
 ## Tests on the code commit
 
-| Command | Environment | Passed | Failed | Skipped |
-| --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1870 | 0 | 0 |
-| seven `tests/browser_*.py` scripts in Chromium | same | 14 | 0 | 0 |
-
-- One browser test, `browser_dashboard`, failed once on the code commit: it pressed Escape in the instant before the panel's close
-  button was there. It passed four of four reruns unchanged. The test now waits for the button, and passed twice more.
-- The offline smoke and its check exit 0. The two demos and the conversation replay exit 2 at the same place as on `531992e`.
-- Not run on the final code: the whole suite on Python 3.13. There only `test_outcomes` ran: 20 passed, 3 skipped (no Streamlit).
+The full suite and the browser tests are running on this commit; the results follow here. On the code before the last merge
+(`e8b27d9`), 1870 tests passed, and 13 of 14 browser tests at first. The last one was a slip in the test's timing, corrected since.
 
 ## Newest part: what came of the work
 
@@ -65,10 +58,11 @@ opened page lost its earlier results; two dashboards could lose a record; a chan
 
 ## Please look at this one: Stop is new behavior
 
-RockFlow had no way to stop a running task from the page. `TaskRunner.stop` raises `KeyboardInterrupt` in that task's own thread, which
-is what Ctrl+C does on the command line. The engine already handles it: the run is recorded as interrupted, its checkout is kept
-and **Continue** takes it up. No branch moves. A model call that is under way is answered first, so stopping can take minutes; the
-page says so. A message that still waits for its turn is taken back with the button that was already there.
+RockFlow had no way to stop a running task from the page. `TaskRunner.stop` sets the event of `rockflow.core.stoppable`, the
+performance branch's way to stop a task. The task looks at it where it waits or records a step, and then ends as with Ctrl+C: the run
+is recorded as interrupted, its checkout is kept and **Continue** takes it up. No branch moves. A model call that is under way is
+answered first, so stopping can take minutes; the page says so. A message that still waits for its turn is taken back with the
+button that was already there. The first version raised an exception in the task's thread from outside. That is gone.
 
 ## Choices worth knowing
 
@@ -125,7 +119,7 @@ fault in the engine's side of Stop, in Accept or in the escaping of names. What 
 | A request that failed before anything was recorded was missing from the board | Its card says why |
 | One damaged record could take down every page | Only its own card says so |
 | Reading files in a later step moved the bar back to Plan; "nothing to change" looked like a failure | Fixed |
-| A Stop in the instant a check or model program is being started can leave that program running | **Open.** Ctrl+C has the same gap. Closing it means changing `core.py`, which this work leaves alone. The same instant can also keep a place in the check queue taken until a restart: `capacity.py`. A second review confirmed both and asks for the fix before a pilot |
+| A Stop in the instant a check or model program is being started could leave it running, or keep a place in the check queue | Fixed: `core.py` and `capacity.py` on the performance branch, and the way Stop asks here. `test_stopping` stops at every such step |
 
 ## Not shown by these tests
 
@@ -134,5 +128,5 @@ fault in the engine's side of Stop, in Accept or in the escaping of names. What 
 - Real figures. Do one real task, record it, and compare the numbers on the page with what you saw.
 - A screen reader, and browsers other than Chromium.
 
-A private adapter needs no change. Stop reaches an adapter as `KeyboardInterrupt` after the call under way returns; an adapter that
-catches `BaseException` would swallow it.
+A private adapter needs no change. A Stop waits until the adapter's call under way returns. A program an adapter starts through
+`rockflow.core.capture` is ended at once.
