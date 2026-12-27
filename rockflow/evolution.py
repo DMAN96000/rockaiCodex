@@ -70,8 +70,8 @@ _SKIPS = {"skip", "skipIf", "skipUnless", "skipTest", "SkipTest", "expectedFailu
 _UNSAFE_NAMES = _SKIPS | {"setattr", "delattr", "getattr", "exec", "eval", "compile", "globals", "locals", "vars", "exit", "quit",
                           "super", "breakpoint", "patch"}
 # Libraries that can put something in the place of a function for the rest of the suite, or end or skip it.
-# Python's own functions that can reach the program or a file without naming it.
-_REACHING = {"__import__", "eval", "exec", "compile", "open", "getattr", "setattr", "delattr", "globals", "locals", "vars"}
+# Python's own functions that can reach the program or a file without naming it. So can its names with underscores.
+_REACHING = {"eval", "exec", "compile", "open", "getattr", "setattr", "delattr", "globals", "locals", "vars"}
 _HELPERS = {"unittest", "mock", "functools", "sys", "builtins", "importlib", "operator", "ctypes", "gc", "inspect", "atexit", "signal"}
 _UNSAFE_ATTRIBUTES = _SKIPS | (_HELPERS - {"operator", "signal"}) | {"modules", "start", "update_wrapper", "wraps", "mro"}
 # What a named tuple offers, although it starts with an underscore.
@@ -763,7 +763,7 @@ def _uses(module, code, removed, stored=None):
         if root.id == "self":
             other = other or len(chain) != 1 or not (chain[0].startswith("assert") or chain[0] == "subTest")
         elif root.id in stored or (root.id not in own and (root.id in looped or (
-                hasattr(builtins, root.id) and root.id not in _REACHING))):
+                hasattr(builtins, root.id) and root.id not in _REACHING and not root.id.startswith("__")))):
             continue
         else:
             found = _defined(removed, ".".join([imports.get(root.id, root.id), *chain]))

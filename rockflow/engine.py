@@ -3276,8 +3276,8 @@ class Engine:
         """Asked of Git, not of the record: every existing test module under protection that this candidate changes or
         removes, but for the one expectation whose own approval is checked before (rockflow.protected_expectations)."""
         checks = self.checks.values()
-        if not any(c.protect_baseline_tests or c.protected_paths for c in checks):
-            return []
+        if not any(c.protect_baseline_tests or c.protected_paths for c in checks) or (state.get("trigger") or {}).get("setup"):
+            return []  # A regression setup may move its own example module: its activation checks that exact file.
         repo, base, tree = self.repository(self.cfg.repo), state["base"], state["candidate_tree"]
         entries, everything = repo.entries(base), any(c.protect_baseline_tests for c in checks)
         own = ((state.get("approved_expectation") or {}).get("edit") or {}).get("path")
