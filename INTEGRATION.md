@@ -716,6 +716,21 @@ code and show the reason. Records written before the code existed have none.
 Five additions to how a candidate is verified and how a stopped run goes on.
 They preserve existing project configuration and the runner protocol.
 
+### Removing a feature that existing tests describe
+
+No setting. When a request asks to remove something ("Remove the label function"), the implementer changes only the
+program. RockFlow finds the existing tests that use a module-level function, class or constant that is gone, and writes
+the test change itself: a test that uses nothing else of the program is removed, and a test that also checks something
+else loses only the statements about what was removed. The owner sees the tests by name and answers once, in the
+dashboard with **Remove these tests and run checks** or with the reply shown in the question. That yes names the exact
+project, base, candidate, checks and tests. The runs, the independent review and Accept are those of the next section.
+
+It stops without asking, and names the test and the reason, when a test cannot be separated: it runs with shared
+setup, teardown or inherited code, or one statement is about both what was removed and something else. It also stops
+when the candidate changes other code of the program: ask for that in a second request. Not covered: a removed method,
+a feature known only by its text on a page, `pytest` suites, checks with `regression_cases`, and the tests a hidden
+check, a probe or a command depends on.
+
 ### Letting a change revise the project's own tests
 
 A generated check protects every existing test, and that does not change. The project owner can name the test modules

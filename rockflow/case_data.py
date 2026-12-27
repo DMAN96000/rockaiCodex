@@ -195,7 +195,11 @@ def evidence_statement(plan):
                      "original revision, and the revised assertion must fail there for that value and pass on this candidate.")
         tests = [name for name in tests if name != edit["label"]]
     evolved = (plan.get("test_evolution") or {}).get("tests") or []
-    if evolved:
+    if plan.get("test_retirement"):
+        lines.append(plan["test_retirement"] + " RockFlow runs the original and the remaining tests on both versions: the "
+                     "removed ones must fail on this candidate for exactly that reason, and every other test must pass.")
+        tests = []
+    elif evolved:
         lines.append("The candidate changes existing project tests: " + ". ".join(describe(row) for row in evolved[:8])
                      + (". And more" if len(evolved) > 8 else "") + ". RockFlow runs the original and the revised tests "
                      "on the original code and on this candidate, with each revised assertion also on its own. Approval "

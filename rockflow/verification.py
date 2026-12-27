@@ -70,10 +70,10 @@ def methods(repo, tree, path):
 
 
 def changed_cases(repo, base, tree, paths, checks=()):
-    existing = repo.entries(base)
+    existing, staged = repo.entries(base), repo.entries(tree)
     cases = {}
     for path in paths:
-        if not path.endswith(".py") or not (test_module(path) or "tests" in PurePosixPath(path).parts[:-1]
+        if path not in staged or not path.endswith(".py") or not (test_module(path) or "tests" in PurePosixPath(path).parts[:-1]
                 or comparable_module(path, checks)):
             continue
         try:
