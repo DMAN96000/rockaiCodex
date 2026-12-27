@@ -1409,11 +1409,11 @@ class Engine:
             **({"modules": coverage["modules"]} if coverage and coverage["level"] == "focused" else {})))
         if kept_as and record.state.get("resume") and self._check_permitted(repo, record, tree, admission, reviewed_paths):
             # Only a run the operator resumed in place looks here, and admission was decided again just now.
-            kept = self._kept_checks(record).get(kept_as)
-            if isinstance(kept, dict) and kept.pop("kept_as", None) == kept_as and (
-                    kept.get("tree"), kept.get("name")) == (tree, admission.name):
+            suite = module_argv is None and not ui_tests and admission.suite_options()
+            kept = self._kept_check(repo, record, tree, check, kept_as, admission if suite else None, coverage)
+            if kept:
                 record.note("check_reused", tree=tree, name=check.name, kind=check.kind)
-                return json.loads(json.dumps(kept))
+                return kept
         record.note("check_start", tree=tree, name=check.name, kind=check.kind, argv=check.argv, timeout=check.timeout)
         invoked = False
         examples = []
@@ -1500,7 +1500,8 @@ class Engine:
             # Kept as observed, before any caller annotates it. Only a completed, passing run is ever reused: a
             # failure is observed again.
             kept = self._kept_checks(record)
-            kept[kept_as] = dict(outcome, kept_as=kept_as)
+            found = dict(self._kept_identity(record, kept_as), outcome=json.loads(json.dumps(outcome)))
+            kept[kept_as] = dict(found, digest=suites.record_digest(found))
             save(record.directory / self.KEPT_CHECKS, kept)
         return outcome
 
@@ -1776,6 +1777,7 @@ class Engine:
         used = sorted({name for check in self.checks.values() for name in check.reuse_baseline or ()})
         if used:
             seen["programs"] = [suites.programs([name]) for name in used]
+            unknown = unknown or None in seen["programs"]
         found, before = _digest(seen), state.get("check_environment")
         state["check_environment"] = found
         if unknown or before not in (None, found):
@@ -2150,6 +2152,43 @@ class Engine:
         except (OSError, ValueError):
             return {}  # An unreadable memo reuses nothing. The checks run.
         return kept if isinstance(kept, dict) else {}
+
+    @staticmethod
+    def _kept_identity(record, key):
+        """What a kept check was observed with, apart from what its key names."""
+        return dict(version=2, key=key, environment=record.state.get("check_environment"),
+                    harness=suites.harness(Path(suites.__file__).parent))
+
+    def _kept_check(self, repo, record, tree, check, key, suite, coverage):
+        """The result this run kept for exactly this check on this tree, or None when the record does not show, by
+        itself, that it completed and passed. suite: the owner's check when it stands for a listed suite, whose tests
+        must be exactly those collected now. In doubt the check runs."""
+        try:
+            kept = self._kept_checks(record)[key]
+            row, identity = kept["outcome"], self._kept_identity(record, key)
+            if ({name: kept[name] for name in identity} != identity or kept["digest"] != suites.record_digest(kept)
+                    or (row["name"], row["tree"], row["argv"], row["check_id"]) != (
+                        check.name, tree, list(check.argv), self.check_ids[check.name])
+                    or type(row["code"]) is not int or row["code"] != 0 or row["error"] or row["runner_invoked"] is not True
+                    or row["result"] not in check_setup.VERIFIED):
+                return None
+            if "unittest_outcomes" in row:
+                cases, counts = row["unittest_outcomes"], row["test_counts"]
+                statuses = [case["status"] for case in cases.values()]
+                expected = cases
+                if suite:
+                    groups, listed, _ = self._groups(repo, record, tree, suite, coverage)
+                    if type(self.runner) is LocalRunner and not listed:
+                        return None
+                    expected = [name for names in groups.values() for name in names] if groups else listed["tests"] if listed else cases
+                skipped = sum(status.startswith("skipped") for status in statuses)
+                if (not suites.passed(row, expected) or "ok" not in statuses or row["tests_skipped"] != skipped
+                        or row["count_source"].startswith("unittest") and [counts[key] for key in (
+                            "passed", "skipped", "failed", "errored")] != [statuses.count("ok"), skipped, 0, 0]):
+                    return None
+            return row
+        except (KeyError, TypeError, AttributeError, ValueError, Stop):
+            return None
 
     def _check_context(self, results):
         evidence = []

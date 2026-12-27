@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 
@@ -80,6 +81,9 @@ def main(argv=None):
         print("Stopped, nothing changed. {}".format(exc))
         return 1
     print("\n".join(said))
+    absent = [name for name in args.uses if shutil.which(name) is None]
+    if absent:
+        print("Not found here: {}. While a named program is missing, no earlier result is used.".format(", ".join(absent)))
     if new == raw:
         print("Nothing to add.")
         return 0

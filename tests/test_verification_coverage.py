@@ -107,6 +107,24 @@ class Decision(unittest.TestCase):
             with self.subTest(name=name):
                 self.assert_full(name, "shop/page.py", files=dict(FILES, **{name: '"shop.page"', "shop/loads.py": loader}))
 
+    def test_a_module_loaded_by_a_name_that_cannot_be_read_runs_everything(self):
+        """It can be the changed one. Only the owner knows, and says so with unaffected."""
+        for text in ("import importlib\nPAGE = importlib.import_module('sh' + 'op.' + 'pa' + 'ge')\n",
+                     "from importlib import import_module as load\nPAGE = load(''.join(['shop', '.pa', 'ge']))\n",
+                     "import importlib as i\nPAGES = map(i.import_module, open('names'))\n",
+                     "NAME = input()\nPAGE = __import__(NAME)\n", "import runpy\nrunpy.run_path(input())\n",
+                     "from runpy import run_module\nrun_module(mod_name=input())\n",
+                     "import importlib\nPAGE = importlib.import_module('.' 'pa' 'ge', 'shop')\n",
+                     "import importlib.util\nSPEC = importlib.util.spec_from_file_location('x', input())\n"):
+            with self.subTest(text=text):
+                files = dict(FILES, **{"tests/test_api.py": text})
+                self.assert_full("tests/test_api.py loads modules by a name", "shop/page.py", files=files)
+                self.assertEqual(self.decide("shop/page.py", files=files, unaffected=["tests/test_api.py"])["level"], "focused")
+        for text in ("import importlib\nX = importlib.import_module('json')\n", "import runpy\nrunpy.run_path('tools/x.py')\n",
+                     "X = __import__('shutil').which('git')\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.decide("shop/page.py", files=dict(FILES, **{"tests/test_api.py": text}))["level"], "focused")
+
     def test_a_file_that_builds_on_the_areas_own_test_module_runs_everything(self):
         files = dict(FILES, **{"tests/test_api.py": "from tests.test_page import Page\n"})
         self.assert_full("tests/test_api.py", "shop/page.py", files=files)
@@ -196,6 +214,28 @@ class RockFlowItself(unittest.TestCase):
                      "unittest_collector", "dashboard/view", "dashboard/startup"):
             for paths in ([f"rockflow/{path}.py"], [f"rockflow/{path}.py", "rockflow/dashboard/app.py"]):
                 self.assertEqual(self.decide(*paths)["level"], "full", paths)
+
+
+    def test_the_command_that_lists_the_tests_runs_only_the_pages_area_for_a_page_change(self):
+        """Through the engine, which also has to find that each test file can run by itself."""
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as folder:
+            copy = Path(folder) / "rockflow"
+            shutil.copytree(root, copy, ignore=shutil.ignore_patterns(".git", "__pycache__", "runs", ".rockflow"))
+            for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=Example", "-c",
+                         "user.email=example@example.invalid", "commit", "-q", "-m", "As it is now"]):
+                subprocess.run(["git", *args], cwd=copy, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run(["git", "branch", "-M", "main"], cwd=copy, check=True)
+            config = Path(folder) / "config.json"
+            save(config, dict(repo="rockflow", storage="records", base="main", write=["*"],
+                              checks=[load(root / "example/self_update/regression_check.json")]))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = main(["--config", str(config), "check", "--collect-only",
+                             "rockflow/dashboard/app.py", "rockflow/dashboard/style.css"])
+        area, = load(root / "example/self_update/regression_check.json")["focused"]
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("This change runs " + ", ".join(sorted(area["tests"])), out.getvalue())
 
 
 class Groups(Case):

@@ -69,6 +69,11 @@ class SpeedSettings(unittest.TestCase):
         self.assertEqual((code, len(self.files())), (0, 2))
         self.assertIn("Nothing to add.", said)
 
+    def test_a_named_program_that_is_not_here_is_said(self):
+        self.save(check())
+        self.assertIn("Not found here: a-program-that-is-not-here.", self.run_it("--uses", "git", "a-program-that-is-not-here")[1])
+        self.assertNotIn("Not found", self.run_it("--uses", "git")[1])
+
     def test_settings_that_are_not_valid_stay_as_they_are(self):
         self.save(check(timeout=9999))
         before = self.path.read_bytes()
