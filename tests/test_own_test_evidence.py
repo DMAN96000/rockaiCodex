@@ -139,6 +139,12 @@ class StillStops(Shop):
                                    "self.assertEqual(value, 50)"])),
                 ("suppress", hidden(["import contextlib", "value = None", "with contextlib.suppress(AttributeError):",
                                      "    value = orders.free_from()", "self.assertEqual(value, 50)"])),
+                ("finally", hidden(["def limit():", "    found = None", "    try:", "        found = orders.free_from()", "    finally:",
+                                    "        return found", "self.assertEqual(limit(), 50)"])),
+                ("the names it has", "self.assertIn('free_from', dir(orders))"),
+                ("its dictionary", "self.assertIn('free_from', vars(orders))"),
+                ("a helper", "self.assertEqual(tested_limit(), 50)\n\n\ndef tested_limit():\n    try:\n        return orders.free_from()\n"
+                             "    except AttributeError:\n        return None"),
                 ("a default", "self.assertIsNotNone(getattr(orders, 'free_from', None))")):
             with self.subTest(name):
                 self.stops(added, FIX, tested("limit", "orders", body))

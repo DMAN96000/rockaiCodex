@@ -75,7 +75,7 @@ had registered examples. The owner decided on 27 December 2026 that such a test 
 - it passes on the exact candidate;
 - the independent review confirms, test by test and with its reason, that it shows the request.
 
-A test that errors, turns an error into a value (`except`, `suppress`, `hasattr`, `getattr` with a default), fails elsewhere,
+A test that errors, turns an error into a value (`except`, `suppress`, `hasattr`, `dir`, `vars`, `getattr` with a default), fails elsewhere,
 passed before, or is not confirmed does not count. Neither does it replace what a request
 asks for by itself: a stated call and result, a registered example, a control on a page, or named code keep their own evidence.
 Accept reads the confirmation again.

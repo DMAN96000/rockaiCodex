@@ -11,11 +11,13 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from rockflow import evolution, retirement
 from rockflow.core import Record, Stop, load, save
+from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER
 from test_regression_evolution import BEFORE, CODE, NOTES, SOURCE, TAG_TESTS, TAGS, TESTS, VALUE, Garden, Model, findings, revised
 from test_verification_workflow import HAS_STREAMLIT, ROOT, approval
@@ -168,6 +170,10 @@ class WhatIsRetired(Removal):
                  '        self.assertEqual([*seen, notes.label("fern")], ["a_b", "Fern"])\n' + kept),
                 ("the method of a list", TESTS, '        seen = []\n        add = seen.append\n        add(notes.slug("A B"))\n'
                  '        self.assertEqual([*seen, notes.label("fern")], ["a_b", "Fern"])\n' + kept),
+                ("a list inside another", TESTS, '        seen = []\n        box = []\n        box.append(seen)\n'
+                 '        box[0].append(notes.slug("A B"))\n        self.assertEqual([*seen, notes.label("fern")], ["a_b", "Fern"])\n' + kept),
+                ("an assertion method that is replaced", TESTS + "\n    def check(self, text, wanted):\n        self.assertIs(notes.slug(text), "
+                 "wanted)\n\n    assertEquals = assertIn = check\n", '        self.assertIn(notes.label("a b"), "a_b")\n' + kept),
                 ("an import by name", TESTS, '        self.assertEqual((notes.label("a"), __import__("notes").slug("A B")), ("A", "a_b"))\n')):
             with self.subTest(name):
                 self.again()
@@ -186,6 +192,68 @@ class WhatIsRetired(Removal):
     def test_a_test_that_did_not_pass_on_the_original_is_not_offered(self):
         self.commit(NOTES, TESTS + LABEL.replace("    def", "    @unittest.skip('later')\n    def"))
         self.unrun(self.send(GONE, request=REMOVE), "test_label")
+
+
+class WhatACallerLoses(unittest.TestCase):
+    """The rule alone, on two versions of a file: whether a statement that leaves was about the removed code only."""
+
+    def only_removes(self, body, gone, head=""):
+        label, tidy = "def label(text):\n    return text.title()\n\n\n", "def tidy(text):\n    return text.strip()\n\n\n"
+        self.assertIn(gone, body)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            repo = GitRepo(root)
+            repo.init("main")
+            repo.git("config", "user.name", "Example")
+            repo.git("config", "user.email", "example@example.invalid")
+            (root / "pay.py").write_text("def charge(x):\n    return x\n")
+            trees = []
+            for text in (head + label + tidy + body, head + tidy + body.replace(gone, "", 1)):
+                (root / "notes.py").write_text(text)
+                repo.git("add", ".")
+                repo.git("commit", "-m", "A fictional version")
+                trees.append(repo.head("main"))
+            return evolution._removed_names(repo, *trees, ["notes.py"], *map(repo.entries, trees), callers=True)[1]
+
+    def test_a_statement_that_did_something_else_too(self):
+        for name, body, gone, head in (
+                ("a row with other data", "def f(ps):\n    rows = []\n    for p in ps:\n        rows.append((label(p), p))\n    return rows\n",
+                 "    for p in ps:\n        rows.append((label(p), p))\n", ""),
+                ("a sum", "def f(total, fee):\n    total += fee - label(total)\n    return total\n", "    total += fee - label(total)\n", ""),
+                ("a sum with a number", "def f(total):\n    total = total + 5 - label(total)\n    return total\n",
+                 "    total = total + 5 - label(total)\n", ""),
+                ("a printed text", "def f(name):\n    print(f'{name}: {label(name)}')\n    return name\n",
+                 "    print(f'{name}: {label(name)}')\n", ""),
+                ("other data in a file", "def f(name, total, out):\n    json.dump([label(name), total], out)\n    return total\n",
+                 "    json.dump([label(name), total], out)\n", "import json\n"),
+                ("a step of an iterator", "def f(rows):\n    label(next(rows))\n    return list(rows)\n", "    label(next(rows))\n", ""),
+                ("an item taken out", "def f():\n    rows = [1, 2]\n    label(rows.pop())\n    return rows\n", "    label(rows.pop())\n", ""),
+                ("a method handed over", "class S:\n    def f(self, xs):\n        print(label('a'), *map(self.charge, xs))\n        return xs\n",
+                 "        print(label('a'), *map(self.charge, xs))\n", ""),
+                ("an imported function handed over", "def f(xs):\n    print(label(sorted(xs, key=charge)))\n    return xs\n",
+                 "    print(label(sorted(xs, key=charge)))\n", "from pay import charge\n"),
+                ("a function handed over", "def f(xs):\n    print(label(charge))\n    return xs\n", "    print(label(charge))\n",
+                 "from pay import charge\n"),
+                ("a first value", "def f(items):\n    item = [label(item) for item in items]\n    return item\n",
+                 "    item = [label(item) for item in items]\n", ""),
+                ("the last value of a loop", "def f(ts):\n    for t in ts:\n        print(label(t))\n    return t\n",
+                 "    for t in ts:\n        print(label(t))\n", "")):
+            with self.subTest(name):
+                self.assertFalse(self.only_removes(body, gone, head))
+
+    def test_a_statement_about_nothing_else(self):
+        for name, body, gone in (
+                ("awaited", "async def f(t):\n    await label(t)\n    return t\n", "    await label(t)\n"),
+                ("a cleaned argument", "def f(t):\n    print(label(t.strip()))\n    return t\n", "    print(label(t.strip()))\n"),
+                ("a printed list", "def f(ts):\n    print([label(t) for t in ts])\n    return ts\n", "    print([label(t) for t in ts])\n"),
+                ("a part of a sum", "def f(ts):\n    total = 0\n    for t in ts:\n        total += len(label(t))\n    return total\n",
+                 "    for t in ts:\n        total += len(label(t))\n"),
+                ("a loop before another", "def f(ts):\n    for t in ts:\n        print(label(t))\n    for t in ts:\n        print(t)\n",
+                 "    for t in ts:\n        print(label(t))\n"),
+                ("under a condition", "def f(t):\n    if t:\n        print(label(t))\n    return t\n", "    if t:\n        print(label(t))\n"),
+                ("a line of the module", "print([label(x) for x in 'ab'])\n", "print([label(x) for x in 'ab'])\n")):
+            with self.subTest(name):
+                self.assertTrue(self.only_removes(body, gone))
 
 
 class OutsideTheArea(Removal):

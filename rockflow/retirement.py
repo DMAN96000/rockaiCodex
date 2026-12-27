@@ -125,6 +125,8 @@ def _linked(function, shared):
             if into is None:
                 continue
             read, written = _names(source)[0], _names(into)[1]
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and _names(node.func.value)[0] & shared:
+            read, written = _names(node)[0], set()  # What a list is given can be reached through the list.
         else:
             continue
         together = set().union(*(groups[name] for name in (read | written) & shared))
