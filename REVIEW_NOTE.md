@@ -52,7 +52,7 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 67
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 69
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
    purpose. Rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
    exactly the tested tree. Only the two locally edited files then differ from this branch.
