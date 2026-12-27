@@ -1594,7 +1594,8 @@ harness rows that pass on the original; a converted row that fails there leaves 
 `scripts/smoke.py` holds a complete small harness and `example/smoke-project.json` its check. Without a registration, a
 fix whose request states no complete [string example](#observing-explicit-string-examples) can be proven by the project's own
 new test. It counts only when it is in a new test file, fails on the original at its own assertion (never through an error, a
-helper or the program), passes on the candidate, and the independent review confirms that it shows the request. The reviewer
+helper or the program, and never when the test turns an error into a value: `except`, `suppress`, `hasattr`, or `getattr` with a
+default), passes on the candidate, and the independent review confirms that it shows the request. The reviewer
 receives `request_tests` and returns one `request_findings` row per test (`test`, `shows_request`, `evidence`); without a
 confirmed row the fix stays unverified. Accept checks that confirmation again.
 

@@ -53,12 +53,29 @@ def _reports_an_exception(module, line):
     return any(isinstance(node, ast.ExceptHandler) and node.lineno <= line <= node.end_lineno for node in ast.walk(module))
 
 
+def _hides_an_error(module, method):
+    """Whether this test, or code of its file it can use, turns an error into a value: what is missing on the original
+    would then look like a failed assertion. The file's other tests do not matter."""
+    waiting = [module]
+    while waiting:
+        node = waiting.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test") and node.name != method:
+            continue
+        name = getattr(node, "id", None) or getattr(node, "attr", None)
+        if (isinstance(node, ast.ExceptHandler) or name in ("suppress", "hasattr") or (isinstance(node, ast.alias) and node.name == "suppress")
+                or (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "getattr" and len(node.args) > 2)):
+            return True
+        waiting.extend(ast.iter_child_nodes(node))
+    return False
+
+
 def own_tests(proof, added, load):
     """The new tests that may count: each failed on the original only by its own assertions, and passes on the candidate,
     in every check that ran it.
 
     added: the test files the original does not have. load: a parsed file of the candidate, or None. An error, also one the
-    test reports as a failure, a failure raised by a helper or the program, and one without a readable location do not count.
+    test hides or reports as a failure, a failure raised by a helper or the program, and one without a readable location
+    do not count.
     """
     if proof.get("incomplete") or proof.get("not_discovered"):
         return []
@@ -71,7 +88,7 @@ def own_tests(proof, added, load):
             outcome = _own_case(before.get("unittest_outcomes") or {}, path, case) or {}
             frames = _own_case(before.get("assertion_sites") or {}, path, case) or []
             if (path in added and label in proof["fail_to_pass"] and (sides["baseline"], sides["candidate"]) == ("FAIL", "ok")
-                    and module is not None and not outcome.get("errors") and frames and len(frames) == outcome.get("failures")
+                    and module is not None and not _hides_an_error(module, method) and not outcome.get("errors") and frames and len(frames) == outcome.get("failures")
                     and all((where, name) == (path, method) and not _reports_an_exception(module, line)
                             for where, line, name in frames)):
                 found.add(label)

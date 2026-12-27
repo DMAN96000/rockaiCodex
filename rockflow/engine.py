@@ -4305,7 +4305,7 @@ class Engine:
                     raise self._assets_changed(state, probed, "the UI probe's files " + ", ".join(probed)[:600])
 
             if self.retired:
-                again = self._only_removal(record, evolved, selected, baseline, reply, attempt)
+                again = self._only_removal(repo, record, evolved, selected, baseline, reply, attempt)
                 if again:
                     continue
 
@@ -4978,9 +4978,16 @@ class Engine:
         check = next(c for c in supported if discovered_module(c, rows[0]["path"]))
         return dict(rows[0], check=check.name, identity=f"{discovered_module(check, rows[0]['path'])}.{rows[0]['test']}")
 
-    def _only_removal(self, record, evolved, selected, baseline, reply, attempt):
+    def _only_removal(self, repo, record, evolved, selected, baseline, reply, attempt):
         """Before the owner is asked: whether the yes could lead anywhere. True when the implementer is asked once more."""
         state = record.state
+        for check in selected:
+            # The tests that go were not planned, and can lie outside the area the original was measured for.
+            covered = check.focused and self._coverage(repo, record, check, state["base"], state["plan"]["paths"])
+            if covered and covered.get("modules") != (baseline.get(check.name) or {}).get("coverage_modules"):
+                state["verification_coverage"][check.name] = covered
+                self._measured(state, check.name, self._run_original(repo, record, check, covered), covered)
+                self._require_original(record, repo, [check])
         for check in selected:
             for name, status in evolution.unproven(evolved, check, baseline.get(check.name) or {}):
                 raise self._blocked(state, "protected_edit", "removed_behavior_still_tested", reason=(
@@ -4993,14 +5000,17 @@ class Engine:
                    + ", this candidate changes other code of the program. The removed tests say nothing about that change")
         if self._may_correct(state) and not state.get("requested_pure_removal"):
             state.update(verify_checkpoint=False, requested_pure_removal=True, feedback={"removed_behavior": problem + ". Take "
-                         "back every change that is not the removal itself or a statement that used what is removed."})
+                         "back every change the removal does not need. A statement that only used what is removed goes too. "
+                         "Never leave a caller broken to keep the change small: when one needs something in its place, "
+                         "keep that change."})
             if attempt["edited"]:
                 state.setdefault("staged_summaries", []).append(reply["summary"])
             record.note("verification_incomplete", reason="more_than_a_removal", problem=problem)
             return True
         raise self._blocked(state, "protected_edit", "more_than_a_removal", reason=problem, action=(
-            "You were not asked to approve anything. Ask for the removal alone, and for the other change in a second "
-            "request; Continue asks the implementer for a candidate that only removes."),
+            "You were not asked to approve anything. If other code still uses what is removed, first ask for that code to do "
+            "without it, and for the removal once that is accepted. If this candidate only changed more than you asked "
+            "for, Continue asks the implementer for one that only removes."),
             feedback={"removed_behavior": problem + ". Make a candidate that only removes."})
 
     def _evolve(self, repo, record, tree, evolved, selected, baseline, results, proof):

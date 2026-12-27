@@ -588,14 +588,67 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         parts = PurePosixPath(path).parts[:-1]
         return ".".join([*(parts[:len(parts) - node.level + 1] if node.level else ()), *filter(None, [node.module])])
 
-    def left_out(statement, local=frozenset()):
-        """Whether a statement cannot stay: it, or each statement in it, uses a removed definition."""
+    def left_out(statement, local=frozenset(), new=None, filled=frozenset()):
+        """Whether a statement cannot stay and nothing else needs it: it, or each statement in it, uses a removed
+        definition, runs no other code of the program, and assigns nothing the rest still reads.
+
+        new: the function it left, None for a statement of the module or a class. filled: as in without_calls. A
+        return is never one: the caller would get None instead.
+        """
         if not callers or isinstance(statement, _FUNCTIONS + (ast.ClassDef,)):
             return False
+        targets = {part.id for part in ast.walk(statement) if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)}
+        if targets and new is None:
+            return False  # A name of the module that goes is a removed definition itself.
+        read = {part.id for part in ast.walk(new) if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Load)} if new else set()
         inner = [part for part in ast.iter_child_nodes(statement) if isinstance(part, (ast.stmt, ast.ExceptHandler))]
         if inner:
-            return all(isinstance(part, ast.stmt) and left_out(part, local) for part in inner)
-        path, imported = here
+            return (isinstance(statement, (ast.If, ast.For, ast.While, ast.With)) and not targets & read
+                    and all(isinstance(part, ast.stmt) and left_out(part, local, new, filled) for part in inner)
+                    and all(isinstance(part, ast.stmt) or alone(part, local, filled) for part in ast.iter_child_nodes(statement)))
+        if isinstance(statement, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            to = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            # One step of a chain, "text = label(text)", may go although text is read: it had a value before.
+            before = {part.id for part in ast.walk(statement.value) if isinstance(part, ast.Name)} if statement.value else set()
+            before |= targets if isinstance(statement, ast.AugAssign) else set()
+            if not all(isinstance(target, ast.Name) and target.id in local for target in to) or targets & read - before:
+                return False
+        elif not isinstance(statement, (ast.Expr, ast.Import, ast.ImportFrom)):
+            return False
+        return uses_removed(statement, local) and alone(statement, local, filled)
+
+    def alone(code, local, filled):
+        """Whether this code runs nothing of the program but what is removed: apart from that it only calls Python's own
+        functions, other libraries, and the methods of a written-out value or of a list, dict or set the function fills."""
+        path, imported, own = here
+        for part in ast.walk(code):
+            if isinstance(part, (ast.Await, ast.Yield, ast.YieldFrom, ast.NamedExpr)):
+                return False
+            if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Load) and part.id not in local and (
+                    path, part.id) not in gone and part.id in own:
+                return False  # Handed to something that can call it.
+            if not isinstance(part, ast.Call) or uses_removed(part.func, local):
+                continue
+            chain, root = [], part.func
+            while isinstance(root, ast.Attribute):
+                chain.insert(0, root.attr)
+                root = root.value
+            if not isinstance(root, ast.Name):
+                if not isinstance(root, (ast.Constant, ast.JoinedStr, ast.Call)):
+                    return False  # The call it reads from is looked at by itself.
+            elif root.id in local:
+                if len(chain) != 1 or root.id not in filled:
+                    return False
+            elif root.id in imported:
+                parts = ".".join([imported[root.id], *chain]).split(".")
+                if any("/".join(parts[:cut]) in removed.files for cut in range(1, len(parts) + 1)):
+                    return False
+            elif chain or "*" in imported or not hasattr(builtins, root.id) or root.id in _REACHING or root.id.startswith("__"):
+                return False
+        return True
+
+    def uses_removed(statement, local):
+        path, imported, _ = here
         for part in ast.walk(statement):
             if isinstance(part, ast.ImportFrom) and any(_defined(removed, f"{source(path, part)}.{a.name}") for a in part.names):
                 return len(part.names) == 1
@@ -636,21 +689,29 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
             unused(alias, module) for alias in old.names if _dump(alias) not in kept)
 
     def without_calls(old, new):
-        """Whether new is this function without statements that name something removed."""
+        """Whether new is this function without statements that were only about something removed."""
         if not (callers and isinstance(old, _FUNCTIONS) and type(old) is type(new) and old.name == new.name
                 and _signature(old) == _signature(new) and _same(old.decorator_list, new.decorator_list)):
             return False
         local = _stored(old)[0] | {part.arg for part in ast.walk(old) if isinstance(part, ast.arg)}
+        shared = {name for part in ast.walk(old) if isinstance(part, (ast.Global, ast.Nonlocal)) for name in part.names}
+        # The names that only ever hold a list, dict or set written out here: adding to one runs no code of the program.
+        stored = [part for part in ast.walk(old) if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Store)]
+        plain = {id(target) for part in ast.walk(old) if isinstance(part, ast.Assign) and isinstance(
+            part.value, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)) for target in part.targets}
+        filled = {part.id for part in stored} - {part.id for part in stored if id(part) not in plain} - {
+            part.arg for part in ast.walk(old) if isinstance(part, ast.arg)}
+        local, filled = local - shared, filled - shared
         rest = iter(old.body)
         for statement in new.body:
             for candidate in rest:
                 if _dump(candidate) == _dump(statement):
                     break
-                if not left_out(candidate, local):
+                if not left_out(candidate, local, new, filled):
                     return False
             else:
                 return False
-        return all(left_out(candidate, local) for candidate in rest)
+        return all(left_out(candidate, local, new, filled) for candidate in rest)
 
     def subset(old, new, module=None):
         rest = iter(old)
@@ -694,7 +755,8 @@ def _removed_names(repo, base, tree, paths, entries, now, *, callers=False):
         here = path, {alias.asname or alias.name.split(".")[0]: (
             f"{source(path, node)}.{alias.name}" if isinstance(node, ast.ImportFrom) else
             alias.name if alias.asname else alias.name.split(".")[0])
-            for node in ast.walk(old) if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+            for node in ast.walk(old) if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}, {
+            node.name for node in ast.walk(old) if isinstance(node, _FUNCTIONS + (ast.ClassDef,))}
         only = only and subset(old.body, new.body, new)
     return removed, only and bool(gone)
 
@@ -743,9 +805,16 @@ def _uses(module, code, removed, stored=None):
             imports.update({alias.asname or alias.name: f"{node.module}.{alias.name}" for alias in node.names})
     assigned, looped = _stored(code)
     stored = assigned if stored is None else stored
-    # A name the module defines is not Python's own, whatever it is called, and a comprehension hides it only inside.
+    # A name the module defines or imports is not Python's own, whatever it is called and wherever it does so, and a
+    # comprehension hides it only inside.
+    bound = {alias.asname or alias.name.split(".")[0] for node in ast.walk(module.tree)
+             if isinstance(node, (ast.Import, ast.ImportFrom)) for alias in node.names}
+    if "*" in bound:
+        bound.update(dir(builtins))
     own = {n.name for n in module.tree.body if isinstance(n, _FUNCTIONS + (ast.ClassDef,))}.union(
-        *(_stored(n)[0] for n in module.tree.body if not isinstance(n, _FUNCTIONS + (ast.ClassDef,))), imports)
+        *(_stored(n)[0] for n in module.tree.body if not isinstance(n, _FUNCTIONS + (ast.ClassDef,))), imports, bound)
+    # An assertion method the module writes itself can check anything.
+    defined = {n.name for n in ast.walk(module.tree) if isinstance(n, _FUNCTIONS)}
     inner = {id(node.value) for node in ast.walk(code) if isinstance(node, ast.Attribute)}
     used, other, asserts = set(), False, False
     for node in ast.walk(code):
@@ -761,7 +830,8 @@ def _uses(module, code, removed, stored=None):
         if not isinstance(root, ast.Name):
             continue  # Read from a value: what gave the value is looked at by itself.
         if root.id == "self":
-            other = other or len(chain) != 1 or not (chain[0].startswith("assert") or chain[0] == "subTest")
+            other = other or len(chain) != 1 or chain[0] in defined or not (chain[0] == "subTest" or (
+                chain[0].startswith("assert") and hasattr(unittest.TestCase, chain[0])))
         elif root.id in stored or (root.id not in own and (root.id in looped or (
                 hasattr(builtins, root.id) and root.id not in _REACHING and not root.id.startswith("__")))):
             continue

@@ -135,9 +135,11 @@ class Capacity:
         self._turn.notify_all()
 
     def _forget(self, kind):
-        """Take back what a thread that ended still held or waited for."""
+        """Take back what a thread that ended still held or waited for. Never the asking thread's own: an interruption
+        inside is_alive() can leave a running thread marked as ended on Python 3.9."""
         for places in (self._held[kind], self._line[kind]):
-            for place in [place for place in places if not place.thread.is_alive()]:
+            for place in [place for place in places if (
+                    place.thread is not threading.current_thread() and not place.thread.is_alive())]:
                 places.remove(place)
 
     def _short(self, kind, tokens):

@@ -131,6 +131,19 @@ class StillStops(Shop):
         self.stops(crash, tested("limit", "orders", "self.assertEqual(orders.shipping('50' if orders.shipping(50) else 60), 0)"))
         self.assertEqual(self.model.asked, [None])
 
+    def test_an_error_the_test_hides_before_its_assertion(self):
+        added = edit("orders.py", "def shipping(amount):", "def free_from():\n    return 50\n\n\ndef shipping(amount):")
+        hidden = "\n        ".join
+        for name, body in (
+                ("except", hidden(["try:", "    value = orders.free_from()", "except AttributeError:", "    value = None",
+                                   "self.assertEqual(value, 50)"])),
+                ("suppress", hidden(["import contextlib", "value = None", "with contextlib.suppress(AttributeError):",
+                                     "    value = orders.free_from()", "self.assertEqual(value, 50)"])),
+                ("a default", "self.assertIsNotNone(getattr(orders, 'free_from', None))")):
+            with self.subTest(name):
+                self.stops(added, FIX, tested("limit", "orders", body))
+                self.assertEqual(self.model.asked, [None])
+
     def test_the_program_or_a_helper_made_the_assertion(self):
         strict = ORDERS.replace("def shipping(amount):\n", "def shipping(amount):\n    assert amount != 50\n")
         (self.repo.root / "orders.py").write_text(strict)

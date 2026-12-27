@@ -305,6 +305,12 @@ class Places(unittest.TestCase):
         shared._leave("checks", place)
         self.assertEqual((list(shared._line["checks"]), shared.in_use()["checks"]), ([], 0))
 
+    def test_the_thread_that_asks_is_never_taken_for_one_that_ended(self):
+        """An interruption inside is_alive() can leave a running thread marked as ended on Python 3.9."""
+        shared = capacity.Capacity()
+        with patch.object(threading.Thread, "is_alive", lambda thread: False), shared.check(lambda limit: None):
+            self.assertEqual(shared.in_use()["checks"], 1)
+
     def test_no_step_of_a_check_keeps_its_place(self):
         def use(shared):
             with shared.check(lambda limit: None) as turn:

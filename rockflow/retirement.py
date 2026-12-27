@@ -114,14 +114,39 @@ def _values(function):
     return {node.id for node in stored} - {node.id for node in stored if id(node) not in plain}
 
 
+def _linked(function, shared):
+    """{local name: every name that can hold the same value or something that changes it}, by what is assigned from what."""
+    groups = {name: {name} for name in shared}
+    for node in ast.walk(function):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            read, written = _names(node)
+        elif isinstance(node, (ast.For, ast.withitem)):
+            into, source = (node.target, node.iter) if isinstance(node, ast.For) else (node.optional_vars, node.context_expr)
+            if into is None:
+                continue
+            read, written = _names(source)[0], _names(into)[1]
+        else:
+            continue
+        together = set().union(*(groups[name] for name in (read | written) & shared))
+        for name in together:
+            groups[name] = together
+    return groups
+
+
 def _narrow(label, module, function, removed):
     """The statements of a test that are only about what was removed, when the rest stands and still asserts.
 
     A local name belongs to the removed code (lost) or to other code (results) once a statement about that code
-    assigned it, or read it and so may have changed it. A statement about both cannot be cut.
+    assigned it, or read it and so may have changed it, also through another name for it. A statement about both cannot
+    be cut.
     """
     stored = evolution._stored(function)[0]
     shared = _names(function)[1] - _values(function)
+    groups = _linked(function, shared)
+
+    def changed(read):
+        return set().union(*(groups[name] for name in read & shared))
+
     head = ast.Module(body=[], type_ignores=[])
     head.body = [ast.Expr(value=node) for node in [*function.decorator_list, *function.args.defaults]]
     if evolution._uses(module, head, removed)[0]:
@@ -137,7 +162,7 @@ def _narrow(label, module, function, removed):
             if isinstance(statement, ast.Assign):
                 results, lost = results - written, lost - written
             if rest:
-                results |= written | (set() if asserts and not other else read & shared)
+                results |= written | (set() if asserts and not other else changed(read))
             continue
         plain = (isinstance(statement, (ast.Expr, ast.Assert)) or evolution._raises(statement)
                  or (isinstance(statement, ast.Assign) and all(isinstance(t, ast.Name) for t in statement.targets))
@@ -145,7 +170,7 @@ def _narrow(label, module, function, removed):
         if rest or not plain:
             raise _Stuck(label, f"line {statement.lineno} is about what was removed and about something else")
         dropped.append(statement)
-        lost |= written | (set() if asserts and not used else read & shared) | {alias.asname or alias.name for _, gone in imported for alias in gone}
+        lost |= written | (set() if asserts and not used else changed(read)) | {alias.asname or alias.name for _, gone in imported for alias in gone}
     kept = [statement for statement in evolution._body(function) if not any(statement is other for other in dropped)]
     if not any(evolution._asserts_something(node) for statement in kept for node in ast.walk(statement) if isinstance(node, ast.stmt)):
         raise _Stuck(label, "it also runs other code of the program, and nothing would be left that checks it")

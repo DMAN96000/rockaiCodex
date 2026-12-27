@@ -158,6 +158,16 @@ class WhatIsRetired(Removal):
                  '        self.assertEqual((format("A B"), notes.label("a")), ("a_b", "A"))\n'),
                 ("a name a comprehension reuses", direct, '        self.assertEqual([notes.label(slug) for slug in ("fern",)], ["Fern"])\n'
                  '        self.assertEqual((slug("A B"), notes.label("a")), ("a_b", "A"))\n'),
+                ("an assertion of the project's own", TESTS + "\n    def assertSlugs(self, text, wanted):\n"
+                 "        self.assertEqual(notes.slug(text), wanted)\n", '        self.assertSlugs(notes.label("a b"), "a_b")\n' + kept),
+                ("an import inside try, named like a builtin", TESTS.replace("import notes\n", "import notes\ntry:\n    from notes import slug as "
+                 "format\nexcept ImportError:\n    pass\n"), '        self.assertEqual((format("A B"), notes.label("a")), ("a_b", "A"))\n' + kept),
+                ("an import inside the test, named like a builtin", TESTS, '        from notes import slug as format\n'
+                 '        self.assertEqual((format("A B"), notes.label("a")), ("a_b", "A"))\n' + kept),
+                ("a list under two names", TESTS, '        seen = []\n        also = seen\n        also.append(notes.slug("A B"))\n'
+                 '        self.assertEqual([*seen, notes.label("fern")], ["a_b", "Fern"])\n' + kept),
+                ("the method of a list", TESTS, '        seen = []\n        add = seen.append\n        add(notes.slug("A B"))\n'
+                 '        self.assertEqual([*seen, notes.label("fern")], ["a_b", "Fern"])\n' + kept),
                 ("an import by name", TESTS, '        self.assertEqual((notes.label("a"), __import__("notes").slug("A B")), ("A", "a_b"))\n')):
             with self.subTest(name):
                 self.again()
@@ -176,6 +186,19 @@ class WhatIsRetired(Removal):
     def test_a_test_that_did_not_pass_on_the_original_is_not_offered(self):
         self.commit(NOTES, TESTS + LABEL.replace("    def", "    @unittest.skip('later')\n    def"))
         self.unrun(self.send(GONE, request=REMOVE), "test_label")
+
+
+class OutsideTheArea(Removal):
+    def test_a_test_in_a_file_the_owner_listed_as_unaffected(self):
+        """The original was measured for the planned files alone, before anyone knew that this test goes."""
+        config = load(self.config)
+        config["checks"][0]["focused"] = [dict(name="notes", paths=[SOURCE], tests=[NOTES], unaffected=[TAGS])]
+        save(self.config, config)
+        self.again()
+        self.commit(TAGS, TAG_TESTS + LABEL)
+        self.commit(NOTES, TESTS)
+        run = self.removed()
+        self.assertEqual(self.changes(run), [(TAGS + "::Tags.test_label", "retired")])
 
 
 class WhatStaysProtected(Removal):
@@ -237,6 +260,36 @@ class WhatStaysProtected(Removal):
                 self.commit(SOURCE, BEFORE + extra)
                 run = self.unrun(self.send(GONE, dict(path=SOURCE, old=old, new=new), request=REMOVE), "changes other code")
                 self.assertEqual(run["blocker"]["code"], "more_than_a_removal")
+
+    def test_a_caller_that_would_be_broken_is_not_only_a_removal(self):
+        """No test runs these callers, so nothing else would notice."""
+        for name, body, new in (
+                ("its result was returned", "    shown = tidy(text)\n    return label(shown)\n", "    shown = tidy(text)\n"),
+                ("its result is still read", "    shown = label(text)\n    return shown + '!'\n", "    return shown + '!'\n"),
+                ("another call goes too", "    print(label(text) + tidy(text))\n    return text\n", "    return text\n"),
+                ("a condition calls other code", "    if tidy(text):\n        label(text)\n    return text\n", "    return text\n"),
+                ("its result went to other code", "    tidy(label(text))\n    return text\n", "    return text\n"),
+                ("a name of the module", "    global SHOWN\n    SHOWN = label(text)\n    return text\n",
+                 "    global SHOWN\n    return text\n")):
+            with self.subTest(name):
+                self.again()
+                self.commit(SOURCE, BEFORE + "\n\ndef show(text):\n" + body)
+                run = self.unrun(self.send(GONE, dict(path=SOURCE, old=body, new=new), request=REMOVE), "changes other code")
+                self.assertEqual(run["blocker"]["code"], "more_than_a_removal")
+                self.assertIn("first", run["blocker"]["action"])
+
+    def test_a_caller_that_does_without_it_is_only_a_removal(self):
+        for name, body, new in (
+                ("a step of a chain", "    text = label(text)\n    return tidy(text)\n", "    return tidy(text)\n"),
+                ("an unread result", "    shown = label(text)\n    return tidy(text)\n", "    return tidy(text)\n"),
+                ("one more line of a list", "    lines = [tidy(text)]\n    lines.append(label(text))\n    return lines\n",
+                 "    lines = [tidy(text)]\n    return lines\n"),
+                ("a loop about nothing else", "    lines = []\n    for part in text:\n        lines.append(label(part))\n    return lines\n",
+                 "    lines = []\n    return lines\n")):
+            with self.subTest(name):
+                self.again()
+                self.commit(SOURCE, BEFORE + "\n\ndef show(text):\n" + body)
+                self.removed(GONE, dict(path=SOURCE, old=body, new=new))
 
     def test_an_import_only_the_removed_code_needed_goes_with_it(self):
         self.commit(SOURCE, "import string\nfrom os import path, sep\n\n\n" + BEFORE.replace("text.title()", "string.capwords(text) + sep[:0]")
