@@ -38,7 +38,8 @@ from .verification import TEST_FORM, characterization, characterization_intent, 
 from .verification import _BLOCK, _test_id, assertion_values, reproduction
 from .capacity import SHARED
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model, bind_reviewer,
-                    finish_reason, input_capacity, model_object, model_selection, response_shape, unwrapped, usage_counts)
+                    finish_reason, input_capacity, limit_source, model_object, model_selection, MAX_SENT_BYTES, response_shape, sent_room,
+                    unwrapped, usage_counts)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
 CODEX_ADAPTER = "rockflow.model:CodexModel"
@@ -357,7 +358,8 @@ class Engine:
         if settings.adapter == SUBPROCESS_ADAPTER:
             policy["model_options"].pop("api_types", None)
             policy["model_options"].pop(PNG_ATTACHMENTS, None)
-            policy["model_options"].pop(PNG_MAX_BYTES, None)
+            for option in (PNG_MAX_BYTES, MAX_SENT_BYTES, "limit_group"):
+                policy["model_options"].pop(option, None)
         identity = json.dumps(policy, default=str, sort_keys=True)
         self.policy = sha256(identity.encode()).hexdigest()
 
@@ -737,10 +739,9 @@ class Engine:
     RETRY_WAITS = (2, 5)
     pause = staticmethod(pause)
 
-    def _model_source(self, model):
-        """What a provider's stated wait holds for: the connection and the model, not the project."""
-        options = self.cfg.model_options or {}
-        return self.cfg.adapter, str(options.get("runner")), str(options.get("config_path")), model.label
+    def _model_source(self, model, role, chosen):
+        """What a provider's stated wait holds for: the connection and the model, not the project or the name in Settings."""
+        return limit_source(model, role, self.cfg.adapter, self.cfg.model_options, chosen.get("deployment"))
 
     @staticmethod
     def _asked_to_wait(reported):
@@ -788,6 +789,18 @@ class Engine:
         instructions = COMMON + (prompt or ROLES[role]) + SOURCE_MAP + RELEASE + suffix
         room = min(budgets.context_bytes, input_capacity(model, role, len(instructions.encode("utf-8")))
                    or CONTEXT_BYTES_UNSTATED)
+        sendable = sent_room(model, instructions, attachments or ())  # As text inside the request, where it is longer.
+        memory_room = room if sendable is None else min(room, sendable)  # What is only useful gives way first.
+
+        def left(payload):
+            """How many bytes this payload may still grow, below 0 when it is too large already."""
+            written = json.dumps(payload, ensure_ascii=True)
+            rest = room - len(written)
+            if sendable is not None:
+                inside = sendable - len(json.dumps(written))
+                rest = min(rest, inside if inside < 0 else inside // 4)  # A character takes at most four there.
+            return rest
+
         observations = list(carried)
         # What was asked for and delivered, never its text. What the engine asked for itself is delivered too.
         completed = {"reads": list(explorer.supplied_reads) if carried and explorer is not None else [], "searches": []}
@@ -820,7 +833,7 @@ class Engine:
         field_repair, repair_spent = None, False  # The one field repair of this request: (reply, fields) until asked.
         review_mode = record.state.get("review_preset") is not None
         notes = {} if review_mode else {k: v[-6:] for k, v in read_notes(self).items() if v}
-        while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, room // 8):
+        while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, memory_room // 8):
             field = max(notes, key=lambda k: len(json.dumps(notes[k])))
             notes[field].pop(0)
             if not notes[field]:
@@ -862,7 +875,7 @@ class Engine:
                 payload = contract.repair_request(*field_repair)
             else:
                 memory = [] if review_mode else list(self.decisions)
-                while memory and len(json.dumps(memory, ensure_ascii=True)) > room // 4:
+                while memory and len(json.dumps(memory, ensure_ascii=True)) > memory_room // 4:
                     memory.pop(0)
                 payload = {"project_decisions": memory, **context, "observations": observations, "inspection_progress": progress}
                 if notes:
@@ -872,7 +885,7 @@ class Engine:
                 if continuation:
                     payload["inspection_continuation"] = continuation
                 prior_omitted, present, left_out = omitted, _delivered(observations), 0
-                while len(observations) > 1 and len(json.dumps(payload, ensure_ascii=True)) > room:
+                while len(observations) > 1 and left(payload) < 0:
                     # The oldest goes first, except that what the request is known to rest on goes last.
                     oldest = next((index for index, page in enumerate(observations[:-1])
                                    if not any(page is kept for kept in explorer.supplied)), 0)
@@ -884,7 +897,7 @@ class Engine:
                     left_out += sum(len(read.get("text", "")) for read in page["reads"])
                     explorer.described -= set(page.get("source_map", ()))
                     omitted += 1
-                if observations and len(json.dumps(payload, ensure_ascii=True)) > room:
+                if observations and left(payload) < 0:
                     if dependency:
                         return validate(contract.missing_dependency(dependency, "The requested source exceeded the context budget."))
                     left_out += sum(len(read.get("text", "")) for page in observations for read in page["reads"])
@@ -896,13 +909,15 @@ class Engine:
                 progress["omitted_observations"] = omitted
                 dropped = _still_missing({**dropped, **present}, _delivered(observations))
                 if dropped:  # Named, so nothing the model relied on goes missing silently.
-                    _name_omitted(progress, dropped, room - len(json.dumps(payload, ensure_ascii=True)))
+                    _name_omitted(progress, dropped, left(payload))
                 if omitted != prior_omitted:
                     record.note("context_compacted", role=role, omitted_observations=omitted, reason="context_limit",
                                 pages=omitted - prior_omitted, characters=left_out, limit_bytes=room)
-                if len(json.dumps(payload, ensure_ascii=True)) > room:
+                if left(payload) < 0:
                     raise Stop(
-                        f"{role} exceeded the source context limit with required evidence. "
+                        f"{role} exceeded the source context limit with required evidence. " + (
+                            "The attached screenshot leaves too little room in the largest request this model connection takes: attach a "
+                            "smaller one. " if attachments and sendable is not None and len(json.dumps(json.dumps(payload))) > sendable else "") +
                         "Split the task or adjust the configured context budget within the model's limits.",
                         category="budget",
                     )
@@ -960,12 +975,14 @@ class Engine:
                         **({"field_repair": len(field_repair[1])} if field_repair else {}))
             record.state.pop("model_diagnostic", None)
             chosen = record.state.get("model_selection") or {}
+            sending = chosen.get("reviewer") or chosen if role == "review" else chosen
+            source = self._model_source(model, role, sending)
             if review_call is not None and "reviewer" in chosen:
                 review_call["model"] = chosen["reviewer"]["name"]
             started = time.monotonic()
             try:
                 with SHARED.model(len(system.encode("utf-8")) + sent_bytes, self._waiting(record, role),
-                                  self._model_source(model), (chosen.get("reviewer") or chosen if role == "review" else chosen).get("name")) as place:
+                                  source, sending.get("name")) as place:
                     started = time.monotonic()  # Waiting for a place is no part of the call.
                     if planned:
                         planned["outcome"], planned = "retried", None
@@ -973,7 +990,7 @@ class Engine:
                     reply = (model.complete(role, system, payload, attachments=images) if images
                              else model.complete(role, system, payload))
                     last = getattr(model, "last_call", None) or {}
-                    SHARED.reported(self._model_source(model), last.get("reported_limits"))
+                    SHARED.reported(source, last.get("reported_limits"))
                     counts, _ = usage_counts(last.get("usage"))
                     tokens = counts.get("total_tokens") or (
                         counts["input_tokens"] + counts["output_tokens"] if {"input_tokens", "output_tokens"} <= set(counts) else 0)
@@ -1007,7 +1024,7 @@ class Engine:
                 if will_retry and cause in ("provider_unavailable", "rate_limit"):
                     stated = bool(asked)
                     if asked:
-                        SHARED.hold(self._model_source(model), asked)
+                        SHARED.hold(source, asked)
                     retry_wait = max(asked, self.RETRY_WAITS[min(temporary_tries, len(self.RETRY_WAITS)) - 1])
                 row = dict(role=role, call=run_calls + 1, attempt=temporary_tries, cause=cause,
                            outcome="planned" if will_retry else "deadline" if local_deadline else "later" if later else
@@ -1214,7 +1231,7 @@ class Engine:
                     if not progress["calls_remaining"]:
                         raise Stop(f"{role} returned invalid responses: {str(exc).rstrip('.')}. No model call remained "
                                    "for a field repair.", category="budget") from exc
-                    if len(json.dumps(contract.repair_request(value, repair_fields), ensure_ascii=True)) <= room:
+                    if left(contract.repair_request(value, repair_fields)) >= 0:
                         field_repair, repair_spent, error = (value, repair_fields), True, ""
                         # Field paths, limits, problem codes and lengths: never the text.
                         fields = [{key: field[key] for key in ("field", "limit", "problems", "characters") if key in field}

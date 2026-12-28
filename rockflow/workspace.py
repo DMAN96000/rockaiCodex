@@ -710,8 +710,14 @@ class Workspace:
         return open_project(entry["config"])
 
     def capacity(self):
-        """What tasks running at once may use together: capacity.json, or the defaults."""
-        return capacity.read(self.home / "capacity.json")
+        """What tasks running at once may use together: capacity.json, or the defaults.
+
+        same_model, only beside a limit for one model: each other name of the list that sends the same identifier."""
+        limits, models = capacity.read(self.home / "capacity.json"), self.models()["models"]
+        sends = {entry["name"]: entry["deployment"] for entry in models}
+        same = {name: found for name in sends if (found := [other for other in limits.get("per_model") or () if (
+            other != name and sends.get(other) == sends[name])])}
+        return dict(limits, same_model=same) if same else limits
 
     def uses(self, project_id):
         """The physical repository and the run storage of a project, however its settings name them.

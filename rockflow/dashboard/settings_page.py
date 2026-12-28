@@ -494,6 +494,9 @@ def test_line(ws, entry, project_id):
     when = result.get("time", "")[11:16]
     mark = ":green[●] Passed" if result.get("ok") else ":red[●] Failed"
     st.caption(f"{mark} {when} UTC · " + md(result.get("summary", "")))
+    shown = C.test_words(result)
+    if shown:
+        st.caption(md(shown))
 
 
 def automatic_row(ws, models, busy):
@@ -585,8 +588,8 @@ def models_section(ws, project, busy):
                 test_line(ws, entry, project["id"])
             with cells[1], st.container(horizontal=True, horizontal_alignment="right"):
                 st.button("Test", key=f"model-test-{index}", type="tertiary", disabled=busy or bool(project["error"]),
-                          help="Sends one small text request. It shows that the model answers through this connection, not that "
-                               "it can read images or do a whole task.",
+                          help="Sends one small text request, and a small test picture if this connection is set up for images. The "
+                               "line below the name says what was shown to work. It does not show that the model can do a whole task.",
                           on_click=lambda name=entry["name"]: S.update(testing=name))
                 st.button("Edit", key=f"model-edit-{index}", type="tertiary", on_click=start_model, args=(entry,))
                 st.button("Set default", key=f"model-default-{index}", type="tertiary",

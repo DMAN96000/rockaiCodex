@@ -6,11 +6,12 @@ from typing import Protocol
 import importlib
 import json
 import re
+import secrets
 import shutil
 import tempfile
 import time
 
-from .attachments import CAPABILITY as PNG_ATTACHMENTS, MAX_BYTES, SIZE_CAPABILITY as PNG_MAX_BYTES
+from .attachments import BANDS, CAPABILITY as PNG_ATTACHMENTS, MAX_BYTES, SIZE_CAPABILITY as PNG_MAX_BYTES, bands, base64_bytes
 from .core import Stop, TemporaryFailure, capture, number, object_keys, strings, text
 
 
@@ -171,7 +172,8 @@ def response_shape(value):
 # identical request cannot succeed. A normal finish means a cut-off-looking reply is malformed, not truncated.
 OUTPUT_LIMIT_FINISHES = ("length", "max_tokens", "max_output_tokens", "model_length")
 NORMAL_FINISHES = ("stop", "end_turn", "stop_sequence")
-KNOWN_FINISHES = OUTPUT_LIMIT_FINISHES + NORMAL_FINISHES + ("content_filter", "tool_use", "tool_calls", "refusal")
+FAILED_FINISHES = ("error", "failed", "incomplete", "cancelled", "canceled", "aborted")  # The reply did not end by itself.
+KNOWN_FINISHES = OUTPUT_LIMIT_FINISHES + NORMAL_FINISHES + FAILED_FINISHES + ("content_filter", "tool_use", "tool_calls", "refusal")
 # Token counts in the shapes common runners and SDKs report, mapped to RockFlow's three names.
 USAGE_ALIASES = {
     "input_tokens": ("input_tokens", "prompt_tokens", "inputTokens", "promptTokens", "promptTokenCount"),
@@ -326,6 +328,38 @@ def input_capacity(model, role, system_bytes):
     return found if type(found) is int and found > 0 else None
 
 
+def sent_room(model, instructions, images):
+    """The bytes left for the context, as it is written inside one request of this connection, beside its instructions and
+    these images. None when the adapter states no limit it can be held to. The adapter measures the real request."""
+    try:
+        limit = adapter_capabilities(model).get(MAX_SENT_BYTES)
+    except Stop:  # Where the declaration is needed, it is refused there.
+        return None
+    return None if limit is None else max(1, limit - len(json.dumps(instructions)) - sum(map(base64_bytes, images)) - 2000)
+
+
+# Options that say how a connection is used, not which one it is.
+_USE = ("timeout", "role_timeouts", "max_output_tokens", "context_window", "max_context_bytes", "max_request_bytes",
+        "max_response_bytes", "max_sent_bytes", "api_types", PNG_ATTACHMENTS, PNG_MAX_BYTES)
+
+
+def limit_source(model, role, adapter, options, deployment=None):
+    """What a provider's stated wait and remaining quota hold for: the same text for requests that share them.
+
+    An adapter may say so itself with limit_source(role). Else, or when that gives no text, it is the adapter, the options
+    that make its connection and the model identifier. Whether two different connections share an account is never guessed."""
+    ask = getattr(model, "limit_source", None)
+    try:
+        stated = ask(role) if callable(ask) else None
+    except Exception:  # It decides only who waits together: no reason to stop a task.
+        stated = None
+    if isinstance(stated, str) and stated.strip():
+        return stated
+    connection = {key: value for key, value in (options or {}).items() if key not in _USE and not (key == "models" and deployment)}
+    return json.dumps([adapter, connection, deployment or model.label], sort_keys=True, default=str)
+
+
+MAX_SENT_BYTES = "max_sent_bytes"  # The largest request a connection says its provider takes, as it is sent.
 MODEL_ENTRY_FIELDS = ("name", "api_type", "deployment")
 # Optional one-time properties of a named model. Absent means the adapter's configured value applies, as before.
 MODEL_OPTION_FIELDS = ("max_output_tokens", "timeout", "context_window")
@@ -418,7 +452,9 @@ def accepts_png(model):
 
 def png_limit(model):
     """The largest PNG this connection takes, in bytes: its own stated limit, or RockFlow's."""
-    return adapter_capabilities(model).get(PNG_MAX_BYTES, MAX_BYTES)
+    declared = adapter_capabilities(model)
+    limit = declared.get(PNG_MAX_BYTES, MAX_BYTES)
+    return min(limit, declared[MAX_SENT_BYTES] // 4 * 3) if MAX_SENT_BYTES in declared else limit  # As base64.
 
 
 def adapter_capabilities(model):
@@ -427,7 +463,8 @@ def adapter_capabilities(model):
     An adapter may provide capabilities() returning any of: "api_types", the API types its runner accepts
     for a named model; "max_output_tokens", "timeout" and "context_window", each [lowest, highest] accepted as a
     per-model override; "png_attachments", true when it accepts one PNG screenshot through complete(..., attachments=...);
-    "png_max_bytes", the largest one it takes.
+    "png_max_bytes", the largest one it takes; "max_sent_bytes", the largest whole request its provider takes, images
+    as base64 included.
     Nothing here is inferred from model names.
     """
     declare = getattr(model, "capabilities", None)
@@ -439,8 +476,10 @@ def adapter_capabilities(model):
         raise
     except Exception as exc:
         raise Stop(f"Model adapter capabilities() failed ({type(exc).__name__})") from None
-    object_keys(raw, (), ("api_types", PNG_ATTACHMENTS, PNG_MAX_BYTES, *MODEL_OPTION_FIELDS))
+    object_keys(raw, (), ("api_types", PNG_ATTACHMENTS, PNG_MAX_BYTES, MAX_SENT_BYTES, *MODEL_OPTION_FIELDS))
     result = {}
+    if MAX_SENT_BYTES in raw:
+        result[MAX_SENT_BYTES] = number(raw[MAX_SENT_BYTES], 1, 1000000000, "Declared max_sent_bytes")
     if PNG_MAX_BYTES in raw:
         result[PNG_MAX_BYTES] = number(raw[PNG_MAX_BYTES], 1, MAX_BYTES, "Declared png_max_bytes")
     if PNG_ATTACHMENTS in raw:
@@ -544,16 +583,30 @@ def _safe_metadata(metadata):
     return kept
 
 
+def _passing(exc):
+    """Whether a failed test says something of this moment only, not of the model."""
+    return isinstance(exc, TemporaryFailure) or exc.category in ("rate_limit", "quota_exhausted")
+
+
+def _named(bound, entry):
+    """Whether the adapter reports that it sent this entry's identifier and API type."""
+    sent = getattr(bound, "last_call", None)
+    return isinstance(sent, dict) and (sent.get("model_label"), sent.get("api_type")) == (entry["deployment"], entry["api_type"])
+
+
 def probe_model(model, entry, *, nonce):
     """Send one small connection-test request to a named model through the project's adapter.
 
     Nothing is recorded and no repository is touched. Passing needs an actual reply that is the requested
     JSON with the nonce, and the adapter's own report that it sent this entry's identifier and API type.
     Errors are the adapter's operator messages, or only an exception's type: never its text.
+    capabilities says of "text" and "structured" (the JSON replies RockFlow works with) whether this test verified them,
+    saw them fail or did not test them. limits says whether the provider reported any of its own.
     """
     entry = model_entry(entry)
+    shown = {"text": "untested", "structured": "untested"}
     result = {"ok": False, "name": entry["name"], "identifier": entry["deployment"], "api_type": entry["api_type"],
-              "summary": "", "details": {}, "adapter": getattr(model, "label", "")}
+              "summary": "", "details": {}, "adapter": getattr(model, "label", ""), "capabilities": shown, "limits": "unknown"}
     try:
         bound = bind_model(model, {"mode": "manual", **entry})
     except Stop as exc:
@@ -562,10 +615,17 @@ def probe_model(model, entry, *, nonce):
     try:
         reply = bound.complete(PROBE_ROLE, PROBE_SYSTEM, {"connection_test": True, "reply_with": nonce})
     except Stop as exc:
+        shown["text"] = "untested" if _passing(exc) else "failed"
         result.update(summary=f"The model call failed: {str(exc)[:600]}")
     except Exception as exc:
+        shown["text"] = "failed"
         result.update(summary=f"The model adapter failed ({type(exc).__name__}).")
     else:
+        named = _named(bound, entry)
+        if not reply or isinstance(reply, str) and not reply.strip():
+            shown["text"] = "failed"
+        elif named:  # Else nothing is shown of this model, whatever came back.
+            shown.update(text="verified", structured="failed")
         try:
             value = model_object(reply, allow_fence=True, max_chars=20000)
         except Stop as exc:
@@ -575,8 +635,12 @@ def probe_model(model, entry, *, nonce):
             result["summary"] = "The model replied with JSON, but not with the requested test value."
         elif value is not None:
             result["replied"] = True
+            shown["structured"] = "verified" if named else "untested"
     finally:
-        result["details"] = _safe_metadata(getattr(bound, "last_call", None))
+        last = getattr(bound, "last_call", None)
+        result["details"] = _safe_metadata(last)
+        if isinstance(last, dict) and last.get("reported_limits"):
+            result["limits"] = "reported"
     if not result.get("replied"):
         return result
     sent = result["details"]
@@ -597,6 +661,42 @@ def probe_model(model, entry, *, nonce):
                   + (f"; the provider reported model {sent['provider_model']}" if sent.get("provider_model") else "")
                   + ".")
     return result
+
+
+IMAGE_SYSTEM = ("RockFlow image test. This is not a task. The attached picture has horizontal bands, each of one colour. Reply with only "
+                "this JSON object: {\"reply\": \"VALUE\", \"bands\": [\"colour\", ...]}, with VALUE copied exactly from reply_with in the "
+                "context and the bands from top to bottom, each named with a word of colours in the context.")
+
+
+def band_colours():
+    """Three different colours in an order nobody can know without seeing the picture."""
+    return tuple(secrets.SystemRandom().sample(sorted(BANDS), 3))
+
+
+def probe_image(model, entry, *, nonce, colours):
+    """Whether this model reads a picture sent through the project's adapter: {"state", "reason"}.
+
+    verified: it named the colours. failed: it was asked and did not. untested: its provider was busy. off: the connection is not set up for images, so
+    nothing was sent. The reason holds none of its words."""
+    entry = model_entry(entry)
+    bound = bind_model(model, {"mode": "manual", **entry})
+    if not accepts_png(bound):
+        return dict(state="off", reason="")
+    try:
+        reply = bound.complete("analysis", IMAGE_SYSTEM, {"connection_test": True, "reply_with": nonce, "colours": sorted(BANDS)},
+                               attachments=(bands(colours),))
+        value = model_object(reply, allow_fence=True, max_chars=20000)
+    except Stop as exc:
+        return dict(state="untested" if _passing(exc) else "failed", reason=f"The image test failed: {str(exc)[:600]}")
+    except Exception as exc:
+        return dict(state="failed", reason=f"The image test failed: the model adapter failed ({type(exc).__name__}).")
+    if not _named(bound, entry):
+        return dict(state="untested", reason="The adapter did not report sending the image to this model.")
+    seen = value.get("bands")
+    seen = [str(word).strip().lower() for word in seen] if isinstance(seen, list) else None
+    if value.get("reply") != nonce or seen != list(colours):
+        return dict(state="failed", reason="The model answered, but did not name the colours of the test image.")
+    return dict(state="verified", reason="")
 
 
 def load_model(reference, options):

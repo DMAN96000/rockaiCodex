@@ -15,6 +15,7 @@ MAX_BYTES = 5 * 1024 * 1024
 MAX_PIXELS = 16000000
 MAX_SIDE = 8000
 CAPABILITY = "png_attachments"  # What a model adapter declares, and its connection sets, to receive a screenshot.
+BANDS = {"red": (255, 0, 0), "green": (0, 128, 0), "blue": (0, 0, 255), "yellow": (255, 255, 0), "black": (0, 0, 0), "white": (255, 255, 255)}
 SIZE_CAPABILITY = "png_max_bytes"  # The same for the largest one its provider takes, when that is less than MAX_BYTES.
 # How a finding cites the screenshot. Not a repository path (rockflow.core.portable_path refuses it), so it can
 # never be mistaken for an inspected source file.
@@ -106,11 +107,25 @@ def without_path(text, name, staged=()):
     return text
 
 
+def base64_bytes(data):
+    """How many bytes an image takes in a request that carries it as base64."""
+    return (len(data) + 2) // 3 * 4
+
+
 def within(data, limit):
     """Refuse a PNG over the limit of the connection it would go to, before anything is recorded or sent."""
     if len(data) > limit:
         raise _stop(f"The attached PNG has {len(data):,} bytes, and this project's model connection takes at most {limit:,}. "
                     "Nothing was sent. Attach a smaller one.")
+
+
+def bands(colours, side=96):
+    """A square PNG of that many horizontal bands in these colours, from top to bottom: what a connection test shows a model."""
+    def chunk(kind, data=b""):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    rows = b"".join(b"\0" + bytes(BANDS[colours[row * len(colours) // side]]) * side for row in range(side))
+    return b"".join((_SIGNATURE, chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)), chunk(b"IDAT", zlib.compress(rows)), chunk(b"IEND")))
 
 
 def marker():

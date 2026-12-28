@@ -8,7 +8,8 @@ The limits are the owner's, in capacity.json in the dashboard home. Requests and
 the owner states them, and then pace what RockFlow sends: sizes are estimated before a call, so they are no guarantee that a
 provider's quota is kept. RockFlow never infers a provider's limits. automatic_wait_seconds is how long a wait the provider
 itself states may be for RockFlow to sit it out inside a run; a longer one stops the run with its work kept. While one task
-waits so, the others that use the same model connection send nothing either. Only this process is counted: a command-line task or a second dashboard has places of its own.
+waits so, the others that use the same model connection send nothing either: what counts as the same one is told
+by rockflow.model.limit_source. Only this process is counted: a command-line task or a second dashboard has places of its own.
 """
 from collections import deque
 from contextlib import contextmanager
@@ -116,7 +117,7 @@ class Capacity:
         self._limits = dict(DEFAULTS)
         self._held = {"model_requests": set(), "checks": set()}
         self._line = {"model_requests": deque(), "checks": deque()}
-        self._sent = deque()  # [when, tokens, model] of the requests of the last minute.
+        self._sent = deque()  # [when, tokens, model, source] of the requests of the last minute.
         self._left = {}  # Model connection to [until when, requests left, tokens left], as its provider reported.
         self._holds = {}  # Model connection to (until when nothing is sent to it, the thread that waits by itself).
 
@@ -166,8 +167,13 @@ class Capacity:
             self._left.pop(source, None)
         elif left <= self._limits["automatic_wait_seconds"] and (requests == 0 or room is not None and tokens > room):
             return "provider_wait", left  # A longer wait is not RockFlow's to impose: the request goes, and its answer decides.
-        limits = (self._limits.get("per_model") or {}).get(place.model)
-        return ("model_per_minute", self._poll) if limits and self._over(limits, tokens, place.model) else None
+        same = self._limits.get("same_model") or {}
+        for name in (place.model, *same.get(place.model, ())):  # Its own limit, and that of the same model under another name.
+            limits = (self._limits.get("per_model") or {}).get(name)
+            if limits and self._over(limits, tokens, lambda row: (
+                    row[2] == name == place.model or row[3] == source and (row[2] == name or name in same.get(row[2], ())))):
+                return "model_per_minute", self._poll
+        return None
 
     def _spend(self, source, tokens):
         left = self._left.get(source)
@@ -206,11 +212,11 @@ class Capacity:
             return self._over(self._limits, tokens)
         return None
 
-    def _over(self, limits, tokens, name=None):
-        """Which limit a minute has no room for this request, or None. name: only that model's requests count."""
+    def _over(self, limits, tokens, counts=None):
+        """Which limit a minute has no room for this request, or None. counts: which of the requests sent count, or all."""
         while self._sent and self._sent[0][0] <= self._clock() - MINUTE:
             self._sent.popleft()
-        sent = [row for row in self._sent if name is None or row[2] == name]
+        sent = [row for row in self._sent if counts is None or counts(row)]
         if limits.get("requests_per_minute") and len(sent) >= limits["requests_per_minute"]:
             return "requests_per_minute"
         # One that alone exceeds the minute is sent once the minute is empty: waiting longer would never help.
@@ -242,7 +248,7 @@ class Capacity:
                 self._turn.notify_all()
                 return APART
             self._spend(place.source, tokens)
-            place.row = [self._clock(), tokens, place.model]
+            place.row = [self._clock(), tokens, place.model, place.source]
             self._sent.append(place.row)
         self._held[kind].add(place)
         line.remove(place)

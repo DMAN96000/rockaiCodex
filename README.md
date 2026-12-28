@@ -566,12 +566,15 @@ alone. Tokens a minute are counted as the runner
 reports them, or estimated from the request's size. Only this RockFlow process is
 counted. A task in a terminal or a second dashboard has places of its own.
 `"per_model": {"Birch": {"requests_per_minute": 10}}` states either limit for one
-model of Settings alone.
+model of Settings alone. It also holds for another name of the same model
+identifier on the same connection.
 
 When the provider reports a rate limit and says how long to wait, RockFlow waits
 that long inside the run and sends only that request again, if the wait is at
 most `automatic_wait_seconds` (60 unless stated, 0 to 300). Stop still works, no
-place is held meanwhile, and other tasks on the same model connection wait too.
+place is held meanwhile, and other tasks on the same model connection wait too,
+also under another name for the same model. Two connections that share one
+account can say so with [`limit_group`](SUBPROCESS_RUNNER.md#configure-the-portable-adapter).
 Each such try counts against `temporary_retries`. A longer wait, or a rate limit
 without a stated one, stops the run with its work kept and names the time.
 

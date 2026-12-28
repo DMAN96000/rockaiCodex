@@ -433,9 +433,21 @@ adapter's `complete("intake", ...)` once with a short prompt and checks the
 reply and the adapter's `last_call` (`model_label` and `api_type`); see
 [Named models](SUBPROCESS_RUNNER.md#named-models).
 
+Which requests share a provider's stated wait and remaining quota is decided by
+the adapter, the options that make its connection and the model identifier. An
+adapter that knows better may provide `limit_source(role)` and return the same
+text for requests that share them. Anything but text is read as not stated.
+
+An adapter that knows the largest request its provider takes may declare it as
+`"max_sent_bytes"` in `capabilities()`. RockFlow then keeps the context, the
+instructions and a screenshot as base64 within it. It cannot see what the
+adapter adds, so the adapter makes the final check and refuses a larger request
+before it is sent, with a `Stop`. `SubprocessModel` does.
+
 An adapter that can pass one PNG screenshot to its model declares
 `{"png_attachments": True}` in `capabilities()` (the exact boolean), optionally
-`"png_max_bytes"` with the largest one it takes, and accepts
+`"png_max_bytes"` with the largest one it takes and `"max_sent_bytes"` with the
+largest whole request its provider takes, and accepts
 an `attachments` keyword: `complete(role, system, context, attachments=())`.
 The engine passes it only for the analysis calls of a request that came with a
 screenshot, as a tuple holding the image's bytes, already checked as one

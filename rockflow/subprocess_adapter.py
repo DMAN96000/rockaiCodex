@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 from . import attachments as screenshots
 from .attachments import CAPABILITY as PNG_ATTACHMENTS, MAX_BYTES, SIZE_CAPABILITY as PNG_MAX_BYTES
 from .core import CONTEXT_BYTES_UNSTATED, Stop, TemporaryFailure, capture, number, object_keys, text
-from .model import (BYTES_PER_TOKEN, JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
+from .model import (BYTES_PER_TOKEN, FAILED_FINISHES, JSON_FENCE, MAX_SENT_BYTES, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
                     response_shape, role_timeouts, usage_counts)
 from .troubleshooting import (ERROR_CLASSES, PROVIDER_CAUSES, REQUEST_ID, RUNNER_FAILURES, TEMPORARY_CODES, TEMPORARY_STATES,
                               TRANSIENT_STATUS, subprocess_failure)
@@ -40,6 +40,13 @@ RATE_LIMIT_REPORT = re.compile(
 _ERROR_LINE = re.compile(r"^(?:[A-Za-z_]\w*\.)*([A-Za-z]+)(?::|\s*$)", re.MULTILINE)
 
 
+def _states_an_error(error):
+    """Whether a runner's error field says anything. Empty in whatever shape is no error."""
+    if isinstance(error, (dict, list)):
+        return any(map(_states_an_error, error.values() if isinstance(error, dict) else error))
+    return bool(error)
+
+
 class SubprocessModel:
     label = "subprocess model runner"
     normalizes_json_fence = True
@@ -49,7 +56,7 @@ class SubprocessModel:
             "config_path", "request_argument", "response_argument", "timeout", "role_timeouts", "max_output_tokens", "context_window",
             "max_context_bytes",
             "max_request_bytes", "max_response_bytes", "request_fields", "response_fields", "environment_provider",
-            "api_types", PNG_ATTACHMENTS, PNG_MAX_BYTES,
+            "api_types", PNG_ATTACHMENTS, PNG_MAX_BYTES, MAX_SENT_BYTES, "limit_group",
         ))
         self.interpreter = self._path(options, "interpreter")
         if not os.access(self.interpreter, os.X_OK):
@@ -95,6 +102,13 @@ class SubprocessModel:
         if type(self.png_attachments) is not bool:
             raise Stop("png_attachments must be true or false")
         self.png_max_bytes = number(options.get(PNG_MAX_BYTES, MAX_BYTES), 1, MAX_BYTES, "png_max_bytes")
+        # Optional: the largest request the provider takes, as sent. Unknown unless it is stated.
+        self.max_sent_bytes = (number(options[MAX_SENT_BYTES], 1, 1000000000, "max_sent_bytes") if MAX_SENT_BYTES in options else None)
+        # Optional: connections that name the same group share the provider's waits and remaining quota, whatever model they use.
+        self.limit_group = text(options["limit_group"], "limit_group", 80) if "limit_group" in options else None
+        if self.limit_group and not self.limit_group.isprintable():
+            raise Stop("limit_group must be one line of printable text")
+        self.account = str(options.get("environment_provider"))
         self.stated_limits = {key: number(options[key], 1, 10000000, label) for key, label in (
             ("max_context_bytes", "Context byte limit"), ("max_request_bytes", "Combined request byte limit")) if key in options}
         self._byte_limits()
@@ -117,7 +131,14 @@ class SubprocessModel:
         if self.png_attachments:
             declared[PNG_ATTACHMENTS] = True
             declared[PNG_MAX_BYTES] = self.png_max_bytes
+        if self.max_sent_bytes is not None:
+            declared[MAX_SENT_BYTES] = self.max_sent_bytes
         return declared
+
+    def limit_source(self, role):
+        """The group the owner stated, or this runner with its configuration, its environment and the model it sends."""
+        return json.dumps(["group", self.limit_group] if self.limit_group else
+                          [str(self.runner), str(self.config), self.account, self.models.get(role)])
 
     def for_model(self, entry):
         """An adapter that sends one user-selected model identifier for every role.
@@ -254,12 +275,12 @@ class SubprocessModel:
         def fail(kind, message):
             nonlocal category, metadata
             category = kind
-            if kind in RUNNER_FAILURES:
+            if kind in RUNNER_FAILURES or kind == "request_size":
                 # On transport failure even a short, valid-looking provider label can contain private data.
                 metadata = {key: metadata[key] for key in (
                     "deadline_seconds", "status_code", "provider_code",
                     "rate_limit_report", "usage", "finish_reason", "retry_at", "response_state", "provider_error", "error_classes", "request_id",
-                    "context_bytes", "request_bytes", "max_output_tokens") if key in metadata}
+                    "context_bytes", "request_bytes", "sent_bytes", "max_output_tokens", "ended_with_error") if key in metadata}
                 if exit_code is not None:
                     metadata["exit_code"] = exit_code
                 metadata["elapsed_seconds"] = round(time.monotonic() - started, 3)
@@ -316,6 +337,15 @@ class SubprocessModel:
                     metadata["max_output_tokens"] = self.tokens[role]
                 if len(body) + len(payload) > self.request_limit:
                     fail("request_size", "Runner request and context exceed the combined byte limit")
+                if self.max_sent_bytes is not None or images:
+                    # As a runner sends it: the context as text inside the request, and each image as base64.
+                    pictures = sum(map(screenshots.base64_bytes, images))
+                    sent = metadata["sent_bytes"] = len(payload) + len(json.dumps(body.decode("ascii"))) + pictures
+                    if self.max_sent_bytes is not None and sent > self.max_sent_bytes:
+                        fail("request_size", f"This request would have {sent:,} bytes" + (
+                            f", {pictures:,} of them the screenshot" if images else "") + ", and this project's model connection "
+                            f"takes at most {self.max_sent_bytes:,} bytes. Nothing was sent. " + (
+                                "Attach a smaller screenshot or ask about less at once." if images else "Split the task into smaller steps."))
                 for path, data in ((main_file, body), (request, payload), (response, b""), *staged):
                     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                     with os.fdopen(fd, "wb") as stream:
@@ -385,6 +415,10 @@ class SubprocessModel:
                                                   and _PROVIDER_MODEL.fullmatch(provider_model)
                                                   else f"<{type(provider_model).__name__}>")
                 success = data.get(self.response_fields["success"]) is True
+                if success and (_states_an_error(error) or reason in FAILED_FINISHES):
+                    # A stream can end in an error after part of the reply arrived. That part is no answer, however whole it looks.
+                    # A status alone says less: it can be that of an earlier attempt the runner made itself.
+                    success, metadata["ended_with_error"] = False, True
                 # The type is the more general of the two: it speaks only where there is no code.
                 error_info = (error.get("code") or error.get("type") if isinstance(error, dict) else error) or ""
                 request_id = data.get(self.response_fields["request_id"])
@@ -408,6 +442,10 @@ class SubprocessModel:
                     rate_limit(result.output, console=True)
                 if not success and metadata.get("provider_code") == "context_length_exceeded":
                     fail("context_limit", "Provider rejected the request for exceeding its context window.")
+                if not success and (metadata.get("status_code") == 413 or metadata.get("provider_code") == "request_too_large"):
+                    fail("request_size", "The model provider refused this request as too large. It is not sent again as it is. " + (
+                        "Attach a smaller screenshot or ask about less at once." if images else "Split the task into smaller steps.")
+                        + " If you know the provider's limit, state it as max_sent_bytes in the connection's model options.")
                 if (not success and metadata.get("status_code") in TRANSIENT_STATUS
                         and metadata.get("provider_code") not in PROVIDER_CAUSES
                         and result.code >= 0):
@@ -430,7 +468,7 @@ class SubprocessModel:
                 ended = {"content_filter": "The provider's content filter ended the reply. Reword the request, or ask who runs the "
                                            "model connection about its filter",
                          "refusal": "The model declined the request. Reword it, or use another model"}.get(reason)
-                if data.get(self.response_fields["complete"]) is not True:
+                if data.get(self.response_fields["complete"]) is not True or reason == "content_filter" and raw_reply:
                     if ended:
                         fail("incomplete", ended + f" (finish_reason {reason}).")
                     fail("incomplete", "Model runner did not report complete output" + (

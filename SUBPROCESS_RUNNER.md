@@ -83,6 +83,8 @@ environment. The live template requires the hook explicitly.
 | `api_types` | Omitted by default. The API types the runner accepts for a [named model](#named-models). |
 | `png_attachments` | `false`. Set to `true` only for a runner that reads a [PNG screenshot](#png-screenshot). |
 | `png_max_bytes` | 5,242,880, RockFlow's own limit. State less when the provider takes less: a larger screenshot is refused when it is attached, with this limit named. |
+| `max_sent_bytes` | Omitted by default, and then unknown: RockFlow assumes no provider limit. The largest request the provider takes, in bytes, as the runner sends it. RockFlow counts the request, the context written as text inside it, and a screenshot as base64, which is a third larger than the file. A screenshot that can never fit is refused when it is attached; source is left out in time to keep room for one; and a request that would still be larger is not sent, with its size and the limit named. |
+| `limit_group` | Omitted by default. Connections that name the same group share the provider's stated waits and remaining quota, whatever model they send. Use it when two connections use one account. Without it, requests share these when they use the same runner, configuration file, environment provider and model identifier, whatever the model is called in Settings. RockFlow does not guess that two different connections share an account. |
 | `max_context_bytes` | 340,000 bytes in the serialized main file, more for a stated context window that has room |
 | `max_request_bytes` | 44,000 more than that, for the main file and the request JSON together |
 | `max_response_bytes` | 1,000,000 bytes in the response envelope |
@@ -129,10 +131,16 @@ The runner writes one JSON object to the response file. Rename any field with
 | --- | --- |
 | `success`, `complete` | Both must be `true` for the reply to be used. |
 | `text` | The model's reply: one JSON object, optionally in a single JSON fence. |
-| `finish_reason` | Optional. Compared case-insensitively. `length`, `max_tokens`, `max_output_tokens` and `model_length` mean the output limit was reached. `stop`, `end_turn` and `stop_sequence` mean a normal finish. `content_filter`, `tool_use`, `tool_calls` and `refusal` are also recognized. |
+| `finish_reason` | Optional. Compared case-insensitively. `length`, `max_tokens`, `max_output_tokens` and `model_length` mean the output limit was reached. `stop`, `end_turn` and `stop_sequence` mean a normal finish. `content_filter`, `tool_use`, `tool_calls` and `refusal` are also recognized. `error`, `failed`, `incomplete`, `cancelled`, `canceled` and `aborted` mean that the reply did not end by itself, so it is not used. |
 | `usage` | Optional token counts: an object, or a JSON string holding one. Read as input tokens: `input_tokens`, `prompt_tokens`, `inputTokens`, `promptTokens`, `promptTokenCount`. Read as output tokens: `output_tokens`, `completion_tokens`, `outputTokens`, `completionTokens`, `candidatesTokenCount`. Read as total tokens: `total_tokens`, `totalTokens`, `totalTokenCount`. Values are whole numbers, digit strings or whole floats. |
-| `error`, `status_code`, `retry_after` | Optional failure details, used for rate limits, quota and context-window errors. |
+| `error`, `status_code`, `retry_after` | Optional failure details, used for rate limits, quota and context-window errors. Leave `error` empty for a reply that is whole: any other value means the call failed, also beside `success: true` and text. A status alone beside `success: true` does not. A runner that puts words such as "none" there for a whole reply has to stop doing so. |
 | `provider_model` | Optional. The model name the provider reports, shown by Model Test. |
+
+**A stream that ends in an error** has no reply, however much text arrived
+before it and even when that text is valid JSON. RockFlow uses none of it. The
+runner has to pass the error on: RockFlow cannot see a cut that is reported as
+`success` and `complete` without one. A reply with text and the finish reason
+`content_filter` was cut by the filter and is not used either.
 
 **A runner that fails** should still write this object before it exits: `success`
 `false`, `complete` `false`, `error` with the provider's own error code (such as
@@ -181,6 +189,8 @@ How a reply that cannot be used is handled:
   - A response with `success` not `true` and a `status_code` of 408, 500, 502,
     503, 504 or 529 (overloaded) is read as the provider being temporarily unavailable. It is retried
     after a 2 second wait, then a 5 second wait.
+  - A request the provider refuses as too large (status `413` or the code
+    `request_too_large`) ends with `request_size`. It is never sent again as it is.
   - Nothing else is retried automatically: other statuses (including 400, 401,
     403 and 501), a cause RockFlow knows by its code (`invalid_api_key`,
     `permission_denied`, `insufficient_quota`, `context_length_exceeded` and
@@ -263,6 +273,18 @@ created or touched. The result, without any reply text, is kept in the dashboard
 home's `model-tests.json`, and it stops counting once the entry or the project's
 adapter options change. Errors show the adapter's own sanitized message, never
 the runner's output or environment.
+
+The dashboard also says what the test showed, and what it did not:
+
+| Shown as | Verified by |
+| --- | --- |
+| text | Any text came back from the model that was named. |
+| JSON answers | The reply was the requested JSON. This is all RockFlow needs: it does not use or test a provider's own schema-bound output. |
+| images | Only for a connection with `png_attachments`: a second small `analysis` call sends a generated picture of three coloured bands, and the model has to name them in order. Otherwise "not set up for this connection", and nothing is sent. |
+| Provider limits | "reported" when the reply carried `limits`, else "unknown". |
+
+Anything a test did not reach is listed as not tested, also when the provider was
+busy or a limit was met.
 
 ### Response contract for named models
 

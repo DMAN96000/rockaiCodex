@@ -42,8 +42,8 @@ from .dashboard import theme
 from .engine import CONTEXT_GROUPS, Engine
 from .git import GitRepo
 from .memory import carry_notes
-from .model import (MODEL_OPTION_FIELDS, PROBE_SYSTEM, OVERRIDE_LABELS, accepts_png, adapter_capabilities, load_model, png_limit, probe_model,
-                    selection_problems)
+from .model import (MODEL_OPTION_FIELDS, PROBE_SYSTEM, OVERRIDE_LABELS, accepts_png, adapter_capabilities, band_colours, bind_model, limit_source, load_model, png_limit,
+                    probe_image, probe_model, selection_problems)
 from .onboarding import (_check_errors, _problems, _with_interpreter, build, check_problems, detect,
                          regression_check, scan, write_new)
 from .workspace import AUTOMATIC, RUNNER, parse_models, task_status
@@ -1175,8 +1175,30 @@ def current_test(ws, entry, project_id):
     return result if result.get("fingerprint") == _fingerprint(entry, settings) else None
 
 
+CAPABILITY_WORDS = {"text": "text", "structured": "JSON answers", "image": "images"}
+
+
+def test_words(result):
+    """What a test showed of the model and what it did not, in one line. Empty for a result that does not say."""
+    found = result.get("capabilities")
+    if not isinstance(found, dict):
+        return ""
+    lines = []
+    for state, words in (("verified", "Shown to work"), ("failed", "Did not work"), ("untested", "Not tested")):
+        named = [word for key, word in CAPABILITY_WORDS.items() if found.get(key) == state]
+        if named:
+            lines.append(f"{words}: {', '.join(named)}.")
+    if found.get("image") == "off":
+        lines.append("Images: not set up for this connection.")
+    if result.get("image_reason"):
+        lines.append(result["image_reason"].rstrip(".") + ".")
+    lines.append("Provider limits: " + ("reported." if result.get("limits") == "reported" else "unknown, none were reported."))
+    return " ".join(lines)
+
+
 def run_model_test(ws, name, project_id, runner=RUNNER):
-    """Send one small connection test to a model through a project's adapter. No task, record or repository.
+    """Send one small connection test to a model through a project's adapter, and one with a test image when the connection
+    is set up for images. No task, record or repository.
 
     The result is kept in HOME/model-tests.json (not a configuration file, so no backup), never in a project's
     run records or conversations.
@@ -1195,13 +1217,36 @@ def run_model_test(ws, name, project_id, runner=RUNNER):
             result = {"ok": False, "summary": f"The model connection could not be loaded: {exc}", "details": {}}
         else:
             def full(limit):
-                raise Stop("RockFlow is at the limit of model requests you set for it (" + limit.replace("_", " ") + "), and a test "
+                raise Stop("The provider asked to wait, and a test is a request like any other. Test again in a minute"
+                           if limit == "provider_wait" else
+                           "RockFlow is at the limit of model requests you set for it (" + limit.replace("_", " ") + "), and a test "
                            "counts like any request. Test again in a minute")
 
-            with SHARED.model(len(PROBE_SYSTEM), full):
+            def place(role):
+                try:
+                    source = limit_source(bind_model(model, {"mode": "manual", **entry}), role, settings.adapter, settings.model_options,
+                                          entry["deployment"])
+                except Stop:
+                    source = None  # The test itself says why the model cannot run here.
+                return SHARED.model(len(PROBE_SYSTEM), full, source, entry["name"])
+
+            with place("intake"):
                 result = probe_model(model, entry, nonce=secrets.token_hex(8))
+            seen = dict(state="untested", reason="")
+            if result["ok"]:
+                try:
+                    if not accepts_png(bind_model(model, {"mode": "manual", **entry})):
+                        seen["state"] = "off"  # Nothing is sent, so nothing is counted.
+                    else:
+                        with place("analysis"):
+                            seen = probe_image(model, entry, nonce=secrets.token_hex(8), colours=band_colours())
+                except Stop as exc:
+                    seen["reason"] = str(exc)
+            result["capabilities"]["image"] = seen["state"]
+            if seen["reason"]:
+                result["image_reason"] = seen["reason"]
     result.update(time=now(), project=project_id, fingerprint=_fingerprint(entry, settings))
     results = model_tests(ws)
-    results[name] = {key: result[key] for key in ("ok", "summary", "details", "time", "project", "fingerprint")}
+    results[name] = {key: result[key] for key in ("ok", "summary", "details", "time", "project", "fingerprint", "capabilities", "limits", "image_reason") if key in result}
     save(ws.home / TESTS, results)
     return result

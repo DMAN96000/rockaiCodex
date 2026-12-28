@@ -247,6 +247,8 @@ def subprocess_failure(call):
         advice = unknown
     else:
         return ""
+    if call.get("ended_with_error") is True:
+        fields.append("the part of the reply that had arrived was not used")
     if _matches(call.get("request_id"), REQUEST_ID):
         fields.append(f"request id {call['request_id']}")
     return f"{message} ({', '.join(fields)})." + advice
