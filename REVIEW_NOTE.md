@@ -1,12 +1,36 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `271cc1ded45d6922fb38aaaa4ec2efb2fce4b4d2`, tree `2c1da587da4b5d91a198197dceb341bbe6449487`. The code is `20792279b23c489bb8a40b5c327d12ac7d39de38`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `ac03ae76066acd172effc885441ea0d14d8b6f47`, tree `f5fc09069a250fb9e0b6e270dd1cb3fe62b6e39f`. The code is `dda7a9e90655026f1acff28dcace7a158d4fb632`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: READY FOR INDEPENDENT REVIEW.** Not merged, not deployed. Scripted model and fictional projects only. No live model, private
   runner or notebook host.
 
-## Since the previous candidate (`606cbbe`)
+## Since the cleared version `271cc1d`
+
+`271cc1ded45d6922fb38aaaa4ec2efb2fce4b4d2` has your GO for a disposable Studio copy (comment 8146117741) and stays the fallback: the handoff given to the
+owner is pinned to it. This version adds only the four points you deferred, at the owner's word. Tests: `tests/test_connection_limits.py`.
+
+| Point | Now | Files |
+| --- | --- | --- |
+| Request size with an image | A connection may state `max_sent_bytes`. The request is measured as it is sent: the context as text inside it, the image as base64. Too large: never sent, never repeated, with its size and the limit named. Older source is left out first. A provider's own "too large" ends the request the same way. Without a stated limit none is assumed | `rockflow/subprocess_adapter.py`, `rockflow/model.py`, `rockflow/engine.py` |
+| A stream that ends in an error | An error beside `success: true`, a finish reason such as `error`, `cancelled` or `incomplete`, or a reply the content filter cut is a failed call. Nothing of the text is used. A temporary status with it is retried as before | `rockflow/subprocess_adapter.py`, `rockflow/troubleshooting.py` |
+| One pace for one endpoint | Requests share a provider's stated wait and remaining quota by the adapter, the options that make the connection and the model identifier, not by the name in Settings. A limit stated for one name holds for its other name on the same connection. `limit_group` joins connections of one account. Nothing else is joined, and no provider limit is guessed | `rockflow/capacity.py`, `rockflow/model.py`, `rockflow/workspace.py` |
+| What a model test shows | Text, JSON answers and images are said apart as shown to work, not working or not tested. Images are asked about only where the connection is set up for them, with a generated picture whose colours the model has to name. Provider limits are "unknown" unless reported | `rockflow/model.py`, `rockflow/configure.py`, `rockflow/dashboard/settings_page.py` |
+
+**Please look at these.**
+
+- A status such as 503 beside `success: true`, without an error, still counts as an answer. An existing test holds that on purpose
+  (`test_an_answer_that_carries_a_transient_status_is_an_answer`): it can be the status of an earlier attempt the runner made itself.
+- A runner that reports a cut stream as `success` and `complete` without an error cannot be caught here. The runner's contract says so.
+- **For private runners:** `error` must be empty for a whole reply. A runner that always puts a word there, such as "none", now fails.
+- JSON answers are what RockFlow asks for in words. A provider's own schema-bound output is neither used nor tested.
+
+A reviewer without part in the code read these four points in three rounds. They found no fault of high weight, four of medium and twelve of low weight,
+fourteen of them reproduced. All are fixed, and the last round, on the final code, found nothing left. They did not run the full suite, open the Settings page or
+use a real provider.
+
+## Before that: since `606cbbe`
 
 `git diff ef69c91..2079227` is the whole change. It was built on the owner's word; the owner decided the points marked *owner*.
 
@@ -125,8 +149,7 @@ already accepted stays possible in a trashed chat.
 
 Your two later comments of the same night (configuration audit) are not in this version either. Built for the next one: a stated wait is kept to for
 temporary failures, a model test counts as one of the requests a minute, and the settings page says what an empty field and a passed test mean.
-Not built, and named here so they are not lost: one shared pace for two projects on the same connection under different names, a clear stop for an
-oversized request with an image, a check that a stream ending in an error is never an answer, and tests of image or structured output support.
+The four points that were left then (shared pace, oversized images, broken streams, model tests) are built now, as described at the top.
 
 ## Since the version reviewed on issue 1 (`22d1ad3`)
 
@@ -159,8 +182,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2136 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1930 | 0 | 207 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2173 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1967 | 0 | 207 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -175,7 +198,7 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 124
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 125
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
    purpose. Rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
    exactly the tested tree. Only the two locally edited files then differ from this branch.
