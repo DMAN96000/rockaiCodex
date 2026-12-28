@@ -1,7 +1,7 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `ac03ae76066acd172effc885441ea0d14d8b6f47`, tree `f5fc09069a250fb9e0b6e270dd1cb3fe62b6e39f`. The code is `dda7a9e90655026f1acff28dcace7a158d4fb632`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, tree `74eeab3a1db2f6eff26524b841f35fe1f6f0198d`. The code is `f0698daaf1ac739754a213b4da53124258a39a54`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: READY FOR INDEPENDENT REVIEW.** Not merged, not deployed. Scripted model and fictional projects only. No live model, private
   runner or notebook host.
@@ -11,10 +11,18 @@
 `271cc1ded45d6922fb38aaaa4ec2efb2fce4b4d2` has your GO for a disposable Studio copy (comment 8146117741) and stays the fallback: the handoff given to the
 owner is pinned to it. This version adds only the four points you deferred, at the owner's word. Tests: `tests/test_connection_limits.py`.
 
+**Your no-go on `ac03ae7` (comment 8148106729).** A review that came back with the finish reason `refusal` beside a whole passing verdict made a change
+eligible. Now a reply the model declined, or a filter ended, is refused before its status or its text is read: one call, no retry, not eligible, also with
+503 or 429 beside it. The engine holds an adapter that does not use the built-in runner to the same rule. A `cancelled` reply may have been stopped by a person: it is never used, and it
+is asked again only when the provider names a temporary cause of its own, such as `overloaded_error` (your comment 8148276316). A status alone is not enough.
+Finish reasons are compared without case, spaces, `-` and `_`, and without a name before a dot (`FinishReason.SAFETY`). A runner that reported success and then exited with an error stopped with a `KeyError`; it now names the exit code. Tests:
+`Recovery` in `tests/test_transient_recovery.py`. `271cc1d` has the refusal gap too: it is inherited. A finish reason RockFlow does not know is named in the
+diagnostics and stops nothing, as before.
+
 | Point | Now | Files |
 | --- | --- | --- |
 | Request size with an image | A connection may state `max_sent_bytes`. The request is measured as it is sent: the context as text inside it, the image as base64. Too large: never sent, never repeated, with its size and the limit named. Older source is left out first. A provider's own "too large" ends the request the same way. Without a stated limit none is assumed | `rockflow/subprocess_adapter.py`, `rockflow/model.py`, `rockflow/engine.py` |
-| A stream that ends in an error | An error beside `success: true`, a finish reason such as `error`, `cancelled` or `incomplete`, or a reply the content filter cut is a failed call. Nothing of the text is used. A temporary status with it is retried as before | `rockflow/subprocess_adapter.py`, `rockflow/troubleshooting.py` |
+| A stream that ends in an error | An error beside `success: true`, or a finish reason such as `error`, `cancelled` or `incomplete`, is a failed call. Nothing of the text is used. A temporary status with it is retried as before | `rockflow/subprocess_adapter.py`, `rockflow/troubleshooting.py` |
 | One pace for one endpoint | Requests share a provider's stated wait and remaining quota by the adapter, the options that make the connection and the model identifier, not by the name in Settings. A limit stated for one name holds for its other name on the same connection. `limit_group` joins connections of one account. Nothing else is joined, and no provider limit is guessed | `rockflow/capacity.py`, `rockflow/model.py`, `rockflow/workspace.py` |
 | What a model test shows | Text, JSON answers and images are said apart as shown to work, not working or not tested. Images are asked about only where the connection is set up for them, with a generated picture whose colours the model has to name. Provider limits are "unknown" unless reported | `rockflow/model.py`, `rockflow/configure.py`, `rockflow/dashboard/settings_page.py` |
 
@@ -26,9 +34,10 @@ owner is pinned to it. This version adds only the four points you deferred, at t
 - **For private runners:** `error` must be empty for a whole reply. A runner that always puts a word there, such as "none", now fails.
 - JSON answers are what RockFlow asks for in words. A provider's own schema-bound output is neither used nor tested.
 
-A reviewer without part in the code read these four points in three rounds. They found no fault of high weight, four of medium and twelve of low weight,
-fourteen of them reproduced. All are fixed, and the last round, on the final code, found nothing left. They did not run the full suite, open the Settings page or
-use a real provider.
+A reviewer without part in the code read the four points in three rounds and the change for your no-go in two more. They found no fault of high weight, five of
+medium and sixteen of low weight, and most were reproduced. All but one are fixed. Left as it is: a status 429 with a short stated wait beside a permanent error code is
+still read as a rate limit, as before this version. The last fix, for `FinishReason.SAFETY`, came after their last round. They did not run the full suite, open
+the Settings page or use a real provider.
 
 ## Before that: since `606cbbe`
 
@@ -182,8 +191,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2173 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1967 | 0 | 207 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2180 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1974 | 0 | 207 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
