@@ -1,0 +1,179 @@
+"""Moving a chat to the trash and bringing it back: what leaves the lists, what is kept, and what cannot happen meanwhile.
+Scripted models; Git, checks and records are real."""
+import hashlib
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from example.dashboard import scripted
+from rockflow.core import Stop
+from rockflow.dashboard import board
+from rockflow.git import GitRepo
+from rockflow.workspace import RUNNER, STOPPED
+from test_project_board import FAST, Cards, Page as _Page
+
+
+class Kept(Cards):
+    def everything(self, project="pantry-planner"):
+        """Every record of the project and of its chats, except the list of chats itself, and every branch."""
+        roots = (self.home / "sessions", Path(self.ws.project(project)["storage"]))
+        files = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for root in roots for path in root.rglob("*")
+                 if path.is_file() and not path.is_symlink() and path.suffix != ".lock"}
+        return files, GitRepo(Path(self.ws.project(project)["repo"])).output("for-each-ref")
+
+    def change(self):
+        key = self.chat()
+        self.ws.send(key, scripted.ASK)
+        self.ws.send(key, FAST)
+        return key, self.ws.view(key)["turns"][-1]["run"]
+
+
+class Trash(Kept):
+    def test_a_chat_that_waits_for_the_person_stops_counting_and_comes_back_as_it_was(self):
+        key = self.chat()
+        self.ws.send(key, scripted.REPEATS)  # It asks which repeats count.
+        before, card = self.everything(), self.card()
+        self.assertEqual((card["state"], len(card["waiting"])), ("needs", 1))
+        self.assertEqual(self.ws.trash(key, runner=self.runner), "trashed")
+        card = self.card()
+        self.assertEqual((card["state"], card["waiting"], card["more"]), ("idle", [], 0))
+        self.assertEqual(board.headline([card]), "Nothing needs you, and nothing is running")
+        self.assertEqual([c["id"] for c in self.ws.conversations("pantry-planner", trashed=False)], [])
+        self.assertEqual([c["id"] for c in self.ws.conversations("pantry-planner", trashed=True)], [key])
+        self.assertEqual(self.everything(), before)
+        self.ws.restore(key)
+        self.assertEqual((self.card()["state"], self.everything()), ("needs", before))
+        self.ws.send(key, "Only the same recipe counts.")
+        self.assertEqual(self.ws.view(key)["turns"][-1]["status"]["key"], "ready")
+
+    def test_nothing_is_sent_or_accepted_from_the_trash(self):
+        key, run = self.change()
+        before = self.everything()
+        self.ws.trash(key, runner=self.runner)
+        with self.assertRaisesRegex(Stop, "in the trash"):
+            self.runner.start(self.ws, key, "continue")
+        with self.assertRaisesRegex(Stop, "in the trash"):
+            self.ws.send(key, "continue")
+        with self.assertRaisesRegex(Stop, "in the trash"):
+            self.ws.accept("pantry-planner", run["id"], run["commit"])
+        self.assertEqual((self.everything(), self.runner.jobs()), (before, []))
+        self.ws.restore(key)
+        self.ws.accept("pantry-planner", run["id"], run["commit"])
+        self.assertEqual(self.ws.view(key)["turns"][-1]["status"]["key"], "accepted")
+
+    def test_what_was_accepted_still_counts_after_its_chat_is_trashed(self):
+        key, run = self.change()
+        self.ws.accept("pantry-planner", run["id"], run["commit"])
+        self.ws.trash(key, runner=self.runner)
+        card = self.card()
+        self.assertEqual([row["commit"] for row in card["finished"]], [run["commit"]])
+        self.assertEqual((card["state"], card["conversation"]), ("idle", None))
+
+    def test_another_chat_is_trashed_while_a_task_of_the_same_project_runs(self):
+        old = self.chat()
+        self.ws.send(old, scripted.REPEATS)
+        arrived, running = self.held(), self.chat()
+        self.runner.start(self.ws, running, scripted.ASK)
+        while not arrived:
+            pass
+        self.assertEqual(self.ws.trash(old, runner=self.runner), "trashed")
+        self.assertEqual(([job["conversation"] for job in self.runner.jobs()], self.card()["waiting"]), ([running], []))
+        self.gate.set()
+        self.assertTrue(self.runner.wait(60))
+        self.assertEqual(self.ws.view(running)["turns"][-1]["status"]["key"], "answered")
+        self.assertTrue(self.ws.conversation(old)["trashed"])
+
+    def test_a_running_task_is_stopped_first_and_stays_in_the_trash(self):
+        arrived, key = self.held(), self.chat()
+        self.runner.start(self.ws, key, scripted.ASK)
+        while not arrived:
+            pass
+        self.assertEqual(self.ws.trash(key, runner=self.runner), "stopping")
+        self.assertTrue(self.runner.jobs()[0]["stopping"])
+        self.gate.set()
+        self.assertTrue(self.runner.wait(60))
+        self.assertEqual(self.runner.errors.get(key, STOPPED), STOPPED)
+        self.assertTrue(self.ws.conversation(key)["trashed"])  # The end of the task does not bring it back.
+        self.assertEqual(self.card()["state"], "idle")
+
+    def test_a_message_that_waits_for_its_turn_is_taken_back(self):
+        self.fresh("herb-garden")
+        self.held()
+        for project in ("pantry-planner", "reading-room"):
+            self.runner.start(self.ws, self.chat(project), "Look?")
+        waiting = self.chat("herb-garden")
+        self.runner.start(self.ws, waiting, "Look?")
+        self.assertEqual(self.ws.trash(waiting, runner=self.runner), "trashed")
+        self.assertNotIn(waiting, [job["conversation"] for job in self.runner.jobs()])
+
+    def test_a_project_still_counts_trashed_chats_when_its_settings_are_changed(self):
+        key = self.chat()
+        self.ws.trash(key, runner=self.runner)
+        self.assertEqual([c["id"] for c in self.ws.conversations("pantry-planner")], [key])
+        with self.assertRaisesRegex(Stop, "Unknown conversation"):
+            self.ws.trash("c-none", runner=self.runner)
+
+
+class Pages(_Page):
+    def waiting(self):
+        """An older chat that waits for an answer, behind a newer one."""
+        old = self.chat()
+        self.ws.send(old, scripted.REPEATS)
+        self.ws.conversation(old)
+        newer = self.chat()
+        self.ws.send(newer, scripted.ASK)
+        return old, newer
+
+    def test_a_waiting_chat_is_trashed_from_its_row_and_undone(self):
+        old, newer = self.waiting()
+        self.show()
+        self.press("open-pantry-planner")
+        self.press(f"conv-{newer}")
+        self.assertIn("Also waiting for you", self.written())
+        self.press(f"trash-waiting-{old}")
+        self.assertNotIn("Also waiting for you", self.written())
+        self.assertNotIn(f"conv-{old}", self.keys())
+        self.assertEqual(self.at.session_state["conversation"], newer)
+        self.press(f"restore-{old}")
+        self.assertIn("Also waiting for you", self.written())
+
+    def test_a_chat_is_trashed_while_another_task_of_the_project_works(self):
+        old, newer = self.waiting()
+        arrived = self.held()
+        RUNNER.start(self.ws, newer, "Look?")
+        while not arrived:
+            pass
+        self.show()
+        self.press("open-pantry-planner")
+        self.press(f"conv-{newer}")
+        self.press(f"trash-waiting-{old}")
+        self.assertTrue(self.ws.conversation(old)["trashed"])
+        self.assertEqual([job["conversation"] for job in RUNNER.jobs()], [newer])
+
+    def test_the_open_chat_is_trashed_and_can_be_read_but_not_worked_in(self):
+        key, run = self.change()
+        self.show()
+        self.press("open-pantry-planner")
+        self.press(f"conv-{key}")
+        self.press("panel-trash")
+        self.assertNotEqual(self.at.session_state["conversation"] if "conversation" in self.at.session_state else None, key)
+        self.press(f"trashed-{key}")
+        self.assertIn("This chat is in the trash", " ".join(item.value for item in self.at.info))
+        self.assertTrue(self.at.chat_input(key="composer").disabled)
+        self.assertTrue(self.button("panel-accept").disabled)
+        self.press("restore-open")
+        self.assertFalse(self.at.chat_input(key="composer").disabled)
+        self.assertFalse(self.button("panel-accept").disabled)
+
+    def test_a_chat_is_trashed_from_the_list_of_chats(self):
+        old, _ = self.waiting()
+        self.show()
+        self.press(f"trash-{old}")
+        self.assertTrue(self.ws.conversation(old)["trashed"])
+        self.assertNotIn(f"conv-{old}", self.keys())
+
+
+del Cards, _Page
+
+if __name__ == "__main__":
+    unittest.main()

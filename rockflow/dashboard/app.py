@@ -42,6 +42,10 @@ SETUP_LABEL = "Set up regression testing"
 md = V.md  # Model and operator text is shown literally: no markdown links, images or HTML.
 
 
+TRASH_HELP = ("Takes this chat out of your lists. Nothing is deleted: you can restore it under Chats, Trash. "
+              "If it is working, it is stopped first.")
+
+
 def label(text):
     st.html(f'<span class="rf-label">{escape(text)}</span>')
 
@@ -169,6 +173,31 @@ def open_waiting(project_id, conversation, earlier):
         open_sheet("task", earlier, "decision")
 
 
+def trash_chat(ws, conversation):
+    """Move one chat to the trash. The page stays where it is, unless that chat was open."""
+    try:
+        moved = ws.trash(conversation)
+    except Stop as exc:
+        flash(str(exc))
+        return
+    if S.get("conversation") == conversation:
+        leave_attach()
+        close_accept()
+        S.pop("conversation", None)  # The chat the project's card shows opens.
+        S.update(sheet=None, detail=None)
+    flash("Moved to the trash. " + ("Its task is being stopped. " if moved == "stopping" else "")
+          + "Restore it under Chats, Trash.")
+
+
+def restore_chat(ws, conversation):
+    try:
+        ws.restore(conversation)
+    except Stop as exc:
+        flash(str(exc))
+        return
+    flash("Restored from the trash.")
+
+
 def new_chat_in(project_id):
     if project_id != S.get("project"):
         select_project(project_id)
@@ -266,7 +295,7 @@ PAGE_SCRIPT = """(() => {
   document.addEventListener('click', dismiss);
   document.addEventListener('keydown', dismiss);
   document.addEventListener('click', event => {
-    const chosen = '[class*="st-key-all-project-"] button, [class*="st-key-conv-"] button, [class*="st-key-new-chat-in-"] button, .st-key-all-projects button, .st-key-open-notes button';
+    const chosen = '[class*="st-key-all-project-"] button, [class*="st-key-conv-"] button, [class*="st-key-trashed-"] button, [class*="st-key-new-chat-in-"] button, .st-key-all-projects button, .st-key-open-notes button';
     if (!event.target.closest('[data-testid="stPopoverBody"]') || !event.target.closest(chosen)) return;
     const menu = document.querySelector('.st-key-topnav [aria-expanded="true"] button[data-testid="stPopoverButton"]');
     if (menu) menu.click();
@@ -339,7 +368,7 @@ def main():
         """The task that keeps this project from starting another, or None. Another project's task does not.
         True while a restart waits for the last tasks: nothing new is accepted then, so nothing is offered.
         On the board it is asked of the project chosen for the message."""
-        return (RUNNER.taken(ws, target["id"]) if target else None) or RUNNER.closing or None
+        return (RUNNER.taken(ws, target["id"]) if target else None) or RUNNER.closing or trashed or None
 
     drawn = {}  # Where this page's box and buttons write to.
 
@@ -485,12 +514,14 @@ def main():
     working = RUNNER.jobs()  # Before any record is read, so a page that follows them sees whatever changes from here on.
     cards = [reader.project(ws, item, working, RUNNER.errors) for item in projects]
     card = next((item for item in cards if project and item["id"] == project["id"]), None)
-    conversations = ws.conversations(project["id"]) if project else []
+    conversations = ws.conversations(project["id"], trashed=False) if project else []
+    in_trash = {c["id"]: c for item in ([project] if project else projects) for c in ws.conversations(item["id"], trashed=True)}
     known = [c["id"] for c in conversations]
-    if project and S.get("conversation") not in known and S.get("conversation") is not None:
+    if project and S.get("conversation") not in known and S.get("conversation") not in in_trash and S.get("conversation") is not None:
         S["conversation"] = None
     if project and "conversation" not in S:
         S["conversation"] = card["conversation"] or (known[0] if known else None)  # The task the board shows for it.
+    trashed = bool(project) and S.get("conversation") in in_trash  # It can be read, and nothing can be done in it.
     if not S.get("attach_open"):
         release_uploads()  # Closed: nothing uploaded is kept, even a file that arrived after it was removed.
     elif not V.attached_here(S.get("attach_for"), *place()):
@@ -502,22 +533,40 @@ def main():
     def chat_entries(entries, project_id):
         for entry in entries:
             current = entry["id"] == S.get("conversation")
-            st.button(nav_title(entry["title"]), key=f"conv-{entry['id']}", width="stretch",
-                      type="secondary" if current else "tertiary", on_click=open_task, args=(project_id, entry["id"]))
+            with st.container(horizontal=True, key=f"chat-row-{entry['id']}", vertical_alignment="center", gap=None):
+                st.button(nav_title(entry["title"]), key=f"conv-{entry['id']}", width="stretch",
+                          type="secondary" if current else "tertiary", on_click=open_task, args=(project_id, entry["id"]))
+                trash_button(f"trash-{entry['id']}", entry["id"])
+
+    def trash_button(key, conversation):
+        st.button("Move to trash", key=key, icon=":material/delete:", type="tertiary", on_click=trash_chat,
+                  args=(ws, conversation), help=TRASH_HELP)
+
+    def trash_menu():
+        if not in_trash:
+            return
+        with st.expander(f"Trash ({len(in_trash)})", icon=":material/delete:"):
+            for key, entry in sorted(in_trash.items(), key=lambda pair: pair[1]["trashed"], reverse=True)[:30]:
+                with st.container(horizontal=True, key=f"bin-row-{key}", vertical_alignment="center", gap=None):
+                    st.button(nav_title(entry["title"]), key=f"trashed-{key}", width="stretch", type="tertiary",
+                              on_click=open_task, args=(entry["project"], key))
+                    st.button("Restore", key=f"restore-{key}", type="tertiary", on_click=restore_chat, args=(ws, key))
 
     def chats_menu():
         if project:
             if not conversations:
                 st.caption("No chats yet.")
             chat_entries(conversations, project["id"])
+            trash_menu()
             return
-        listed = [(item, ws.conversations(item["id"])) for item in projects]
+        listed = [(item, ws.conversations(item["id"], trashed=False)) for item in projects]
         for item, entries in listed:
             if entries:
                 st.markdown(f"**{md(item['name'])}**")
                 chat_entries(entries[:8], item["id"])
         if not any(entries for _, entries in listed):
             st.caption("No chats yet.")
+        trash_menu()
 
     def run_text(item, turn):
         """Everything one task recorded, as Copy all copies it. Put together again only when its records changed."""
@@ -1080,6 +1129,8 @@ def main():
             placeholder = "What would you like to do? Choose the project for it below."
             if len(ids) == 1:
                 placeholder = f"What would you like to do in {projects[0]['name']}?"
+        elif trashed:
+            placeholder = "This chat is in the trash. Restore it to go on here…"
         elif view and view["live"]:
             placeholder = "RockFlow is working…"
         elif busy:
@@ -1982,6 +2033,9 @@ def main():
         """The large panel: the chat's latest task, how far it is, and what can be done with it now."""
         turn = view["turns"][-1] if view and view["turns"] else None
         with st.container(key="task-panel", gap="small"):
+            if trashed:
+                st.info("This chat is in the trash. You can read it. Restore it to go on with it.")
+                st.button("Restore", key="restore-open", type="primary", on_click=restore_chat, args=(ws, S["conversation"]))
             own_queue()
             if not turn:
                 if view and view.get("error"):
@@ -2029,6 +2083,8 @@ def main():
                     st.button("Stopping…" if stopping else "Stop", key="panel-stop", icon=":material/stop_circle:",
                               disabled=stopping, on_click=RUNNER.stop, args=(view["conversation"]["id"],),
                               help="Interrupts this task only. What it has done is kept, and Continue takes it up again.")
+                if not trashed:
+                    trash_button("panel-trash", view["conversation"]["id"])
             if stopping:
                 st.caption("The step under way ends first. A model reply that is on its way can take a few minutes.")
 
@@ -2044,9 +2100,12 @@ def main():
             st.html("<h2>Also waiting for you</h2>")
             for item in rows:
                 tone = "green" if item["state"] == "ready" else "orange"
-                st.button(f"**{md(nav_title(item['title'], 90))}**  \n:{tone}[{board.STATES[item['state']][0]}]",
-                          key=f"waiting-{item['turn']}", width="stretch", on_click=open_waiting,
-                          args=(project["id"], item["conversation"], item["turn"] if item["earlier"] else None))
+                with st.container(horizontal=True, key=f"wait-row-{item['turn']}", vertical_alignment="center", gap="small"):
+                    st.button(f"**{md(nav_title(item['title'], 90))}**  \n:{tone}[{board.STATES[item['state']][0]}]",
+                              key=f"waiting-{item['turn']}", width="stretch", on_click=open_waiting,
+                              args=(project["id"], item["conversation"], item["turn"] if item["earlier"] else None))
+                    if item["conversation"] != S.get("conversation"):  # The open chat has its own button.
+                        trash_button(f"trash-waiting-{item['conversation']}", item["conversation"])
 
     def checks_panel(view):
         turn = view["turns"][-1] if view and view["turns"] else None

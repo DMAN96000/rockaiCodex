@@ -82,6 +82,9 @@ def show_change(engine, state):
         policy = "mandatory" if check["mandatory"] else "selected"
         print(f"  {check['name']} ({policy}): {check['purpose']} {before}".rstrip())
     for revision in state.get("plan_history", []):
+        added = [path for path in revision["replacement"]["paths"] if path not in revision["previous"]["paths"]]
+        if added:
+            print(f"Files added to the plan: {', '.join(added)}")
         print(f"Revised checks: {revision['previous']['checks']} -> {revision['replacement']['checks']}")
     for attempt in state.get("attempts", []):
         outcomes = ", ".join(

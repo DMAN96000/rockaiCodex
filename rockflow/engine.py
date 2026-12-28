@@ -568,7 +568,7 @@ class Engine:
         verify = bool(by_hand or state["status"] == "ready" or (state.get("verify_checkpoint") and not open_question)
                       or not (blocked or owed))
         recovery = {field: json.loads(json.dumps(state[field])) for field in (
-            "plan_history", "plan_revised", "blocking_findings", "required_literal_cases", "required_tests") if field in state}
+            "plan_history", "plan_revised", "plan_additions", "blocking_findings", "required_literal_cases", "required_tests") if field in state}
         recovery["plan"] = plan
         if owed and not verify:
             recovery["feedback"] = owed
@@ -1274,6 +1274,29 @@ class Engine:
         for check in self.checks.values():
             if any(matches(path, check.protected_paths) for path in guarded):
                 raise Stop(f"The plan touches files protected by check {check.name}", category="policy")
+
+    def _added_files(self, state, edits):
+        """(files, problem): what these edits need beyond the plan, when a plan could have named every one of them.
+
+        The plan is the model's own list and is written before the work shows what else it takes, often a test. The
+        limits are the project's: its write scope, its protected files and the targets of a selected option bound an
+        added file exactly as they bound a planned one. One file outside them refuses them all, with the reason.
+        """
+        planned = state["plan"]["paths"]
+        found = list(dict.fromkeys(
+            edit["path"] for edit in edits if isinstance(edit, dict) and isinstance(edit.get("path"), str)
+            and edit["path"] not in planned and edit["path"] not in self.retirable))
+        if not found or self.reproduction_base is not None:
+            return [], ""
+        if self.project_tests.intersection(found) and not state.get("plan_revised"):
+            return [], ""  # Asked for as a plan revision first: whether that test's assertion changes is a decision.
+        try:
+            plan = state["plan"]
+            self._plan({**plan, "steps": list(plan["steps"]), "checks": list(plan["checks"]), "paths": [*planned, *found]},
+                       state["forced_checks"])
+        except Stop as exc:
+            return [], str(exc)
+        return found, ""
 
     def _planned_assets(self, paths):
         return sorted(self.verification_assets.intersection(set(paths) - self.expectation_paths - self.project_tests))
@@ -3508,7 +3531,7 @@ class Engine:
                                             origin=state.get("origin"), review=state.get("review_preset"),
                                             reads={key: state[key] for key in self.READS if key in state})
             recovery = {field: state[field] for field in (
-                "plan", "plan_history", "plan_revised", "clarified_plan", "feedback", "blocking_findings",
+                "plan", "plan_history", "plan_revised", "plan_additions", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests", "required_literal_cases", "required_tests",
                 "retired_tests", "tests_set_aside",
                 "deadline_recovery", "staged_edits",  # Each names the exact tree it is for and is dropped on another.
@@ -3977,6 +4000,7 @@ class Engine:
                        "the complete intended calls, inputs and expected returns.", category="verification")
         self._ensure_unprotected(plan["paths"])
 
+        held = None  # Edits already returned that wait for the plan to be extended by the files they need.
         while (self._may_correct(state) or state.get("verify_checkpoint")
                or state.get("clarified_correction")):
             selected = [c for c in self.checks.values()
@@ -4015,11 +4039,14 @@ class Engine:
             explorer = self._explorer(repo, record, request, cwd=checkout)
             shared["blocking_findings"] = state.get("blocking_findings", [])
             allow_replan = not state.get("plan_revised")
+            held, refused_files = held if held and held[0] == staged_tree else None, ""
             partial = bool((state.get("feedback") or {}).get("continue_edits"))
             implemented = not state.get("verify_checkpoint")
             if not implemented:
                 reply = {"summary": state.pop("test_review_summary", "Repeat verification of the recorded candidate."),
                          "edits": []}
+            elif held:
+                reply, held = held[1], None
             else:
                 carried, recovery = self._recover_reads(record, explorer, plan, staged_tree)
                 given = {}
@@ -4048,6 +4075,18 @@ class Engine:
                 if "question" in plan:
                     return self._question(record, plan["question"])
                 continue
+            added, refused_files = self._added_files(state, reply["edits"]) if implemented else ([], "")
+            if added and not self._planned_assets(added):
+                # The original's checks are chosen from the planned files, so they are looked at again with these in
+                # the plan. The edits themselves are kept: the implementer is not asked for them twice.
+                extended = dict(plan, paths=type(plan["paths"])((*plan["paths"], *added)))
+                reason = "The implementation needs files the plan did not name: " + ", ".join(added)
+                state.setdefault("plan_history", []).append({"previous": plan, "reason": reason, "replacement": extended})
+                state["plan"] = plan = extended
+                state["plan_additions"] = [*state.get("plan_additions", ()), *added]
+                record.note("plan_extended", paths=added, reason=reason)
+                held = (staged_tree, reply)
+                continue
             if not reply.get("more_edits"):
                 state.pop("clarified_correction", None)
             attempt = {"number": len(state["attempts"]) + 1, "summary": reply["summary"]}
@@ -4069,6 +4108,8 @@ class Engine:
                     state["mid_write"] = True
                 if not isinstance(exc, Stop) or exc.category in ("git_tool", "temporary_failure"):
                     raise
+                if refused_files and refused_files not in str(exc):
+                    exc = Stop(str(exc) + ". " + refused_files, category=exc.category)
                 attempt["edits_rejected"] = str(exc)
                 if reproducing:  # Never corrected: the operator sends the reproduction again.
                     raise self._blocked(state, exc.category, "reproduction_edits_refused", continuable=False, reason=(
@@ -4738,6 +4779,7 @@ class Engine:
             chosen = (trigger.get("prior_analysis") or {}).get("selected_item") if self.selected_targets is not None else None
             subject = contract.review_subject(chosen, attempt.get("target_changes")) if chosen else None
             stacked_on = (trigger.get("prior_change") or {}).get("configured_base")
+            added_files = [path for path in state.get("plan_additions", ()) if path in paths]
             selection_context = {"selected_option": subject} if subject else {}
             if subject and stacked_on:
                 subject["whole_diff"] = repo.diff(stacked_on, tree)
@@ -4749,6 +4791,9 @@ class Engine:
                 "check_contracts": check_catalog, "diff": diff,
                 "checks": self._check_context(results), "repository": explorer.overview(),
                 **selection_context,
+                **({"added_files": {"paths": added_files, "note": (
+                    "The original plan did not name these files; the implementation added them. Block if one of them "
+                    "is not needed for the request.")}} if added_files else {}),
                 **({"approved_expectation_change": dict(
                     decision["edit"], note="The operator approved this one edit to a protected test for this exact "
                     "candidate. Review the implementation and that nothing else in protected tests changed.")}

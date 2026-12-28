@@ -47,6 +47,47 @@ class BoardBrowserTest(DashboardBrowserTestCase):
             Path(folder).mkdir(parents=True, exist_ok=True)
             page.screenshot(path=Path(folder) / f"{name}.png", animations="disabled")
 
+    def test_a_waiting_chat_is_moved_to_the_trash_and_restored(self):
+        old = self.ws.create_conversation("pantry-planner")["id"]
+        self.ws.send(old, scripted.REPEATS)  # It asks a question that nobody answers.
+        time.sleep(1.1)
+        newer = self.ws.create_conversation("pantry-planner")["id"]
+        self.ws.send(newer, scripted.ASK)
+        url = self.start_dashboard(self.ws.home)
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
+            for width, height in ((1440, 900), (420, 860)):
+                with self.subTest(width=width):
+                    page = browser.new_page(viewport={"width": width, "height": height})
+                    page.goto(url)
+                    page.wait_for_function("window.rockflowMenus")
+                    page.locator(".st-key-open-pantry-planner button:visible").click()
+                    page.locator(".st-key-topnav").get_by_role("button", name="Chats").click()
+                    page.locator(f".st-key-conv-{newer} button:visible").click()
+                    row = page.locator(".st-key-waiting-panel")
+                    expect(row).to_be_visible()
+                    self.idle(page)
+                    self.capture(page, f"trash-waiting-{width}")
+                    trash = row.get_by_role("button", name="Move to trash")
+                    box = trash.bounding_box()
+                    self.assertGreaterEqual(min(box["width"], box["height"]), 40)
+                    self.assertLessEqual(box["x"] + box["width"], width)
+                    trash.click()
+                    expect(row).to_have_count(0)
+                    self.idle(page)
+                    page.locator(".st-key-topnav").get_by_role("button", name="Chats").click()
+                    expect(page.locator(f".st-key-conv-{old}")).to_have_count(0)
+                    page.get_by_text("Trash (1)").click()
+                    restore = page.locator(f".st-key-restore-{old} button")
+                    expect(restore).to_be_visible()
+                    page.wait_for_timeout(400)
+                    self.capture(page, f"trash-menu-{width}")
+                    self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), width)
+                    restore.click()
+                    expect(row).to_be_visible()
+                    page.close()
+            browser.close()
+
     def test_unsent_text_stays_with_its_page_and_a_message_needs_a_project(self):
         url = self.start_dashboard(self.ws.home)
         with sync_playwright() as driver:

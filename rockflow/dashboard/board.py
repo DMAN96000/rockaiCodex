@@ -365,7 +365,8 @@ class Reader:
         if project["error"]:
             line, step = plain_problem(project)
             return dict(card, state="error", line=line, next=step)
-        entries = ws.conversations(project["id"])
+        listed = ws.conversations(project["id"])
+        entries = [entry for entry in listed if not entry.get("trashed")]
         card["older"], entries = max(0, len(entries) - RECENT), entries[:RECENT]
         job = next((job for job in jobs if job["project"] == project["id"]), None)
         found, damaged = [], None
@@ -383,6 +384,15 @@ class Reader:
             card["finished"] += finished
             card["tasks"] += tasks
             found.append((entry["id"], latest, earlier, error))
+        for entry in [entry for entry in listed if entry.get("trashed")][:RECENT]:
+            # A chat in the trash asks for nothing and is not the project's newest work. What was done in it was still done.
+            if not job or job["conversation"] != entry["id"]:
+                try:
+                    _, _, finished, tasks = self._conversation(ws, project, entry, None)
+                except Exception:
+                    continue
+                card["finished"] += finished
+                card["tasks"] += tasks
         merged = set()
         waiting = [item for position, item in enumerate(found) for item in self._waiting(ws, project, item, position == 0, merged)]
         card["waiting"] = [{"state": state, "conversation": conversation, "turn": task["id"], "title": task["title"],

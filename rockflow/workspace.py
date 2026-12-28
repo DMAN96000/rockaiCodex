@@ -231,7 +231,8 @@ def live_stage(run, run_directory, turn_directory=None):
             return "implementing", f"Writing the change, attempt {attempt + 1}"
         if stage in ("tests_collected", "baseline_reused", "check_start", "check_result", "verification_progress", "candidate", "verification_failed"):
             return "checking", "Running the checks"
-        if stage in ("edit_start", "partial_edits", "edits_rejected", "planned", "correction_required", "plan_revised"):
+        if stage in ("edit_start", "partial_edits", "edits_rejected", "planned", "correction_required", "plan_revised",
+                     "plan_extended"):
             return "implementing", f"Writing the change, attempt {max(attempt, 1)}"
         if stage in ("finalizing", "reviewed"):
             return "checking", "Saving the reviewed candidate"
@@ -495,6 +496,8 @@ class TaskRunner:
         """attachment is one PNG screenshot, as bytes. It is handed to the task and is never part of the job."""
         project = workspace.conversation(conversation_id)["project"]
         with self._guard:
+            # Read here: trash() marks a chat before it looks for the chat's task, so one of the two sees the other.
+            workspace._refuse_trashed(workspace.conversation(conversation_id))
             # Read here, where no settings write can come between what a project uses and its admission.
             uses, limits = workspace.uses(project), workspace.capacity()
             if self.closing:
@@ -759,9 +762,11 @@ class Workspace:
                 time.sleep(0.05)
         raise Stop("The conversation index is busy. Try again.")
 
-    def conversations(self, project_id=None):
+    def conversations(self, project_id=None, *, trashed=None):
+        """trashed: only those in the trash, or only those that are not. All of them when it is not said."""
         entries = [entry for entry in self._read_index()["conversations"]
-                   if project_id is None or entry["project"] == project_id]
+                   if (project_id is None or entry["project"] == project_id)
+                   and (trashed is None or bool(entry.get("trashed")) == trashed)]
         return sorted(entries, key=lambda entry: entry["updated"], reverse=True)
 
     def conversation(self, conversation_id):
@@ -778,6 +783,35 @@ class Workspace:
                  "created": now(), "updated": now(), "status": "", "turns": [], "runs": []}
         self._update_index(lambda data: data["conversations"].append(entry))
         return entry
+
+    def _mark(self, conversation_id, change):
+        def apply(data):
+            for entry in data["conversations"]:
+                if entry["id"] == conversation_id:
+                    return change(entry)
+            raise Stop(f"Unknown conversation {conversation_id}")
+        self._update_index(apply)
+
+    def trash(self, conversation_id, runner=RUNNER):
+        """Take a conversation out of every list. Only the list of conversations is written: its messages, runs, patches,
+        checkouts and branches stay as they are, so restore() brings it back where it was. Nothing is sent, continued or
+        accepted in it meanwhile. Its own task is stopped first, or taken back when it still waits for its turn.
+
+        "stopping" when its task is still ending, otherwise "trashed".
+        """
+        self._mark(conversation_id, lambda entry: entry.setdefault("trashed", now()))
+        if runner.cancel(conversation_id):
+            return "trashed"
+        return "stopping" if runner.stop(conversation_id) else "trashed"
+
+    def restore(self, conversation_id):
+        """Bring a conversation back from the trash as it was."""
+        self._mark(conversation_id, lambda entry: entry.pop("trashed", None))
+
+    @staticmethod
+    def _refuse_trashed(conversation):
+        if conversation.get("trashed"):
+            raise Stop("This chat is in the trash. Restore it first.", category="trash")
 
     def session(self, conversation):
         return (self.home / conversation["session"]).resolve()
@@ -916,6 +950,7 @@ class Workspace:
         review is an explicit preset for a new source-only review chat. Its message is optional focus text.
         """
         conversation = self.conversation(conversation_id)
+        self._refuse_trashed(conversation)
         entry = self.project(conversation["project"])
         if entry["error"]:
             raise Stop(entry["error"])
@@ -965,6 +1000,9 @@ class Workspace:
         separate decision: see release_proposal() and publish().
         """
         with RUNNER.changing(self, project_id), RUNNER.uninterrupted():
+            holding = [entry for entry in self.conversations(project_id) if run_key in entry.get("runs", [])]
+            if holding and all(entry.get("trashed") for entry in holding):
+                self._refuse_trashed(holding[0])
             message = self.engine(project_id).accept(run_key, text(commit, "Commit", 64), preview_id=preview_id)
             for entry in self.conversations(project_id):
                 if run_key in entry.get("runs", []):

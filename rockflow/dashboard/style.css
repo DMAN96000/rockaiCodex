@@ -10,6 +10,13 @@
 .rf-brand { font-size: 21px; font-weight: 600; color: var(--rf-ink); white-space: nowrap; }
 
 /* Menu entries in Chats: one line each, long titles end in an ellipsis. */
+/* The trash button of a row shows its icon alone; its words stay for screen readers. */
+[class*="st-key-trash-"] button { min-width: 40px; min-height: 40px; color: var(--rf-ink3); }
+[class*="st-key-trash-"] button:hover { color: var(--rf-stop); }
+[class*="st-key-trash-"] button [data-testid="stMarkdownContainer"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+[class*="st-key-chat-row-"], [class*="st-key-bin-row-"], [class*="st-key-wait-row-"] { flex-wrap: nowrap; }
+[class*="st-key-trashed-"] button { justify-content: flex-start; min-width: 0; max-width: 100%; }
+[class*="st-key-trashed-"] button p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 [class*="st-key-conv-"] button { justify-content: flex-start; min-width: 0; max-width: 100%; }
 [class*="st-key-conv-"] button p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 [class*="st-key-conv-"] button div { min-width: 0; overflow: hidden; }
