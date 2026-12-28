@@ -1,14 +1,58 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `446dacd3020acdf79e590d92edb0099fa2c2c20f`, tree `80da67aa3109b5528cec7a7d2dde853d799bf279`. The code is `09bad8fe8dfde7ff735d7af852b3d1d5072a2275`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `606cbbe45cb7a4e4040ff525c2ac5b27c9d00b0b`, tree `73f53ac71ad30f53533e09f9176a4313026f9ee5`. The code is `76ef86b564ed3d8027b6b66472a9552648c443c9`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: READY FOR INDEPENDENT REVIEW.** Not merged, not deployed. Scripted model and fictional projects only. No live model, private
   runner or notebook host.
 
+## Since the previous candidate (`446dacd`)
+
+`git diff 5a95031..76ef86b` is the whole change. It answers reports from use; each was reproduced on fictional projects first.
+
+| Report | Now | Files |
+| --- | --- | --- |
+| Edits of a file the plan did not name were refused again and again | The plan is extended when it could have named the file: write scope, protected files and the targets of a selected option are as strict as before. One file outside them refuses the batch, with the reason. The checks of the original are chosen again, and the reviewer is told which files were added | `rockflow/engine.py` (`_added_files`, `_withdraw_files`) |
+| A right change ended as unverified, and Continue was refused, because its new test raised an error on the original, could not be imported there or passed there too | One request for a corrected test, then a stop that Continue can take up. The corrected candidate has its own approval, checks and review. What counts as proof is unchanged | `rockflow/verification.py` (`test_form`), `rockflow/engine.py`, `rockflow/workspace.py` |
+| A new test that reads its own new data file could never be compared | New data files (`.json`, `.csv` and similar) beside the tests are given to both versions. Changed files and helper modules are not | `rockflow/verification.py` (`TEST_DATA`) |
+| Chats that are not needed any more could not be put away | Trash and Restore. Only a mark in the chat list changes; nothing is deleted | `rockflow/workspace.py`, `rockflow/dashboard/` |
+
+Tests: `tests/test_added_files.py`, `tests/test_correctable_proof.py`, `tests/test_trash.py`, one test in `tests/browser_board.py`,
+`BlockedBeside` in `tests/test_ui_observations.py`.
+
+A reviewer without part in the code found two crashes and five smaller faults, and no way past write scope, protected files, option targets,
+baseline tests, approval or review. Each has a fix and a test that failed before it. They have not looked at the code after those fixes.
+The full run on that code then found one more fault: a tests-only request was offered a corrected test, although no program change was there to
+show. It stops as before now (`test_characterization_intent`, unchanged, failed before the fix).
+Five existing test modules changed: scripted models in `test_named_registration`, `test_refinements` and `test_layout_and_additive` now answer the request for a corrected
+test with no edit, and still end unproven. `test_ui_observations` uses another kind of file for its case without a paired run. One fixture in
+`test_check_discovery` has a `tests/__init__.py`, for a Python that has a package named `tests`.
+`example/self_update/regression_check.json` lists the two new test files that open the page, so a page change runs them.
+
+**Please look at these.** New data files are now fed to the original as well. And a planned file is no longer the limit of an
+implementation's edits; the write scope, the protected files and the review are.
+
+**Left alone on purpose.** A selected option stays within the files it named, also when the owner says yes to one more. A bug whose only sign on the
+original is an exception is still not proof. Both would widen what the owner allows, so they need the owner's word. "Release" of a commit that was
+already accepted stays possible in a trashed chat.
+
+**Your follow-up on issue 1 (28 December, two comments).** It was read after this version was frozen, so this is what the version does and does not do:
+
+| Point | This version | Next version, being built on this branch's code |
+| --- | --- | --- |
+| Same-task scope amendment | Files the implementer needs are added by the rules above. A file staged by hand outside the plan is still refused | Continue asks about exactly those files, bound to run, project, base, plan and candidate; a yes adds them to the same run |
+| Mixed discovery | The result names the test files no test ran from and claims `partial`, never `full`. It does not block, and registration does not name them | Registration names the test files written for another runner |
+| A missing import on both versions | Still ends as used-up corrections; the check rows say `import_failure` | Said as what it is, apart from a failed change |
+| Archive | Trash and Restore, as above. Moving a chat whose task runs to the trash also stops that task, in one click whose help says so; there is no separate Stop first | The button itself says that it stops the task |
+
+Your two later comments of the same night (configuration audit) are not in this version either. Built for the next one: a stated wait is kept to for
+temporary failures, a model test counts as one of the requests a minute, and the settings page says what an empty field and a passed test mean.
+Not built, and named here so they are not lost: one shared pace for two projects on the same connection under different names, a clear stop for an
+oversized request with an image, a check that a stream ending in an error is never an answer, and tests of image or structured output support.
+
 ## Since the version reviewed on issue 1 (`22d1ad3`)
 
-**The rule for removing a feature changed more widely than the two findings.** Please decide how far to test again. Every fix has a test that
+**The rule for removing a feature changed more widely than the two findings.** Every fix has a test that
 failed before it.
 
 | Finding | Now | Files |
@@ -21,7 +65,7 @@ Commits: `9065873`, `fc5a953`, `1ab1bf2`, `a37120f`, `ec871b5` and `09bad8f` (ru
 only rebuild the helper. Tests: `tests/test_removed_behavior.py` (`ACallerThatWouldComeBackEmpty` takes your case through the engine,
 `WhatACallerLoses` holds the forms), `tests/test_transient_recovery.py` (`StoppedBeforeTheRetry`), `tests/test_two_projects.py` (`Locks`).
 A reviewer without part in the code tried to get past the rule in six rounds; the last gap they named is closed, and they have not looked at the
-code after that. Versions between `22d1ad3` and the tested commit are not candidates: one of them failed the full run.
+code after that. Versions between `22d1ad3` and `446dacd` are not candidates: one of them failed the full run.
 
 ## What is in it
 
@@ -37,22 +81,22 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 1974 | 0 | 0 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1780 | 0 | 194 |
-| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 14 | 0 | 0 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2007 | 0 | 0 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1805 | 0 | 202 |
+| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 
 All from fresh clones of the tested commit. The skipped tests on 3.13 need Streamlit or setuptools. The offline smoke and its check exit 0.
 The two demos and the conversation replay exit 2, as on the base: they stop at an approval.
 
 One CPU and 2 GB for all processes, `python example/performance/benchmark.py --only B08,B09,B10,B11`, seconds in all, `00a20ab` (measured
-earlier the same day) → this version: 40-second suite 141.6 → 131.7; suite longer than its limit 230.9 (blocked) → 126.3 (correct, four
+earlier the same day) → the previous candidate `446dacd`; not repeated for this one: 40-second suite 141.6 → 131.7; suite longer than its limit 230.9 (blocked) → 126.3 (correct, four
 Continues); two wrong attempts first 165.4 → 126.2; second change after Accept 163.7 → 124.7. The last three need the settings `workers`
 or `reuse_baseline`; without them the gain is modest. The suites sleep, so this shows what is run and when, not how fast a machine is.
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 69
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 76
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
    purpose. Rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
    exactly the tested tree. Only the two locally edited files then differ from this branch.
