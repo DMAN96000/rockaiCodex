@@ -37,7 +37,7 @@ class Case(unittest.TestCase):
         repo = git_repo(path, files)
         check = dict(name="regression", kind="behavioral", visibility="visible", baseline=True, argv=SUITE)
         config = self.root / (name + ".json")
-        save(config, dict(dict(repo=name, storage=name + "-runs", base="main", write=["*"],
+        save(config, dict(dict(repo=name, storage=name + "-runs", base="main", ask_about_tests=False, write=["*"],
                                checks=[check] if checks is None else checks), **raw))
         self.entries.append(dict(id=name, name=name.title() + " private", config=str(config)))
         save(self.home / "projects.json", {"projects": self.entries})

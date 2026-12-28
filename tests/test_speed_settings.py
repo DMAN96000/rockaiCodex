@@ -28,7 +28,7 @@ class SpeedSettings(unittest.TestCase):
         spec.loader.exec_module(self.tool)
 
     def save(self, *checks, **options):
-        raw = dict({"repo": "tea-shop", "storage": "runs", "base": "main", "read": ["*"], "write": ["shop/*"], "adapter": "example:adapter",
+        raw = dict({"repo": "tea-shop", "storage": "runs", "base": "main", "ask_about_tests": False, "read": ["*"], "write": ["shop/*"], "adapter": "example:adapter",
                     "model_options": {"note": "Größe"}, "checks": list(checks)}, **options)
         self.path.write_text(json.dumps(raw), encoding="utf-8")
         os.chmod(str(self.path), 0o600)

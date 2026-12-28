@@ -82,7 +82,7 @@ def create_demo(directory, adapter, model=None):
     repo.git("commit", "-m", "Add the sample Gatekeeper register")
     config = directory / "config.json"
     save(config, {
-        "repo": "sample-app", "storage": "runs-and-reviews", "base": "main",
+        "repo": "sample-app", "storage": "runs-and-reviews", "base": "main", "ask_about_tests": False,
         "read": ["*"], "write": ["*.py"], "adapter": adapter,
         "model_options": {"model": model} if model else {},
         "checks": [

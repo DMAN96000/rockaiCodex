@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow import attachments
-from rockflow.core import Stop
+from rockflow.core import Stop, TemporaryFailure
 from rockflow.model import json_object, load_model, model_object
 from rockflow.subprocess_adapter import SubprocessModel
 
@@ -247,7 +247,7 @@ class SubprocessAdapterTests(unittest.TestCase):
                 self.assertEqual((found, call.get("rate_limit_report")), (category, report))
 
     def test_words_on_the_console_do_not_replace_an_error_the_runner_did_report(self):
-        fields = {"success": False, "error": {"code": "DeploymentNotFound"}}
+        fields = {"success": False, "error": {"code": "SomethingUnlisted"}}
         _, category, call = self.failure("provider_meta", {"exit": 1, "fields": fields, "stderr": "client-side rate limiting on"})
         self.assertEqual((category, call["provider_error"]), ("process", "unrecognized"))
         _, category, call = self.failure("provider_meta", {"exit": 1, "fields": fields, "stderr": "sdk.RateLimitError: Error code: 429"})
@@ -255,6 +255,69 @@ class SubprocessAdapterTests(unittest.TestCase):
         for text, report in (("sdk.RateLimitError: Error code: 429", "named_error"), ("HTTP/1.1 429 Too Many Requests", "http_429")):
             found = self.failure("provider_meta", {"exit": 1, "fields": {"success": False, "error": "Request failed"}, "stderr": text})
             self.assertEqual((found[1], found[2]["rate_limit_report"]), ("rate_limit", report))
+
+    def test_a_provider_error_is_named_by_its_code_or_else_by_its_type(self):
+        for error, words in (
+                ({"code": "content_filter"}, "content filter"), ({"code": "model_not_found"}, "not found"),
+                ({"code": "DeploymentNotFound"}, "not found"), ({"type": "request_too_large"}, "too large"),
+                ({"code": "unsupported_parameter"}, "does not accept"), ({"type": "authentication_error"}, "authentication failed"),
+                ({"code": "", "type": "permission_error"}, "permission denied")):
+            with self.subTest(error):
+                message, _, call = self.failure("provider_meta", {"exit": 1, "fields": {"success": False, "error": error}})
+                self.assertIn(words, message)
+                self.assertNotIn("Cause unknown", message)
+                self.assertEqual(call["provider_error"], "recognized")
+        for error in ({"type": "invalid_request_error"}, {"code": "made_up_code", "type": "authentication_error"}):
+            with self.subTest(error):  # Too general to be a cause; and a code that is not known is not explained by its type.
+                message, _, call = self.failure("provider_meta", {"exit": 1, "fields": {"success": False, "error": error}})
+                self.assertIn("Cause unknown", message)
+                self.assertEqual(call["provider_error"], "unrecognized")
+
+    def test_a_named_overload_is_said_and_still_tried_again(self):
+        fields = {"success": False, "status_code": 529, "error": {"type": "overloaded_error"}}
+        model = self.model("provider_meta", {"exit": 1, "fields": fields})
+        with self.assertRaises(TemporaryFailure) as caught:
+            model.complete("plan", "instructions", {})
+        self.assertIn("overloaded", str(caught.exception))
+        message, category, _ = self.failure("provider_meta", {"exit": 1, "fields": dict(fields, status_code=None)})
+        self.assertEqual(category, "process")  # Without a status nothing says that the same request may be sent again.
+        self.assertIn("overloaded", message)
+
+    def test_a_reply_the_provider_ended_or_left_empty_says_why(self):
+        for fields, words in (
+                ({"complete": False, "finish_reason": "content_filter"}, "content filter"),
+                ({"complete": False, "finish_reason": "refusal"}, "declined"),
+                ({"text": "", "finish_reason": "content_filter"}, "content filter"),
+                ({"text": "", "finish_reason": "stop", "usage": {"output_tokens": 900}}, "900 output tokens")):
+            with self.subTest(fields):
+                self.assertIn(words, self.failure("provider_meta", {"fields": fields})[0])
+
+    def test_a_plain_request_id_is_kept_and_anything_else_is_not(self):
+        failed = {"success": False, "status_code": 501}
+        message, _, call = self.failure("provider_meta", {"exit": 1, "fields": dict(failed, request_id="req_0123456789abcdef")})
+        self.assertIn("request id req_0123456789abcdef", message)
+        for other in ("short", "has a space in it", "x" * 101, 12345678, "https://host.example/12345678"):
+            with self.subTest(other):
+                message, _, call = self.failure("provider_meta", {"exit": 1, "fields": dict(failed, request_id=other)})
+                self.assertNotIn("request_id", call)
+                self.assertNotIn("request id", message)
+
+    def test_limits_a_runner_reports_are_kept_as_plain_numbers_only(self):
+        for given, kept in (({"requests_remaining": 3, "reset_seconds": 20, "account": "private"}, {"requests_remaining": 3, "reset_seconds": 20}),
+                            ({"requests_remaining": 3}, None), ({"tokens_remaining": "9", "reset_seconds": 5}, None), ("9", None)):
+            with self.subTest(given):
+                model = self.model("provider_meta", {"fields": {"text": "{}", "limits": given}})
+                model.complete("plan", "instructions", {})
+                self.assertEqual(model.last_call.get("reported_limits"), kept)
+
+    def test_a_crash_names_common_error_classes_and_never_a_message(self):
+        trace = ("Traceback (most recent call last):\n  File \"private_place.py\", line 1\nConnectionError: private-host.example\n\n"
+                 "During handling\nsdk.errors.APIConnectionError: secret text\nPrivateNamedError: more\nhttplib.ReadTimeout\nTimeoutError\n")
+        message, category, call = self.failure("process_failure", {"exit": 1, "stderr": trace})
+        self.assertEqual((category, call["error_classes"]), ("process", ["ConnectionError", "APIConnectionError", "ReadTimeout"]))
+        self.assertIn("ConnectionError, APIConnectionError, ReadTimeout", message)
+        for private in ("private", "secret", "sdk", "PrivateNamed"):
+            self.assertNotIn(private, message + json.dumps(call.get("error_classes")))
 
     def test_console_numbers_do_not_establish_a_provider_status_or_cause(self):
         model = self.model("process_failure", {"exit": 1, "stderr": "Scanned 429 records. Check credentials."})

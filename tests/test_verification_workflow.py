@@ -240,7 +240,7 @@ class EvidenceBeforeApprovalTests(unittest.TestCase):
         self.assertEqual(run["status"], "blocked")
         self.assertEqual(len(set(approvals)), len(approvals))  # One approval per distinct tree, never reused.
         self.assertEqual([code for tree, code in project.checked if tree in approvals], [1] * len(approvals))
-        self.assertIn("The last checked candidate did not pass: regression exited 1 with example at_risk_label "
+        self.assertIn("these checks did not pass: regression exited 1 with example at_risk_label "
                       "not passing", run["error"])
         self.assertNotIn("commit", run)
         self.assertNotIn("proof_of_fix", run)
@@ -540,7 +540,7 @@ class WorkflowDashboardTests(unittest.TestCase):
             self.click(prefix="test-review-")
         run = self.run_record()
         self.assertEqual(run["status"], "blocked")
-        self.assertIn("The last checked candidate did not pass: regression exited 1 with example at_risk_label not "
+        self.assertIn("these checks did not pass: regression exited 1 with example at_risk_label not "
                       "passing", self.text())
         self.assertEqual((self.buttons("review-"), self.buttons("accept-")), ([], []))
         self.assertEqual(self.repo.head("main"), self.base)

@@ -1,25 +1,27 @@
 """One change engine for direct requests and reproducible weekly findings."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from copy import deepcopy
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 import json
+import math
 import re
 import shlex
 import shutil
 import threading
 import time
 
-from . import actions, candidates, check_setup, continuity, evolution, protected_expectations, requested_checks, retirement, reviews, suites, ui_observations, ui_requests
+from . import actions, behaviors, candidates, check_setup, continuity, evolution, protected_expectations, requested_checks, retirement, reviews, suites, ui_observations, ui_requests
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
-from .attachments import CAPABILITY as PNG_ATTACHMENTS
+from .attachments import CAPABILITY as PNG_ATTACHMENTS, SIZE_CAPABILITY as PNG_MAX_BYTES
 from .core import (
-    CHECK_OUTPUT_BYTES, Aside, Budgets, LocalDeadline, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, checkpoint, load, lock, matches, now, object_keys, pause, run_id, save,
-    _last_unittest_summary, _python_module, pytest_command, scoped, strings, text,
+    CHECK_OUTPUT_BYTES, CONTEXT_BYTES_UNSTATED, Aside, Budgets, LocalDeadline, LocalRunner, Record, Result, Stop, TemporaryFailure, check_evidence, check_program, checkpoint, load, lock, matches, now, object_keys, pause, run_id, save,
+    _last_unittest_summary, _python_module, pytest_command, pytest_showing_files, scoped, strings, text,
 )
 from .case_data import (added_literal_cases, automatic_tree, editable_literal, evidence_setup, evidence_statement, literal_cases,
                         observed_cases, record_case_comparison)
@@ -35,8 +37,8 @@ from .verification import (assets_blocker, change_intent, changed_baseline_asset
 from .verification import TEST_FORM, characterization, characterization_intent, characterized, characterizes, test_form, tests_only
 from .verification import _BLOCK, _test_id, assertion_values, reproduction
 from .capacity import SHARED
-from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
-                    finish_reason, input_capacity, model_object, model_selection, response_shape, usage_counts)
+from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model, bind_reviewer,
+                    finish_reason, input_capacity, model_object, model_selection, response_shape, unwrapped, usage_counts)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
 CODEX_ADAPTER = "rockflow.model:CodexModel"
@@ -306,7 +308,7 @@ def has_candidate(state):
 class Engine:
     def __init__(self, settings, model, runner=None, repository=GitRepo):
         self.cfg = settings
-        self.model = model
+        self.model, self.reviewer = model, None  # reviewer: only for the review of a task whose selection names one.
         self.runner = runner if runner is not None else LocalRunner()
         self.repository = repository
         self.decisions = []
@@ -315,6 +317,13 @@ class Engine:
         self.tests_only = False
         self.retirable = self.retired = frozenset()  # Existing tests RockFlow may, and did, retire with removed code.
         self.expectation_paths = set()  # Protected tests whose one pinned expectation a request contradicts, per run advanced.
+        self.asking = False  # Whether this run asks what its tests should check (rockflow.behaviors), per run advanced.
+        self.looking = None  # Files staged by hand that a pass only asks about: could a plan name them?
+        self.unopenable = None  # A row of rockflow.behaviors -> why no answer opens the test it names, or "".
+        self.confirmed = ()  # The behaviors confirmed for this project, as given to its planner.
+        self.originals = frozenset()  # The files of the base, per run advanced.
+        self.answered = frozenset()  # Existing tests a yes in this run opened.
+        self.option_files = self.refused_files = frozenset()  # Files beyond a selected option, by the owner's yes or no.
         self.project_tests = frozenset()  # Existing tests a candidate may change (rockflow.evolution), per run advanced.
         self.collected = {}  # What each check collects on a tree, listed once for each pass over a run.
         self.derived_trees = {}  # The trees each accepted candidate's test changes are judged on, by (base, tree).
@@ -326,6 +335,7 @@ class Engine:
         self.cfg.storage.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Bind resumable state to the checked-out project and its configured policy.
         policy = asdict(settings)
+        policy.pop("ask_about_tests")  # Whether RockFlow asks changes no permission, so it strands no recorded work.
         if not settings.local_read:
             policy.pop("local_read")
         if settings.budgets == Budgets():
@@ -345,14 +355,24 @@ class Engine:
         if settings.adapter == SUBPROCESS_ADAPTER:
             policy["model_options"].pop("api_types", None)
             policy["model_options"].pop(PNG_ATTACHMENTS, None)
+            policy["model_options"].pop(PNG_MAX_BYTES, None)
         identity = json.dumps(policy, default=str, sort_keys=True)
         self.policy = sha256(identity.encode()).hexdigest()
+
+        def recorded():
+            """These settings with every allowed limit of corrections up to today's. The limit is how often RockFlow may try
+            again, never what it may change, how that is checked or who approves it. Raising it therefore keeps recorded work
+            open. Lowering it does not: a run could already have used more than is allowed now."""
+            return {sha256(json.dumps(dict(policy, corrections=count), default=str, sort_keys=True).encode()).hexdigest()
+                    for count in range(settings.corrections + 1)}
+
+        self.same_policies, self.same_recovery = recorded(), set()
         # Only the built-in runner defines this option as an output budget.
         # A private adapter can assign different semantics to the same key.
         if settings.adapter == SUBPROCESS_ADAPTER:
             policy["model_options"].pop("max_output_tokens", None)
         # What earlier builds recorded as recovery_policy. Their runs keep exactly the allowance they had.
-        self.earlier_recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
+        self.same_recovery |= recorded()
         # The project's stable identity: its repository and run storage. Editing its base branch, checks or
         # scope keeps it, so its notes stay with it. It grants nothing: continuing recorded work still
         # requires the execution policy above, unchanged.
@@ -368,6 +388,7 @@ class Engine:
         if settings.adapter == SUBPROCESS_ADAPTER:
             policy["model_options"].pop("context_window", None)
         self.recovery_policy = sha256(json.dumps(policy, default=str, sort_keys=True).encode()).hexdigest()
+        self.same_recovery |= recorded()
 
     @contextmanager
     def using_model(self, selection):
@@ -380,15 +401,16 @@ class Engine:
             yield
             return
         project_model = self.model
-        self.model = bind_model(project_model, selection)
+        reviewer = bind_reviewer(project_model, selection)  # Refused before anything is recorded, like the model itself.
+        self.model, self.reviewer = bind_model(project_model, selection), reviewer
         try:
             yield
         finally:
-            self.model = project_model
+            self.model, self.reviewer = project_model, None
 
     def matches_policy(self, state):
-        return (state.get("policy") == self.policy or
-                state.get("recovery_policy", state.get("policy")) in (self.recovery_policy, self.earlier_recovery_policy))
+        return (state.get("policy") in self.same_policies or
+                state.get("recovery_policy", state.get("policy")) in self.same_recovery)
 
     def changed_settings(self, state):
         """Why a record cannot continue under the current settings, in plain words. Empty when it can.
@@ -568,8 +590,9 @@ class Engine:
         verify = bool(by_hand or state["status"] == "ready" or (state.get("verify_checkpoint") and not open_question)
                       or not (blocked or owed))
         recovery = {field: json.loads(json.dumps(state[field])) for field in (
-            "plan_history", "plan_revised", "plan_additions", "unapplied_plan", "blocking_findings", "required_literal_cases", "required_tests") if field in state}
-        recovery["plan"] = plan
+            "plan_history", "plan_revised", "plan_additions", "unapplied_plan", "blocking_findings", "required_literal_cases", "required_tests",
+            "confirmed_behaviors", "refused_files") if field in state}
+        recovery["plan"] = self._with_reasons(plan, state)
         if owed and not verify:
             recovery["feedback"] = owed
         dropped = sorted(field for field in (*self.CANDIDATE_GRANTS, "baseline_checks", "original_checks", "proof_of_fix",
@@ -686,6 +709,12 @@ class Engine:
                 except Stop:  # The model it used is not available through the current connection. The project's is.
                     recovery["revalidated_from"]["model_not_available"] = selection.get("name", "")
                     selection = None
+            if selection and "reviewer" in selection:
+                try:
+                    bind_reviewer(self.model, selection)
+                except Stop:  # Likewise only the reviewer. The model that made the change reviews it, in a call of its own.
+                    recovery["revalidated_from"]["reviewer_not_available"] = selection["reviewer"]["name"]
+                    selection = {key: value for key, value in selection.items() if key != "reviewer"}
             # A decision to keep a test that preserves a defect was an approval of that one review's finding.
             answers = [row for row in state["answers"] if not (KEEP_CHARACTERIZATION in row["question"]
                        and row["answer"].strip().casefold() == "keep characterization")]
@@ -700,14 +729,31 @@ class Engine:
     # Seconds waited before the first and the later automatic retries of a call the provider itself reported as
     # temporarily unavailable. A failure without a reported cause is retried at once. A call stopped at the adapter's
     # own deadline is not retried: the request, with every page inspected so far, would be the same.
+    # A longer wait the provider states is kept to, up to automatic_wait_seconds (rockflow.capacity), and so is the one of a
+    # rate limit. Beyond that, or when a rate limit states none, the run stops with its work kept and says when to go on.
+    # These numbers are RockFlow's own choice, not a provider's rule.
     RETRY_WAITS = (2, 5)
     pause = staticmethod(pause)
+
+    def _model_source(self, model):
+        """What a provider's stated wait holds for: the connection and the model, not the project."""
+        options = self.cfg.model_options or {}
+        return self.cfg.adapter, str(options.get("runner")), str(options.get("config_path")), model.label
+
+    @staticmethod
+    def _asked_to_wait(reported):
+        """The whole seconds until the time the provider stated, as the adapter read it, never rounded down. None without one."""
+        try:
+            return max(0, math.ceil((datetime.fromisoformat(reported["retry_at"]) - datetime.now(timezone.utc)).total_seconds()))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
 
     @staticmethod
     def check_retry_time(state):
         retry_at = state.get("retry_at")
         if retry_at and datetime.fromisoformat(retry_at) > datetime.now(timezone.utc):
-            raise Stop(f"Provider rate limit: resume after {retry_at}", category="rate_limit")
+            raise Stop(("The model provider asked to wait" if state.get("failure_category") == "temporary_failure" else
+                        "Provider rate limit") + f": resume after {retry_at}", category="rate_limit")
 
     def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None,
              review_tree=None, correction_base=None, evidence_read=None, attachments=None, repair=None, carried=()):
@@ -730,14 +776,16 @@ class Engine:
         that meets the adapter's deadline raises LocalDeadline with .inspections: what it had inspected itself.
         """
         self.check_retry_time(record.state)
-        if attachments and not accepts_png(self.model):
+        model = self.reviewer if role == "review" and self.reviewer is not None else self.model
+        record.state.pop("retry_at", None)  # It is over.
+        if attachments and not accepts_png(model):
             raise Stop(screenshots.UNSUPPORTED, category="attachment")
         budgets = self.cfg.budgets
         # What one request may carry: the configured budget, or less where the model's stated window has less room beside
         # its answer. Decided before anything is sent, so a request known not to fit is never dispatched.
         instructions = COMMON + (prompt or ROLES[role]) + SOURCE_MAP + RELEASE + suffix
-        room = min(budgets.context_bytes, input_capacity(self.model, role, len(instructions.encode("utf-8")))
-                   or budgets.context_bytes)
+        room = min(budgets.context_bytes, input_capacity(model, role, len(instructions.encode("utf-8")))
+                   or CONTEXT_BYTES_UNSTATED)
         observations = list(carried)
         # What was asked for and delivered, never its text. What the engine asked for itself is delivered too.
         completed = {"reads": list(explorer.supplied_reads) if carried and explorer is not None else [], "searches": []}
@@ -776,16 +824,20 @@ class Engine:
             if not notes[field]:
                 del notes[field]
         temporary_left = budgets.temporary_retries
-        temporary_tries, retry_wait, planned = 0, 0, None
+        temporary_tries, retry_wait, planned, stated = 0, 0, None, False
         limit = min(attempts, budgets.calls_per_role) if attempts else budgets.calls_per_role
         for call in range(1, limit + 1):
             if retry_wait:
                 # Only the failed call is sent again, after a short bounded wait. Nothing already done is repeated.
-                began = time.monotonic()
+                began, waiting = time.monotonic(), self._waiting(record, role)
+                if stated:
+                    waiting("provider_wait")
                 try:
                     self.pause(retry_wait)
                 finally:  # A stop can end the wait early, and then nothing is sent again.
                     planned["waited_seconds"] = round(time.monotonic() - began, 3)
+                if stated:
+                    waiting(None)
                 retry_wait = 0
             run_calls = record.state.get("model_calls", 0)
             # A resume the operator asked for starts its own bounded count, as the retry run it replaces did.
@@ -897,7 +949,7 @@ class Engine:
             attempt = record.state.get("attempts")
             attempt = len(attempt) + (role == "implement") if role in ("implement", "review") and isinstance(attempt, list) else 0
             sent_bytes = len(json.dumps(payload, ensure_ascii=True))
-            record.note("model_call", role=role, adapter=self.model.label, context_bytes=sent_bytes,
+            record.note("model_call", role=role, adapter=model.label, context_bytes=sent_bytes,
                         observation_pages=len(pages), observation_bytes=len(json.dumps(pages, ensure_ascii=True)) if pages else 0,
                         instruction_bytes=len(system.encode("utf-8")), source_characters=sum(size[1] for size in carrying.values()),
                         source_characters_again=again, request_call=call, retry=temporary_tries, correction=invalid, **({"attempt": attempt} if attempt else {}),
@@ -905,34 +957,58 @@ class Engine:
                         **({"attachments": len(images)} if images else {}),  # A count, never the image.
                         **({"field_repair": len(field_repair[1])} if field_repair else {}))
             record.state.pop("model_diagnostic", None)
+            chosen = record.state.get("model_selection") or {}
+            if review_call is not None and "reviewer" in chosen:
+                review_call["model"] = chosen["reviewer"]["name"]
             started = time.monotonic()
             try:
-                with SHARED.model(len(system.encode("utf-8")) + sent_bytes, self._waiting(record, role)) as place:
+                with SHARED.model(len(system.encode("utf-8")) + sent_bytes, self._waiting(record, role),
+                                  self._model_source(model), (chosen.get("reviewer") or chosen if role == "review" else chosen).get("name")) as place:
                     started = time.monotonic()  # Waiting for a place is no part of the call.
                     if planned:
                         planned["outcome"], planned = "retried", None
                     # Every other call keeps the three-argument form every adapter has always been given.
-                    reply = (self.model.complete(role, system, payload, attachments=images) if images
-                             else self.model.complete(role, system, payload))
-                    counts, _ = usage_counts((getattr(self.model, "last_call", None) or {}).get("usage"))
+                    reply = (model.complete(role, system, payload, attachments=images) if images
+                             else model.complete(role, system, payload))
+                    last = getattr(model, "last_call", None) or {}
+                    SHARED.reported(self._model_source(model), last.get("reported_limits"))
+                    counts, _ = usage_counts(last.get("usage"))
                     tokens = counts.get("total_tokens") or (
                         counts["input_tokens"] + counts["output_tokens"] if {"input_tokens", "output_tokens"} <= set(counts) else 0)
                     if tokens:  # Nothing, half a report or a zero says nothing of what was used: the estimate stands.
                         place.used(tokens)
-            except TemporaryFailure as exc:
+            except Stop as exc:
+                # What the adapter itself identified, as typed facts. Its message is kept out of the retry record.
+                reported = getattr(model, "last_call", None)
+                reported = reported if isinstance(reported, dict) else {}
+                longest = SHARED.limit("automatic_wait_seconds")
+                asked = self._asked_to_wait(reported)
+                # A rate limit is sat out only when the provider said for how long, that is short, and a retry is left.
+                limited = (exc.category == reported.get("category") == "rate_limit" and asked is not None and asked <= longest
+                           and temporary_left and progress["calls_remaining"])
+                if not (isinstance(exc, TemporaryFailure) or limited):
+                    if review_call is not None:
+                        review_call["result"] = "adapter error"
+                    record.note("model_failed", role=role, category=exc.category, error=str(exc))
+                    raise
                 if review_call is not None:
                     review_call["result"] = "temporary failure"
-                # What the adapter itself identified, as typed facts. Its message is kept out of the retry record.
-                reported = getattr(self.model, "last_call", None)
-                reported = reported if isinstance(reported, dict) else {}
-                cause = reported.get("category") if reported.get("category") in TEMPORARY_STATES else "temporary_failure"
+                cause = "rate_limit" if limited else reported.get("category") if reported.get("category") in TEMPORARY_STATES else "temporary_failure"
                 local_deadline = cause == "timeout"
                 will_retry = bool(temporary_left and progress["calls_remaining"]) and not local_deadline
                 temporary_tries += 1
-                if will_retry and cause == "provider_unavailable":
-                    retry_wait = self.RETRY_WAITS[min(temporary_tries, len(self.RETRY_WAITS)) - 1]
+                asked = asked if cause in ("provider_unavailable", "rate_limit") and asked else 0
+                later = asked > longest
+                will_retry = will_retry and not later
+                if later:
+                    record.state["retry_at"] = reported["retry_at"]
+                if will_retry and cause in ("provider_unavailable", "rate_limit"):
+                    stated = bool(asked)
+                    if asked:
+                        SHARED.hold(self._model_source(model), asked)
+                    retry_wait = max(asked, self.RETRY_WAITS[min(temporary_tries, len(self.RETRY_WAITS)) - 1])
                 row = dict(role=role, call=run_calls + 1, attempt=temporary_tries, cause=cause,
-                           outcome="planned" if will_retry else "deadline" if local_deadline else
+                           outcome="planned" if will_retry else "deadline" if local_deadline else "later" if later else
                            "exhausted" if not temporary_left else "budget",
                            retries=budgets.temporary_retries - temporary_left, limit=budgets.temporary_retries)
                 if type(reported.get("status_code")) is int and cause != "temporary_failure":
@@ -943,7 +1019,8 @@ class Engine:
                 # names when it knows it; provider_unavailable is a failure the provider or runner reported. Typed
                 # facts only: nothing is read from the adapter's message.
                 timing = {"elapsed_seconds": round(time.monotonic() - started, 3),
-                          "stopped_by": {"timeout": "local_deadline", "provider_unavailable": "provider_reported"}.get(
+                          "stopped_by": {"timeout": "local_deadline", "provider_unavailable": "provider_reported",
+                                         "rate_limit": "provider_reported"}.get(
                               cause, "not_reported")}
                 deadline = reported.get("deadline_seconds")
                 if cause == "timeout" and type(deadline) in (int, float) and 0 < deadline <= 86400:
@@ -957,29 +1034,27 @@ class Engine:
                     stopped = LocalDeadline(str(exc))
                     stopped.inspections = dict(completed, **{key: timing[key] for key in ("deadline_seconds",) if key in timing})
                     raise stopped from exc
+                if later:
+                    raise TemporaryFailure(f"{exc} The provider asked to wait until {reported['retry_at']}, so nothing was sent again. "
+                                           "The work so far is kept; use Continue after that time") from exc
                 if not will_retry:
                     raise
                 temporary_left -= 1
                 planned = row  # Until the request really goes out again.
                 continue
-            except Stop as exc:
-                if review_call is not None:
-                    review_call["result"] = "adapter error"
-                record.note("model_failed", role=role, category=exc.category, error=str(exc))
-                raise
             except Exception as exc:
                 if review_call is not None:
                     review_call["result"] = "adapter error"
                 raise Stop(f"{role} model adapter failed ({type(exc).__name__})", category="model") from exc
             finally:
-                metadata = getattr(self.model, "last_call", None)
+                metadata = getattr(model, "last_call", None)
                 if isinstance(metadata, dict):
                     counts, _ = usage_counts(metadata.get("usage"))
                     if counts:
                         totals = record.state.setdefault("token_usage", {})
                         for key, count in counts.items():
                             totals[key] = totals.get(key, 0) + count
-                    if metadata.get("retry_at") and metadata.get("category") == "rate_limit":
+                    if metadata.get("retry_at") and metadata.get("category") == "rate_limit" and not retry_wait:
                         record.state["retry_at"] = metadata["retry_at"]
                     record.note("model_transport", **metadata)
                     if metadata.get("category") and metadata["category"] != "ok":
@@ -994,8 +1069,15 @@ class Engine:
             repairing, field_repair = field_repair, None  # The repair call came back: it is never asked again.
             value, repair_fields = None, None
             try:
-                value = model_object(reply, allow_fence=not getattr(self.model, "normalizes_json_fence", False),
-                                     max_chars=getattr(self.model, "response_limit", 200000))
+                longest = getattr(model, "response_limit", 200000)
+                try:
+                    value = model_object(reply, allow_fence=not getattr(model, "normalizes_json_fence", False), max_chars=longest)
+                except Stop:
+                    alone = unwrapped(reply, strict=role == "review") if isinstance(reply, str) and len(reply) <= longest else None
+                    if alone is None:
+                        raise
+                    value = model_object(alone, max_chars=longest)  # Read and validated like any other reply.
+                    record.note("reply_unwrapped", role=role, characters=len(reply) - len(alone))
                 if repairing:
                     # Exactly the named fields, merged into the reply as it was. The whole is validated below.
                     value = contract.repaired(*repairing, value)
@@ -1204,12 +1286,13 @@ class Engine:
             return cause + " The runner reported a normal finish, so the reply was invalid JSON rather than cut off."
         return cause
 
-    def _plan(self, value, forced=()):
+    def _plan(self, value, forced=(), settled=None):
+        """settled: the behaviors of a plan that is only extended, as they were read before."""
         if "question" in value or "no_change" in value:
             key = "question" if "question" in value else "no_change"
             object_keys(value, (key,))
             return {key: text(value[key], key)}
-        object_keys(value, ("summary", "steps", "paths", "checks"))
+        object_keys(value, ("summary", "steps", "paths", "checks"), ("behaviors", "extra_files"))
         summary = text(value["summary"], "Plan summary")
         steps = strings(value["steps"], "Plan step", 12)
         paths = strings(value["paths"], "Plan path", 40)
@@ -1226,13 +1309,22 @@ class Engine:
         if unknown:
             raise Stop("The plan named an unconfigured check: " + ", ".join(name[:80] for name in unknown[:8])
                        + ". The configured checks are " + ", ".join(sorted(self.checks)[:20]), category="policy")
+        rows = None
+        if self.asking:
+            rows = settled if settled is not None else behaviors.read(value.get("behaviors", []), self.confirmed, self.originals.union(paths))
+            self._require_behaviors(paths, rows)
         targets = self.selected_targets
-        if targets is not None and not set(paths) <= targets:
+        beyond = set() if targets is None else set(paths) - targets - self._test_files(paths, rows) - self.option_files
+        # What the option needs beyond its files is asked for by name (see _confirm_behaviors), once each has a reason.
+        extra = behaviors.files(value.get("extra_files", []), beyond - self.refused_files) if beyond and self.asking else {}
+        beyond -= set(extra)
+        if beyond:
             # Two options may edit the same file, so a path inside the targets proves nothing; one outside them is
-            # a change nobody selected, and it is never added without the operator.
-            raise Stop("The plan names " + ", ".join(sorted(set(paths) - targets)) + ", outside the targets of the "
-                       "selected option (" + ", ".join(sorted(targets)) + "). Plan within those targets, or return a "
-                       "question that names the other file and why it is needed.", category="policy")
+            # a change nobody selected, and it is never added without the operator. A test of the option is no such change.
+            raise Stop("The plan names " + ", ".join(sorted(beyond)) + ", outside the targets of the "
+                       "selected option (" + ", ".join(sorted(targets)) + "). Plan within those targets, or " + (
+                           "add each other file with its reason to extra_files, unless the owner refused it." if self.asking else
+                           "return a question that names the other file and why it is needed."), category="policy")
         aside = self.retirable.intersection(paths)
         if aside and not aside.issuperset(paths):
             # RockFlow writes these itself, from what the candidate really removes (see _retire). Never the implementer.
@@ -1244,10 +1336,147 @@ class Engine:
                 raise Stop(f"{name} and {groups[group]} are alternative acceptance checks. "
                            "Select the one matching the current request and decision.")
             groups[group] = name
-        self._ensure_unprotected(paths)
-        return {"summary": summary, "steps": steps, "paths": paths, "checks": checks}
+        self._ensure_unprotected(paths, behaviors.opened(rows))
+        return {"summary": summary, "steps": steps, "paths": paths, "checks": checks, **({"behaviors": rows} if rows is not None else {}),
+                **({"extra_files": [dict(path=path, why=why) for path, why in extra.items()]} if extra else {})}
 
-    def _ensure_unprotected(self, paths):
+    def _states_tests(self, paths):
+        """The planned files that say what the program should do: test modules, and the example files of a check."""
+        cases = {c.regression_cases for c in self.checks.values() if c.regression_cases}
+        return [path for path in paths if (test_module(path) or path in cases) and path not in self.retirable]
+
+    def _test_files(self, paths, rows=()):
+        """Tests a selected option may need beyond the files it listed: new ones, and those the owner is asked about."""
+        return {path for path in paths if test_module(path) and path not in self.originals} | behaviors.opened(rows) | self.answered
+
+    def _require_behaviors(self, paths, rows):
+        """A plan that touches tests says what they will check, so the owner can be asked before anything is written."""
+        for row in rows:
+            named = behaviors.test_named(row)
+            if not row.get("changes_test"):
+                continue
+            if not named or named[0] not in paths or named[0] not in self.originals:
+                raise Stop("changes_test names an existing test as path::Class.method, and its file is in the plan's paths")
+            closed = self.unopenable(row)
+            if closed:
+                raise Stop(closed, category="policy")
+        tests = self._states_tests(paths)
+        if tests and not rows and not self.project_tests.issuperset(tests):
+            raise Stop("The plan adds or changes tests (" + ", ".join(tests[:8]) + ") without saying what they will check. "
+                       "Return behaviors, one row per behavior those tests assert")
+
+    def _behavior_context(self):
+        if not self.asking:
+            return {}
+        return {"test_questions": {"instructions": behaviors.INSTRUCTIONS, "confirmed_behaviors": behaviors.given(self)},
+                **({"option_files": {"instructions": behaviors.FILES, "listed": sorted(self.selected_targets),
+                                     "added": sorted(self.option_files), "refused": sorted(self.refused_files)}}
+                   if self.selected_targets is not None else {})}
+
+    def _unasked_tests(self, plan, edits):
+        """What these edits touch that the owner is to be asked about first: tests no plan named, when nothing confirmed
+        covers them, and files beyond a selected option."""
+        paths = [edit["path"] for edit in edits if isinstance(edit, dict) and isinstance(edit.get("path"), str)]
+        found = [path for path in self._states_tests(dict.fromkeys(paths)) if path not in plan["paths"]]
+        tests = [path for path in found if not plan.get("behaviors") or (path in self.originals and path not in self.project_tests)]
+        other = [] if self.selected_targets is None else sorted(
+            set(paths) - set(plan["paths"]) - self.selected_targets - self.option_files - self.refused_files - self._test_files(paths) - set(tests))
+        return tests + other
+
+    @staticmethod
+    def _with_reasons(plan, state):
+        """The plan for a new run. The owner's yes to a file beyond the option was for the earlier one: it is asked again."""
+        reasons = {path: why for path, why in (state.get("option_files") or {}).items() if path in plan["paths"]}
+        reasons.update({row["path"]: row["why"] for row in plan.get("extra_files") or ()})
+        return dict(plan, extra_files=[dict(path=path, why=why) for path, why in reasons.items()]) if reasons else plan
+
+    def _confirm_behaviors(self, record, plan):
+        """Ask the owner what the tests should check, once and before any edit. The finished state while waiting, else None.
+
+        Nothing here approves a run: the approval of the exact candidate is asked for as before.
+        """
+        state = record.state
+        if self.selected_targets is not None:  # The reviewer and the result name what the option did not list.
+            unlisted = sorted(set(plan["paths"]) - self.selected_targets - set(state.get("plan_additions", ())))
+            if unlisted:
+                state["plan_additions"] = [*state.get("plan_additions", ()), *unlisted]
+        rows = (plan.get("behaviors") or []) if self.asking else []
+        extra = {}
+        if self.selected_targets is not None:
+            reasons = {row["path"]: row["why"] for row in plan.get("extra_files") or ()}
+            extra = {path: reasons.get(path, "The plan needs it and gave no reason.") for path in sorted(
+                set(plan["paths"]) - self.selected_targets - self._test_files(plan["paths"], rows) - self.option_files)}
+            if self.refused_files.intersection(extra):
+                raise Stop("You kept " + ", ".join(sorted(self.refused_files.intersection(extra))) + " out of this change, and its "
+                           "plan needs it. Send the request again to plan it without that file", category="policy")
+            if extra and not self.asking:
+                raise Stop("The plan names " + ", ".join(extra) + ", outside the selected option, and this project does not ask about "
+                           "files. Send the request again within the option", category="policy")
+        if not rows and not extra:
+            return None
+        settled = {(row["id"], row.get("changes_test")) for row in state.get("confirmed_behaviors") or ()}
+        earlier = [row for row in rows if row.get("earlier") and row["id"] not in {name for name, _ in settled}]
+        if earlier:
+            state["confirmed_behaviors"] = [*state.get("confirmed_behaviors", ()), *earlier]
+        open_ = [row for row in rows if not row.get("earlier") and (row["id"], row.get("changes_test")) not in settled]
+        if not open_ and not extra:
+            return None
+        state["behavior_rounds"] = state.get("behavior_rounds", 0) + 1
+        if state["behavior_rounds"] > behaviors.ROUNDS:
+            raise Stop("RockFlow asked several times " + ("what the tests should check" if open_ else "about files beyond the "
+                       "option you picked") + " and none of the answers was a plain yes. Nothing was written since. Send the request "
+                       "again with " + ("the expected result" if open_ else "what should change") + " in it", category="verification")
+        state["behavior_review"] = {"digest": _digest([open_, extra]), "rows": open_, "files": extra}
+        record.note("behavior_question", digest=state["behavior_review"]["digest"], behaviors=[row["id"] for row in open_],
+                    files=sorted(extra))
+        return record.finish("needs_input", question=behaviors.question(
+            open_, self.confirmed, extra, begun=bool(state.get("checkpoint")), again=state["behavior_rounds"] > 1))
+
+    @staticmethod
+    def _ask_owner_first(state):
+        """Whether RockFlow may plan again only to ask the owner. Twice between two Continues, whatever the implementer used."""
+        state["asked_replans"] = state.get("asked_replans", 0) + 1
+        return state["asked_replans"] <= 2
+
+    def _consent(self, state):
+        """What the owner's yes about the tests is bound to: this run, project, base, checks and those behaviors."""
+        rows = [row for row in state.get("confirmed_behaviors") or () if not row.get("earlier")]
+        return dict(run=state["id"], project=self.identity, base=state["base"], checks=self.context["checks"], behaviors=_digest(rows))
+
+    def _consented(self, state):
+        given = state.get("behavior_consent") or {}
+        return self.asking and bool(given) and {key: value for key, value in given.items() if key != "time"} == self._consent(state)
+
+    def _answer_behaviors(self, record, reply):
+        """The owner's answer. A yes confirms exactly the shown behaviors; anything else is planned again."""
+        state = record.state
+        asked, question = state.pop("behavior_review"), state.pop("question")
+        if behaviors.yes(reply):
+            if _digest([asked["rows"], asked["files"]]) != asked["digest"]:
+                raise Stop("The recorded question about the tests is damaged. Start a fresh request.", category="integrity")
+            kept = True
+            state["behavior_rounds"] = 0
+            if asked["rows"]:
+                replaced = {row.get("supersedes") for row in asked["rows"]}
+                state["confirmed_behaviors"] = [*(row for row in state.get("confirmed_behaviors", ()) if row["id"] not in replaced),
+                                                *asked["rows"]]
+                state["behavior_consent"] = dict(self._consent(state), time=now())
+                kept = behaviors.keep(self, state["id"], asked["rows"])
+            if asked["files"]:
+                state["option_files"] = {**(state.get("option_files") or {}), **asked["files"]}
+            record.note("behavior_confirmed", digest=asked["digest"], kept=kept, files=sorted(asked["files"]))
+            return
+        if asked["files"] and behaviors.no(reply, alone=not asked["rows"]):
+            state["refused_files"] = sorted({*state.get("refused_files", ()), *asked["files"]})
+        state["answers"].append({"question": question, "answer": reply, "about": "tests"})
+        if state.get("attempts") or state.get("checkpoint"):
+            # The staged tests may assert what was just corrected, so the implementer goes on before anything is verified.
+            state.update(clarified_plan=True, verify_checkpoint=False)
+        else:
+            record.note("behavior_corrected", plan=state.pop("plan"))
+
+    def _ensure_unprotected(self, paths, asked=frozenset()):
+        """asked: existing tests this plan asks the owner about. Nothing is written before the yes."""
         if self.reproduction_base is not None:
             # A reproduction adds new test modules that a mandatory unittest discovery runs, and nothing else.
             outside = [p for p in paths if p in self.reproduction_base or not test_module(p) or not any(
@@ -1263,12 +1492,14 @@ class Engine:
         # then held to that one expected literal, and to the operator's approval of it, before anything runs.
         # A project test the owner declared may be planned too. What is staged there is held to rockflow.evolution.
         # A test RockFlow retired is written by it alone, shown to the owner and approved by name (rockflow.retirement).
-        guarded = set(paths) - self.expectation_paths - self.project_tests - self.retired
+        guarded = set(paths) - self.expectation_paths - self.project_tests - self.retired - asked
         if self.baseline_tests.intersection(guarded):
             raise Stop("Existing regression files are protected by check policy. Reconcile changed expectations in the "
                        "project’s own review workflow, then start from the accepted revision. A test the project owner "
                        "lists in the check's project_tests setting can be revised with the change it belongs to, unless "
-                       "another check protects or uses it.", category="policy")
+                       "another check protects or uses it."
+                       + (" If the request contradicts one of them, plan it with a behaviors row that has changes_test, value "
+                          "and old_value: the owner is asked." if self.asking else ""), category="policy")
         if set(paths).intersection(self.cfg.local_read):
             raise Stop("Local reference inputs are read-only", category="policy")
         for check in self.checks.values():
@@ -1293,7 +1524,7 @@ class Engine:
         try:
             plan = state["plan"]
             self._plan({**plan, "steps": list(plan["steps"]), "checks": list(plan["checks"]), "paths": [*planned, *found]},
-                       state["forced_checks"])
+                       state["forced_checks"], settled=plan.get("behaviors"))
         except Stop as exc:
             return [], str(exc)
         return found, ""
@@ -1355,10 +1586,11 @@ class Engine:
         return value
 
     @staticmethod
-    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None, evolved=(), counted=()):
+    def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None, evolved=(), counted=(),
+                asked=None):
         optional = ((("assessments",) if prior else ()) + (("test_assessments",) if obligations else ())
                     + (("selection",) if subject else ()) + (("test_findings",) if evolved else ())
-                    + (("request_findings",) if counted else ()))
+                    + (("request_findings",) if counted else ()) + (("behavior_findings",) if asked else ()))
         object_keys(value, ("verdict", "summary", "findings"), optional)
         text(value["summary"], "Review summary")
         verdict, findings = value["verdict"], value["findings"]
@@ -1381,6 +1613,11 @@ class Engine:
             read_findings(value["request_findings"], counted)
         if evolved:
             problems = evolution.review_problems(value.get("test_findings"), evolved)
+            if problems:
+                value["verdict"], verdict = "block", "block"
+                value["findings"] = findings = (findings + problems)[:12]
+        if asked:
+            problems = behaviors.review_problems(value.get("behavior_findings"), asked[1], asked[0], asked[2])
             if problems:
                 value["verdict"], verdict = "block", "block"
                 value["findings"] = findings = (findings + problems)[:12]
@@ -1454,6 +1691,8 @@ class Engine:
             check = replace(check, argv=module_argv, regression_cases="", case_test_class="", literal_choices=())
         if measures_inventory(check) and not any(arg in ("-v", "--verbose") for arg in check.argv):
             check = replace(check, argv=(*check.argv, "-v"))
+        if check.kind == "behavioral" and pytest_command(check.argv) and "--" not in check.argv:
+            check = replace(check, argv=pytest_showing_files(check.argv))
         # A result is bound to the exact tree, the command as run and the check configuration. Observed runs are
         # never reused: their grant is decided inside the run below.
         kept_as = None if observe else _digest(dict(
@@ -2899,6 +3138,10 @@ class Engine:
             state["acceptance"] = acceptance
             # The event's own time and stage already say when and what; keep them authoritative.
             Record(directory, state).note("accepted", **{k: v for k, v in acceptance.items() if k not in ("time", "status")})
+            try:
+                behaviors.accepted(self, state)
+            except (OSError, Stop):
+                pass  # The change is accepted. Only the mark in the project's list is missing.
         return preview + f"\nAccepted {sha}"
 
     def acceptance_status(self, key, *, include_diff=False):
@@ -3250,7 +3493,7 @@ class Engine:
     @staticmethod
     def _question(record, question):
         # The reply to the conversation's reproduction offer is no clarification of the change.
-        answers = [answer for answer in record.state["answers"] if answer.get("about") != "reproduction"]
+        answers = [answer for answer in record.state["answers"] if answer.get("about") not in ("reproduction", "tests")]
         if len(answers) >= 3 or any(answer["question"] == question for answer in answers):
             raise Stop("The model could not resolve the product decision within the clarification budget")
         return record.finish("needs_input", question=question)
@@ -3307,6 +3550,8 @@ class Engine:
                                    wording=self._evolution_wording(state),
                                    preserving=evolution.preserving(self._evolution_wording(state)),
                                    retired=self._retirement(repo, state, tree))
+            if state.get("confirmed_behaviors") and behaviors.beyond(state["confirmed_behaviors"], found, self._declared(repo, base))[0]:
+                return False
         except (evolution.Refused, KeyError):
             return False
         if (state.get("retired_tests") or state.get("approved_retirement")) and not retirement.binding_matches(state, self.identity, self.context["checks"], found):
@@ -3314,13 +3559,30 @@ class Engine:
         return evolution.binding_matches(state, record, self.identity, self.context["checks"], found.inventory(),
                                          self._evolution_wording(state))
 
+    @staticmethod
+    def _approve_candidate(state):
+        """Permit the checks of the exact candidate under review, and of no other tree."""
+        tree = state.pop("test_review_tree")
+        state["approved_test_tree"] = tree
+        state["approved_check_names"] = [c["name"] for c in state["selected_checks"]]
+        state.pop("approved_call_observation", None)
+        grant = (state.get("evidence_plan") or {}).get("call_observation")
+        if grant and grant.get("tree") == tree:
+            state["approved_call_observation"] = grant
+        state.pop("test_review_digest", None)
+
     def _touched_project_tests(self, state):
         """Asked of Git, not of the record: the existing tests the owner declared that this candidate changes."""
-        if not state.get("candidate_tree") or not any(check.project_tests for check in self.checks.values()):
+        opened = behaviors.opened(state.get("confirmed_behaviors"))
+        if not state.get("candidate_tree") or not (opened or any(check.project_tests for check in self.checks.values())):
             return []
         repo, base, tree = self.repository(self.cfg.repo), state["base"], state["candidate_tree"]
         changed = repo.names("diff", "--name-only", "--no-renames", "-z", base, tree)
-        return sorted(evolution.eligible(repo, base, self.cfg, self.hidden_paths).intersection(changed))
+        return sorted(evolution.eligible(repo, base, self.cfg, self.hidden_paths, opened).intersection(changed))
+
+    def _declared(self, repo, base):
+        """The existing tests the project's settings open, whatever was asked in a run."""
+        return evolution.eligible(repo, base, self.cfg, self.hidden_paths)
 
     def _changed_protected_tests(self, state):
         """Asked of Git, not of the record: every existing test module under protection that this candidate changes or
@@ -3396,6 +3658,12 @@ class Engine:
             if state["status"] != "needs_input" or answer is None:
                 raise Stop("Supply an answer for needs_input, or use retry to start from a preserved base")
             reply = text(answer, "Product answer")
+            scoped, pressed = False, behaviors.BUTTON.fullmatch(reply.strip())
+            if pressed:  # A button answers the question it was drawn for, and no other that waits by now.
+                waiting = state.get("behavior_review") or state.get("scope_review") or {}
+                if not waiting.get("digest", "").startswith(pressed["digest"]):
+                    raise Stop(behaviors.OTHER_QUESTION)
+                reply = pressed["said"].lower()
             pending = state.get("test_review_tree")
             if pending:
                 removal = state.get("retirement_review")
@@ -3445,16 +3713,15 @@ class Engine:
                     del state["retirement_review"]
                     record.note("test_retirement_approved", digest=removal["digest"], tree=tree,
                                 tests=[row["test"] for row in removal["tests"]])
-                state["approved_test_tree"] = pending
-                state["approved_check_names"] = [c["name"] for c in state["selected_checks"]]
-                state.pop("approved_call_observation", None)
-                grant = (state.get("evidence_plan") or {}).get("call_observation")
-                if grant and grant.get("tree") == pending:
-                    state["approved_call_observation"] = grant
-                del state["test_review_tree"]
-                state.pop("test_review_digest", None)
+                self._approve_candidate(state)
                 state.pop("question")
                 record.note("test_execution_approved", tree=pending)
+            elif state.get("behavior_review"):
+                self._answer_behaviors(record, reply)
+            elif state.get("scope_review"):
+                if not self._answer_unplanned(record, repo, reply):
+                    return state
+                scoped = True  # Nothing was clarified: the added files are checked as they are, by the same plan.
             else:
                 state["answers"].append({"question": state.pop("question"), "answer": reply})
             if state.get("pending_test_conflicts"):
@@ -3466,7 +3733,7 @@ class Engine:
                     state["verify_checkpoint"] = False
                     self._remember_findings(state, state["attempts"][-1])
                     state["clarified_correction"] = True
-            if not pending and state.get("plan") and state.get("feedback", {}).get("failed_checks"):
+            if not pending and not scoped and state.get("plan") and state.get("feedback", {}).get("failed_checks"):
                 state["clarified_plan"] = True
             record.finish("running", error="")
             if state.get("kind") == "analysis":
@@ -3544,10 +3811,12 @@ class Engine:
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "plan_additions", "unapplied_plan", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests", "required_literal_cases", "required_tests",
-                "retired_tests", "tests_set_aside",
+                "retired_tests", "tests_set_aside", "confirmed_behaviors", "refused_files",
                 "deadline_recovery", "staged_edits",  # Each names the exact tree it is for and is dropped on another.
                 *self.READS,
             ) if field in state}
+            if recovery.get("plan"):
+                recovery["plan"] = self._with_reasons(recovery["plan"], state)
             # Recover older records too. Only adopt trees previously captured by candidate().
             for attempt in state["attempts"]:
                 if "checkpoint" not in state and "tree" in attempt:
@@ -3642,7 +3911,7 @@ class Engine:
     READS = ("read_windows", "searches_made")
 
     # What an approval, or a review waiting for one, names: one exact candidate. A changed candidate keeps none.
-    CANDIDATE_GRANTS = ("approved_test_tree", "approved_check_names", "approved_call_observation", "approved_expectation",
+    CANDIDATE_GRANTS = ("behavior_consent", "approved_test_tree", "approved_check_names", "approved_call_observation", "approved_expectation",
                         "test_review_tree", "test_review_digest", "test_review_summary", "test_review_supersedes",
                         "protected_expectation_review", "retirement_review", "approved_retirement", "evidence_plan")
 
@@ -3704,37 +3973,15 @@ class Engine:
             record = Record(directory, state)
             repo = self.repository(self.cfg.repo, record)
             checkout = Path(state["checkout"])
+            self._withdraw_files(state)  # Edits that were never applied cannot be what this candidate is measured by.
             # Read before anything is recorded: a checkout that is not a candidate of this plan changes nothing.
-            tree, paths = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
-            previous, stopped = state["checkpoint"], state["status"]
-            earlier = state.get("resume") or {}
-            state["resume"] = dict(count=earlier.get("count", 0) + 1, attempts=len(state["attempts"]),
-                                   model_calls=state.get("model_calls", 0), tree=tree, time=now())
-            # What only described the stop, or limited the pass that stopped. A failure recorded for a tree is
-            # observed again when the operator asks to continue; a tree the review blocked stays blocked.
-            for field in ("failure_category", "mid_write", "retry_at", "evidence_blocker", "failed_trees",
-                          "rejected_edits", "requested_expectation_edit", "requested_regression_evidence",
-                          "requested_test_form"):
-                state.pop(field, None)
-            # A run of the original that did not complete (a timeout, a runner that never started, an inventory cut
-            # short) is not a result of the original. Kept, it would stop every Continue the same way.
-            unfinished = set()
-            for kept in ("baseline_checks", "original_checks"):
-                for name, row in list((state.get(kept) or {}).items()):
-                    measured = name in self.checks and measures_inventory(self.checks[name])
-                    if self._did_not_complete(row) or (measured and row.get("inventory_complete") is False):
-                        del state[kept][name]
-                        unfinished.add(name)
-            unfinished = sorted(unfinished)
-            record.note("resumed", tree=tree, stopped=stopped, blocker=(state.get("blocker") or {}).get("code", ""),
-                        candidate_changed=tree != previous, **({"baseline_rerun": unfinished} if unfinished else {}))
-            if tree != previous:
-                dropped = sorted(field for field in (*self.CANDIDATE_GRANTS, "deadline_recovery", "staged_edits")
-                                 if state.pop(field, None) is not None)
-                state.update(checkpoint=tree, verify_checkpoint=bool(paths))
-                candidates.keep(record, repo, tree)
-                self._record_diff(record, repo, checkout)
-                record.note("resume_invalidated", reason="candidate_changed", previous=previous, tree=tree, dropped=dropped)
+            staged = repo.names("diff", "--cached", "--name-only", "--no-renames", "-z", cwd=checkout)
+            unplanned = sorted(set(staged) - set(state["plan"]["paths"]))
+            tree, paths = repo.candidate(checkout, state["branch"], state["base"], [*state["plan"]["paths"], *unplanned])
+            if unplanned:
+                with self.using_model(state.get("model_selection")):
+                    return self._ask_unplanned(record, repo, checkout, tree, unplanned)
+            self._take_up(record, repo, checkout, tree, paths)
             with self.using_model(state.get("model_selection")):
                 record.finish("running", error="")
                 try:
@@ -3744,6 +3991,117 @@ class Engine:
                     return self._interrupt(record)
                 except (Stop, OSError, UnicodeError) as exc:
                     return self._failure(record, exc)
+
+    def _ask_unplanned(self, record, repo, checkout, tree, unplanned):
+        """Ask whether files staged by hand that the plan does not name belong to this change. Nothing else changes.
+
+        Only files a plan could have named are asked about, by the same rules. A yes is bound to this run, project,
+        base, plan and exact candidate. Without one the run stays stopped, with its candidate and records as they were."""
+        state, before = record.state, deepcopy(record.state)
+
+        def as_it_was():
+            record.state.clear()
+            record.state.update(before)
+            record.finish(before["status"])
+
+        self.looking = unplanned
+        try:
+            self._require_current_target(state)
+            problem = self._advance(record, repo)
+        except BaseException:
+            as_it_was()
+            raise
+        finally:
+            self.looking = None
+        as_it_was()
+        if isinstance(problem, dict):
+            problem = "The request has an open question first"
+        if problem:
+            raise Stop("Staged changes extend outside the plan: " + ", ".join(unplanned[:8]) + ". " + problem, category="policy")
+        entries, now_, kept = repo.entries(state["base"]), repo.entries(tree), ("status", "error", "blocker", "failure_category")
+        review = dict(self._unplanned_binding(state, tree, unplanned), before={key: state[key] for key in kept if key in state})
+        state["scope_review"] = dict(review, digest=_digest(review))
+        state.pop("blocker", None)
+        record.note("scope_question", tree=tree, paths=unplanned)
+        many = len(unplanned) > 1
+        return record.finish("needs_input", error="", question=(
+            f"The kept work also changes {'files' if many else 'a file'} the plan does not name: " + ", ".join(
+                f"{path} ({'new' if path not in entries else 'changed' if path in now_ else 'deleted'})" for path in unplanned)
+            + f". Should {'they' if many else 'it'} be part of this change?\n\nReply yes to add exactly "
+            + ("these files" if many else "this file") + ". The whole change is then shown, checked and reviewed as a new candidate. "
+            "Any other answer adds nothing, and the work so far stays as it is."))
+
+    def _unplanned_binding(self, state, tree, unplanned):
+        return dict(run=state["id"], project=self.identity, base=state["base"], plan=_digest(state["plan"]), tree=tree,
+                    paths=list(unplanned))
+
+    def _answer_unplanned(self, record, repo, reply):
+        """Whether the run goes on. A yes adds exactly the shown files; anything else leaves the run stopped as it was."""
+        state = record.state
+        asked = state.pop("scope_review")
+        state.pop("question")
+        shown = {key: value for key, value in asked.items() if key != "digest"}
+        checkout, problem = Path(state["checkout"]), ""
+        if _digest(shown) != asked["digest"] or {k: v for k, v in shown.items() if k != "before"} != self._unplanned_binding(
+                state, asked["tree"], asked["paths"]):
+            problem = "The question about the added files no longer matches this run. Continue asks again"
+        elif not behaviors.yes(reply):
+            record.note("scope_refused", tree=asked["tree"], paths=asked["paths"])
+        else:
+            try:
+                tree, paths = repo.candidate(checkout, state["branch"], state["base"], [*state["plan"]["paths"], *asked["paths"]])
+            except Stop as exc:
+                tree, problem = "", str(exc) + ". Continue asks again"
+            if tree and tree != asked["tree"]:
+                problem = "The candidate changed after the question. Continue asks again"
+        if problem or not behaviors.yes(reply):
+            state.update(asked["before"])
+            record.finish(asked["before"]["status"])
+            if problem:
+                raise Stop(problem, category="policy")
+            return False
+        previous = state["plan"]
+        state["plan"] = dict(previous, paths=[*previous["paths"], *asked["paths"]])
+        state.setdefault("plan_history", []).append({
+            "previous": previous, "reason": "The owner added files staged by hand", "replacement": state["plan"]})
+        state["plan_additions"] = [*state.get("plan_additions", ()), *asked["paths"]]
+        state.update({key: value for key, value in asked["before"].items() if key != "blocker"})
+        record.note("scope_approved", tree=tree, paths=asked["paths"], digest=asked["digest"])
+        self._take_up(record, repo, checkout, tree, paths)
+        return True
+
+    def _take_up(self, record, repo, checkout, tree, paths):
+        """Open the next bounded pass on the candidate staged in the checkout."""
+        state = record.state
+        previous, stopped = state["checkpoint"], state["status"]
+        earlier = state.get("resume") or {}
+        state["resume"] = dict(count=earlier.get("count", 0) + 1, attempts=len(state["attempts"]),
+                               model_calls=state.get("model_calls", 0), tree=tree, time=now())
+        # What only described the stop, or limited the pass that stopped. A failure recorded for a tree is
+        # observed again when the operator asks to continue; a tree the review blocked stays blocked.
+        for field in ("failure_category", "mid_write", "retry_at", "evidence_blocker", "failed_trees",
+                      "rejected_edits", "requested_expectation_edit", "requested_regression_evidence",
+                      "requested_test_form", "requested_confirmed_test", "asked_replans"):
+            state.pop(field, None)
+        # A run of the original that did not complete (a timeout, a runner that never started, an inventory cut
+        # short) is not a result of the original. Kept, it would stop every Continue the same way.
+        unfinished = set()
+        for kept in ("baseline_checks", "original_checks"):
+            for name, row in list((state.get(kept) or {}).items()):
+                measured = name in self.checks and measures_inventory(self.checks[name])
+                if self._did_not_complete(row) or (measured and row.get("inventory_complete") is False):
+                    del state[kept][name]
+                    unfinished.add(name)
+        unfinished = sorted(unfinished)
+        record.note("resumed", tree=tree, stopped=stopped, blocker=(state.get("blocker") or {}).get("code", ""),
+                    candidate_changed=tree != previous, **({"baseline_rerun": unfinished} if unfinished else {}))
+        if tree != previous:
+            dropped = sorted(field for field in (*self.CANDIDATE_GRANTS, "deadline_recovery", "staged_edits")
+                             if state.pop(field, None) is not None)
+            state.update(checkpoint=tree, verify_checkpoint=bool(paths))
+            candidates.keep(record, repo, tree)
+            self._record_diff(record, repo, checkout)
+            record.note("resume_invalidated", reason="candidate_changed", previous=previous, tree=tree, dropped=dropped)
 
     def abandon(self, key):
         """End a stopped or waiting candidate for good. Nothing is deleted and the target is never touched.
@@ -3785,8 +4143,26 @@ class Engine:
                 prior.append(dict(finding, id=f"F{len(prior) + 1}", tree=attempt["tree"]))
 
     def _may_correct(self, state):
-        """Whether another correction fits the budget. A resume the operator asked for starts its own bounded count."""
-        return len(state["attempts"]) - (state.get("resume") or {}).get("attempts", 0) <= self.cfg.corrections
+        """Whether another correction fits the budget. A resume the operator asked for starts its own bounded count.
+
+        Edits RockFlow refused changed nothing, so they do not use up a correction. They have the same limit of their own."""
+        counted = state["attempts"][(state.get("resume") or {}).get("attempts", 0):]
+        refused = sum("edits_rejected" in attempt for attempt in counted)
+        return len(counted) - refused <= self.cfg.corrections and refused <= self.cfg.corrections
+
+    def _kept_failing(self, state):
+        """What stopped each try since the person last asked, in plain words, with how often."""
+        found = {}
+        for attempt in state["attempts"][(state.get("resume") or {}).get("attempts", 0):]:
+            failed = self._failed_checks(attempt.get("checks", []))
+            review = attempt.get("review") or {}
+            said = ("the edits could not be applied: " + attempt["edits_rejected"][:300] if attempt.get("edits_rejected") else
+                    "these checks did not pass: " + failed if failed else
+                    "the review objected: " + "; ".join(row["issue"][:300] for row in review.get("findings", [])[:3])
+                    if review.get("verdict") == "block" else "")
+            if said:
+                found[said] = found.get(said, 0) + 1
+        return [text_ + (f" ({count} times)" if count > 1 else "") for text_, count in found.items()][-4:]
 
     @staticmethod
     def _record_diff(record, repo, checkout):
@@ -3894,8 +4270,29 @@ class Engine:
             self.verification_assets = {p for c in measuring for p in changed_baseline_assets(c, entries, entries)}
         trigger = state.get("trigger") or {}
         # A weekly repair's request is written by a model: it opens no existing test, whatever the owner declared.
+        # What the owner said yes to in this run opens the one test it named; what it allows there is behaviors.beyond.
         self.project_tests = frozenset() if reproducing or state["forced_checks"] else evolution.eligible(
-            repo, state["base"], self.cfg, self.hidden_paths)
+            repo, state["base"], self.cfg, self.hidden_paths, behaviors.opened(state.get("confirmed_behaviors")))
+        self.originals = frozenset(repo.entries(state["base"]))
+        self.answered = behaviors.opened(state.get("confirmed_behaviors"))
+        # A repair nobody typed, a reproduction, a regression setup and a plan made before this existed are not asked about.
+        self.option_files, self.refused_files = (frozenset(state.get(name) or ()) for name in ("option_files", "refused_files"))
+        self.asking = self.cfg.ask_about_tests and not (reproducing or state["forced_checks"] or trigger.get("setup") or (
+            state.get("plan") and "behaviors" not in state["plan"]))
+        self.confirmed = behaviors.known(self) if self.asking else ()
+
+        def unopenable(row):
+            path = behaviors.test_named(row)[0]
+            if path not in evolution.eligible(repo, state["base"], self.cfg, self.hidden_paths, frozenset({path})):
+                return (f"{path} is closed: a hidden check, another check, a helper or the project's settings use or protect it, so no "
+                        "answer of the owner opens it. Plan without changing it, or return a question that says why it is needed")
+            try:
+                found = behaviors.current(repo.git("cat-file", "blob", state["base"] + ":" + path, max_stdout=300001), row)
+            except (evolution.Refused, SyntaxError, ValueError, RecursionError, MemoryError):
+                found = f"{path} is not a test module RockFlow can read"
+            return found and found + ". State the test that contradicts the request and the literal it asserts now"
+
+        self.unopenable = unopenable
         self.derived_trees = {}
         # The item a candidate implements is the copy it saved, checked again on every resume and retry: never the
         # latest answer. Its targets bound every plan and replan.
@@ -3921,7 +4318,8 @@ class Engine:
                                 "methods in a discoverable test module within the project's write scope. Preserve the harness."}
             # Only a request the operator typed can open a protected test. A weekly repair task or a follow-up is
             # written by a model or from an earlier answer: its value is not one the operator stated.
-            pinned = self._pinned_expectation(repo, state["base"], literal_request) if self._typed(state) else None
+            # While the owner is asked in plain words what a test should expect, that question is the one decision.
+            pinned = self._pinned_expectation(repo, state["base"], literal_request) if self._typed(state) and not self.asking else None
             if pinned:
                 state["pinned_expectation"] = protected_expectations.edit_view(pinned)
                 # The one protected file a plan may name, and only for this one literal. Everything else stays refused.
@@ -3937,14 +4335,25 @@ class Engine:
         self.retirable = frozenset() if (reproducing or pinned or self.tests_only or state["forced_checks"]
                                          or self.selected_targets is not None or not retirement.asked(request)) else (
             retirement.closed(repo, state["base"], self.cfg, self.hidden_paths) - self.project_tests)
+        if self.looking:  # Only whether a plan could name these files. Nothing runs and nobody is asked.
+            plan = state["plan"]
+            try:
+                self._plan({**plan, "steps": list(plan["steps"]), "checks": list(plan["checks"]), "paths": [
+                    *plan["paths"], *self.looking]}, state["forced_checks"], settled=plan.get("behaviors"))
+            except Stop as exc:
+                return str(exc)
+            return ""
         if self.retirable:
             shared["removed_behavior"] = {"instructions": (
                 "If this request removes a function, class or constant, change only the program. Do not plan or edit the "
                 "existing tests of what is removed: RockFlow finds them, removes exactly those and asks the operator. "
                 "Remove the definition itself and the statements that use it, and change no other behavior.")}
-        if self.project_tests:
-            shared["test_evolution"] = {"paths": sorted(self.project_tests)[:200],
+        declared = self._declared(repo, state["base"]) & self.project_tests  # A file only a yes opened has HOLD instead.
+        if declared:
+            shared["test_evolution"] = {"paths": sorted(declared)[:200],
                                         "instructions": evolution.PLAN_INSTRUCTIONS + " " + evolution.EDIT_INSTRUCTIONS}
+        if self.asking and state.get("confirmed_behaviors"):
+            shared["confirmed_behaviors"] = {"behaviors": state["confirmed_behaviors"], "instructions": behaviors.HOLD}
         # A model sees the check catalog and work policy, never arbitrary shell execution.
         check_catalog = [check.contract(state["forced_checks"]) for check in self.checks.values()]
         shared.update(target_base=state["base"], target_project=str(self.cfg.repo))
@@ -3989,7 +4398,7 @@ class Engine:
             carried, given = self._supply(record, "plan", explorer, (), state.get("read_windows"))
             with self._reads_kept(state, explorer):
                 plan = self._ask("plan", {
-                    **shared, "repository": explorer.overview(), "write_scope": self.cfg.write,
+                    **shared, **self._behavior_context(), "repository": explorer.overview(), "write_scope": self.cfg.write,
                     "checks": check_catalog, "required_checks": state["forced_checks"], **given,
                     **({"searches_already_made": state["searches_made"]} if given and state.get("searches_made") else {}),
                 }, explorer, record, lambda v: self._plan(v, state["forced_checks"]), inspect=True, carried=carried)
@@ -4003,6 +4412,9 @@ class Engine:
             state["plan"] = plan
             self._keep_windows(state, explorer)
             record.note("planned", plan=plan)
+        waiting = self._confirm_behaviors(record, plan)
+        if waiting:
+            return waiting
         recorded = state.get("pinned_expectation")
         if recorded and not pinned and recorded["path"] in plan["paths"]:
             # The plan was allowed that protected test for the stated call. An answer given since can change which
@@ -4019,6 +4431,10 @@ class Engine:
                 plan = self._withdraw_files(state)
             selected = [c for c in self.checks.values()
                         if c.always or c.name in plan["checks"] or c.name in state["forced_checks"] or c.name == compared_by]
+            if not self.tests_only:  # What the project has a check for is run, whether or not the plan thought of it.
+                more = check_setup.completing(selected, [c for c in self.checks.values() if c not in selected],
+                                              repo.entries(state["base"]), Path(state["checkout"]))
+                selected = [c for c in self.checks.values() if c in selected or c in more]
             state["selected_checks"] = [c.contract(state["forced_checks"]) for c in selected]
             state["requested_check_ids"] = {
                 "plan": [self.check_ids[name] for name in dict.fromkeys(plan["checks"])],
@@ -4088,6 +4504,23 @@ class Engine:
                 plan = self._revise_plan(repo, checkout, previous_paths, record, shared, check_catalog, reply["replan"])
                 if "question" in plan:
                     return self._question(record, plan["question"])
+                waiting = self._confirm_behaviors(record, plan)
+                if waiting:
+                    return waiting
+                continue
+            unasked = self._unasked_tests(plan, reply["edits"]) if implemented and self.asking else []
+            if unasked and self._ask_owner_first(state):
+                # Nothing of this reply is written: what its tests check is the owner's to confirm first.
+                record.note("behavior_unplanned", paths=unasked)
+                plan = self._revise_plan(repo, checkout, previous_paths, record, shared, check_catalog, (
+                    "The implementation needs files the plan did not name: " + ", ".join(unasked)
+                    + ". Plan them, with the behaviors any test will check and the reason for any file beyond the selected option"),
+                    ask=True)
+                if "question" in plan:
+                    return self._question(record, plan["question"])
+                waiting = self._confirm_behaviors(record, plan)
+                if waiting:
+                    return waiting
                 continue
             added, refused_files = self._added_files(state, reply["edits"]) if implemented else ([], "")
             if added and not self._planned_assets(added):
@@ -4175,7 +4608,7 @@ class Engine:
             if implemented and (failed_before or tree in state.get("blocked_trees", [])):
                 # A correction was asked for and the candidate is the one that already failed. Checks and review are
                 # deterministic on a tree, so running them again would only repeat the failure and spend the budget.
-                raise self._unchanged(state, "the correction left the candidate identical to the one that already failed "
+                raise self._never_loaded(state) or self._unchanged(state, "the correction left the candidate identical to the one that already failed "
                                       "(tree " + tree[:12] + "). " + (
                                           failed_before or "The independent review would block it for the same findings"))
             if self.selected_targets is not None:  # For the review of the selected item: which targets changed.
@@ -4332,6 +4765,7 @@ class Engine:
                     "You were not asked to approve anything. Change those tests in the project first, or restate the "
                     "request; Continue asks the implementer for another candidate."),
                     feedback={"removed_behavior": in_the_way})
+            unconfirmed = ""
             evolved, state["evolved_tests"] = None, sorted((self.project_tests | self.retired).intersection(paths))
             if state["evolved_tests"]:
                 wanted = self._evolution_wording(state)
@@ -4340,9 +4774,10 @@ class Engine:
                                              preserving=evolution.preserving(wanted), retired=self._retirement(repo, state, tree))
                 except evolution.Refused as exc:
                     problem = str(exc)
+                    held = {"test_evolution": dict(problem=problem, instruction=(
+                        behaviors.HOLD if self.asking and not declared.intersection(state["evolved_tests"]) else evolution.EDIT_INSTRUCTIONS))}
                     if self._may_correct(state) and not state.get("requested_test_correction"):
-                        state.update(verify_checkpoint=False, requested_test_correction=True, feedback={"test_evolution": dict(
-                            problem=problem, instruction=evolution.EDIT_INSTRUCTIONS)})
+                        state.update(verify_checkpoint=False, requested_test_correction=True, feedback=held)
                         if attempt["edited"]:
                             state.setdefault("staged_summaries", []).append(reply["summary"])
                         record.note("verification_incomplete", reason="unsupported_test_change", problem=problem)
@@ -4351,12 +4786,49 @@ class Engine:
                         state, "protected_edit", "unsupported_test_change", paths=state["evolved_tests"],
                         reason="This candidate changes an existing project test in a way that cannot be verified: " + problem,
                         action="Continue asks the implementer to correct the test change; or abandon this candidate, or "
-                               "restate the request.",
-                        feedback={"test_evolution": dict(problem=problem, instruction=evolution.EDIT_INSTRUCTIONS)})
+                               "restate the request.", feedback=held)
                 cases = evolved.cases(cases)
+                if self.asking:
+                    unconfirmed, askable = behaviors.beyond(state.get("confirmed_behaviors") or (), evolved, declared)
+                    if askable and (state["evolved_tests"][0] in declared or state.get("requested_confirmed_test")
+                                    or not self._may_correct(state)) and self._ask_owner_first(state):
+                        # A declared test may change, and in another one a correction did not settle it. What either should
+                        # expect is the owner's to confirm. Asking consumes no correction.
+                        if attempt["edited"]:
+                            state.setdefault("staged_summaries", []).append(reply["summary"])
+                        state["test_review_summary"] = reply["summary"]
+                        state["attempts"].pop()
+                        record.note("behavior_unplanned", problem=unconfirmed)
+                        plan = self._revise_plan(repo, checkout, paths, record, shared, check_catalog, (
+                            unconfirmed + ". Keep the plan and state in behaviors what each new or changed test asserts, so the owner is asked"),
+                            ask=True)
+                        if "question" in plan:
+                            return self._question(record, plan["question"])
+                        state["verify_checkpoint"] = True  # A yes settles this candidate as it is.
+                        waiting = self._confirm_behaviors(record, plan)
+                        if waiting:
+                            return waiting
+                        continue
                 if evolved.kind != "refactor":
                     # A revised or retired expectation is a claim about both versions, whatever the wording suggested.
                     needs_comparison, intent = True, "fix" if intent in (None, "refactor") else intent
+            if self.asking and not unconfirmed:
+                meant = {row["id"] for row in plan.get("behaviors") or ()}
+                unconfirmed = behaviors.untested([row for row in state.get("confirmed_behaviors") or () if (
+                    row["id"] in meant or not row.get("earlier"))], repo, state["base"], tree, cases, [
+                    path for path in self._states_tests(paths) if not test_module(path)])
+            if unconfirmed:
+                correction = {"confirmed_behavior": {"problem": unconfirmed, "instruction": behaviors.HOLD}}
+                if self._may_correct(state) and not state.get("requested_confirmed_test"):
+                    state.update(verify_checkpoint=False, requested_confirmed_test=True, feedback=correction)
+                    if attempt["edited"]:
+                        state.setdefault("staged_summaries", []).append(reply["summary"])
+                    record.note("verification_incomplete", reason="not_the_confirmed_behavior", problem=unconfirmed)
+                    continue
+                raise self._blocked(
+                    state, "verification", "not_the_confirmed_behavior", feedback=correction,
+                    reason="The tests do not check what you confirmed: " + unconfirmed,
+                    action="Continue asks the implementer to correct them; or abandon this candidate, or restate the request.")
             for check in selected:
                 if measures_inventory(check):
                     if not baseline[check.name].get("inventory_complete"):
@@ -4568,6 +5040,15 @@ class Engine:
                     record.note("protected_expectation_review", digest=decision["digest"], tree=tree, **decision["edit"])
                     return record.finish("needs_input", question=protected_expectations.question(
                         decision, evidence_statement(state["evidence_plan"])))
+                if state.get("approved_test_tree") != tree and self._consented(state) and not (
+                        evolved and behaviors.unshown(state["confirmed_behaviors"], evolved)):
+                    # The owner confirmed what these tests check, in this run, and they check exactly that (see above). A test
+                    # that is removed or changed without being in the question, or a protected expectation, keeps its approval.
+                    self._approve_candidate(state)
+                    state.setdefault("consented_trees", []).append(tree)
+                    record.note("test_execution_confirmed", tree=tree, consent=_digest(state["behavior_consent"]),
+                                checks=state["approved_check_names"])
+                    continue
                 return record.finish("needs_input", question=(
                     "Candidate checks have not run. " + " ".join(evidence_statement(state["evidence_plan"]))
                     + "".join(f" {name} runs only the tests of {', '.join(found['areas'])}, as the project owner's "
@@ -4815,6 +5296,8 @@ class Engine:
             if subject and stacked_on:
                 subject["whole_diff"] = repo.diff(stacked_on, tree)
                 selection_context["review_ranges"] = {"latest_request": "diff", "combined_change": "selected_option.whole_diff"}
+            confirmed = state.get("confirmed_behaviors") or [] if self.asking else []
+            changed = set(proof["fail_to_pass"])
             review = self._ask("review", {
                 **shared, **correction, "test_comparisons": obligations,
                 # The record keeps what each version displayed in full. The reviewer is given a short view of it.
@@ -4832,11 +5315,13 @@ class Engine:
                 **({"test_evolution": dict(kind=evolved.kind, tests=proof["test_evolution"]["tests"],
                                            runs=proof["test_evolution"]["runs"], instructions=evolution.REVIEW_INSTRUCTIONS)}
                    if proof.get("test_evolution") else {}),
+                **({"confirmed_behaviors": dict(behaviors=confirmed, tests=subjects, instructions=behaviors.REVIEW)} if confirmed else {}),
                 **({"request_tests": dict(tests=counted, instructions=REVIEW_OWN_TESTS)} if counted else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
                 state.get("intentional_tests", {}).get(tree, []), subject,
-                (proof.get("test_evolution") or {}).get("tests", ()), counted),
+                (proof.get("test_evolution") or {}).get("tests", ()), counted,
+                (confirmed, subjects, changed) if confirmed else None),
                 suffix=REVISION_REVIEW if subject and stacked_on else "",
                 review_tree=tree, correction_base=blocked[-1] if blocked else None)
             attempt["review"] = review
@@ -4880,7 +5365,6 @@ class Engine:
                 "static_only" if selected else "no_checks"
             )
             message = self._commit_message(state)
-            commit = repo.commit(tree, state["base"], message, checkout)
             state["proof_of_fix"] = proof_summary(proof)
             state["regression_coverage"] = check_setup.coverage(selected, results, repo.entries(tree),
                                                                 first_suite=state.get("first_suite", ()))
@@ -4892,7 +5376,29 @@ class Engine:
                 record.note("manual_preview_needed", tree=tree, checklist=owed["checklist"])
             state.update(files_modified=paths, verification=evidence,
                          commit_message=message)
-            state["pending_commit"] = commit
+            unrun = [] if self.tests_only else check_setup.unrun(
+                state["regression_coverage"], selected, results, repo.entries(tree), checkout)
+            if unrun:
+                many = len(unrun) > 1
+                known = [c.name for c in check_setup.completing(selected, [
+                    c for c in self.checks.values() if c not in selected and c.visibility == "visible"], repo.entries(tree), checkout, True)]
+                hidden = [path for path in unrun if matches(path, self.hidden_paths)]  # Never named to anybody here.
+                unrun = [path for path in unrun if path not in hidden]
+                if hidden:
+                    record.note("unrun_hidden_tests", count=len(hidden))
+                raise self._blocked(
+                    state, "verification", "unrun_tests", unrun=False, files=unrun,
+                    reason="Every test RockFlow ran passed and the separate review agrees, but no check that ran here ran the tests in "
+                           + ", ".join(unrun[:40]) + (" and " if unrun and hidden else "")
+                           + (f"{len(hidden)} test files that a hidden check protects" if hidden else "") + (f" and {len(unrun) - 40} more files" if len(unrun) > 40 else "")
+                           + f". If this change breaks something only {'they' if many else 'that file'} would find, nobody has seen it",
+                    action=(f"The optional check {', '.join(known)} may run them, and its applies_when names another occasion: ask for it "
+                            "in the request, or let it apply to every change. " if known else "")
+                           + "It can be accepted once a check of this project runs these tests. On the page, one button adds "
+                           "such a check and checks this same change again. In a terminal, add the check to the project's configuration "
+                           "file and send talk revalidate. If the change itself added the file, ask for its tests in the form the "
+                           "project's check runs.")
+            state["pending_commit"] = repo.commit(tree, state["base"], message, checkout)
             record.finish("finalizing")
             return self._finalize(record, repo)
         verified_attempt = next((a for a in reversed(state["attempts"]) if a.get("checks")), {})
@@ -4906,9 +5412,13 @@ class Engine:
             if row.get("error"):
                 detail = row["error"] if self.checks[row["name"]].visibility != "hidden" else "Evidence unavailable."
                 raise Stop(f"{row['name']} verification incomplete. {detail}", category="verification")
-        failed = self._failed_checks(verified_attempt.get("checks", []))
-        raise Stop("Correction limit reached. " + (f"The last checked candidate did not pass: {failed}. " if failed else "")
-                   + "See the last verification or review in the run record.", category="budget")
+        failing = self._kept_failing(state)
+        if self._never_loaded(state):
+            raise self._never_loaded(state)
+        raise Stop("RockFlow used all its tries on this change and it is still not right. " + (
+            "What kept failing: " + "; ".join(failing).rstrip(".") + ". " if failing else "")
+            + "The target is unchanged and the work so far is kept. Continue gives it another round; or say in a new request what "
+              "should be different", category="budget")
 
     def _reads_binding(self, state, plan, tree):
         """What the files read for an implementation belong to: this plan, on this exact staged tree and read scope."""
@@ -5332,6 +5842,28 @@ class Engine:
         kept = "The candidate is kept as staged" + (" and nothing was run on it. " if unrun else ". ")
         return Stop(reason + ". " + kept + action, category=category)
 
+    def _never_loaded(self, state):
+        """The stop for a check whose tests cannot be loaded on the original either, or None."""
+        last = next((a for a in reversed(state["attempts"]) if a.get("checks")), {})
+
+        def failing(row):
+            return {name for name, case in row.get("unittest_outcomes", {}).items() if case["status"] in ("FAIL", "ERROR")}
+
+        names = []
+        for row in last.get("checks", ()):
+            if row.get("result") == "passed":
+                continue
+            original = (state.get("baseline_checks") or {}).get(row["name"]) or {}
+            if (row.get("result") == original.get("result") == "import_failure" and self.checks[row["name"]].visibility != "hidden"
+                    and bool(failing(row)) == bool(failing(original)) and failing(row) <= failing(original)):
+                names.append(row["name"])
+            elif not failing(row) or not failing(row) <= failing(original):
+                return None  # One failure more, in this check or another, may be the change's own: that one is told.
+        return Stop(
+            "Some tests could not be loaded in " + ", ".join(names) + ", on the original as well as with this change, so this is not a "
+            "new failure. Usually a module they import is missing or fails: install it for the project's Python, or correct the check. "
+            "The target is unchanged and the work so far is kept; Continue checks it again", category="environment") if names else None
+
     def _unchanged(self, state, what):
         """The stop for a failure another automatic attempt would only repeat."""
         return self._blocked(
@@ -5683,9 +6215,9 @@ class Engine:
     def _new_test_module(self, selected, base_files):
         """A path for a new test module that a selected unittest check discovers and the write scope allows, or None.
 
-        None also when the selected option limits the plan to its own targets, which name no such module.
+        None also when a selected option limits the plan to its own targets and nobody is asked what a test should check.
         """
-        if self.selected_targets is not None:
+        if self.selected_targets is not None and not self.asking:
             return None
         for check in selected:
             found = _discovery(check.argv) if measures_inventory(check) else None
@@ -5699,7 +6231,8 @@ class Engine:
                     return path
         return None
 
-    def _revise_plan(self, repo, checkout, staged, record, shared, catalog, reason, *, clarified=False):
+    def _revise_plan(self, repo, checkout, staged, record, shared, catalog, reason, *, clarified=False, ask=False):
+        """ask: RockFlow plans again only to put a question to the owner. The implementer's own replan stays unused."""
         state = record.state
         previous = state["plan"]
 
@@ -5717,7 +6250,7 @@ class Engine:
 
         explorer = self._explorer(repo, record, state["request"], cwd=checkout)
         plan = self._ask("plan", {
-            **shared, "repository": explorer.overview(), "write_scope": self.cfg.write,
+            **shared, **self._behavior_context(), "repository": explorer.overview(), "write_scope": self.cfg.write,
             "checks": catalog, "required_checks": state["forced_checks"],
             "previous_plan": previous, "revision_reason": reason, "staged_paths": staged,
             "feedback": state.get("feedback"),
@@ -5725,7 +6258,7 @@ class Engine:
         if "question" not in plan:
             state["plan"] = plan
             self._keep_windows(state, explorer)
-            if not clarified:
+            if not (clarified or ask):
                 state["plan_revised"] = True
             state.setdefault("plan_history", []).append({"previous": previous, "reason": reason, "replacement": plan})
             record.note("plan_revised", plan=plan, reason=reason)

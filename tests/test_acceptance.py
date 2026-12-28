@@ -64,6 +64,7 @@ class AcceptanceTests(unittest.TestCase):
         adapter = self.root / "adapter.json"
         save(adapter, {"adapter": "scripted:fix"})
         self.cli("register", str(app), "--model-config", str(adapter), "--python", sys.executable)
+        save(self.config, dict(load(self.config), ask_about_tests=False))  # What is asked before a test: test_behavior_questions.
         mock = patch("rockflow.conversation.load_model", return_value=FixModel())
         mock.start()
         self.addCleanup(mock.stop)

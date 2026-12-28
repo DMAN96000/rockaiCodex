@@ -9,7 +9,7 @@ Layout of the home directory (default ~/.rockflow/dashboard, or ROCKFLOW_DASHBOA
 
     projects.json        {"projects": [{"id", "config", "name"?}]}        config relative to home or absolute
     models.json          {"models": [{"name", "api_type", "deployment", "max_output_tokens"?, "timeout"?}],
-                          "automatic": {"questions": name, "changes": name}?, "default": "Automatic" | name?}
+                          "automatic": {"questions": name, "changes": name}?, "default": "Automatic" | name?, "reviewer": name?}
     capacity.json        what tasks running at once share; see rockflow.capacity. Optional.
     conversations.json   index written by this module
     sessions/<id>/       one engine conversation session per dashboard conversation
@@ -21,6 +21,7 @@ This module never imports Streamlit.
 """
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+import itertools
 import json
 import os
 from pathlib import Path
@@ -28,9 +29,9 @@ import re
 import threading
 import time
 
-from . import attachments as screenshots, capacity, release, ui_observations
+from . import attachments as screenshots, behaviors, capacity, release, ui_observations
 from .capacity import SHARED
-from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, project as open_project,
+from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, screenshot_limit, project as open_project,
                            separate, smaller_step, started)
 from .engine import has_candidate  # noqa: F401  (the dashboard asks it of a run)
 from .core import Settings, Stop, load, lock, now, object_keys, run_id, save, stoppable, text
@@ -62,7 +63,7 @@ STATUS_LABELS = {
 
 def parse_models(data):
     """A validated model list: {"models", "automatic", "default"}. Raises Stop for the first problem."""
-    object_keys(data, ("models",), ("automatic", "default"))
+    object_keys(data, ("models",), ("automatic", "default", "reviewer"))
     if not isinstance(data["models"], list) or len(data["models"]) > 50:
         raise Stop("models must be a list of at most 50 entries")
     entries = [model_entry(item) for item in data["models"]]
@@ -79,7 +80,10 @@ def parse_models(data):
     default = data.get("default", AUTOMATIC)
     if default != AUTOMATIC and default not in by_name:
         raise Stop(f"default must be {AUTOMATIC} or a model in the list")
-    return {"models": entries, "automatic": automatic, "default": default}
+    reviewer = data.get("reviewer")
+    if reviewer is not None and reviewer not in by_name:
+        raise Stop("reviewer must be a model in the list")
+    return {"models": entries, "automatic": automatic, "default": default, **({"reviewer": reviewer} if reviewer else {})}
 
 
 def default_home():
@@ -99,6 +103,11 @@ def short_title(message, limit=70):
     first = re.split(r"(?<=[.?!])\s", flat, maxsplit=1)[0] or flat
     first = first[:-1] if first.endswith(".") else first
     return first if len(first) <= limit else first[:limit - 1].rstrip() + "…"
+
+
+def chat_state(entry):
+    """Which state of a chat its entry shows. Every task that ends in the chat gives it another one."""
+    return [(entry.get("turns") or [""])[-1], entry.get("changes", 0)]
 
 
 def task_title(message, run=None):
@@ -148,11 +157,12 @@ def _model_wait(events):
              and failure.get("will_retry") is True and latest.get("role", role) == role
              and transport.get("role", role) == role
              and (transport.get("category") in ("timeout", "provider_unavailable")
-                  or failure.get("cause") == "provider_unavailable" or TIMED_OUT.search(str(failure.get("error", "")))))
+                  or failure.get("cause") in ("provider_unavailable", "rate_limit") or TIMED_OUT.search(str(failure.get("error", "")))))
     if not (call or retry):
         return None
     unavailable = "provider_unavailable" in (transport.get("category"), failure.get("cause"))
-    detail = ("Retrying after a temporary provider failure" if retry and unavailable else
+    detail = ("Retrying after a rate limit" if retry and failure.get("cause") == "rate_limit" else
+              "Retrying after a temporary provider failure" if retry and unavailable else
               "Retrying after a timeout" if retry else "Waiting on the model")
     if call:
         try:
@@ -184,7 +194,9 @@ def _check_progress(event):
 WAITING = {"checks": "Waiting for another project's checks to finish",
            "model_requests": "Waiting for another project's model requests",
            "requests_per_minute": "Waiting for the model requests allowed each minute",
-           "tokens_per_minute": "Waiting for the tokens allowed each minute"}
+           "tokens_per_minute": "Waiting for the tokens allowed each minute",
+           "model_per_minute": "Waiting for what this model is allowed each minute",
+           "provider_wait": "Waiting as long as the model provider asked"}
 
 
 def live_stage(run, run_directory, turn_directory=None):
@@ -309,6 +321,12 @@ def task_status(view, *, live=False, eligibility=None):
         # Not a question: the candidate is built and described, and nothing runs until its exact tree is approved.
         return result("needs_answer", "Approve the shown candidate to run its checks. Nothing has run",
                       question=state.get("question", ""), approval=True)
+    if status == "needs_input" and state and state.get("behavior_review"):
+        return result("needs_answer", "Say whether this is what should happen. RockFlow waits for your answer",
+                      question=state.get("question", ""), behavior=True)
+    if status == "needs_input" and state and state.get("scope_review"):
+        return result("needs_answer", "Say whether the added files belong to this change. Nothing has run",
+                      question=state.get("question", ""), scope=True)
     if status == "route_question" or status == "needs_input":
         return result("needs_answer", "One question before RockFlow can continue",
                       question=(state or turn).get("question", ""))
@@ -397,6 +415,7 @@ class TaskRunner:
         self._guard = threading.Lock()
         self._changed = threading.Condition(self._guard)
         self._jobs = {}  # Conversation id to {"job", "uses", "work", "running"}, in the order they were sent.
+        self._numbers = itertools.count(1)
         self._testing = 0
         self._critical = 0
         self._changing = []  # What each Accept that is running now uses.
@@ -424,6 +443,16 @@ class TaskRunner:
         uses = workspace.uses(project_id)
         with self._guard:
             return next((dict(entry["job"]) for entry in self._jobs.values() if _shares(entry["uses"], uses)), None)
+
+    @contextmanager
+    def idle(self, conversation_id):
+        """Hold off new tasks for a moment in which this conversation has none, or refuse."""
+        with self._guard:
+            job = (self._jobs.get(conversation_id) or {}).get("job")
+            if job:
+                raise Stop("RockFlow is still stopping in this chat. Move it to the trash when it has stopped." if job.get("stopping")
+                           else "RockFlow is working in this chat. Stop it first, then move it to the trash.", category="trash")
+            yield
 
     @contextmanager
     def exclusive(self):
@@ -509,7 +538,8 @@ class TaskRunner:
             if any(_shares(held, uses) for held in self._changing):
                 raise Stop("A change is being accepted in this project. Send this again in a moment.")
             self.errors.pop(conversation_id, None)
-            job = {"conversation": conversation_id, "project": project, "message": message, "model": model, "started": now()}
+            job = {"conversation": conversation_id, "project": project, "message": message, "model": model, "started": now(),
+                   "id": next(self._numbers)}
             extra = {}
             if scope_confirmation is not None:
                 extra["scope_confirmation"] = scope_confirmation
@@ -566,17 +596,17 @@ class TaskRunner:
             self._changed.notify_all()
             return True
 
-    def stop(self, conversation_id):
+    def stop(self, conversation_id, job=None):
         """Interrupt the task of this conversation, and no other, as Ctrl-C interrupts one on the command line: the engine
         records it as interrupted and keeps the checkout, so Continue can take it up. True once it was asked.
 
         The task looks for it where it waits or records a step (rockflow.core.stoppable), so it never arrives in the
         middle of taking a lock or a place. A running check or a model program that RockFlow started ends within about a
         second. A model call that waits inside other code is answered first, so the task can go on for a while:
-        job["stopping"] says so until it ends."""
+        job["stopping"] says so until it ends. job: the id of the task a page shows. A later one is left alone."""
         with self._guard:
             entry = self._jobs.get(conversation_id)
-            if not entry or not entry["running"]:
+            if not entry or not entry["running"] or job not in (None, entry["job"]["id"]):
                 return False
             entry["job"]["stopping"] = True
             entry["stop"].set()
@@ -721,16 +751,16 @@ class Workspace:
 
     def model_choice(self, label):
         """The engine's model choice for a picker label. None keeps the project adapter's own models."""
+        models = self.models()
+        by_name = {entry["name"]: entry for entry in models["models"]}
+        reviewer = {"reviewer": by_name[models["reviewer"]]} if models.get("reviewer") else {}
         if label in (None, AUTOMATIC):
-            models = self.models()
             if not models["automatic"]:
-                return None
-            by_name = {entry["name"]: entry for entry in models["models"]}
+                return None  # The project's own adapter also decides which of its models reviews.
             return {"mode": "automatic", "questions": by_name[models["automatic"]["questions"]],
-                    "changes": by_name[models["automatic"]["changes"]]}
-        for entry in self.models()["models"]:
-            if entry["name"] == label:
-                return {"mode": "manual", **entry}
+                    "changes": by_name[models["automatic"]["changes"]], **reviewer}
+        if label in by_name:
+            return {"mode": "manual", **by_name[label], **reviewer}
         raise Stop(f"Model {label} is not in the model list")
 
     # ---------------------------------------------------------------- conversation index
@@ -792,17 +822,21 @@ class Workspace:
             raise Stop(f"Unknown conversation {conversation_id}")
         self._update_index(apply)
 
-    def trash(self, conversation_id, runner=RUNNER):
+    def trash(self, conversation_id, runner=RUNNER, *, shown=None):
         """Take a conversation out of every list. Only the list of conversations is written: its messages, runs, patches,
         checkouts and branches stay as they are, so restore() brings it back where it was. Nothing is sent, continued or
-        accepted in it meanwhile. Its own task is stopped first, or taken back when it still waits for its turn.
+        accepted in it meanwhile.
 
-        "stopping" when its task is still ending, "taken back" when its message had not started, otherwise "trashed".
+        A chat whose task runs or waits is refused: Stop is its own step, and only an ended task has released its
+        repository, its locks and its programs. shown is chat_state() of the chat as the page drew it: a click on an old
+        page does not put away work that began since.
         """
-        self._mark(conversation_id, lambda entry: entry.setdefault("trashed", now()))
-        if runner.cancel(conversation_id):
-            return "taken back"
-        return "stopping" if runner.stop(conversation_id) else "trashed"
+        def change(entry):
+            if shown is not None and chat_state(entry) != shown:
+                raise Stop("This chat has gone on since the page was drawn, so it was not moved. Look at it again first.", category="trash")
+            entry.setdefault("trashed", now())
+        with runner.idle(conversation_id):
+            self._mark(conversation_id, change)
 
     def restore(self, conversation_id):
         """Bring a conversation back from the trash as it was."""
@@ -854,7 +888,7 @@ class Workspace:
                 if entry["id"] == conversation_id:
                     if latest and entry["title"] == NEW_TITLE:
                         entry["title"] = short_title(views[0]["turn"]["message"])
-                    entry.update(updated=now(), runs=runs,
+                    entry.update(updated=now(), runs=runs, changes=entry.get("changes", 0) + 1,
                                  status=task_status(latest)["label"] if latest else "")
         self._update_index(change)
 
@@ -971,6 +1005,10 @@ class Workspace:
             settings = Settings.parse(load(entry["config"]), entry["config"].parent)
             if not accepts_screenshot(load_model(settings.adapter, settings.model_options), choice):
                 raise Stop(screenshots.UNSUPPORTED, category="attachment")
+            screenshots.within(attachment, screenshot_limit(load_model(settings.adapter, settings.model_options), choice))
+        if behaviors.BUTTON.fullmatch(message.strip()):  # Otherwise a late press would start a new request.
+            turns = self.view(conversation_id)["turns"]
+            behaviors.awaited(message, (turns[-1].get("run") or {}) if turns and not fresh else {})
         self.note_turn(conversation_id)  # The previous turn keeps its place before a new one starts.
         if conversation["title"] == NEW_TITLE and not conversation.get("turns"):
             def name(data):
@@ -1171,7 +1209,7 @@ class Workspace:
                 # A file whose notes were all carried into the current notes adds nothing; it stays on disk.
                 if any(item not in current.get(key, []) for key, items in notes.items() for item in items):
                     earlier.append({"file": path.name, "notes": notes})
-        return {"current": current, "earlier": earlier}
+        return {"current": current, "earlier": earlier, "behaviors": behaviors.known(engine)}
 
     def history(self, project_id):
         """Every task in the project's conversations, newest first."""

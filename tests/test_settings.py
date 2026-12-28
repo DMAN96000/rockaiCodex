@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from example.dashboard import fixture, scripted
-from rockflow import configure
+from rockflow import capacity, configure
 from rockflow.core import Settings, Stop, load, save
 from rockflow.dashboard import theme, view as V
 from rockflow.git import GitRepo
@@ -337,6 +337,15 @@ class ModelTests(Base):
         with self.assertRaises(configure.Invalid) as caught:
             configure.remove_model(self.ws, "Birch Mini 2")
         self.assertIn("Automatic uses Birch Mini 2 for questions", caught.exception.problems[0])
+        configure.set_reviewer(self.ws, "Birch Next")
+        self.assertEqual(self.ws.model_choice("Birch")["reviewer"]["deployment"], "birch-std-r5")
+        self.assertEqual(self.ws.model_choice(AUTOMATIC)["reviewer"]["name"], "Birch Next")
+        configure.save_model(self.ws, {"name": "Birch Next", "identifier": "birch-std-r5", "api_type": "dialogue-v2"}, original="Birch Next")
+        with self.assertRaises(configure.Invalid) as caught:
+            configure.remove_model(self.ws, "Birch Next")
+        self.assertIn("Birch Next reviews changes", caught.exception.problems[0])
+        configure.set_reviewer(self.ws, None)
+        self.assertNotIn("reviewer", {**self.models(), **self.ws.model_choice("Birch")})
         configure.set_automatic(self.ws, "Birch Next", "Birch Large")
         self.assertEqual(self.ws.model_choice(AUTOMATIC)["changes"]["deployment"], "birch-xl-r4")
         configure.set_default(self.ws, "Birch Next")
@@ -405,6 +414,18 @@ class ModelTests(Base):
         run = self.ws.view(conversation)["turns"][-1]["run"]
         self.assertEqual((run["status"], run["model_selection"]["deployment"]), ("ready", "birch-std-r4"))
         self.assertNotIn("timeout", run["model_selection"])
+
+    def test_a_model_test_counts_as_a_request(self):
+        """With one request a minute allowed, a second test used to be sent all the same."""
+        limited = capacity.Capacity()
+        limited.configure(dict(capacity.DEFAULTS, requests_per_minute=1))
+        with patch.object(configure, "SHARED", limited):
+            self.assertTrue(configure.run_model_test(self.ws, "Birch", "pantry-planner")["ok"])
+            scripted.LOG.clear()
+            with self.assertRaisesRegex(Stop, "limit of model requests you set.*Test again in a minute"):
+                configure.run_model_test(self.ws, "Birch", "pantry-planner")
+            self.assertEqual(scripted.LOG, [])
+        self.assertTrue(configure.run_model_test(self.ws, "Birch", "pantry-planner")["ok"])  # Without a limit nothing waits.
 
     def test_model_test_reports_success_and_failure_without_records(self):
         storage = Path(self.ws.project("pantry-planner")["storage"])

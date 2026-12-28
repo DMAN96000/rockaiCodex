@@ -392,6 +392,9 @@ class Check:
         )
 
 
+CONTEXT_BYTES_UNSTATED = 340000  # The most one request carries for a model whose context window nobody stated.
+
+
 @dataclass(frozen=True)
 class Budgets:
     calls_per_role: int = 16
@@ -406,7 +409,7 @@ class Budgets:
         limits = {
             "calls_per_role": (2, 30), "inspections_per_role": (1, 24),
             "invalid_responses": (1, 5), "calls_per_run": (2, 256),
-            "context_bytes": (4096, 340000), "temporary_retries": (0, 2),
+            "context_bytes": (4096, 2000000), "temporary_retries": (0, 2),
         }
         object_keys(raw, (), limits)
         return cls(**{name: number(value, *limits[name], name) for name, value in raw.items()})
@@ -427,13 +430,17 @@ class Settings:
     model_options: dict
     budgets: Budgets = Budgets()
     local_read: tuple[str, ...] = ()
+    ask_about_tests: bool = True  # Off for work nobody answers: then no existing test opens by an answer either.
 
     @classmethod
     def parse(cls, raw, directory):
         object_keys(
             raw, ("repo", "storage", "base", "write", "checks"),
-            ("read", "corrections", "lookback_days", "max_weekly_repairs", "adapter", "model_options", "budgets", "local_read"),
+            ("read", "corrections", "lookback_days", "max_weekly_repairs", "adapter", "model_options", "budgets", "local_read",
+             "ask_about_tests"),
         )
+        if type(raw.get("ask_about_tests", True)) is not bool:
+            raise Stop("ask_about_tests must be true or false")
         repo = (directory / text(raw["repo"], "repo")).resolve()
         storage = (directory / text(raw["storage"], "storage")).resolve()
         if repo == storage or repo in storage.parents or storage in repo.parents:
@@ -458,11 +465,11 @@ class Settings:
             raise Stop("model_options must be an object")
         return cls(
             repo, storage, base, read, write, checks,
-            number(raw.get("corrections", 2), 0, 5, "corrections"),
+            number(raw.get("corrections", 4), 0, 5, "corrections"),
             number(raw.get("lookback_days", 7), 1, 90, "lookback_days"),
             number(raw.get("max_weekly_repairs", 2), 1, 10, "max_weekly_repairs"),
             text(raw.get("adapter", ""), "adapter") if "adapter" in raw else "", options,
-            Budgets.parse(raw.get("budgets", {})), local_read,
+            Budgets.parse(raw.get("budgets", {})), local_read, raw.get("ask_about_tests", True),
         )
 
 
@@ -518,6 +525,11 @@ def _python_module(argv, module):
 
 def pytest_command(argv):
     return bool(argv and (_python_module(argv, "pytest") or Path(argv[0]).stem == "pytest"))
+
+
+def pytest_showing_files(argv):
+    """The command with pytest's usual progress, which names each file it runs. A verbose one names them already."""
+    return argv if any(re.fullmatch(r"-v+|--verbose", arg) for arg in argv) else (*argv, "--verbosity=0")
 
 
 def _uses_pytest(check, result):
@@ -610,6 +622,11 @@ def check_evidence(check, result):
                     r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)\b", summaries[-1])}
             if counts or (summaries and "no tests ran" in summaries[-1]):
                 evidence.update(tests_run=sum(counts.values()), tests_skipped=counts.get("skipped", 0))
+            left_out = re.search(r"(\d+) deselected\b", summaries[-1]) if summaries else None
+            if left_out:
+                evidence["tests_deselected"] = int(left_out[1])
+            # Which files it ran: its progress begins a line with each file, or with each test when it is verbose.
+            evidence["pytest_files"] = sorted(set(re.findall(r"^([^\s:]+\.py)(?: [.FEsxX]|::\S)", result.output, re.M)))
             if successful and (not counts.get("passed") or any(counts.get(k) for k in ("failed", "error", "errors"))):
                 evidence["evidence_error"] = "pytest exit 0 without evidence of a passing suite. Check test discovery."
         return evidence

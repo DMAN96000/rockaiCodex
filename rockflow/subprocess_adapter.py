@@ -14,16 +14,17 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from . import attachments as screenshots
-from .attachments import CAPABILITY as PNG_ATTACHMENTS
-from .core import Stop, TemporaryFailure, capture, number, object_keys, text
+from .attachments import CAPABILITY as PNG_ATTACHMENTS, MAX_BYTES, SIZE_CAPABILITY as PNG_MAX_BYTES
+from .core import CONTEXT_BYTES_UNSTATED, Stop, TemporaryFailure, capture, number, object_keys, text
 from .model import (BYTES_PER_TOKEN, JSON_FENCE, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
                     response_shape, role_timeouts, usage_counts)
-from .troubleshooting import PROVIDER_CAUSES, RUNNER_FAILURES, TEMPORARY_STATES, TRANSIENT_STATUS, subprocess_failure
+from .troubleshooting import (ERROR_CLASSES, PROVIDER_CAUSES, REQUEST_ID, RUNNER_FAILURES, TEMPORARY_CODES, TEMPORARY_STATES,
+                              TRANSIENT_STATUS, subprocess_failure)
 
 
 REQUEST_FIELDS = ("model_label", "prompt", "main_file", "config_path", "attachments", "max_output_tokens", "api_type")
 RESPONSE_FIELDS = ("success", "complete", "text", "error", "status_code", "usage", "retry_after", "finish_reason",
-                   "provider_model")
+                   "provider_model", "request_id", "limits")
 # The ranges this adapter accepts for max_output_tokens and timeout, also as per-model overrides.
 OUTPUT_TOKEN_RANGE = (1, 2000000)
 TIMEOUT_RANGE = (1, 900)
@@ -36,6 +37,7 @@ CONSOLE_RATE_LIMIT = re.compile(r"\bHTTP(?:/\d(?:\.\d)?)?\s+429\b|\b429 (?:Clien
                                 r"rate[ _-]?limit(?:ed|ing|[ _-](?:error|exceeded|reached)))\b", re.IGNORECASE)
 RATE_LIMIT_REPORT = re.compile(
     r"\b(?:(?P<http>HTTP(?:/\d(?:\.\d)?)?\s+429|429 (?:Client Error|Too Many Requests))|\w*RateLimitError|rate_limit_(?:error|exceeded))\b", re.I)
+_ERROR_LINE = re.compile(r"^(?:[A-Za-z_]\w*\.)*([A-Za-z]+)(?::|\s*$)", re.MULTILINE)
 
 
 class SubprocessModel:
@@ -47,7 +49,7 @@ class SubprocessModel:
             "config_path", "request_argument", "response_argument", "timeout", "role_timeouts", "max_output_tokens", "context_window",
             "max_context_bytes",
             "max_request_bytes", "max_response_bytes", "request_fields", "response_fields", "environment_provider",
-            "api_types", PNG_ATTACHMENTS,
+            "api_types", PNG_ATTACHMENTS, PNG_MAX_BYTES,
         ))
         self.interpreter = self._path(options, "interpreter")
         if not os.access(self.interpreter, os.X_OK):
@@ -92,8 +94,10 @@ class SubprocessModel:
         self.png_attachments = options.get(PNG_ATTACHMENTS, False)
         if type(self.png_attachments) is not bool:
             raise Stop("png_attachments must be true or false")
-        self.context_limit = number(options.get("max_context_bytes", 340000), 1, 10000000, "Context byte limit")
-        self.request_limit = number(options.get("max_request_bytes", 384000), 1, 10000000, "Combined request byte limit")
+        self.png_max_bytes = number(options.get(PNG_MAX_BYTES, MAX_BYTES), 1, MAX_BYTES, "png_max_bytes")
+        self.stated_limits = {key: number(options[key], 1, 10000000, label) for key, label in (
+            ("max_context_bytes", "Context byte limit"), ("max_request_bytes", "Combined request byte limit")) if key in options}
+        self._byte_limits()
         self.response_limit = number(options.get("max_response_bytes", 1000000), 1, 10000000, "Response byte limit")
         self.request_fields = self._fields(options.get("request_fields", {}), REQUEST_FIELDS)
         self.response_fields = self._fields(options.get("response_fields", {}), RESPONSE_FIELDS)
@@ -112,6 +116,7 @@ class SubprocessModel:
             declared["api_types"] = list(self.api_types)
         if self.png_attachments:
             declared[PNG_ATTACHMENTS] = True
+            declared[PNG_MAX_BYTES] = self.png_max_bytes
         return declared
 
     def for_model(self, entry):
@@ -135,6 +140,7 @@ class SubprocessModel:
         bound.window = (number(entry["context_window"], *CONTEXT_WINDOW_RANGE, "Context window")
                         if "context_window" in entry else None)
         bound._room_for_output()
+        bound._byte_limits()
         bound.label = f"{entry['name']} via subprocess model runner"
         bound.call_count, bound.last_call = 0, None
         return bound
@@ -142,6 +148,12 @@ class SubprocessModel:
     def _room_for_output(self):
         if self.window is not None and any(limit >= self.window for limit in self.tokens.values()):
             raise Stop("The output token limit leaves no room for a request in the model's context window")
+
+    def _byte_limits(self):
+        """The largest context and request sent. The defaults grow with a stated window; a stated limit never does."""
+        room = max(CONTEXT_BYTES_UNSTATED, min(9000000, (self.window or 0) * BYTES_PER_TOKEN))
+        self.context_limit = self.stated_limits.get("max_context_bytes", room)
+        self.request_limit = self.stated_limits.get("max_request_bytes", room + 44000)
 
     def input_capacity(self, role, system_bytes):
         """The context bytes there is room for in the stated window beside the instructions and the reserved answer.
@@ -246,7 +258,7 @@ class SubprocessModel:
                 # On transport failure even a short, valid-looking provider label can contain private data.
                 metadata = {key: metadata[key] for key in (
                     "deadline_seconds", "status_code", "provider_code",
-                    "rate_limit_report", "usage", "finish_reason", "retry_at", "response_state", "provider_error",
+                    "rate_limit_report", "usage", "finish_reason", "retry_at", "response_state", "provider_error", "error_classes", "request_id",
                     "context_bytes", "request_bytes", "max_output_tokens") if key in metadata}
                 if exit_code is not None:
                     metadata["exit_code"] = exit_code
@@ -274,6 +286,7 @@ class SubprocessModel:
                     fail("attachment", screenshots.ONLY_ONE)
                 try:
                     screenshots.png(images[0])
+                    screenshots.within(images[0], self.png_max_bytes)
                 except Stop as exc:
                     fail("attachment", str(exc))
             category = "request"
@@ -347,6 +360,12 @@ class SubprocessModel:
                     metadata["finish_reason"] = reason
                 if odd_reason:
                     metadata["finish_reason_unrecognized"] = odd_reason
+                stated = data.get(self.response_fields["limits"])
+                if isinstance(stated, dict):  # What the provider says is left, and for how long. Whole numbers only.
+                    left = {key: stated[key] for key in ("requests_remaining", "tokens_remaining", "reset_seconds")
+                            if type(stated.get(key)) is int and 0 <= stated[key] < 10 ** 12}
+                    if "reset_seconds" in left and len(left) > 1:
+                        metadata["reported_limits"] = left
                 delay = data.get(self.response_fields["retry_after"])
                 if type(delay) in (str, int, float) and re.fullmatch(r"\d{1,7}(?:\.\d{1,6})?", str(delay)):
                     metadata["retry_at"] = (datetime.now(timezone.utc) + timedelta(seconds=float(delay))).isoformat()
@@ -366,8 +385,12 @@ class SubprocessModel:
                                                   and _PROVIDER_MODEL.fullmatch(provider_model)
                                                   else f"<{type(provider_model).__name__}>")
                 success = data.get(self.response_fields["success"]) is True
-                error_info = (error.get("code", "") if isinstance(error, dict) else error) or ""
-                if not success and isinstance(error_info, str) and error_info in PROVIDER_CAUSES:
+                # The type is the more general of the two: it speaks only where there is no code.
+                error_info = (error.get("code") or error.get("type") if isinstance(error, dict) else error) or ""
+                request_id = data.get(self.response_fields["request_id"])
+                if isinstance(request_id, str) and re.fullmatch(REQUEST_ID, request_id):
+                    metadata["request_id"] = request_id
+                if not success and isinstance(error_info, str) and (error_info in PROVIDER_CAUSES or error_info in TEMPORARY_CODES):
                     metadata["provider_code"] = error_info
                 if not success:  # Whether the runner passed on a provider error at all, and never its text.
                     metadata["provider_error"] = ("recognized" if "provider_code" in metadata else
@@ -385,12 +408,17 @@ class SubprocessModel:
                     rate_limit(result.output, console=True)
                 if not success and metadata.get("provider_code") == "context_length_exceeded":
                     fail("context_limit", "Provider rejected the request for exceeding its context window.")
-                if (not success and metadata.get("status_code") in TRANSIENT_STATUS and "provider_code" not in metadata
+                if (not success and metadata.get("status_code") in TRANSIENT_STATUS
+                        and metadata.get("provider_code") not in PROVIDER_CAUSES
                         and result.code >= 0):
                     # The provider said so itself, with a status that is temporary by definition. A runner that died
                     # from a signal, a named permanent cause, or a failure without such a status is never read this way.
                     fail("provider_unavailable", "Model provider was temporarily unavailable.")
                 if result.code != 0:
+                    if metadata["provider_error"] == "absent":
+                        named = [name for name in _ERROR_LINE.findall(result.output) if name in ERROR_CLASSES]
+                        if named:
+                            metadata["error_classes"] = list(dict.fromkeys(named))[:3]
                     fail("process", f"Model runner exited with code {result.code}")
                 if reason in OUTPUT_LIMIT_FINISHES:
                     # Not retried: the same request cannot fit more output. Nothing here raises the limit.
@@ -399,12 +427,23 @@ class SubprocessModel:
                                          "limit in the runner's own configuration if the provider allows it.")
                 if not success:
                     fail("runner_failure", "Model runner reported failure")
+                ended = {"content_filter": "The provider's content filter ended the reply. Reword the request, or ask who runs the "
+                                           "model connection about its filter",
+                         "refusal": "The model declined the request. Reword it, or use another model"}.get(reason)
                 if data.get(self.response_fields["complete"]) is not True:
+                    if ended:
+                        fail("incomplete", ended + f" (finish_reason {reason}).")
                     fail("incomplete", "Model runner did not report complete output" + (
                         f" (finish_reason {odd_reason} is not one RockFlow recognizes)" if odd_reason else
                         "" if reason else "; it reported no finish_reason, so the cause is unknown"))
                 reply = data.get(self.response_fields["text"])
                 if not isinstance(reply, str) or not reply.strip():
+                    if ended:
+                        fail("response", ended + f" (finish_reason {reason}).")
+                    if metadata.get("usage", {}).get("output_tokens"):
+                        fail("response", f"The model returned an empty reply although it used {metadata['usage']['output_tokens']} output "
+                                         "tokens, most likely on reasoning. Raise the output limit or lower the reasoning setting in "
+                                         "the runner's own configuration.")
                     fail("response", "Model runner returned empty or non-text output")
                 if images:
                     # The runner was handed the staged file's path and its model may repeat it, in full or as

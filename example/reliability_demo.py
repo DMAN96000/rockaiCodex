@@ -45,7 +45,7 @@ def setup(destination, adapter, options):
     repo.git("commit", "-m", "Add the initial parcel dispatch application")
     config = destination / "project.json"
     save(config, {
-        "repo": "app", "storage": "runs-and-reviews", "base": "main",
+        "repo": "app", "storage": "runs-and-reviews", "base": "main", "ask_about_tests": False,
         "read": ["README.md", "dispatch/*.py", "tests/*.py"],
         "write": ["dispatch/*.py", "tests/test_*.py"],
         "adapter": adapter, "model_options": options,

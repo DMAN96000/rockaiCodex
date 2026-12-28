@@ -194,7 +194,7 @@ class Decision(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, patch("rockflow.engine.sha256", seen):
             for options, named in (({}, False), (dict(workers=2), True)):
-                raw = dict(repo="app", storage="runs", base="main", write=["*"], checks=[dict(
+                raw = dict(repo="app", storage="runs", base="main", ask_about_tests=False, write=["*"], checks=[dict(
                     dict(name="regression", kind="behavioral", visibility="visible", baseline=True, argv=SUITE), **options)])
                 hashed.clear()
                 engine = Engine(Settings.parse(raw, Path(folder)), None)
@@ -242,7 +242,7 @@ class RockFlowItself(unittest.TestCase):
                 subprocess.run(["git", *args], cwd=copy, check=True, stdout=subprocess.DEVNULL)
             subprocess.run(["git", "branch", "-M", "main"], cwd=copy, check=True)
             config = Path(folder) / "config.json"
-            save(config, dict(repo="rockflow", storage="records", base="main", write=["*"],
+            save(config, dict(repo="rockflow", storage="records", base="main", ask_about_tests=False, write=["*"],
                               checks=[load(root / "example/self_update/regression_check.json")]))
             out = io.StringIO()
             with redirect_stdout(out):
@@ -428,7 +428,7 @@ class Listing(Case):
 
     def listed(self, files, *paths):
         self.project(files, dict(argv=SUITE, focused=[AREA]))
-        raw = dict(repo="app", storage="runs", base="main", write=["*"], checks=[dict(
+        raw = dict(repo="app", storage="runs", base="main", ask_about_tests=False, write=["*"], checks=[dict(
             name="regression", kind="behavioral", visibility="visible", baseline=True, argv=SUITE, focused=[AREA])])
         save(self.root / "config.json", raw)
         out = io.StringIO()

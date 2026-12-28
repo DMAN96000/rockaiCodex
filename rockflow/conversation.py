@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 import uuid
 
-from . import actions, continuity, requested_checks, reviews
+from . import actions, behaviors, continuity, requested_checks, reviews
 from . import attachments as screenshots
 from . import guidance as specialist
 from . import items as contract
@@ -12,7 +12,7 @@ from .core import Record, Settings, Stop, load, lock, object_keys, run_id, save,
 from .engine import Engine
 from .verification import reproduction_request
 from .memory import remember
-from .model import accepts_png, bind_model, choice_selection, load_model, model_choice
+from .model import accepts_png, bind_model, bind_reviewer, choice_selection, load_model, model_choice, png_limit
 
 
 def project(config, *, model=False):
@@ -24,6 +24,11 @@ def accepts_screenshot(model, choice=None):
     """True when the model that would answer a question takes a PNG screenshot: the project's own adapter, or the
     chosen model bound to it."""
     return accepts_png(bind_model(model, choice_selection(choice, "questions")) if choice else model)
+
+
+def screenshot_limit(model, choice=None):
+    """The largest PNG, in bytes, that the model answering a question takes."""
+    return png_limit(bind_model(model, choice_selection(choice, "questions")) if choice else model)
 
 
 def check_screenshot(attachment, message, selection=None):
@@ -454,6 +459,11 @@ class Conversation:
                 raise Stop("Select a project with --config PROJECT.json on the first turn")
             config = config.resolve()
             engine = project(config)
+            if behaviors.BUTTON.fullmatch(message.strip()):  # Under the lock: an answer from elsewhere counts first.
+                if previous and not engine.matches_policy(previous.state):
+                    raise Stop("The stored project configuration changed" + changed(engine, previous.state)
+                               + ". Select the intended config and use talk --new." + kept(engine, previous.state))
+                behaviors.awaited(message, {} if fresh or not previous else self._result(previous, engine))
             if scope_confirmation is not None:
                 expected = requested_checks.scope_choice(previous.state) if previous else None
                 if (scope_confirmation != expected or message != requested_checks.PROJECT_SCOPE_REPLY or fresh
@@ -494,6 +504,7 @@ class Conversation:
                         adapter = load_model(engine.cfg.adapter, engine.cfg.model_options)
                         for purpose in ("questions", "changes") if choice else ():
                             bind_model(adapter, choice_selection(choice, purpose))
+                            bind_reviewer(adapter, choice_selection(choice, purpose))
                     abandoned = stopped[0].abandon(stopped[1]["id"])
                     if revised is None:
                         return stopped[0], abandoned
@@ -580,9 +591,12 @@ class Conversation:
         for purpose in purposes if choice else ():
             # Refuse an adapter that cannot run the chosen model before anything is recorded.
             bind_model(engine.model, choice_selection(choice, purpose))
+            bind_reviewer(engine.model, choice_selection(choice, purpose))
         if attachment is not None and not accepts_screenshot(engine.model, choice):
             # Likewise a connection that takes no screenshot: the message is refused whole, never sent without it.
             raise Stop(screenshots.UNSUPPORTED, category="attachment")
+        if attachment is not None:
+            screenshots.within(attachment, screenshot_limit(engine.model, choice))
         key = run_id()
         directory = self.directory / key
         directory.mkdir(mode=0o700)
@@ -696,7 +710,8 @@ class Conversation:
         if not engine.matches_policy(old):
             return None
         run = self._result(previous, engine)
-        waiting = run["status"] == "needs_input" and run.get("test_review_tree")
+        waiting = run["status"] == "needs_input" and (run.get("test_review_tree") or run.get("behavior_review")
+                                                      or run.get("scope_review"))
         if "checkout" in run and (run["status"] in ("blocked", "interrupted", "running") or waiting):
             return engine, run
         return None

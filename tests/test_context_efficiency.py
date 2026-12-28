@@ -318,12 +318,15 @@ class ModelWindow(Recovery):
 
     def test_the_room_for_a_request_is_the_window_less_the_output_reserved(self):
         model = self.bound(context_window=20000, max_output_tokens={"plan": 5000})
-        self.assertEqual(model.input_capacity("plan", 3000), (20000 - 5000) * 3 - 3000)
-        self.assertEqual(model.input_capacity("review", 0), 20000 * 3 // 4 * 3)  # No limit set: a quarter is kept free.
+        self.assertEqual(model.input_capacity("plan", 3000), (20000 - 5000) * 2 - 3000)
+        self.assertEqual(model.input_capacity("review", 0), 20000 * 3 // 4 * 2)  # No limit set: a quarter is kept free.
         self.assertIsNone(self.bound().input_capacity("plan", 3000))  # Not stated, so nothing is assumed.
         named = {"name": "Birch", "api_type": "dialogue-v2", "deployment": "birch"}
         self.assertIsNone(model.for_model(named).input_capacity("plan", 0))  # Another model has its own window.
-        self.assertEqual(model.for_model(dict(named, context_window=8000, max_output_tokens=2000)).input_capacity("plan", 0), 18000)
+        self.assertEqual(model.for_model(dict(named, context_window=8000, max_output_tokens=2000)).input_capacity("plan", 0), 12000)
+        self.assertEqual((self.bound().context_limit, self.bound().request_limit), (340000, 384000))
+        self.assertEqual(self.bound(context_window=1000000).context_limit, 2000000)  # A stated window may be used.
+        self.assertEqual(self.bound(context_window=1000000, max_context_bytes=50000).context_limit, 50000)
         with self.assertRaisesRegex(Stop, "leaves no room"):
             self.bound(context_window=4000, max_output_tokens=4000)
 
@@ -341,7 +344,7 @@ class ModelWindow(Recovery):
 
     def test_setting_it_does_not_strand_recorded_work(self):
         def engine(**options):
-            raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "checks": [], "adapter": ADAPTER,
+            raw = {"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*"], "checks": [], "adapter": ADAPTER,
                    "model_options": options}
             return Engine(Settings.parse(raw, self.root), object(), LocalRunner())
 

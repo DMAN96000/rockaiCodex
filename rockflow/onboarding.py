@@ -3,10 +3,11 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 from .case_data import regression_preflight
-from .check_setup import best_start, describe
+from .check_setup import EVERY_CHANGE, best_start, describe
 from .core import Check, Settings, Stop, load, scoped
 from .git import GitRepo
 
@@ -159,7 +160,7 @@ def regression_check(interpreter, suite, files, tests):
         usual = "tests" if tests and all(p.startswith("tests/") for p in tests) else "."
         argv += ["discover", "-v", "-b", "-s", best_start(files, preferred=usual) or usual]
     return dict(name="regression", argv=argv, kind="behavioral", baseline=True, visibility="visible",
-                purpose="Run the project's test suite.", applies_when="Every implementation change.",
+                purpose="Run the project's test suite.", applies_when=EVERY_CHANGE,
                 failure_report="Report discovery count, failing test names and the failure excerpt.",
                 protect_baseline_tests=True, protected_paths=sorted(set(tests) | {p for p in files if p.startswith("tests/")}))
 
@@ -185,18 +186,22 @@ def detect(repo, head, interpreter):
         return regression_check(interpreter, "pytest", files, tests), "pytest is configured in the repository"
     if not tests:
         return None, "No test files (test_*.py or *_test.py) or pytest configuration were found"
-    unittest_files = 0
+    unittest_files, others = 0, []
     for path in tests[:50]:
         try:
             source = repo.git("cat-file", "blob", f"{head}:{path}", max_stdout=400000).decode("utf-8", "replace")
         except Stop:
             continue
         unittest_files += "unittest" in source
+        if "unittest" not in source and re.search(r"^(?:async )?def test_|^class Test\w*(?:\(\))?:", source, re.M):
+            others.append(path)
     if not unittest_files:
         return None, (f"{len(tests)} test file(s) were found, but none uses unittest and pytest is not configured, "
                       "so the runner is unclear")
     return regression_check(interpreter, "unittest", files, tests), (
-        f"{unittest_files} of {len(tests)} test file(s) use unittest")
+        f"{unittest_files} of {len(tests)} test file(s) use unittest" + (
+            ". This check runs no test from " + ", ".join(others[:6]) + (f" and {len(others) - 6} more" if len(others) > 6 else "")
+            + ": written for another runner, so a regression they would catch goes unseen" if others else ""))
 
 
 def build(args):

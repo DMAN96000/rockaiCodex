@@ -1453,7 +1453,7 @@ class DashboardAppTests(unittest.TestCase):
         self.assertEqual(first["status"], "ready", first.get("error"))
         configure.save_edit(self.ws, "pantry-planner", dict(configure.edit_form(self.ws, "pantry-planner"), limit="90"))
         self.run_app()
-        card = self.reply_text(self.latest_turn()["id"]).replace("\\", "")
+        card = self.page().replace("\\", "")  # Said once, in the panel at the top with the ways on.
         self.assertIn("Implementation: preserved", card)
         self.assertIn("Independent review: passed, no longer valid", card)
         self.assertIn("changed its time limit", card)

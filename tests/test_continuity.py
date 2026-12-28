@@ -142,7 +142,7 @@ def make_project(root, name="survey"):
     repo.git("add", ".")
     repo.git("commit", "-m", "Start the fictional survey tally")
     config = root / f"{name}.json"
-    save(config, {"repo": name, "storage": f"{name}-runs", "base": "main", "read": ["*.py"], "write": ["*.py"],
+    save(config, {"repo": name, "storage": f"{name}-runs", "base": "main", "ask_about_tests": False, "read": ["*.py"], "write": ["*.py"],
                   "checks": [], "adapter": "scripted:review", "model_options": {}})
     return repo, config
 

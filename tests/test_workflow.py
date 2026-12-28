@@ -579,7 +579,7 @@ class GenericRepositoryTest(unittest.TestCase):
             repo.git("add", "--", "services/invoice.py", "AGENTS.md", "tests/test_positive.py")
             repo.git("commit", "-m", "Create invoice service")
             config = Settings.parse({
-                "repo": "billing", "storage": "runs", "base": "trunk", "write": ["*.py"],
+                "repo": "billing", "storage": "runs", "base": "trunk", "ask_about_tests": False, "write": ["*.py"],
                 "checks": [{"name": "unit", "kind": "behavioral", "argv": [
                     "{python}", "-m", "unittest", "discover", "-s", "tests", "-v",
                 ]}],

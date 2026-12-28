@@ -490,10 +490,84 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("items.json", result["question"])
         self.plan = lambda context: {"summary": "Add the field.", "steps": ["Edit both."],
                                      "paths": ["tracker.py", "items.json"], "checks": ["missing-only"]}
-        answered = self.engine().resume(result["id"], "Yes, add it.")  # The answer cannot widen the selected option.
+        # An answer to the planner's own words widens nothing. Only a yes to RockFlow's question about the exact file does.
+        answered = self.engine().resume(result["id"], "Yes, add it.")
         self.assertEqual(answered["status"], "blocked")
         self.assertIn("outside the targets of the selected option", self.events(answered))
         self.assertFalse(GitRepo(self.root / "tracker").output("log", "--oneline", "main..rockflow/" + result["id"]))
+
+    def test_a_test_the_option_did_not_list_is_added_and_named(self):
+        self.widen()
+        path = self.configs["tracker"]
+        save(path, dict(load(path), write=["tracker.py", "test_missing.py"], ask_about_tests=False))
+        state = self.analysed()
+        self.plan = lambda context: {"summary": "Add a test.", "steps": ["Edit and test."],
+                                     "paths": ["tracker.py", "test_missing.py"], "checks": ["missing-only"]}
+        result = self.engine().change("Implement it.", from_analysis=state["id"], recommendation=2)
+        self.assertNotIn("outside the targets", self.events(result))
+        self.assertEqual(result["plan_additions"], ["test_missing.py"])
+
+    def asks_for(self, *rows, paths=("tracker.py", "items.json")):
+        self.widen()
+        path = self.configs["tracker"]
+        save(path, dict(load(path), ask_about_tests=True))
+        self.plan = lambda context: {"summary": "Edit both.", "steps": ["Edit both."], "paths": list(paths),
+                                     "checks": ["missing-only"], "extra_files": list(rows)}
+        return self.engine().change("Implement it.", from_analysis=self.analysed()["id"], recommendation=2)
+
+    NEEDED = {"path": "items.json", "why": "It holds the sample rows, which need the new field."}
+
+    def test_a_file_the_option_missed_is_asked_about_by_name(self):
+        asked = self.asks_for(self.NEEDED)
+        self.assertEqual((asked["status"], asked["attempts"]), ("needs_input", []))
+        self.assertEqual(asked["question"], (
+            "The option you picked did not list this file. Should I change it too?\n\n- **items.json**: It holds the sample rows, "
+            "which need the new field.\n\nReply yes, or say what should be different."))
+        self.assertFalse(GitRepo(self.root / "tracker").output("log", "--oneline", "main..rockflow/" + asked["id"]))
+        answered = self.engine().resume(asked["id"], "yes")
+        self.assertNotIn("outside the targets", self.events(answered))
+        self.assertEqual((answered["option_files"], answered["plan_additions"]), ({"items.json": self.NEEDED["why"]}, ["items.json"]))
+        self.assertNotIn("behavior_consent", answered)  # A yes about a file is not one about what the tests check.
+        self.assertEqual(Engine._with_reasons({"paths": ["items.json"]}, answered)["extra_files"], [self.NEEDED])  # A retry asks again.
+        again = self.engine().change("Implement it.", from_analysis=self.analysed()["id"], recommendation=2)
+        self.assertEqual(again["status"], "needs_input")  # For that run only.
+
+    def test_a_retry_adds_no_extra_file_once_nobody_is_asked(self):
+        asked = self.asks_for(self.NEEDED)
+        self.implement = lambda context: {"summary": "Nothing usable.", "edits": [{"path": "items.json", "old": "absent", "new": "x"}]}
+        stopped = self.engine().resume(asked["id"], "yes")
+        self.assertEqual(stopped["status"], "blocked")
+        path = self.configs["tracker"]
+        save(path, dict(load(path), ask_about_tests=False))
+        again = self.engine().retry(stopped["id"])
+        self.assertEqual((again["status"], again["attempts"]), ("blocked", []))
+        self.assertIn("outside the selected option", again["error"])
+
+    def test_a_no_keeps_the_options_own_files(self):
+        asked = self.asks_for(self.NEEDED)
+        answered = self.engine().resume(asked["id"], "No, leave it.")  # The scripted planner names it again.
+        self.assertEqual((answered["status"], answered["refused_files"]), ("blocked", ["items.json"]))
+        self.assertIn("outside the targets of the selected option", self.events(answered))
+        self.assertNotIn("option_files", answered)
+
+    def test_a_file_without_a_reason_is_refused(self):
+        self.assertIn("outside the targets of the selected option", self.events(self.asks_for()))
+
+    def closed(self, change):
+        path = self.configs["tracker"]
+        raw = dict(load(path), write=["tracker.py", "items.json"])
+        change(raw)
+        self.widen = lambda: save(path, raw)
+        refused = self.asks_for(self.NEEDED)
+        self.assertEqual(refused["status"], "blocked")
+        self.assertNotIn("behavior_review", refused)
+        return self.events(refused)
+
+    def test_no_answer_opens_a_protected_file(self):
+        self.closed(lambda raw: raw["checks"][0].update(protected_paths=[*raw["checks"][0].get("protected_paths", []), "items.json"]))
+
+    def test_no_answer_opens_a_file_outside_the_write_scope(self):
+        self.closed(lambda raw: raw.update(write=["tracker.py"]))
 
     # ------------------------------------------------------------------ older records and other projects
     def test_an_answer_recorded_before_structured_items_must_be_refreshed(self):

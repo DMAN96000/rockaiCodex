@@ -198,6 +198,14 @@ def proof_copy(run):
     return label, "orange", sentence + (" The checks themselves pass." if verified else "")
 
 
+def confirmed(run):
+    """What the owner said the tests should check, one line each."""
+    return [f"{row['situation']}: {row['expected']}" + (" (confirmed before)" if row.get("earlier") else "")
+            for row in (run or {}).get("confirmed_behaviors") or ()] + [
+                f"{path} may change as well" for path in (run or {}).get("option_files") or ()] + [
+                f"Checks ran after your yes, without another approval, on candidate {tree[:12]}" for tree in (run or {}).get("consented_trees") or ()]
+
+
 def caveats(run):
     """Things worth knowing before accepting, from structured fields only."""
     out = []
@@ -222,6 +230,9 @@ def caveats(run):
     claim = run.get("regression_coverage") or {}
     if claim.get("claim") in ("partial", "focused", "exit_status") or claim.get("first_suite"):
         out.append(claim["statement"])
+    unlisted = [path for path in run.get("plan_additions") or () if path in run.get("files_modified", ())]
+    if unlisted:
+        out.append("Added beyond the files planned or listed first, and named to the reviewer: " + ", ".join(unlisted) + ".")
     if run.get("verification") == "unverified_fix":
         out.append("The checks did not demonstrate this fix on the tested revision.")
     elif run.get("verification") and run["verification"] != "behavioral":
@@ -317,7 +328,7 @@ def attached_here(bound, project, conversation):
     return bound is not None and list(bound) == [project, conversation]
 
 
-def held_screenshot(upload, supported=True):
+def held_screenshot(upload, supported=True, limit=screenshots.MAX_BYTES):
     """(bytes, "") when the chosen file is a PNG RockFlow accepts, else (None, why it is not).
 
     upload is what Streamlit hands the dashboard for a chosen file, or None when none is held: nothing was chosen,
@@ -331,7 +342,9 @@ def held_screenshot(upload, supported=True):
     try:
         if upload.size > screenshots.MAX_BYTES:  # Refused by its size, before its bytes are copied.
             raise Stop(screenshots.TOO_LARGE)
-        return screenshots.png(bytes(upload.getvalue())), ""
+        data = screenshots.png(bytes(upload.getvalue()))
+        screenshots.within(data, limit)
+        return data, ""
     except Stop as exc:
         return None, str(exc)
 
@@ -715,7 +728,8 @@ def model_used(view):
     run = view.get("run") or {}
     selection = run.get("model_selection")
     if selection:
-        return selection["name"] + (" (Automatic)" if selection["mode"] == "automatic" else "")
+        return selection["name"] + (" (Automatic)" if selection["mode"] == "automatic" else "") + (
+            f", reviewed by {selection['reviewer']['name']}" if "reviewer" in selection else "")
     choice = view["turn"].get("model_choice")
     if choice:
         return choice["name"] if choice["mode"] == "manual" else "Automatic"

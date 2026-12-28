@@ -56,7 +56,7 @@
 
 /* A product question reads as a question. */
 .rf-question { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-  font-size: 17px; line-height: 1.45; }
+  font-size: 17px; line-height: 1.45; white-space: pre-line; }
 
 /* Summary rows in the artifact panel, and rows in Settings: one rule between rows. */
 [class*="st-key-row-"], [class*="st-key-srow-"] { border-bottom: 1px solid var(--rf-rule); padding-bottom: 2px; }

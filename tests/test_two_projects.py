@@ -387,11 +387,11 @@ class Capacity(unittest.TestCase):
 
     def test_tokens_are_estimated_first_and_corrected_by_what_was_reported(self):
         shared = self.shared(tokens_per_minute=1000)
-        with shared.model(1800, lambda reason: None) as request:  # Counted as 600 until the provider reports.
+        with shared.model(1200, lambda reason: None) as request:  # Counted as 600 until the provider reports.
             request.used(200)
-        with shared.model(1800, lambda reason: None):  # 200 + 600 fits.
+        with shared.model(1200, lambda reason: None):  # 200 + 600 fits.
             pass
-        thread, admitted, reasons = self.waits(lambda admitted, reasons: self.ask(shared, 1800, admitted, reasons))
+        thread, admitted, reasons = self.waits(lambda admitted, reasons: self.ask(shared, 1200, admitted, reasons))
         self.assertFalse(admitted.wait(0.2))  # Nothing was reported for the second: its estimate stands.
         self.assertEqual(reasons, ["tokens_per_minute"])
         self.now += 60.1
@@ -457,7 +457,7 @@ class EngineCapacity(TwoProjects):
             with self.subTest(usage=usage), patch.object(engine, "SHARED", capacity.Capacity()) as shared, patch.object(
                     scripted.PantryModel, "complete", answer):
                 self.assertEqual(self.ws.send(self.chat(), scripted.MOCKUPS)["status"], "ready")
-                rows = [tokens for _, tokens in shared._sent]
+                rows = [row[1] for row in shared._sent]
                 self.assertTrue(rows)
                 if counted:
                     self.assertEqual(set(rows), {counted})

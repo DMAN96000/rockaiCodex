@@ -118,7 +118,7 @@ class LabelProject(unittest.TestCase):
         self.base = self.repo.head("main")
         check = regression_check(sys.executable, "unittest", sorted(files), [PROTECTED, OTHER_PROTECTED])
         self.config = root / "nursery.json"
-        save(self.config, {"repo": "nursery", "storage": "runs", "base": "main", "read": ["*"],
+        save(self.config, {"repo": "nursery", "storage": "runs", "base": "main", "ask_about_tests": False, "read": ["*"],
                            "write": [SOURCE, "tests/*.py"], "corrections": self.corrections,
                            "adapter": "workflow_apps:AppModel", "checks": [check, *self.extra_checks]})
         self.ws = Workspace(root / "home")

@@ -51,7 +51,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_declaring_api_types_changes_no_execution_policy(self):
         def engine(adapter, options):
-            raw = dict(repo="app", storage="app.runs", base="main", write=["*"], checks=[], adapter=adapter,
+            raw = dict(repo="app", storage="app.runs", base="main", ask_about_tests=False, write=["*"], checks=[], adapter=adapter,
                        model_options=options)
             return Engine(Settings.parse(raw, self.root), None)
 
@@ -87,7 +87,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_enabling_png_attachments_changes_no_execution_policy(self):
         def engine(adapter, options):
-            raw = dict(repo="app", storage="app.runs", base="main", write=["*"], checks=[], adapter=adapter,
+            raw = dict(repo="app", storage="app.runs", base="main", ask_about_tests=False, write=["*"], checks=[], adapter=adapter,
                        model_options=options)
             return Engine(Settings.parse(raw, self.root), None)
 

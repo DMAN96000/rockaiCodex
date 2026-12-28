@@ -82,6 +82,7 @@ class PilotTests(unittest.TestCase):
             common = ["register", str(app), "--python", sys.executable, "--model-config", str(adapter),
                       "--read", "*.py", "--write", "tests/*.py"]
             cli(first, *common, "--checks-from", str(checks))
+            save(first, dict(load(first), ask_about_tests=False))  # What is asked before a test: test_behavior_questions.
             with patch("rockflow.conversation.load_model", return_value=Model()):
                 phase = "forbidden"
                 cli(first, "talk", "Characterize invoice totals", code=2)
@@ -101,6 +102,7 @@ class PilotTests(unittest.TestCase):
                 repo.git("merge", "--ff-only", candidate["commit"])
                 cli(second, *common, "--suite", "unittest", "--write", "invoice.py",
                     "--write", "local_note.py", "--local-read", "local_note.py")
+                save(second, dict(load(second), ask_about_tests=False))
                 phase = "reference"
                 cli(second, "talk", "--new", "Update the reference", code=2)
                 self.assertIn("read-only", state(second)["error"])

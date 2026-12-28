@@ -100,6 +100,7 @@ class Stopped(LabelProject):
 
     def stage_in_checkout(self, run, path, content):
         checkout = Path(run["checkout"])
+        (checkout / path).parent.mkdir(parents=True, exist_ok=True)
         (checkout / path).write_text(content)
         self.repo.git("add", path, cwd=checkout)
 
@@ -324,21 +325,108 @@ class ChangedCandidate(Stopped):
         self.assert_target_unchanged()
         self.accept(ready)
 
-    def test_a_hand_staged_file_outside_the_plan_is_refused_and_changes_nothing(self):
+    def staged_beyond(self, path=None, content=None):
+        """A blocked run whose checkout also has a staged file its plan does not name, after Continue."""
         self.use(SOURCE_EDIT)
         blocked = self.ws.send(self.chat, REQUEST)
         self.assertEqual((blocked["status"], blocked["blocker"]["code"]), ("blocked", "edit_not_staged"))
-        # The file is in the write scope but outside this plan: staged there, it is refused and changes nothing.
-        self.stage_in_checkout(blocked, PROTECTED, (self.repo.root / PROTECTED).read_text().replace(
+        self.stage_in_checkout(blocked, path or PROTECTED, content or (self.repo.root / PROTECTED).read_text().replace(
             OLD_ASSERTION, NEW_ASSERTION))
-        with self.assertRaisesRegex(Stop, "Staged changes extend outside the plan"):
-            self.ws.send(self.chat, "continue")
+        return blocked, self.ws.send(self.chat, "continue")
+
+    def stopped_as_before(self, blocked):
         still = self.ws.view(self.chat)["turns"][-1]["run"]
-        self.assertEqual((still["status"], still["blocker"]["code"], still["checkpoint"]),
-                         ("blocked", "edit_not_staged", blocked["checkpoint"]))
-        self.assertNotIn("resume", still)
+        for field in ("status", "plan", "checkpoint", "attempts", "blocker", "error"):
+            self.assertEqual(*(json.dumps(run.get(field), sort_keys=True, default=str) for run in (still, blocked)), field)
+        for field in ("scope_review", "staged_beyond", "plan_additions"):
+            self.assertNotIn(field, still)
         self.assert_nothing_ran(still)
         self.assert_target_unchanged()
+        return still
+
+    def test_a_yes_adds_exactly_the_shown_file_to_the_same_run(self):
+        blocked, asked = self.staged_beyond()
+        self.assertEqual((asked["status"], asked["id"], list(asked["plan"]["paths"])), ("needs_input", blocked["id"], list(blocked["plan"]["paths"])))
+        self.assertIn(PROTECTED + " (changed)", asked["question"])
+        self.assert_nothing_ran(asked)
+        self.ws = Workspace(self.ws.home)  # A reload keeps the question.
+        self.assertTrue(self.ws.view(self.chat)["turns"][-1]["status"]["scope"])
+
+        pending = self.ws.send(self.chat, "yes")
+
+        self.assertEqual((pending["status"], pending["id"]), ("needs_input", blocked["id"]), pending.get("error"))
+        self.assertEqual(pending["plan"]["paths"], [*blocked["plan"]["paths"], PROTECTED])
+        self.assertEqual(pending["plan_additions"], [PROTECTED])  # Named to the reviewer and in the result.
+        self.assertEqual(self.model.implement_calls, 1)
+        self.assert_nothing_ran(pending)  # The yes adds a file. It approves neither the edit nor a run.
+        self.assertTrue(pending["protected_expectation_review"])
+        ready = self.approve(pending)
+        self.assertEqual(ready["status"], "ready", ready.get("error"))
+        self.assertEqual(self.model.reviewed[0]["added_files"]["paths"], [PROTECTED])
+        self.accept(ready)
+
+    def test_a_deleted_file_is_called_deleted(self):
+        self.use(SOURCE_EDIT)
+        blocked = self.ws.send(self.chat, REQUEST)
+        self.repo.git("rm", "-q", PROTECTED, cwd=Path(blocked["checkout"]))
+        try:
+            question = self.ws.send(self.chat, "continue")["question"]
+        except Stop as exc:  # A protected file is refused before anybody is asked, and named.
+            question = str(exc)
+        self.assertNotIn("(changed)", question)
+
+    def test_the_question_has_its_two_buttons_at_the_top(self):
+        try:
+            from streamlit.testing.v1 import AppTest
+        except ImportError:
+            self.skipTest("needs Streamlit")
+        self.staged_beyond()
+        with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
+            page = AppTest.from_file(str(Path(view.__file__).parent / "app.py"), default_timeout=60).run()
+            page.button(key="open-" + self.ws.conversation(self.chat)["project"]).click().run()
+            self.assertEqual([e.value for e in page.exception], [])
+            self.assertEqual([b.label for b in page.button if (b.key or "").startswith("scope-")], ["Yes, add them", "No"])
+
+    def test_any_other_answer_leaves_the_stopped_run_as_it_was(self):
+        for answer in ("no", "yes, and also add a helper"):
+            with self.subTest(answer):
+                blocked, asked = self.staged_beyond()
+                self.assertEqual(asked["status"], "needs_input")
+                self.ws.send(self.chat, answer)
+                self.stopped_as_before(blocked)
+                self.assertEqual(self.ws.send(self.chat, "continue")["status"], "needs_input")  # Asked again, not refused.
+                self.chat = self.ws.create_conversation(self.ws.conversation(self.chat)["project"])["id"]
+
+    def test_a_yes_covers_only_the_candidate_that_was_shown(self):
+        blocked, asked = self.staged_beyond()
+        self.stage_in_checkout(blocked, SOURCE, AFTER + "# changed after the question\n")
+        with self.assertRaisesRegex(Stop, "changed after the question"):
+            self.ws.send(self.chat, "yes")
+        self.stopped_as_before(blocked)
+        again = self.ws.send(self.chat, "continue")
+        self.assertNotEqual(again["scope_review"]["digest"], asked["scope_review"]["digest"])
+
+    def test_a_second_file_is_a_second_question(self):
+        blocked, _ = self.staged_beyond("tests/data_one.py", "ONE = 1\n")
+        pending = self.ws.send(self.chat, "yes")
+        self.stage_in_checkout(blocked, "tests/data_two.py", "TWO = 2\n")
+        self.assertEqual(pending["plan"]["paths"], ["labels.py", "tests/data_one.py"])
+        # The first yes says nothing about the second file: whatever is asked or refused next, it is not in the plan.
+        try:
+            self.ws.send(self.chat, "continue")
+        except Stop as exc:
+            self.assertIn("outside the plan", str(exc))
+        run = self.ws.view(self.chat)["turns"][-1]["run"]
+        self.assertEqual(run["plan"]["paths"], ["labels.py", "tests/data_one.py"])
+        self.assert_nothing_ran(run)
+
+    def test_a_file_no_plan_may_name_is_refused_and_changes_nothing(self):
+        self.use(SOURCE_EDIT)
+        blocked = self.ws.send(self.chat, REQUEST)
+        self.stage_in_checkout(blocked, "elsewhere/notes.txt", "outside the write scope\n")
+        with self.assertRaisesRegex(Stop, "Staged changes extend outside the plan: elsewhere/notes.txt"):
+            self.ws.send(self.chat, "continue")
+        self.stopped_as_before(blocked)
 
     def test_a_dirty_checkout_is_refused_and_the_blocker_stays(self):
         blocked = self.reviewed_offline()

@@ -3,10 +3,12 @@
 Reading a command certifies nothing. It says where unittest discovery would look, which tracked test files it
 would not reach, and what to correct. Only a run shows what was collected, and classify() names what a run showed.
 """
+import ast
 from fnmatch import fnmatch
 from pathlib import PurePosixPath
 import re
 
+from .core import pytest_command
 from .verification import _discovery, discovered_module, measures_inventory, test_module
 
 # What one run of a check showed. Only the first two are evidence that its tests pass.
@@ -24,6 +26,7 @@ RESULTS = {
     "not_started": "Could not run",
 }
 VERIFIED = ("passed", "passed_with_skips")
+_TEMPLATE = re.compile(r"^\s*(?:\{%|\{\{)|\b(?:import|from|class|def)\s+\{\{", re.M)
 _LOADER = re.compile(r"unittest\.loader\.(?:_FailedTest|ModuleImportFailure|LoadTestsFailure)\.")
 
 
@@ -88,6 +91,153 @@ def test_files(files, *patterns):
     patterns = [p for p in patterns if p.strip("*") not in ("", ".py")]  # "*.py" names every file, not the tests.
     return sorted(p for p in files if test_module(p) or p.endswith(".py") and any(
         fnmatch(PurePosixPath(p).name, pattern) for pattern in patterns))
+
+
+def holds_tests(source):
+    """(tests written for another runner, unittest tests, a load_tests function, classes a run must show): what a test file
+    seems to hold. A class is in doubt when only its base says whose it is: once unittest ran the file, it did or did not appear.
+
+    Read, not imported, so in doubt it says yes: a wrong yes asks the owner for a check, a wrong no hides a gap."""
+    try:
+        todo = list(ast.parse(source).body)
+    except (SyntaxError, ValueError, RecursionError):
+        # Another version's syntax holds tests. A template to fill in is no program for any of them.
+        return False, "test" in source and not _TEMPLATE.search(source), False, ()
+    doubt, defined = [], {node.name for node in todo if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    functions, other, cases, loads = (ast.FunctionDef, ast.AsyncFunctionDef), False, False, False
+    while todo:
+        node = todo.pop()
+        if isinstance(node, functions):
+            loads |= node.name == "load_tests"
+            other |= node.name.startswith("test")
+        elif isinstance(node, ast.ClassDef):
+            tests = any(isinstance(item, functions) and item.name.startswith("test") for item in ast.walk(node))
+            bases = [ast.unparse(base) if hasattr(ast, "unparse") else ast.dump(base) for base in node.bases]
+            if not bases or bases in (["object"], [ast.dump(ast.Name("object", ast.Load()))]):
+                other |= tests and node.name.startswith("Test")
+            else:
+                if tests and node.name.startswith("Test"):
+                    doubt.append(node.name)
+                cases |= tests or "test" in " ".join([node.name, *bases]).lower()
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
+            other |= node.value.id in defined and any(isinstance(t, ast.Name) and t.id.startswith("test") for t in node.targets)
+        else:  # A test inside an if, a try or a with of the module.
+            todo.extend(child for child in ast.iter_child_nodes(node) if isinstance(child, (ast.stmt, ast.ExceptHandler)))
+    return other, cases, loads, tuple(sorted(doubt))
+
+
+def _also_ran(checks, rows, files):
+    """(files whose unittest tests, files whose every test) selected checks beside the measured suite ran, as they reported."""
+    plain, others, named = set(), set(), [path for path in files if path.endswith(".py")]
+    for check in checks:
+        row = rows.get(check.name) or {}
+        if check.kind != "behavioral" or row.get("code") != 0 or row.get("error"):
+            continue
+        found = discovery(check.argv, files)
+        selected = any(arg.startswith("-k") or "::" in arg for arg in check.argv)  # What a selection left out, nobody ran.
+        if found:
+            if row.get("tests_run") and not selected:
+                plain.update(found["reached"])
+            continue
+        argv = list(check.argv)
+        if pytest_command(argv):
+            # pytest itself names the files it ran. One that left tests out by a selection or a setting is not taken for them.
+            if not row.get("tests_deselected") and not selected:
+                others.update(row.get("pytest_files", ()))
+            continue
+        module = argv[argv.index("-m") + 1:][:1] if "-m" in argv[:3] else []
+        if module and (module != ["unittest"] or not row.get("tests_run") or selected):
+            continue  # A tool that only reads the files runs no test of theirs.
+        # The project's own command counts for the files and folders it names, and for no other.
+        places = [str(PurePosixPath(arg)) for before, arg in zip(argv[:-1], argv[1:])
+                  if not arg.startswith("-") and (module or not before.startswith("-"))]
+        (plain if module else others).update(p for p in named if any(p == place or place != "." and _below(p, place) for place in places))
+    return plain | others, others
+
+
+def unrun(claim, checks, rows, files, checkout):
+    """The files whose tests no check ran, beside a measured suite. A program error only they would find goes unseen.
+
+    A check that says which tests it chose leaves unittest files out on purpose. Tests of another runner are never its choice.
+    What a project's own command runs is known only for the paths it names, and pytest reports its files itself. Without a measured suite nothing is said here: the
+    claim itself then says that the suite was not shown to pass."""
+    rows = {row["name"]: row for row in rows}
+    measured = _measured(checks, rows)
+    if claim["claim"] not in ("full", "partial", "focused") or not measured:
+        return []
+    ran, others = _also_ran(checks, rows, files)
+    tests, reached = _reached(measured, files, skipped=True)  # A check that finds them all skipped is not missing.
+    found = []
+    for path in sorted(set(tests) - others):
+        try:
+            source = (checkout / path).read_text("utf-8", "replace")
+        except OSError:
+            found.append(path)
+            continue
+        other, cases, loads, doubt = holds_tests(source)
+        ours = path in reached or path in ran
+        if path in reached:  # unittest ran the file. What it did not take from it is another runner's.
+            names = [name + "." for _, row in measured for name in row["unittest_outcomes"]]
+            other |= any(not any(f".{name}." in ran_as or f".{name})" in ran_as for ran_as in names) for name in doubt)
+        if other and not (ours and loads) or cases and not ours and claim["claim"] != "focused":
+            found.append(path)
+    return found
+
+
+EVERY_CHANGE = "Every implementation change."  # A check's own applies_when that says so, as RockFlow writes it.
+
+
+def completing(selected, optional, files, checkout, any_occasion=False):
+    """The optional checks that would run tests no selected check runs, by their commands alone. Whether they did, unrun()
+    says. One whose owner states another occasion, a release say, is never run by this: any_occasion only names them."""
+    tests = test_files(files, *(_discovery(check.argv)["pattern"] for check in selected if measures_inventory(check)))
+    optional = [check for check in optional if check.kind == "behavioral" and (
+        any_occasion or check.applies_when in ("", EVERY_CHANGE))
+                and not check.exclusive_group and not check.ui_probe]
+    if not optional or not any(measures_inventory(check) for check in selected):
+        return []
+    kinds = {}
+    for path in tests:
+        try:
+            kinds[path] = holds_tests((checkout / path).read_text("utf-8", "replace"))
+        except OSError:
+            continue
+
+    def would(check):
+        if not pytest_command(check.argv):
+            return dict(code=0, tests_run=1)
+        places = [str(PurePosixPath(arg)) for arg in check.argv[1:] if not arg.startswith("-")]
+        there = [path for path in files if path.endswith(".py") and any(path == place or _below(path, place) for place in places)]
+        return dict(code=0, tests_run=1, pytest_files=there or tests)
+
+    def missing(checks):
+        plain, others = _also_ran(checks, {check.name: would(check) for check in checks}, files)
+        return {path for path, (other, cases, loads, doubt) in kinds.items() if path not in others and (
+            (other or doubt) and not (path in plain and loads) or cases and path not in plain)}
+
+    left = missing(selected)  # Each is judged alone: settings can make one leave out what it seems to run, and the other not.
+    return [check for check in optional if missing([*selected, check]) != left]
+
+
+def _measured(checks, rows):
+    return [(c, rows[c.name]) for c in checks if c.kind == "behavioral" and not c.ui_probe and c.name in rows
+            and rows[c.name]["code"] == 0 and not rows[c.name].get("error")
+            and rows[c.name].get("result") not in ("incomplete_collection", "incomplete_output")
+            and measures_inventory(c) and rows[c.name].get("inventory_complete")]
+
+
+def _reached(measured, files, skipped=False):
+    """(every test file, those a test ran from). A skipped test did not run; skipped counts it all the same."""
+    reached = set()
+    tests = test_files(files, *(_discovery(check.argv)["pattern"] for check, _ in measured))
+    for check, row in measured:
+        names = [name for name, case in row.get("unittest_outcomes", {}).items()
+                 if skipped or not case["status"].startswith("skipped")]
+        for path in tests:
+            module = discovered_module(check, path)
+            if module and any(name.startswith(module + ".") for name in names):
+                reached.add(path)
+    return tests, reached
 
 
 def best_start(files, pattern="test*.py", preferred="."):
@@ -228,16 +378,10 @@ def coverage(checks, rows, files, first_suite=()):
     ran = [(c, rows[c.name]) for c in checks if c.kind == "behavioral" and not c.ui_probe and c.name in rows
            and rows[c.name]["code"] == 0 and not rows[c.name]["error"]
            and rows[c.name].get("result") not in ("incomplete_collection", "incomplete_output") and not failed]
-    measured = [(c, row) for c, row in ran if measures_inventory(c) and row.get("inventory_complete")]
+    measured = _measured(checks, rows) if not failed else []
     unreached = []
     if measured:
-        reached = set()
-        tests = test_files(files, *(_discovery(check.argv)["pattern"] for check, _ in measured))
-        for check, row in measured:
-            for path in tests:
-                module = discovered_module(check, path)
-                if module and any(name.startswith(module + ".") for name in row.get("unittest_outcomes", ())):
-                    reached.add(path)
+        tests, reached = _reached(measured, files)
         unreached = [p for p in tests if p not in reached]
         claim = "partial" if unreached else "full"
     elif any(row.get("tests_run") for _, row in ran):

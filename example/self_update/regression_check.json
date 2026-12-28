@@ -13,7 +13,9 @@
       "name": "dashboard page",
       "paths": ["rockflow/dashboard/app.py", "rockflow/dashboard/style.css", "rockflow/dashboard/appearance.css"],
       "tests": [
+        "tests/test_behavior_questions.py",
         "tests/test_correctable_proof.py",
+        "tests/test_correction_limit.py",
         "tests/test_dashboard_app.py",
         "tests/test_dashboard_header.py",
         "tests/test_dashboard_launcher.py",
@@ -27,10 +29,12 @@
         "tests/test_release.py",
         "tests/test_removed_behavior.py",
         "tests/test_requested_checks.py",
+        "tests/test_resume_blocked.py",
         "tests/test_settings.py",
         "tests/test_trash.py",
         "tests/test_two_projects.py",
         "tests/test_ui_observations.py",
+        "tests/test_unrun_tests.py",
         "tests/test_verification_workflow.py"
       ],
       "unaffected": [

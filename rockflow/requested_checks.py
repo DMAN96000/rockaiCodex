@@ -128,8 +128,14 @@ def _scope_confirmed(state):
 
 
 def answers_keep_examples(state):
-    """No answer, the bound scope choice, or answers that state exactly the request's examples again and nothing else."""
+    """No answer, the bound scope choice, or answers that state exactly the request's examples again and nothing else.
+
+    What was said to the question about the tests counts by what it led to: the behaviors then confirmed."""
     answers = state.get("answers")
+    asked = requested_examples(state.get("request"))
+    confirmed = [row["value"] for row in state.get("confirmed_behaviors") or () if "value" in row]
+    if isinstance(answers, list) and asked and all(row["expected"] in confirmed for row in asked):
+        answers = [row for row in answers if not (isinstance(row, dict) and row.get("about") == "tests")]
     if answers == []:
         return True
     if _scope_confirmed(state):

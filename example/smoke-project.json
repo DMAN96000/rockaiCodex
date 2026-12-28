@@ -1,7 +1,7 @@
 {
   "repo": "app",
   "storage": "runs",
-  "base": "main",
+  "base": "main", "ask_about_tests": false,
   "read": ["arithmetic.py", "test_arithmetic.py", "test_double_examples.py", "double_examples.json"],
   "write": ["arithmetic.py"],
   "adapter": "rockflow.subprocess_adapter:SubprocessModel",

@@ -10,7 +10,7 @@ from example.dashboard import scripted
 from rockflow.core import Stop
 from rockflow.dashboard import board
 from rockflow.git import GitRepo
-from rockflow.workspace import RUNNER, STOPPED
+from rockflow.workspace import RUNNER, STOPPED, chat_state
 from test_project_board import FAST, Cards, Page as _Page
 
 
@@ -35,7 +35,7 @@ class Trash(Kept):
         self.ws.send(key, scripted.REPEATS)  # It asks which repeats count.
         before, card = self.everything(), self.card()
         self.assertEqual((card["state"], len(card["waiting"])), ("needs", 1))
-        self.assertEqual(self.ws.trash(key, runner=self.runner), "trashed")
+        self.ws.trash(key, runner=self.runner)
         card = self.card()
         self.assertEqual((card["state"], card["waiting"], card["more"]), ("idle", [], 0))
         self.assertEqual(board.headline([card]), "Nothing needs you, and nothing is running")
@@ -77,35 +77,85 @@ class Trash(Kept):
         self.runner.start(self.ws, running, scripted.ASK)
         while not arrived:
             pass
-        self.assertEqual(self.ws.trash(old, runner=self.runner), "trashed")
+        self.ws.trash(old, runner=self.runner)
         self.assertEqual(([job["conversation"] for job in self.runner.jobs()], self.card()["waiting"]), ([running], []))
         self.gate.set()
         self.assertTrue(self.runner.wait(60))
         self.assertEqual(self.ws.view(running)["turns"][-1]["status"]["key"], "answered")
         self.assertTrue(self.ws.conversation(old)["trashed"])
 
-    def test_a_running_task_is_stopped_first_and_stays_in_the_trash(self):
+    def test_a_running_task_has_to_be_stopped_and_over_first(self):
         arrived, key = self.held(), self.chat()
         self.runner.start(self.ws, key, scripted.ASK)
         while not arrived:
             pass
-        self.assertEqual(self.ws.trash(key, runner=self.runner), "stopping")
-        self.assertTrue(self.runner.jobs()[0]["stopping"])
+        with self.assertRaisesRegex(Stop, "Stop it first"):
+            self.ws.trash(key, runner=self.runner)
+        self.assertFalse(self.runner.jobs()[0].get("stopping"))  # Asking did not stop it.
+        self.assertTrue(self.runner.stop(key))
+        with self.assertRaisesRegex(Stop, "still stopping"):
+            self.ws.trash(key, runner=self.runner)
+        self.assertFalse(self.ws.conversation(key).get("trashed"))
         self.gate.set()
         self.assertTrue(self.runner.wait(60))
         self.assertEqual(self.runner.errors.get(key, STOPPED), STOPPED)
-        self.assertTrue(self.ws.conversation(key)["trashed"])  # The end of the task does not bring it back.
+        self.ws.trash(key, runner=self.runner)
+        self.assertTrue(self.ws.conversation(key)["trashed"])
         self.assertEqual(self.card()["state"], "idle")
 
-    def test_a_message_that_waits_for_its_turn_is_taken_back(self):
+    def test_a_click_on_an_old_page_does_not_touch_newer_work(self):
+        """The page showed an answered turn. The chat has a new one since: first while it runs, then when it has ended."""
+        key = self.chat()
+        self.ws.send(key, scripted.ASK)
+        shown = chat_state(self.ws.conversation(key))
+        arrived = self.held()
+        self.runner.start(self.ws, key, "Look?")
+        while not arrived:
+            pass
+        with self.assertRaisesRegex(Stop, "Stop it first"):
+            self.ws.trash(key, runner=self.runner, shown=shown)
+        self.assertFalse(self.runner.jobs()[0].get("stopping"))
+        self.gate.set()
+        self.assertTrue(self.runner.wait(60))
+        self.assertNotEqual(chat_state(self.ws.conversation(key)), shown)
+        with self.assertRaisesRegex(Stop, "gone on since"):
+            self.ws.trash(key, runner=self.runner, shown=shown)
+        self.assertFalse(self.ws.conversation(key).get("trashed"))
+        self.ws.trash(key, runner=self.runner, shown=chat_state(self.ws.conversation(key)))
+        self.assertTrue(self.ws.conversation(key)["trashed"])
+
+    def test_a_click_from_before_an_answer_does_not_put_the_answered_task_away(self):
+        """The question was answered in another window. It is the same turn, and it is not what the page showed."""
+        key, _ = self.change()
+        shown = chat_state(self.ws.conversation(key))
+        self.ws.refresh_index(key)  # What every answer, Continue and Accept ends with.
+        with self.assertRaisesRegex(Stop, "gone on since"):
+            self.ws.trash(key, runner=self.runner, shown=shown)
+
+    def test_an_old_stop_does_not_reach_a_newer_task_of_the_chat(self):
+        arrived, key = self.held(), self.chat()
+        self.runner.start(self.ws, key, "Look?")
+        while not arrived:
+            pass
+        self.assertFalse(self.runner.stop(key, self.runner.jobs()[0]["id"] - 1))
+        self.assertFalse(self.runner.jobs()[0].get("stopping"))
+        self.assertTrue(self.runner.stop(key, self.runner.jobs()[0]["id"]))
+        self.gate.set()
+        self.assertTrue(self.runner.wait(60))
+
+    def test_a_message_that_waits_for_its_turn_is_not_dropped(self):
         self.fresh("herb-garden")
         self.held()
         for project in ("pantry-planner", "reading-room"):
             self.runner.start(self.ws, self.chat(project), "Look?")
         waiting = self.chat("herb-garden")
         self.runner.start(self.ws, waiting, "Look?")
-        self.assertEqual(self.ws.trash(waiting, runner=self.runner), "taken back")
-        self.assertNotIn(waiting, [job["conversation"] for job in self.runner.jobs()])
+        with self.assertRaises(Stop):
+            self.ws.trash(waiting, runner=self.runner)
+        self.assertIn(waiting, [job["conversation"] for job in self.runner.jobs()])
+        self.assertTrue(self.runner.cancel(waiting))  # Take it back, its own step.
+        self.ws.trash(waiting, runner=self.runner)
+        self.assertTrue(self.ws.conversation(waiting)["trashed"])
 
     def test_a_project_still_counts_trashed_chats_when_its_settings_are_changed(self):
         key = self.chat()
@@ -165,26 +215,25 @@ class Pages(_Page):
         self.press("trash-more")
         self.assertEqual(sorted(self.keys("restore-")), sorted(f"restore-{key}" for key in chats))
 
-    def test_the_open_chat_that_works_is_left_for_another_one(self):
-        other = self.chat()
-        self.ws.send(other, scripted.ASK)
+    def test_the_open_chat_that_works_offers_stop_and_not_the_trash(self):
         arrived, key = self.held(), self.chat()
         RUNNER.start(self.ws, key, "Look?")
         while not arrived:
             pass
         self.show()
         self.press("open-pantry-planner")
-        self.press("panel-trash")
-        self.assertEqual(self.at.session_state["conversation"], other)
+        self.assertTrue(self.button("panel-trash").disabled)
+        self.assertFalse(self.button("panel-stop").disabled)
 
-    def test_the_page_says_that_a_waiting_message_was_taken_back(self):
-        with patch.object(RUNNER, "cancel", return_value=True):
-            key = self.chat()
-            self.assertEqual(self.ws.trash(key), "taken back")
-            self.ws.restore(key)
-            self.show()
-            self.press(f"trash-{key}")
-        self.assertIn("message had not started", " ".join(item.value for item in self.at.toast))
+    def test_a_click_that_was_drawn_before_the_chat_went_on_is_refused(self):
+        key = self.chat()
+        self.ws.send(key, scripted.ASK)
+        self.show()
+        self.press("open-pantry-planner")
+        self.ws.send(key, scripted.REPEATS)  # In another window.
+        self.press("panel-trash")
+        self.assertFalse(self.ws.conversation(key).get("trashed"))
+        self.assertIn("gone on since", " ".join(item.value for item in self.at.toast))
 
     def test_a_chat_is_trashed_while_another_task_of_the_project_works(self):
         old, newer = self.waiting()

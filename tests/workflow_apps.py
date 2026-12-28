@@ -163,7 +163,7 @@ def create(root, *, harness=True, corrections=2):
         if harness:
             check.update(regression_cases=app["cases"], case_test_class=app["klass"])
         config = root / f"{name}.json"
-        save(config, {"repo": name, "storage": f"{name}.runs", "base": "main", "read": ["*"],
+        save(config, {"repo": name, "storage": f"{name}.runs", "base": "main", "ask_about_tests": False, "read": ["*"],
                       "write": [app["source"], app["cases"]] if harness else [app["source"]],
                       "corrections": corrections, "adapter": "workflow_apps:AppModel", "model_options": {},
                       "checks": [check]})

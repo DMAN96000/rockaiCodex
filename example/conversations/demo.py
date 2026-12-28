@@ -50,7 +50,7 @@ def setup(root, live=False, model_config=None):
                                    argv=["{python}", str(HERE / "tracker_checks.py"), suite]))
         if name == "tranche":
             checks.append(dict(name="tranche", kind="behavioral", argv=["{python}", str(HERE / "tranche_checks.py")]))
-        save(config, dict(repo=name, storage=name + "-runs", base="main", read=["*.py", "*.csv", "*.json"],
+        save(config, dict(repo=name, storage=name + "-runs", base="main", ask_about_tests=False, read=["*.py", "*.csv", "*.json"],
                           write=[{"tracker": "tracker.py", "history": "history.csv", "tranche": "reviewer.py"}[name]],
                           checks=checks, adapter=adapter, model_options=model_options))
         configs[name] = config

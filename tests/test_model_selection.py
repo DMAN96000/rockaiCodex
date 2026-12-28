@@ -134,6 +134,7 @@ class ModelSelectionTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(main(["--config", str(self.config), "register", str(app), "--model-config", str(adapter),
                                    "--python", sys.executable]), 0)
+        save(self.config, dict(load(self.config), ask_about_tests=False))  # What is asked before a test: test_behavior_questions.
         self.script = Script()
         self.adapter = Choosable(self.script)
         mock = patch("rockflow.conversation.load_model", side_effect=lambda *args: self.adapter)
@@ -163,6 +164,48 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertEqual(self.turn()["model_choice"], {"mode": "manual", **BIRCH})
         self.assertEqual(self.run_record(state["id"])["model_selection"]["deployment"], "birch-std-r4")
         self.assertIsNone(getattr(self.adapter, "entry"))  # The project adapter itself was never rebound.
+
+    def test_a_reviewer_of_its_own_answers_only_the_review_and_is_recorded(self):
+        for choice in (MANUAL, AUTOMATIC):
+            with self.subTest(choice["mode"]):
+                self.script.log.clear()
+                state = self.send("--new Add support for zero at the boundary", dict(choice, reviewer=MINI) if choice is MANUAL else
+                                  dict(choice, questions=BIRCH, reviewer=MINI))
+                self.assertEqual(state["status"], "ready", state.get("error"))
+                self.assertEqual({name for role, name in self.script.log if role == "review"}, {"Birch Mini"})
+                self.assertEqual({name for role, name in self.script.log if role != "review"}, {"Birch"})
+                self.assertEqual({call["model"] for call in state["review_calls"]}, {"Birch Mini"})
+                self.assertEqual(state["model_selection"]["reviewer"], MINI)
+
+    def test_a_question_has_no_reviewer(self):
+        state = self.send("Why is zero rejected?", dict(MANUAL, reviewer=MINI))
+        self.assertEqual((state["status"], {name for _, name in self.script.log}), ("analyzed", {"Birch"}))
+        self.assertNotIn("reviewer", state["model_selection"])
+
+    def test_a_new_verification_keeps_the_model_when_only_its_reviewer_is_gone(self):
+        old = self.send("Add support for zero at the boundary", dict(MANUAL, reviewer=MINI))
+        self.adapter.capabilities = lambda: {"api_types": [BIRCH["api_type"]]}
+        with patch.object(Choosable, "for_model", autospec=True, side_effect=self.only_birch(Choosable.for_model)):
+            state = self.send("revalidate")
+        self.assertNotEqual(state["id"], old["id"])
+        self.assertEqual(state["model_selection"], {"mode": "manual", **BIRCH})
+        self.assertEqual(state["revalidated_from"]["reviewer_not_available"], "Birch Mini")
+        self.assertNotIn("model_not_available", state["revalidated_from"])
+
+    @staticmethod
+    def only_birch(actual):
+        def choose(adapter, entry):
+            if entry["name"] != "Birch":
+                raise Stop("Fictional: this connection no longer has that model.")
+            return actual(adapter, entry)
+        return choose
+
+    def test_a_reviewer_the_connection_cannot_run_is_refused_before_anything_is_recorded(self):
+        self.adapter.capabilities = lambda: {"api_types": [BIRCH["api_type"]]}
+        with self.assertRaisesRegex(Stop, "cannot run.*Reviewer in Settings.*already started.*revalidate"):
+            self.send("Add support for zero at the boundary", dict(MANUAL, reviewer=dict(MINI, api_type="fictional")))
+        self.assertEqual(self.script.log, [])
+        self.assertFalse((self.session / "current.json").exists())
 
     def test_automatic_routes_questions_and_changes_to_their_models(self):
         analyzed = self.send("Why is zero rejected?", AUTOMATIC)
@@ -195,20 +238,20 @@ class ModelSelectionTests(unittest.TestCase):
         self.assertFalse(list(runs.iterdir()) if runs.exists() else [])
 
     def test_review_still_blocks_a_selected_model_and_recovery_keeps_that_model(self):
-        self.script.blocks = 3  # Default corrections allow three attempts.
+        self.script.blocks = 5  # Default corrections allow five attempts.
         blocked = self.send("Add support for zero at the boundary", MANUAL)
         self.assertEqual(blocked["status"], "blocked")
-        self.assertEqual([a["review"]["verdict"] for a in blocked["attempts"]], ["block"] * 3)
+        self.assertEqual([a["review"]["verdict"] for a in blocked["attempts"]], ["block"] * 5)
         self.assertEqual(self.repo.head("main"), self.original)
         self.assertEqual(self.repo.head(blocked["branch"]), self.original)  # No candidate commit.
         self.script.log.clear()
         recovered = self.send("continue", {"mode": "manual", **LARGE})  # A new pick does not move a pending task.
         self.assertEqual(recovered["status"], "ready", recovered.get("error"))
-        self.assertEqual((recovered["id"], len(recovered["attempts"])), (blocked["id"], 4))  # The same run went on.
+        self.assertEqual((recovered["id"], len(recovered["attempts"])), (blocked["id"], 6))  # The same run went on.
         self.assertEqual({name for _, name in self.script.log}, {"Birch"})
         self.assertEqual(recovered["model_selection"], {"mode": "manual", **BIRCH})
         assessments = recovered["attempts"][-1]["review"]["assessments"]
-        self.assertEqual([a["id"] for a in assessments], ["F1", "F2", "F3"])
+        self.assertEqual([a["id"] for a in assessments], ["F1", "F2", "F3", "F4", "F5"])
         self.assertTrue(all(a["resolved"] for a in assessments))
 
     def test_answer_resumes_with_the_model_the_task_started_with(self):

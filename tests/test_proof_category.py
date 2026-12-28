@@ -116,7 +116,7 @@ class EngineTests(unittest.TestCase):
             base = repo.head("main")
             check = {"name": "regression", "kind": "behavioral", "baseline": True,
                      "argv": ["{python}", "-m", "unittest", "discover", "-s", "tests"]}
-            settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*"],
+            settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*"],
                                        "corrections": 0, "checks": [check]}, root)
             engine = Engine(settings, ScriptedStyleModel(), LocalRunner())
             pending = engine.change("Make the order summary easier to scan")

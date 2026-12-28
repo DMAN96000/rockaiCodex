@@ -3,16 +3,20 @@
 A fictional subprocess runner stands in for a provider that fails its first calls. The engine, Git and the
 adapter are real; no real model or provider is called, and the waits between retries are recorded, not slept.
 """
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 import json
 from pathlib import Path
 import shutil
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
 from rockflow import capacity, core
+from rockflow.capacity import DEFAULTS, SHARED, Capacity
 from rockflow.core import LocalRunner, Settings, TemporaryFailure
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
@@ -67,7 +71,7 @@ class Project(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def settings(self, retries=None, model_options=None):
-        raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": 0, "checks": []}
+        raw = {"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*"], "corrections": 0, "checks": []}
         if retries is not None:
             raw["budgets"] = {"temporary_retries": retries}
         if model_options:
@@ -139,6 +143,206 @@ class Recovery(Project):
                 self.assertEqual(state["status"], "ready", state.get("error"))
                 self.assertEqual(self.waits, [2])
                 self.assertEqual(state["model_retries"][0]["status_code"], status)
+
+
+class AskedToWait(Project):
+    """What the provider says about when to come back, on a failure that is retried."""
+
+    def after(self, delay, **options):
+        return self.run_with_provider(dict(count=1, roles=["plan"], fields={"status_code": 503, "retry_after": delay}), **options)
+
+    def test_a_longer_stated_wait_is_kept_to(self):
+        for delay, waits in ((40, [40]), ("40", [40]), (1, [2]), ("soon", [2]), (-5, [2])):
+            with self.subTest(delay):
+                self.waits.clear()
+                (self.root / "failed.count").unlink(missing_ok=True)
+                state = self.after(delay)
+                self.assertEqual(state["status"], "ready", state.get("error"))
+                self.assertEqual(self.waits, waits)
+                self.assertEqual(self.calls(), ["plan", "plan", "plan", "implement", "review"])
+                self.assertNotIn("retry_at", state)
+
+    def test_a_date_is_read_like_seconds(self):
+        when = datetime.now(timezone.utc) + timedelta(seconds=45)
+        self.after(format_datetime(when, usegmt=True))
+        self.assertEqual(len(self.waits), 1)
+        self.assertTrue(40 <= self.waits[0] <= 46, self.waits)
+
+    def test_a_wait_longer_than_rockflow_waits_stops_with_the_earliest_time(self):
+        state = self.run_with_provider(dict(count=1, roles=["review"], fields={"status_code": 503, "retry_after": 120}))
+        self.assertEqual((state["status"], self.waits), ("blocked", []))
+        self.assertEqual(self.calls(), ["plan", "plan", "implement", "review"])  # Not one request more.
+        self.assertIn("asked to wait until " + state["retry_at"], state["error"])
+        self.assertEqual(state["model_retries"][-1]["outcome"], "later")
+        self.assertIn("asked to wait longer than RockFlow waits by itself", bundle(state, run_directory=self.directory))
+        with self.assertRaisesRegex(core.Stop, "asked to wait: resume after"):  # Continue does not come back early.
+            self.engine.resume_blocked(state["id"])
+        self.assertEqual(self.engine.status(state["id"])["status"], "blocked")
+        self.assert_no_secret(state)
+        with patch.object(Engine, "check_retry_time", staticmethod(lambda state: None)):  # Two minutes later.
+            again = self.engine.resume_blocked(state["id"])
+        self.assertEqual(again["status"], "ready", again.get("error"))
+        self.assertNotIn("retry_at", again)
+
+    def test_a_permanent_failure_with_a_stated_wait_is_not_retried(self):
+        state = self.run_with_provider(dict(count=1, roles=["plan"], fields={"status_code": 401, "retry_after": 1}))
+        self.assertEqual((state["status"], self.waits, len(self.calls())), ("blocked", [], 1))
+
+
+class ShortRateLimit(Project):
+    """A rate limit is sat out inside the run only when the provider says for how long, and that is short."""
+
+    def limited(self, delay=20, count=1, roles=("implement",), **options):
+        (self.root / "failed.count").unlink(missing_ok=True)
+        self.waits.clear()
+        SHARED._holds.clear()
+        return self.run_with_provider(dict(count=count, roles=list(roles), fields={"status_code": 429, "retry_after": delay}), **options)
+
+    def test_a_short_stated_wait_is_sat_out_and_only_the_failed_call_sent_again(self):
+        state = self.limited()
+        self.assertEqual((state["status"], self.waits), ("ready", [20]), state.get("error"))
+        self.assertEqual(self.calls(), ["plan", "plan", "implement", "implement", "review"])
+        self.assertEqual((len(self.calls("edit_start")), len(state["attempts"])), (1, 1))
+        self.assertNotIn("retry_at", state)
+        failed, recovered = state["model_retries"]
+        self.assertEqual((failed["cause"], failed["wait_seconds"], failed["outcome"], recovered["outcome"]),
+                         ("rate_limit", 20, "retried", "recovered"))
+        self.assertIn("cause: rate_limit (HTTP 429) | waited 20 s | retried", bundle(state, run_directory=self.directory))
+        waits = [event.get("waiting_for") for event in self.events if event["stage"] in ("waiting", "waited")]
+        self.assertEqual(waits, ["provider_wait", None])
+        self.assert_no_secret(state)
+
+    def test_the_tries_count_against_the_same_limit_and_then_the_run_stops_with_the_time(self):
+        for retries, sent in ((0, 1), (1, 2), (2, 3)):
+            with self.subTest(retries):
+                state = self.limited(count=99, retries=retries)
+                self.assertEqual((state["status"], state["failure_category"]), ("blocked", "rate_limit"))
+                self.assertEqual((self.calls().count("implement"), len(self.waits)), (sent, retries))
+                self.assertIn("retry_at", state)
+        with self.assertRaisesRegex(core.Stop, "resume after"):
+            self.engine.retry(state["id"])
+
+    def test_a_long_or_unstated_wait_stops_at_once(self):
+        for delay in (61, None, "soon"):
+            with self.subTest(delay):
+                state = self.limited(delay)
+                self.assertEqual((state["failure_category"], self.waits, self.calls().count("implement")), ("rate_limit", [], 1))
+        SHARED.configure(dict(DEFAULTS, automatic_wait_seconds=90))
+        self.addCleanup(SHARED.configure, DEFAULTS)
+        self.assertEqual((self.limited(61)["status"], self.waits), ("ready", [61]))
+        SHARED.configure(dict(DEFAULTS, automatic_wait_seconds=0))
+        self.assertEqual((self.limited(1)["status"], self.waits), ("blocked", []))
+
+    def test_a_stop_during_the_wait_sends_nothing_more(self):
+        asked = threading.Event()
+
+        def during(seconds):
+            asked.set()
+            core.checkpoint()
+
+        with patch.object(Engine, "pause", staticmethod(during)), core.stoppable(asked):
+            state = self.limited()
+        self.assertNotEqual(state["status"], "ready")
+        self.assertEqual(self.calls().count("implement"), 1)
+
+    def test_another_task_on_the_same_connection_waits_too_and_no_other_does(self):
+        clock, told = [0.0], []
+        shared = Capacity(clock=lambda: clock[0], poll=0.01)
+        worker = threading.Thread(target=shared.hold, args=("one", 30))
+        worker.start()
+        worker.join()
+        with shared.model(10, told.append, "another"):
+            self.assertEqual(told, [])
+        threading.Timer(0.1, lambda: clock.__setitem__(0, 31.0)).start()
+        with shared.model(10, told.append, "one"):
+            self.assertEqual((told, clock[0]), (["provider_wait", None], 31.0))
+
+
+class ReportedLimits(unittest.TestCase):
+    """What a provider says is left, and what the owner states for one model, pace requests before they are sent."""
+
+    def setUp(self):
+        self.now, self.told = [0.0], []
+        self.shared = Capacity(clock=lambda: self.now[0], poll=0.01)
+
+    def send(self, size=20, source="one", name=None, until=None):
+        self.told.clear()
+        if until is not None:
+            threading.Timer(0.05, lambda: self.now.__setitem__(0, until)).start()
+        with self.shared.model(size, self.told.append, source, name):
+            return list(self.told), self.now[0]
+
+    def test_nothing_is_sent_to_a_spent_connection_until_its_limit_starts_again(self):
+        self.shared.reported("one", dict(requests_remaining=1, tokens_remaining=100, reset_seconds=20))
+        self.assertEqual(self.send(), ([], 0.0))
+        self.assertEqual(self.send(source="two"), ([], 0.0))
+        self.assertEqual(self.send(until=21.0), (["provider_wait", None], 21.0))
+        self.shared.reported("one", dict(tokens_remaining=5, reset_seconds=20))
+        self.assertEqual(self.send(8), ([], 21.0))
+        self.assertEqual(self.send(until=42.0), (["provider_wait", None], 42.0))
+
+    def test_a_request_already_in_line_waits_too_and_holds_nobody_else_up(self):
+        """Two requests wait behind one. It learns that its connection is spent. Only the one for another connection goes on."""
+        for limit in ("reported", "hold"):
+            with self.subTest(limit):
+                self.now[0], done = 0.0, []
+                shared = Capacity(clock=lambda: self.now[0], poll=0.01)
+                shared.configure(dict(DEFAULTS, model_requests=1))
+
+                def send(source, name):
+                    with shared.model(20, lambda _: None, source, name):
+                        done.append(source)
+                with shared.model(20, lambda _: None, "one", "Birch"):
+                    threads = []
+                    for source, name in (("one", "Birch"), ("two", "Maple")):
+                        threads.append(threading.Thread(target=send, args=(source, name)))
+                        threads[-1].start()
+                        while len(shared._line["model_requests"]) < len(threads):
+                            time.sleep(0.005)
+                    if limit == "reported":
+                        shared.reported("one", dict(requests_remaining=0, reset_seconds=30))
+                    else:
+                        shared.hold("one", 30)
+                threads[1].join(5)
+                time.sleep(0.05)
+                self.assertEqual(done, ["two"])
+                self.now[0] = 61.0
+                threads[0].join(5)
+                self.assertEqual(done, ["two", "one"])
+
+    def test_a_limit_that_starts_again_much_later_or_none_at_all_holds_nothing_back(self):
+        self.shared.reported("one", dict(requests_remaining=0, reset_seconds=3600))
+        self.assertEqual(self.send(), ([], 0.0))
+        self.shared.reported("one", None)
+        self.assertEqual(self.send(), ([], 0.0))
+
+    def test_a_limit_for_one_model_counts_only_its_own_requests(self):
+        self.shared.configure(dict(DEFAULTS, per_model={"Birch": {"requests_per_minute": 1}}))
+        self.assertEqual(self.send(name="Birch"), ([], 0.0))
+        self.assertEqual(self.send(name="Maple"), ([], 0.0))
+        self.assertEqual(self.send(name="Birch", until=61.0), (["model_per_minute", None], 61.0))
+
+    def test_the_file_states_them_by_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "capacity.json"
+            path.write_text(json.dumps({"per_model": {"Birch": {"tokens_per_minute": 5000}}}))
+            self.assertEqual(capacity.read(path)["per_model"], {"Birch": {"tokens_per_minute": 5000}})
+            for wrong in ([], {"Birch": {"checks": 1}}, {"Birch": {"tokens_per_minute": 0}}):
+                path.write_text(json.dumps({"per_model": wrong}))
+                with self.subTest(wrong), self.assertRaises(core.Stop):
+                    capacity.read(path)
+
+
+class TextAround(Project):
+    def test_a_sentence_around_an_edit_is_set_aside_and_one_around_a_review_is_not(self):
+        """The fictional models say a sentence first. The edit is read at once. The review never counts as a pass."""
+        edit = "Here is the edit:\n" + json.dumps(REPLIES["implement"][1])
+        review = json.dumps(REPLIES["review"]) + "\nOne thing still worries me."
+        state = self.run_with_provider(replies=dict(REPLIES, implement=[REPLIES["implement"][0], edit], review=review))
+        self.assertEqual(self.calls("edit_start"), [None])
+        self.assertEqual(self.calls("reply_unwrapped"), ["implement"])
+        self.assertEqual(state["status"], "blocked")
+        self.assertIn("review returned invalid", state["error"])
 
 
 class Exhaustion(Project):
@@ -247,7 +451,7 @@ class NotRetried(Project):
             ("a bad request", dict(fields={"status_code": 400}), "runner_failure"),
             ("an unknown process failure", dict(exit=3, fields={}), "process"),
             ("a runner stopped by a signal after reporting 503", dict(die=True, fields={"status_code": 503}), "process"),
-            ("a rate limit, which waits for the operator as before", dict(fields={"status_code": 429}), "rate_limit"),
+            ("a rate limit without a stated wait, which waits for the operator", dict(fields={"status_code": 429}), "rate_limit"),
             ("an exhausted quota", dict(fields={"error": {"code": "insufficient_quota"}}), "quota_exhausted"),
         )
         for name, failing, category in cases:

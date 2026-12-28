@@ -228,7 +228,7 @@ class ConversationScreenshotTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.configs = setup(self.root)
         self.session = self.root / "conversation"
-        self.seen, self.capable = [], True
+        self.seen, self.capable, self.limit = [], True, attachments.MAX_BYTES
         self.script = lambda context: (answer(evidence=("tracker.py",), item=TRACKER_CHANGE) if context["observations"]
                                        else read("tracker.py"))
         self.routes = {GO: {"action": "followup", "target": "tracker", "recommendation": 1},
@@ -245,7 +245,8 @@ class ConversationScreenshotTests(unittest.TestCase):
             return actual(model, role, system, context)
 
         for name, value in (("complete", complete),
-                            ("capabilities", lambda model: {"png_attachments": True} if self.capable else {})):
+                            ("capabilities", lambda model: {"png_attachments": True, "png_max_bytes": self.limit}
+                             if self.capable else {})):
             patcher = patch.object(JourneyModel, name, value, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -307,6 +308,9 @@ class ConversationScreenshotTests(unittest.TestCase):
                            (png(declared=(8001, 8001)), attachments.TOO_MANY_PIXELS)):
             self.assertEqual(self.refused(ASK, text, attachment=data), (0, True))
         self.assertEqual(self.refused("Implement option 1", attachments.NO_SELECTION, attachment=PNG), (0, True))
+        self.limit = len(PNG) - 1  # The connection states less than RockFlow accepts: named, and nothing is sent.
+        self.assertEqual(self.refused(ASK, f"The attached PNG has {len(PNG):,} bytes, and this project's model connection takes at "
+                                      f"most {len(PNG) - 1:,}. Nothing was sent. Attach a smaller one.", attachment=PNG), (0, True))
         self.assertFalse((self.session / "current.json").exists())  # No turn was started by any of them.
 
     def test_a_screenshot_is_only_for_a_new_request(self):

@@ -150,7 +150,7 @@ class EngineTests(unittest.TestCase):
 
     def run_plan(self, plans, invalid_responses=5):
         model = ScriptedReplies(plans)
-        settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": 0,
+        settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*"], "corrections": 0,
                                    "checks": [], "budgets": {"invalid_responses": invalid_responses}}, self.root)
         state = Engine(settings, model, LocalRunner()).change("Make the order summary easier to scan")
         return state, model
@@ -162,7 +162,7 @@ class EngineTests(unittest.TestCase):
         options = {"interpreter": sys.executable, "runner": str((FIXTURES / "fake_runner.py").resolve()),
                    "config_path": str(config), "timeout": 1,
                    "models": dict.fromkeys(("plan", "implement", "review", "weekly"), "fixture")}
-        settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "checks": [],
+        settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*"], "checks": [],
                                    "adapter": adapter, "model_options": options}, self.root)
         cases = (
             ("process_failure", 1, {}, "process",

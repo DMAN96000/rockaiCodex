@@ -434,7 +434,8 @@ reply and the adapter's `last_call` (`model_label` and `api_type`); see
 [Named models](SUBPROCESS_RUNNER.md#named-models).
 
 An adapter that can pass one PNG screenshot to its model declares
-`{"png_attachments": True}` in `capabilities()` (the exact boolean) and accepts
+`{"png_attachments": True}` in `capabilities()` (the exact boolean), optionally
+`"png_max_bytes"` with the largest one it takes, and accepts
 an `attachments` keyword: `complete(role, system, context, attachments=())`.
 The engine passes it only for the analysis calls of a request that came with a
 screenshot, as a tuple holding the image's bytes, already checked as one
@@ -576,7 +577,7 @@ Findings outside these checks stay in the weekly reviewer summary.
 Schedule the weekly entry point with the existing job infrastructure, including
 the host's model and Git auth, the intended local base ref, and trusted
 project-specific configuration. It can run manually first to confirm the wiring.
-Configured `corrections` permits zero to five corrections after the first
+Configured `corrections` (default 4) permits zero to five corrections after the first
 candidate. A ref/config pair deduplicates recurring invocations. When a run
 needs clarification, surface its question, pass the answer through `resume`,
 and keep the associated run ID.
@@ -715,6 +716,42 @@ code and show the reason. Records written before the code existed have none.
 
 Five additions to how a candidate is verified and how a stopped run goes on.
 They preserve existing project configuration and the runner protocol.
+
+### What a test should check is the owner's word
+
+When a change adds a test or changes what one expects, RockFlow stops once after planning, before any edit, and asks in
+plain words: the situation, the expected result with an example, and what happens today if that changes. No file name, hash or
+diff is in the question; a plan whose words contain one is refused. A change without tests is not asked about.
+
+- **Yes** (`yes`, `ok`, `that's right`, or the button) confirms exactly what was shown. Anything else is a correction: the plan is
+  made again and the question asked again. `abandon` ends the request.
+- **The yes also permits the checks.** After it RockFlow runs the project's checks on the candidate without asking again. They run
+  with the access of the account that runs RockFlow, before anyone has read the change, and the question says so. The yes is bound to
+  the run, project, base, check configuration and confirmed behaviors (`behavior_consent`), and counts only while the tests assert
+  those behaviors. Each exact tree that ran is recorded in `consented_trees` and shown in the result. Every run without such a yes, one that cites
+  only behaviors confirmed earlier included, keeps the approval of the exact candidate. So do a candidate that removes or changes an existing test the question did not show, one edited by hand, and an edit to a protected
+  expectation. Independent review, protected and hidden files, the whole diff and Accept are unchanged.
+- **The work is held to it.** The implementer and the reviewer receive `confirmed_behaviors`. Before the approval is asked for,
+  RockFlow reads the changed tests: each confirmed value must be asserted by one of them. If not, the implementer is told once, then the
+  change stops (`blocker.code` `not_the_confirmed_behavior`). The reviewer returns `behavior_findings`, one row per changed test; a test that checks
+  another result, or fails on the original without being confirmed, blocks. Only the reviewer can tell that the value is asserted for the
+  confirmed input, that an expected error (no literal value) is the right one, and that a further new test asserts nothing unconfirmed.
+- **Existing tests.** When the request contradicts one, the question says what that test expects today, read from the test itself. The yes
+  opens that one expectation in that one test for that request, without a `project_tests` entry. Each expectation that changes is its own row in the question,
+  and one inside a loop, a table or an assertion whose change cannot be compared is never opened. A file listed in `project_tests` is asked about as well. The rules, runs and review of
+  [Letting a change revise the project's own tests](#letting-a-change-revise-the-projects-own-tests) apply, and any other change in
+  the file is refused. A file that a hidden check, another check, a probe, a command or other Python code uses stays closed whatever the
+  answer is, and so does a suite that is not run by a mandatory, visible, baseline `python -m unittest discover` check.
+- **Not asked twice.** Confirmed behaviors are kept per project in `confirmed-behaviors-<project>.json` beside the notes, shown under Project
+  notes, and given to the planner with the tests as they are. A later test of the same behavior cites it. A new answer can replace an earlier one, and
+  the question says so. What the planner only read from the code is marked as not confirmed.
+- **A selected option** may add a test file it did not list. It is named to the reviewer and in the result. For any other file it turns out to need, RockFlow
+  asks, in the same stop, naming the exact file and why it is needed (`extra_files` in the plan reply). A yes opens those files for that run
+  only; a no keeps the option's own files. Files outside the write scope and protected, hidden and probe files stay closed whatever the answer is.
+
+Not asked: weekly repairs, reproductions, regression setups, and runs planned by an earlier version. `"ask_about_tests": false` in the
+project configuration leaves the question out, for work nobody is there to answer; then no existing test opens by an answer either.
+The plan reply has the additional field `behaviors` and the review reply `behavior_findings`; both are described to the model in the request.
 
 ### Removing a feature that existing tests describe
 
@@ -913,8 +950,9 @@ reproduction never grows.
 ### A chat in the trash
 
 `Workspace.trash(conversation)` sets `trashed` on its entry in `conversations.json` and nothing else: messages, runs, patches,
-checkouts, approvals and branches stay as they are. `send`, `RUNNER.start` and `accept` refuse it. Its running task is
-stopped, a waiting one is taken back. `Workspace.restore(conversation)` removes the mark. Accepted work of a trashed chat
+checkouts, approvals and branches stay as they are. `send`, `RUNNER.start` and `accept` refuse it. A chat whose
+task runs, stops or waits is refused: stop it first, and move it once it has ended. `shown` is the newest turn the page drew; a chat
+that went on since is refused too. `Workspace.restore(conversation)` removes the mark. Accepted work of a trashed chat
 still counts in the results. The command line's own `talk` and `accept` do not read this list.
 
 ### Continuing, abandoning or revising a stopped candidate
@@ -938,6 +976,10 @@ still counts in the results. The command line's own `talk` and `accept` do not r
   is: a candidate the review blocked is corrected before it is reviewed again
   (`correction_owed` on `candidate_carried`), and a change the operator staged
   in the kept checkout is carried with it (`rebased_from.changed_from`).
+- When files the plan does not name were staged in the checkout by hand, Continue asks whether exactly those belong to the change
+  (`scope_review`, bound to run, project, base, plan and candidate tree). A yes adds them to the plan of the same run and the whole
+  candidate is then approved, checked and reviewed anew; it approves nothing by itself. Any other answer, a changed candidate or a
+  file no plan may name leaves the run stopped with its candidate and records as they were.
 - When the checkout is gone, Continue starts a separate run from the kept
   candidate, on the target as it is now if it moved. A candidate Git has
   collected is rebuilt from its patch first, or refused with the reason.
@@ -1660,6 +1702,20 @@ the complete UTF-8 stream up to 1 MiB; overflow, ambiguous identity or incomplet
 inventories leave verification incomplete. The displayed log is shortened independently.
 Custom check adapters must positively report `Result.output_complete` for identity
 comparison. Mandatory pytest comparison is unsupported and blocks candidate verification.
+
+Beside a measured suite, a project test file that no check ran holds the change back: it is kept, and nothing can be
+accepted (`blocker.code` is `unrun_tests`, with the `files`). An optional check whose command covers such files is selected
+by itself when its `applies_when` is empty or exactly `Every implementation change.`; one with another occasion never is, but the result names it. Without
+one, the page offers a check for these files, tries it on the original, saves it only when it passes there, and checks the same
+change again. It protects only the files it runs. A pytest check has to stay optional (`"always": false`). RockFlow reads the files
+pytest ran from its progress lines (it adds `--verbosity=0` to a command that is not verbose; one that spreads its tests over
+processes with `-n` names none unless it is verbose). When a selection or the project's own settings left tests out, that run
+counts for no file. No button turns such tests on, as they can reach a live service: the owner sets up a check that selects them. A command
+of the project's own counts for the test files and folders it names; `python -m` with another tool does not. Files that a hidden
+check protects are counted and never named. A file whose tests a check found and all skipped is named in the result and holds
+nothing back. Tests that a program makes while it runs or takes from another module, and
+classes that no runner collects, cannot be read from a file.
+
 Other custom check types can report their execution status without providing a
 unittest inventory or automatic data-case proof.
 
@@ -1745,7 +1801,10 @@ stays bounded by `max_response_bytes`. An implementer can stage multiple bounded
 can inspect previously staged files without receiving their entire diff again.
 The hard limits for a single reply, file and review diff still apply.
 
-Runner envelopes may supply `status_code`, `retry_after` (seconds or HTTP date),
+Runner envelopes may supply `limits` (`requests_remaining`, `tokens_remaining` and `reset_seconds`, whole numbers as the provider
+reported them: nothing is sent to a spent connection until its limit starts again, if that is within `automatic_wait_seconds`),
+`request_id` (letters, digits, `_` and `-` only), `status_code`, `retry_after` (seconds or HTTP date; also kept to for a temporary failure such as 503:
+waited for up to 60 seconds, beyond that the run stops with its work and the earliest time to continue),
 `finish_reason`, and `usage` containing input/output/total counts. Prompt and
 completion aliases are recognized. `response_fields` supports alternate field
 names. Missing counters stay unknown. `events.jsonl` records per-call metadata

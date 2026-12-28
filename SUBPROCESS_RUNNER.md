@@ -79,11 +79,12 @@ environment. The live template requires the hook explicitly.
 | `timeout` | 240 seconds, for every role without its own |
 | `role_timeouts` | Omitted by default. Optional map of role to seconds, 1 to 900: see [Deadlines per stage](#deadlines-per-stage). |
 | `max_output_tokens` | Omitted by default. Optional integer or per-role map. |
-| `context_window` | Omitted by default. The context window of the configured models, in tokens, 1,000 to 100,000,000. Requests are then kept small enough to leave room for the answer: the role's `max_output_tokens`, or a quarter of the window without one. Sizes are estimated at 3 bytes a token. RockFlow never guesses a window from a model's name or from a failure. A [named model](#named-models) states its own. |
+| `context_window` | Omitted by default. The context window of the configured models, in tokens, 1,000 to 100,000,000. Requests are then kept small enough to leave room for the answer: the role's `max_output_tokens`, or a quarter of the window without one. Sizes are estimated at 2 bytes a token, on the safe side. RockFlow never guesses a window from a model's name or from a failure. A [named model](#named-models) states its own. |
 | `api_types` | Omitted by default. The API types the runner accepts for a [named model](#named-models). |
 | `png_attachments` | `false`. Set to `true` only for a runner that reads a [PNG screenshot](#png-screenshot). |
-| `max_context_bytes` | 340,000 bytes in the serialized main file |
-| `max_request_bytes` | 384,000 combined main-file and request JSON bytes |
+| `png_max_bytes` | 5,242,880, RockFlow's own limit. State less when the provider takes less: a larger screenshot is refused when it is attached, with this limit named. |
+| `max_context_bytes` | 340,000 bytes in the serialized main file, more for a stated context window that has room |
+| `max_request_bytes` | 44,000 more than that, for the main file and the request JSON together |
 | `max_response_bytes` | 1,000,000 bytes in the response envelope |
 
 These are portable defaults. Compare measured UTF-8 file sizes with the

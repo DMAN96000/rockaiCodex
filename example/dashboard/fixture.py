@@ -49,7 +49,7 @@ def create(root, adapter=ADAPTER):
         repo.git("add", ".")
         repo.git("commit", "-m", f"Initialize the fictional {name} project")
         config = root / f"{name}.json"
-        save(config, {"repo": name, "storage": f"{name}.runs", "base": "main", "read": ["*"], "write": ["*"],
+        save(config, {"repo": name, "storage": f"{name}.runs", "base": "main", "ask_about_tests": False, "read": ["*"], "write": ["*"],
                       "corrections": 1, "adapter": adapter, "model_options": {}, "checks": [regression(protected)]})
         projects.append({"id": name, "name": name, "config": str(config)})
     home = Workspace(root / "dashboard").home

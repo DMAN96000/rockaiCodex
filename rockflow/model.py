@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import time
 
-from .attachments import CAPABILITY as PNG_ATTACHMENTS
+from .attachments import CAPABILITY as PNG_ATTACHMENTS, MAX_BYTES, SIZE_CAPABILITY as PNG_MAX_BYTES
 from .core import Stop, TemporaryFailure, capture, number, object_keys, strings, text
 
 
@@ -263,6 +263,44 @@ def model_object(value, *, allow_fence=True, max_chars=200000):
     return json_object(value, max_chars=max_chars)
 
 
+_REASONING = re.compile(r"\A\s*<(think|thinking|reasoning)>.*?</\1>\s*", re.IGNORECASE | re.DOTALL)
+_REASONING_TAG = re.compile(r"</?(?:think|thinking|reasoning)\b", re.IGNORECASE)
+AROUND = 400  # Characters of plain text allowed before and after the one object of a reply.
+
+
+def unwrapped(value, *, strict):
+    """The one JSON object of a reply that has something around it, as its own text, or None when that is not certain.
+
+    strict, for a review: only one closed reasoning block in front is taken off, so nothing a review says beside its
+    verdict is ever passed over. Otherwise a short plain sentence on either side is, and one fence. Never when another
+    object, a list, a quotation or an open reasoning block is there: which text was meant is then not RockFlow's to guess.
+    """
+    if not isinstance(value, str):
+        return None
+    block = _REASONING.match(value)
+    if block and len(_REASONING_TAG.findall(block[0])) != 2:
+        return None  # Another block opens inside: what follows can still be reasoning, a draft verdict too.
+    rest = value[block.end():] if block else value
+    if strict:
+        fence = JSON_FENCE.fullmatch(rest)
+        return (fence[1] if fence else rest) if rest != value else None
+    start = rest.find("{")
+    try:
+        _, end = json.JSONDecoder().raw_decode(rest, start) if start >= 0 else (None, 0)
+    except (ValueError, RecursionError):
+        return None
+    if not end:
+        return None
+    before, after = rest[:start], rest[end:]
+    fences = before.count("```"), after.count("```")
+    if (len(before) > AROUND or len(after) > AROUND or re.search(r"[{}\[\]]", before + after) or _REASONING_TAG.search(before + after)
+            or fences not in ((0, 0), (1, 1)) or fences == (1, 1) and not (
+                re.search(r"```(?:json)?[ \t]*\r?\n\s*\Z", before, re.IGNORECASE) and re.match(r"\s*\n```", after))
+            or re.search(r"[\"'`>][ \t]*\Z", before) and fences == (0, 0)):
+        return None
+    return rest[start:end]
+
+
 def role_timeouts(options, default, low, high):
     """The deadline of each role in seconds: options["role_timeouts"][role] where it is set, else default.
 
@@ -274,7 +312,7 @@ def role_timeouts(options, default, low, high):
 
 # How many bytes of a request are counted as one token where a context window is known. An estimate on the safe side for
 # source text sent as ASCII JSON; it is never reported as usage.
-BYTES_PER_TOKEN = 3
+BYTES_PER_TOKEN = 2
 
 
 def input_capacity(model, role, system_bytes):
@@ -322,6 +360,11 @@ def _fields(value):
     return {field: value[field] for field in MODEL_ENTRY_FIELDS + MODEL_OPTION_FIELDS if field in value}
 
 
+def _reviewer(value):
+    """The model that reviews in place of the one that makes the change, when the owner set one in Settings."""
+    return {"reviewer": model_entry(value["reviewer"])} if "reviewer" in value else {}
+
+
 def model_selection(value):
     """The model one task runs with: chosen by the operator, or picked by Automatic for its purpose."""
     if value is None:
@@ -329,13 +372,13 @@ def model_selection(value):
     if not isinstance(value, dict) or value.get("mode") not in ("manual", "automatic"):
         raise Stop("A model selection needs mode manual or automatic")
     object_keys(value, ("mode", *MODEL_ENTRY_FIELDS),
-                MODEL_OPTION_FIELDS + (("purpose",) if value["mode"] == "automatic" else ()))
+                MODEL_OPTION_FIELDS + ("reviewer",) + (("purpose",) if value["mode"] == "automatic" else ()))
     selection = {"mode": value["mode"]}
     if value["mode"] == "automatic":
         if value.get("purpose") not in ("questions", "changes"):
             raise Stop("An automatic model selection names its purpose: questions or changes")
         selection["purpose"] = value["purpose"]
-    selection.update(model_entry(_fields(value)))
+    selection.update(model_entry(_fields(value)), **_reviewer(value))
     return selection
 
 
@@ -346,10 +389,11 @@ def model_choice(value):
     if not isinstance(value, dict) or value.get("mode") not in ("manual", "automatic"):
         raise Stop("A model choice needs mode manual or automatic")
     if value["mode"] == "manual":
-        object_keys(value, ("mode", *MODEL_ENTRY_FIELDS), MODEL_OPTION_FIELDS)
-        return {"mode": "manual", **model_entry(_fields(value))}
-    object_keys(value, ("mode", "questions", "changes"))
-    return {"mode": "automatic", "questions": model_entry(value["questions"]), "changes": model_entry(value["changes"])}
+        object_keys(value, ("mode", *MODEL_ENTRY_FIELDS), (*MODEL_OPTION_FIELDS, "reviewer"))
+        return {"mode": "manual", **model_entry(_fields(value)), **_reviewer(value)}
+    object_keys(value, ("mode", "questions", "changes"), ("reviewer",))
+    return {"mode": "automatic", "questions": model_entry(value["questions"]), "changes": model_entry(value["changes"]),
+            **_reviewer(value)}
 
 
 def choice_selection(choice, purpose):
@@ -358,9 +402,10 @@ def choice_selection(choice, purpose):
         return None
     if purpose not in ("questions", "changes"):
         raise Stop("Model purpose must be questions or changes")
+    reviewer = _reviewer(choice) if purpose == "changes" else {}  # A question has no review.
     if choice["mode"] == "manual":
-        return {"mode": "manual", **_fields(choice)}
-    return {"mode": "automatic", "purpose": purpose, **choice[purpose]}
+        return {"mode": "manual", **_fields(choice), **reviewer}
+    return {"mode": "automatic", "purpose": purpose, **choice[purpose], **reviewer}
 
 
 OVERRIDE_LABELS = {"max_output_tokens": "output capacity", "timeout": "timeout", "context_window": "context window"}
@@ -371,12 +416,18 @@ def accepts_png(model):
     return adapter_capabilities(model).get(PNG_ATTACHMENTS) is True
 
 
+def png_limit(model):
+    """The largest PNG this connection takes, in bytes: its own stated limit, or RockFlow's."""
+    return adapter_capabilities(model).get(PNG_MAX_BYTES, MAX_BYTES)
+
+
 def adapter_capabilities(model):
     """What an adapter declares for named models, validated. {} when it declares nothing.
 
     An adapter may provide capabilities() returning any of: "api_types", the API types its runner accepts
     for a named model; "max_output_tokens", "timeout" and "context_window", each [lowest, highest] accepted as a
-    per-model override; "png_attachments", true when it accepts one PNG screenshot through complete(..., attachments=...).
+    per-model override; "png_attachments", true when it accepts one PNG screenshot through complete(..., attachments=...);
+    "png_max_bytes", the largest one it takes.
     Nothing here is inferred from model names.
     """
     declare = getattr(model, "capabilities", None)
@@ -388,8 +439,10 @@ def adapter_capabilities(model):
         raise
     except Exception as exc:
         raise Stop(f"Model adapter capabilities() failed ({type(exc).__name__})") from None
-    object_keys(raw, (), ("api_types", PNG_ATTACHMENTS, *MODEL_OPTION_FIELDS))
+    object_keys(raw, (), ("api_types", PNG_ATTACHMENTS, PNG_MAX_BYTES, *MODEL_OPTION_FIELDS))
     result = {}
+    if PNG_MAX_BYTES in raw:
+        result[PNG_MAX_BYTES] = number(raw[PNG_MAX_BYTES], 1, MAX_BYTES, "Declared png_max_bytes")
     if PNG_ATTACHMENTS in raw:
         if type(raw[PNG_ATTACHMENTS]) is not bool:
             raise Stop("Declared png_attachments must be true or false")
@@ -433,7 +486,7 @@ def selection_problems(capabilities, entry):
 
 
 def bind_model(model, selection):
-    """Return the adapter that answers every role for this selection. Roles and review are unchanged.
+    """Return the adapter that answers every role for this selection, but review when it names a reviewer (bind_reviewer).
 
     Per-model overrides reach the adapter only when it declares them, and a declared list of API types is
     enforced, so a model the adapter cannot run stops here before anything is recorded.
@@ -452,6 +505,19 @@ def bind_model(model, selection):
         raise Stop("Model adapter for_model() must return an adapter with complete(role, system, context)")
     text(getattr(bound, "label", None), "Adapter label", 120)
     return bound
+
+
+def bind_reviewer(model, selection):
+    """The adapter that answers only the review of a selection that names a reviewer, or None. As strict as bind_model."""
+    reviewer = (selection or {}).get("reviewer")
+    if not reviewer:
+        return None
+    try:
+        return bind_model(model, {"mode": "manual", **reviewer})
+    except Stop as exc:
+        raise Stop(f"{exc} It is the reviewer of every change. For a new message, choose another one under Reviewer in "
+                   "Settings. A change that already started keeps its reviewer: send revalidate, and the model that made "
+                   "it reviews it.") from None
 
 
 PROBE_ROLE = "intake"

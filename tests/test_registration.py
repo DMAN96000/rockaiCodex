@@ -24,14 +24,19 @@ class BillingModel:
             return {"inspect": {"reads": [{"path": "src/billing/price.py"}]}}
         if role == "plan":
             return dict(summary="Floor negative invoices", steps=["Clamp totals and test a negative invoice"],
-                        paths=["src/billing/price.py", "tests/test_floor.py"], checks=[])
+                        paths=["src/billing/price.py", "tests/test_floor.py"], checks=[], behaviors=[
+                            dict(situation="an invoice adds up to less than zero", expected="The total is 0.",
+                                 example="[-8]", value=0)])
         if role == "implement":
             return dict(summary="Floor negative invoices and preserve positive totals.", edits=[
                 dict(path="src/billing/price.py", old="return sum(rows)", new="return max(0, sum(rows))"),
                 dict(path="tests/test_floor.py", old="", new="import unittest\nfrom src.billing.price import total\n"
                      "class Floor(unittest.TestCase):\n    def test_credit(self):\n        self.assertEqual(total([-8]), 0)\n")])
         assert ctx["checks"][0]["tests_run"] == 2
-        return dict(verdict="pass", summary="Executed both invoice cases", findings=[])
+        row, = ctx["confirmed_behaviors"]["behaviors"]
+        name, = ctx["confirmed_behaviors"]["tests"]
+        return dict(verdict="pass", summary="Executed both invoice cases", findings=[], behavior_findings=[
+            dict(test=name, behavior=row["id"], matches=True, evidence="It asserts a total of 0.")])
 
 
 class RegistrationTests(unittest.TestCase):
@@ -75,9 +80,9 @@ class RegistrationTests(unittest.TestCase):
             cli(*register)
             self.assertEqual(load(config)["checks"][0]["protected_paths"], ["tests/test_price.py"])
             pending = cli("talk", "Add a floor for negative invoice totals.", code=2)
-            approval = pending.split("reply: ")[1].splitlines()[0]
-            self.assertTrue(approval.startswith("Run reviewed tests "))
-            summary = cli("talk", approval)
+            self.assertIn("an invoice adds up to less than zero", pending)  # Asked before anything was edited or run.
+            self.assertNotIn("Reviewed diff:", pending)
+            summary = cli("talk", "yes")
             self.assertIn("regression ran 2 tests", summary)
             self.assertIn("baseline passed", cli("talk"))
             self.assertEqual(repo.head("trunk"), base)

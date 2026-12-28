@@ -71,7 +71,7 @@ class Release(unittest.TestCase):
         self.repo.git("config", "user.email", "author@example.invalid")
         self.first = self.commit("The first release")
         self.config = self.root / "rockflow.json"
-        save(self.config, {"repo": "source", "storage": "runs", "base": "main", "read": ["*"], "write": ["*"],
+        save(self.config, {"repo": "source", "storage": "runs", "base": "main", "ask_about_tests": False, "read": ["*"], "write": ["*"],
                            "adapter": fixture.ADAPTER, "model_options": {},
                            "checks": [{"name": "unit", "kind": "static", "argv": ["{python}", "-c", "pass"], "always": True}]})
         self.dash.mkdir()

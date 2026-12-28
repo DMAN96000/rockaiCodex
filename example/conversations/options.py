@@ -160,7 +160,7 @@ def setup(root, adapter="example.conversations.options:OptionsModel"):
     repo.git("add", ".")
     repo.git("commit", "-m", "Initialize the fictional rule catalogue")
     config = root / "rulebook.json"
-    save(config, {"repo": "rulebook", "storage": "rulebook.runs", "base": "main", "read": ["*"],
+    save(config, {"repo": "rulebook", "storage": "rulebook.runs", "base": "main", "ask_about_tests": False, "read": ["*"],
                   "write": ["rulebook/*.py", "tests/*.py"], "corrections": 1, "adapter": adapter, "model_options": {},
                   "checks": [{"name": "regression", "kind": "behavioral",
                               "argv": ["{python}", "-m", "unittest", "discover", "-s", "tests", "-t", "."],

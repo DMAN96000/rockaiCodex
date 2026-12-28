@@ -86,7 +86,7 @@ class Diagnostics(Project):
         self.base = self.repo.head("main")
 
     def settings(self, retries=None, model_options=None, corrections=0):
-        raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": corrections, "checks": []}
+        raw = {"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*"], "corrections": corrections, "checks": []}
         if retries is not None:
             raw["budgets"] = {"temporary_retries": retries}
         if model_options:

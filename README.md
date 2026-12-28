@@ -228,7 +228,7 @@ was accepted recently. What waits in an older chat counts too: the project's pag
 
 The bin beside a chat there, in **Chats** or on its own page **moves it to the trash**, also while another task of the
 project runs. It then counts nowhere as waiting, and nothing can be sent or accepted in it. Nothing is deleted: **Chats**,
-**Trash** shows it, and **Restore** brings it back as it was. A chat that is working is stopped first.
+**Trash** shows it, and **Restore** brings it back as it was. A chat that is working has to be stopped first.
 
 Under the headline and in **What came of it, by project**, the board says what the work led to. Each change has a mark:
 filled when you accepted it, outlined while it is open. **Time and cost** opens the rest: questions answered, your own
@@ -260,6 +260,17 @@ projects and opens the read-only project notes, then **Chats**, **New chat**, **
 and the Settings gear. The message box below it writes to the open project. On the board, choose the
 project beside it first; without one nothing is sent. Text you have not sent yet stays with its page
 until you send it or reload the browser.
+
+**When a change does not come out right**, RockFlow corrects it up to four times by itself (`corrections` in the project's settings, 0 to 5),
+then says what kept failing and offers **Continue**. Edits it refused do not count. Raising the number keeps open conversations open;
+lowering it makes them read-only, like any other settings change.
+
+**What waits for you is at the top of the project's page**, under the message box: a question, an approval with the whole change it covers,
+Continue after a stop, or the final Accept. The conversation below only points there.
+
+**Before it writes a test**, or changes what one expects, RockFlow asks you once in plain words whether that is what should happen, with an
+example. Answer **Yes, that's right**, or write what should be different. It remembers what you confirmed for the project
+(under Project notes) and does not ask the same thing twice.
 
 **Copy all for Copilot** copies the whole run in one click, to paste into
 another assistant for help: the request, questions and answers, plan, complete
@@ -424,6 +435,10 @@ named by `--home` or `ROCKFLOW_DASHBOARD_HOME`. List trusted project configs in
 {"projects": [{"id": "pantry-planner", "config": "/trusted/configs/pantry.json", "name": "Pantry planner"}]}
 ```
 
+A model of the list can review every change that another one makes: choose it under
+Reviewer in Settings (`"reviewer": "Birch"` in `models.json`). Without one, the model that
+makes the change also reviews it, in a separate call. The run records which model reviewed.
+
 The optional `models.json` lists the models the composer offers. Settings
 writes it; it can also be edited by hand. These names and identifiers are
 fictional. `deployment` holds the model identifier the model connection
@@ -544,9 +559,21 @@ and holds none while it waits for you. The owner can change this in
 ```
 
 `projects` is 1 or 2. The two limits a minute are off unless stated: RockFlow
-does not guess a provider's limits. Tokens a minute are counted as the runner
+does not guess a provider's limits. They pace RockFlow's requests, model tests
+included, and are no guarantee that a provider's own quota is kept: a request's
+size is an estimate until it is answered, and one larger than the limit is sent
+alone. Tokens a minute are counted as the runner
 reports them, or estimated from the request's size. Only this RockFlow process is
 counted. A task in a terminal or a second dashboard has places of its own.
+`"per_model": {"Birch": {"requests_per_minute": 10}}` states either limit for one
+model of Settings alone.
+
+When the provider reports a rate limit and says how long to wait, RockFlow waits
+that long inside the run and sends only that request again, if the wait is at
+most `automatic_wait_seconds` (60 unless stated, 0 to 300). Stop still works, no
+place is held meanwhile, and other tasks on the same model connection wait too.
+Each such try counts against `temporary_retries`. A longer wait, or a rate limit
+without a stated one, stops the run with its work kept and names the time.
 
 ## Run against a project
 
@@ -835,7 +862,7 @@ The optional `budgets` object in the project JSON supports:
 | `inspections_per_role` | 12 | 1–24 per role invocation |
 | `invalid_responses` | 2 | 1–5 consecutive invalid replies |
 | `calls_per_run` | 96 | 2–256 total model calls for the run |
-| `context_bytes` | 300,000 | 4,096–340,000 serialized payload bytes |
+| `context_bytes` | 300,000 | 4,096–2,000,000 serialized payload bytes. More than 340,000 is used only for a model whose context window is stated |
 | `temporary_retries` | 1 | 0–2 per role invocation, shared by temporary provider failures and Git timeouts during inspection. A model call stopped at RockFlow's own deadline is never retried |
 
 Older inspection observations are dropped first under context pressure, and

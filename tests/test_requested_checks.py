@@ -92,7 +92,7 @@ class ParserTests(unittest.TestCase):
         self.base = self.repo.head("main")
         check = regression_check(sys.executable, "unittest", ["copper.py", "indigo.py", smoke], [smoke])
         self.config = root / "pigments.json"
-        save(self.config, {"repo": "pigments", "storage": "runs", "base": "main", "read": ["*"],
+        save(self.config, {"repo": "pigments", "storage": "runs", "base": "main", "ask_about_tests": False, "read": ["*"],
                       "write": ["copper.py", "indigo.py", TEST_FILE], "corrections": 0,
                       "adapter": "workflow_apps:AppModel", "checks": [check]})
         self.ws = Workspace(root / "home")

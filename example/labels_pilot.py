@@ -89,7 +89,7 @@ def prepare(args):
         print(f"Left alone: {root} is not the unchanged fixture")
         number += 1
     config = home / f"{name}.json"
-    save(config, {"repo": name, "storage": f"{name}-runs", "base": "main", "read": ["*"],
+    save(config, {"repo": name, "storage": f"{name}-runs", "base": "main", "ask_about_tests": False, "read": ["*"],
                   "write": ["labels.py", "tests/test_*.py"], "corrections": 1, **connected,
                   "checks": [regression_check(sys.executable, "unittest", list(FILES), [SMOKE])]})
     project(config, model=True)  # The connection's options are read here, before any command uses them.

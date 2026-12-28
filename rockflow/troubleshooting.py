@@ -40,7 +40,23 @@ PROVIDER_CAUSES = {
     "rate_limit_exceeded": "rate limited", "rate_limit_error": "rate limited",
     "insufficient_quota": "quota exhausted", "billing_hard_limit_reached": "quota exhausted",
     "context_length_exceeded": "context window exceeded",
+    "authentication_error": "authentication failed", "permission_error": "permission denied",
+    "content_filter": "stopped by the provider's content filter", "content_policy_violation": "stopped by the provider's content filter",
+    "model_not_found": "model not found", "DeploymentNotFound": "model deployment not found",
+    "request_too_large": "request too large",
+    "unsupported_parameter": "the model does not accept a setting of the request",
+    "unsupported_value": "the model does not accept a setting of the request",
 }
+# Codes for a failure of the moment. They explain one. Only a status of TRANSIENT_STATUS lets the call be sent again.
+TEMPORARY_CODES = {"overloaded_error": "overloaded", "server_error": "internal server error", "api_error": "internal server error",
+                   "timeout_error": "request timed out"}
+# Public names of common errors a crashed runner may print. Only a name from here is ever kept, and nothing beside it.
+ERROR_CLASSES = ("ConnectionError", "APIConnectionError", "ConnectTimeout", "ReadTimeout", "APITimeoutError", "SSLError", "ProxyError",
+                 "ConnectionRefusedError", "ConnectionResetError", "TimeoutError", "ModuleNotFoundError", "ImportError", "FileNotFoundError",
+                 "PermissionError", "JSONDecodeError", "UnicodeDecodeError", "UnicodeEncodeError", "KeyError", "TypeError", "ValueError",
+                 "AttributeError", "MemoryError", "AuthenticationError", "PermissionDeniedError", "BadRequestError", "NotFoundError",
+                 "InternalServerError")
+REQUEST_ID = r"[A-Za-z0-9_-]{8,100}"
 
 
 def _source_digest(root):
@@ -196,7 +212,7 @@ def subprocess_failure(call):
     if http is not None:
         fields.append(f"HTTP {http}")
     provider_code = call.get("provider_code")
-    cause = PROVIDER_CAUSES.get(provider_code) if isinstance(provider_code, str) else None
+    cause = {**TEMPORARY_CODES, **PROVIDER_CAUSES}.get(provider_code) if isinstance(provider_code, str) else None
     unknown = " Cause unknown. Check the approved runner's local logs."
     advice = ""
     if call["category"] == "timeout":
@@ -224,9 +240,15 @@ def subprocess_failure(call):
         state = call.get("response_state")
         if isinstance(state, str) and state in RESPONSE_STATES:
             fields.append(RESPONSE_STATES[state])
+        named = call.get("error_classes")
+        named = [name for name in named if name in ERROR_CLASSES][:3] if isinstance(named, list) else []
+        if named:
+            fields.append("its output names " + ", ".join(named))
         advice = unknown
     else:
         return ""
+    if _matches(call.get("request_id"), REQUEST_ID):
+        fields.append(f"request id {call['request_id']}")
     return f"{message} ({', '.join(fields)})." + advice
 
 
@@ -262,6 +284,7 @@ _LOCAL_STEPS = {
     "baseline_not_reusable": "Earlier result of the original not usable",
     "check_progress": "Local check running", "verification_unfinished": "Local check ran out of time",
     "excerpts_released": "Excerpts the model no longer needs left out", "reads_supplied": "Known evidence supplied",
+    "reply_unwrapped": "Text around the reply set aside",
     "waiting": "Waiting for a place another task holds", "waited": "The place was free: going on",
     "check_start": "Local check started", "check_result": "Local check finished",
     "reviewed": "Review recorded", "finalizing": "Saving reviewed candidate",
@@ -422,7 +445,7 @@ def _time_spent(lines, base):
         if stage == "model_call":
             calling = event.get("role"), at
         elif stage == "waiting":
-            limited = str(event.get("waiting_for")).endswith("_per_minute")
+            limited = str(event.get("waiting_for")).endswith(("_per_minute", "provider_wait"))
             calling, waiting = None, (at, event.get("role"), "waiting for " + ("a rate limit" if limited else "another project"))
         elif stage == "waited" and waiting:
             spent[waiting[2]] += (at - waiting[0]).total_seconds()
@@ -445,6 +468,7 @@ def _time_spent(lines, base):
 
 _RETRY_OUTCOMES = {"retried": "retried", "planned": "retry planned, not sent",
                    "exhausted": "not retried: retry limit reached",
+                   "later": "not retried: the provider asked to wait longer than RockFlow waits by itself",
                    "deadline": "not retried: the same request would meet the same deadline",
                    "budget": "not retried: no model calls left for this step", "recovered": "completed"}
 
@@ -468,11 +492,11 @@ def model_retries(run):
             final = None
             continue
         http = row.get("status_code")
-        cause = _fixed(row.get("cause"), TEMPORARY_STATES + ("temporary_failure",))
+        cause = _fixed(row.get("cause"), TEMPORARY_STATES + ("temporary_failure", "rate_limit"))
         cause += f" (HTTP {http})" if type(http) is int and 100 <= http <= 599 else ""
         wait = row.get("wait_seconds")
         waited, real = "", row.get("waited_seconds")
-        if outcome in ("retried", "planned") and type(wait) in (int, float) and 0 < wait <= 60:
+        if outcome in ("retried", "planned") and type(wait) in (int, float) and 0 < wait <= 300:
             waited = f" | waited {wait:g} s"  # A retry goes out only once its wait is over.
             if outcome == "planned":
                 real = round(real, 1) if type(real) in (int, float) and 0 <= real <= 3600 else 0
@@ -480,7 +504,7 @@ def model_retries(run):
         lines.append(f"{call} | attempt {_integer(row.get('attempt'), 1)} | cause: {cause}{waited} | "
                      + _RETRY_OUTCOMES.get(outcome if isinstance(outcome, str) else "", NOT_RETAINED))
         final = (role, cause, row)
-    if final and final[2].get("outcome") in ("exhausted", "budget", "deadline"):
+    if final and final[2].get("outcome") in ("exhausted", "budget", "deadline", "later"):
         role, cause, row = final
         used = f"automatic retries used: {_integer(row.get('retries'))} of {_integer(row.get('limit'))}"
         if run.get("status") == "blocked" and run.get("failure_category") in ("temporary_failure", "local_deadline"):

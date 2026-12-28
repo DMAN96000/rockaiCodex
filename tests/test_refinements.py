@@ -115,6 +115,7 @@ class RefinementTests(unittest.TestCase):
         adapter = self.root / "adapter.json"
         save(adapter, {"adapter": "scripted:pilot"})
         self.cli("register", str(app), "--model-config", str(adapter), "--python", sys.executable)
+        save(self.config, dict(load(self.config), ask_about_tests=False))  # What is asked before a test: test_behavior_questions.
         self.model = PilotModel()
         mock = patch("rockflow.conversation.load_model", return_value=self.model)
         mock.start()

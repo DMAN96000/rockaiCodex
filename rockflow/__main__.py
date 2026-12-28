@@ -81,6 +81,12 @@ def show_change(engine, state):
                 before = "baseline passed" if baseline["code"] == 0 else f"baseline failed (exit {baseline['code']})"
         policy = "mandatory" if check["mandatory"] else "selected"
         print(f"  {check['name']} ({policy}): {check['purpose']} {before}".rstrip())
+    for row in state.get("confirmed_behaviors") or []:
+        print(f"Confirmed: {row['situation']}: {row['expected']}" + (" (confirmed before)" if row.get("earlier") else ""))
+    for tree in state.get("consented_trees") or []:
+        print(f"Checks ran after that yes on candidate tree {tree}")
+    if state.get("plan_additions"):
+        print(f"Files the plan or the selected option did not list: {', '.join(state['plan_additions'])}")
     for revision in state.get("plan_history", []):
         added = [path for path in revision["replacement"]["paths"] if path not in revision["previous"]["paths"]]
         if added:

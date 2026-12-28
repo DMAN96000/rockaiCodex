@@ -139,7 +139,7 @@ class Garden(unittest.TestCase):
         if self.project_tests:
             check["project_tests"] = list(self.project_tests)
         self.config = self.root / "garden.json"
-        save(self.config, {"repo": "garden", "storage": "runs", "base": "main", "read": ["*"], "write": ["*.py", "*.md", "tests/*"],
+        save(self.config, {"repo": "garden", "storage": "runs", "base": "main", "ask_about_tests": False, "read": ["*"], "write": ["*.py", "*.md", "tests/*"],
                            "corrections": self.corrections, "adapter": "workflow_apps:AppModel",
                            "checks": self.checks(check)})
         self.ws = Workspace(self.root / "home")
@@ -1044,7 +1044,7 @@ class Compatibility(Garden):
         raw["checks"][0].pop("project_tests")
         settings = Settings.parse(raw, self.config.parent)
         policy = asdict(settings)
-        policy.pop("local_read"), policy.pop("budgets")
+        policy.pop("local_read"), policy.pop("budgets"), policy.pop("ask_about_tests")
         for check in policy["checks"]:  # The schema before project_tests, by the names it hashed.
             for field in ("applies_when", "purpose", "failure_report", "exclusive_group", "regression_cases", "case_test_class",
                           "literal_choices", "ui_probe", "project_tests"):

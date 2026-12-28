@@ -5,8 +5,10 @@ waits in line and says so in its record; nothing is refused, restarted or lost. 
 check actually runs, never while RockFlow waits for an answer or an approval.
 
 The limits are the owner's, in capacity.json in the dashboard home. Requests and tokens a minute are not limited unless
-the owner states them: RockFlow never infers a provider's limits, and a rate limit the provider reports is still handled
-where it always was. Only this process is counted: a command-line task or a second dashboard has places of its own.
+the owner states them, and then pace what RockFlow sends: sizes are estimated before a call, so they are no guarantee that a
+provider's quota is kept. RockFlow never infers a provider's limits. automatic_wait_seconds is how long a wait the provider
+itself states may be for RockFlow to sit it out inside a run; a longer one stops the run with its work kept. While one task
+waits so, the others that use the same model connection send nothing either. Only this process is counted: a command-line task or a second dashboard has places of its own.
 """
 from collections import deque
 from contextlib import contextmanager
@@ -14,13 +16,15 @@ from functools import wraps
 import threading
 import time
 
-from .core import Stop, checkpoint, load, number, object_keys
+from .core import Stop, checkpoint, load, number, object_keys, pause
 from .model import BYTES_PER_TOKEN
 
 # One check at a time by default: two suites at once compete for the same machine and can push each other past their limits.
-DEFAULTS = {"projects": 2, "model_requests": 2, "checks": 1, "requests_per_minute": None, "tokens_per_minute": None}
+DEFAULTS = {"projects": 2, "model_requests": 2, "checks": 1, "requests_per_minute": None, "tokens_per_minute": None,
+            "automatic_wait_seconds": 60}
 RANGES = {"projects": (1, 2), "model_requests": (1, 8), "checks": (1, 4), "requests_per_minute": (1, 100000),
-          "tokens_per_minute": (1, 1000000000)}
+          "tokens_per_minute": (1, 1000000000), "automatic_wait_seconds": (0, 300)}
+PER_MODEL = ("requests_per_minute", "tokens_per_minute")  # Also for one model alone, by its name in Settings.
 MINUTE = 60.0
 
 
@@ -29,11 +33,17 @@ def read(path):
     if not path.exists():
         return dict(DEFAULTS)
     try:
-        data = object_keys(load(path), (), tuple(DEFAULTS))
+        data = object_keys(load(path), (), (*DEFAULTS, "per_model"))
+        per_model = data.pop("per_model", {})
+        if not isinstance(per_model, dict):
+            raise ValueError("per_model names each model with its limits")
+        per_model = {name: {key: number(value, *RANGES[key], f"capacity.json per_model {key}") for key, value in object_keys(
+            limits, (), PER_MODEL).items()} for name, limits in per_model.items()}
     except (OSError, ValueError) as exc:
         raise Stop(f"capacity.json cannot be read: {exc}. Correct or remove {path}") from exc
     return dict(DEFAULTS, **{key: None if value is None and DEFAULTS[key] is None else
-                             number(value, *RANGES[key], f"capacity.json {key}") for key, value in data.items()})
+                             number(value, *RANGES[key], f"capacity.json {key}") for key, value in data.items()},
+                **({"per_model": per_model} if per_model else {}))
 
 
 def _alone(step):
@@ -68,9 +78,10 @@ class _Place:
     it gives it back however it ends, and a thread that is gone holds nothing."""
 
     def __init__(self):
-        self.thread, self.row = threading.current_thread(), None
+        self.thread, self.row, self.source, self.model = threading.current_thread(), None, None, None
 
 
+APART = "apart"
 TURN_SECONDS = 30  # How long a check of several test files keeps its place while another project's check waits.
 
 
@@ -105,7 +116,9 @@ class Capacity:
         self._limits = dict(DEFAULTS)
         self._held = {"model_requests": set(), "checks": set()}
         self._line = {"model_requests": deque(), "checks": deque()}
-        self._sent = deque()  # [when, tokens] of the requests of the last minute.
+        self._sent = deque()  # [when, tokens, model] of the requests of the last minute.
+        self._left = {}  # Model connection to [until when, requests left, tokens left], as its provider reported.
+        self._holds = {}  # Model connection to (until when nothing is sent to it, the thread that waits by itself).
 
     def _free(self):
         try:
@@ -117,6 +130,49 @@ class Capacity:
     def configure(self, limits):
         self._limits = dict(limits)
         self._turn.notify_all()
+
+    @_alone
+    def limit(self, name):
+        return self._limits[name]
+
+    @_alone
+    def hold(self, source, seconds):
+        """The provider asked for this wait. The calling task waits by itself; every other one waits in model()."""
+        until = self._clock() + seconds
+        if until > self._holds.get(source, (0,))[0]:
+            self._holds[source] = until, threading.current_thread()
+
+    @_alone
+    def reported(self, source, left):
+        """What the provider said is left of its own limits, and in how many seconds they start again. Nothing is made up."""
+        if left:
+            self._left[source] = [self._clock() + left["reset_seconds"], left.get("requests_remaining"), left.get("tokens_remaining")]
+
+    @_alone
+    def _wait_for(self, place, tokens):
+        return self._apart(place, tokens)
+
+    def _apart(self, place, tokens):
+        """(what a request waits for outside the line, how long at most) or None: others need not wait for that."""
+        source = place.source
+        until, thread = self._holds.get(source, (0, None))
+        if until <= self._clock():
+            self._holds.pop(source, None)
+        elif thread is not threading.current_thread():
+            return "provider_wait", until - self._clock()
+        until, requests, room = self._left.get(source, (0, None, None))
+        left = until - self._clock()
+        if left <= 0:
+            self._left.pop(source, None)
+        elif left <= self._limits["automatic_wait_seconds"] and (requests == 0 or room is not None and tokens > room):
+            return "provider_wait", left  # A longer wait is not RockFlow's to impose: the request goes, and its answer decides.
+        limits = (self._limits.get("per_model") or {}).get(place.model)
+        return ("model_per_minute", self._poll) if limits and self._over(limits, tokens, place.model) else None
+
+    def _spend(self, source, tokens):
+        left = self._left.get(source)
+        if left:
+            left[1:] = [left[1] and left[1] - 1, None if left[2] is None else max(0, left[2] - tokens)]
 
     @_alone
     def in_use(self):
@@ -147,20 +203,25 @@ class Capacity:
         if len(self._held[kind]) >= self._limits[kind]:
             return kind
         if kind == "model_requests":
-            while self._sent and self._sent[0][0] <= self._clock() - MINUTE:
-                self._sent.popleft()
-            limit = self._limits["requests_per_minute"]
-            if limit and len(self._sent) >= limit:
-                return "requests_per_minute"
-            limit = self._limits["tokens_per_minute"]
-            # One that alone exceeds the minute is sent once the minute is empty: waiting longer would never help.
-            if limit and self._sent and sum(row[1] for row in self._sent) + tokens > limit:
-                return "tokens_per_minute"
+            return self._over(self._limits, tokens)
+        return None
+
+    def _over(self, limits, tokens, name=None):
+        """Which limit a minute has no room for this request, or None. name: only that model's requests count."""
+        while self._sent and self._sent[0][0] <= self._clock() - MINUTE:
+            self._sent.popleft()
+        sent = [row for row in self._sent if name is None or row[2] == name]
+        if limits.get("requests_per_minute") and len(sent) >= limits["requests_per_minute"]:
+            return "requests_per_minute"
+        # One that alone exceeds the minute is sent once the minute is empty: waiting longer would never help.
+        if limits.get("tokens_per_minute") and sent and sum(row[1] for row in sent) + tokens > limits["tokens_per_minute"]:
+            return "tokens_per_minute"
         return None
 
     @_alone
     def _take(self, kind, place, tokens, ended, told):
-        """Wait in line for a place and take it. Returns None then, or the limit it waits for when nobody was told yet."""
+        """Wait in line for a place and take it. Returns None then, the limit it waits for when nobody was told yet, or
+        APART when its turn came and its provider or model has to be waited for first: it is out of the line then."""
         line = self._line[kind]
         if place not in line:
             line.append(place)
@@ -176,7 +237,12 @@ class Capacity:
                 return short
             self._turn.wait(self._poll)
         if kind == "model_requests":
-            place.row = [self._clock(), tokens]
+            if self._apart(place, tokens):  # Changed since it joined the line.
+                line.remove(place)
+                self._turn.notify_all()
+                return APART
+            self._spend(place.source, tokens)
+            place.row = [self._clock(), tokens, place.model]
             self._sent.append(place.row)
         self._held[kind].add(place)
         line.remove(place)
@@ -187,10 +253,11 @@ class Capacity:
         """Wait for a place and take it. ended, when given, is asked about once a second and stops a wait nobody needs.
         The caller leaves it again in every case, also when this is interrupted."""
         told = self._take(kind, place, tokens, ended, False)
-        if told is not None:
+        if told not in (None, APART):
             waiting(told)  # Without the lock: the record is a file, and others go on meanwhile.
-            self._take(kind, place, tokens, ended, True)
+            told = self._take(kind, place, tokens, ended, True)
             waiting(None)
+        return told is None
 
     @_alone
     def _leave(self, kind, place):
@@ -201,13 +268,29 @@ class Capacity:
         self._turn.notify_all()
 
     @contextmanager
-    def model(self, request_bytes, waiting):
+    def model(self, request_bytes, waiting, source=None, name=None):
         """One model request of about this size. waiting(limit) is called once if it has to wait, then
-        waiting(None) once it goes on."""
+        waiting(None) once it goes on. source names the model connection, for a wait its provider asked for.
+        name is the model's own, for limits stated for it alone."""
+        tokens = request_bytes // BYTES_PER_TOKEN
         place = _Place()
+        place.source, place.model = source, name
         try:
             try:
-                self._enter("model_requests", place, waiting, request_bytes // BYTES_PER_TOKEN)
+                while True:
+                    told = False
+                    while True:  # Outside the line, where others would wait behind it.
+                        wait = self._wait_for(place, tokens)
+                        if not wait:
+                            break
+                        if not told:
+                            waiting(wait[0])
+                            told = True
+                        pause(min(self._poll, wait[1]))
+                    if told:
+                        waiting(None)
+                    if self._enter("model_requests", place, waiting, tokens):
+                        break
                 yield _Request(self, place.row)
             finally:
                 self._leave("model_requests", place)

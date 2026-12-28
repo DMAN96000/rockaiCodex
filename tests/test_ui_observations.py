@@ -272,7 +272,7 @@ class OrchardProject(unittest.TestCase):
         self.base = self.repo.head("main")
         check = regression_check(sys.executable, "unittest", sorted(files), [p for p in files if p.startswith("tests/test_")])
         self.config = root / "orchard.json"
-        save(self.config, {"repo": "orchard", "storage": "runs", "base": "main", "read": ["*"],
+        save(self.config, {"repo": "orchard", "storage": "runs", "base": "main", "ask_about_tests": False, "read": ["*"],
                            "write": [SOURCE, "tests/*.py", "tests/fixtures/*.json", "tests/fixtures/*.ini", "data/*.json"], "corrections": 0,
                            "adapter": "workflow_apps:AppModel", "checks": [check]})
         self.ws = Workspace(root / "home")
@@ -661,7 +661,7 @@ class NotDemonstrated(OrchardProject):
         """The candidate still shows the wrong rows: its own mandatory check fails, with the mismatch."""
         run = self.checked(dict(path=SOURCE, old=APP, new=STILL_WRONG), added(UI_TEST))
         self.assertEqual(run["status"], "blocked", run.get("error"))
-        self.assertIn("The last checked candidate did not pass: regression", run["error"])
+        self.assertIn("these checks did not pass: regression", run["error"])
         failed = run["attempts"][-1]["checks"][0]
         self.assertEqual((failed["code"], failed["test_counts"]["failed"], failed["test_counts"]["errored"]), (1, 1, 0))
         self.assertIn("'rows': ['Prune the apple trees']", failed["output"])

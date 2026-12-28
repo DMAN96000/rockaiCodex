@@ -160,7 +160,7 @@ class EverydayTasks(unittest.TestCase):
         self.repo.git("add", ".")
         self.repo.git("commit", "-m", "A fictional shop")
         save(root / "shop.json", {
-            "repo": "shop", "storage": "runs", "base": "main", "read": ["*"], "write": ["*.py", "tests/*"], "corrections": 0,
+            "repo": "shop", "storage": "runs", "base": "main", "read": ["*"], "write": ["*.py", "tests/*"], "corrections": 0, "ask_about_tests": False,
             "adapter": "workflow_apps:AppModel", "checks": [regression_check(sys.executable, "unittest", sorted(files), sorted(TESTS))]})
         self.ws = Workspace(root / "home")
         save(self.ws.home / "projects.json", {"projects": [dict(id="shop", name="shop", config=str(root / "shop.json"))]})

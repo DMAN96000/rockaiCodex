@@ -118,7 +118,7 @@ class ProofOfFixTests(unittest.TestCase):
         check = {"name": "regression", "kind": "behavioral", "baseline": True, "visibility": "visible",
                  "argv": ["{python}", "-m", "unittest", "discover", "-s", "tests"],
                  "protect_baseline_tests": True, "protected_paths": ["tests/test_slugs.py"]}
-        settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*.py"],
+        settings = Settings.parse({"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*.py"],
                                    "corrections": 0, "checks": [check]}, root)
         self.repo, self.base, self.settings = repo, repo.head("main"), settings
         engine = Engine(settings, model, runner or ProofRunner())

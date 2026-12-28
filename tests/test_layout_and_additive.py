@@ -441,7 +441,7 @@ class Board(unittest.TestCase):
                                purpose="List the board's controls in reading order and what pressing each displays.",
                                applies_when="A request places, moves or replaces a control on the page."))
         config = root / "board.json"
-        save(config, {"repo": "board", "storage": "runs", "base": "main", "read": ["*"],
+        save(config, {"repo": "board", "storage": "runs", "base": "main", "ask_about_tests": False, "read": ["*"],
                       "write": [SOURCE, "tests/*.py", "tests/fixtures/*.json"], "adapter": "workflow_apps:AppModel",
                       "checks": checks})
         self.ws = Workspace(root / "home")

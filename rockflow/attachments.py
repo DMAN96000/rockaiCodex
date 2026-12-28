@@ -15,6 +15,7 @@ MAX_BYTES = 5 * 1024 * 1024
 MAX_PIXELS = 16000000
 MAX_SIDE = 8000
 CAPABILITY = "png_attachments"  # What a model adapter declares, and its connection sets, to receive a screenshot.
+SIZE_CAPABILITY = "png_max_bytes"  # The same for the largest one its provider takes, when that is less than MAX_BYTES.
 # How a finding cites the screenshot. Not a repository path (rockflow.core.portable_path refuses it), so it can
 # never be mistaken for an inspected source file.
 CITATION = "<screenshot>"
@@ -103,6 +104,13 @@ def without_path(text, name, staged=()):
             done = end
         text = "".join(kept) + text[done:]
     return text
+
+
+def within(data, limit):
+    """Refuse a PNG over the limit of the connection it would go to, before anything is recorded or sent."""
+    if len(data) > limit:
+        raise _stop(f"The attached PNG has {len(data):,} bytes, and this project's model connection takes at most {limit:,}. "
+                    "Nothing was sent. Attach a smaller one.")
 
 
 def marker():

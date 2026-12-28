@@ -85,7 +85,7 @@ class ChangedDeadline(Project):
     def engine(self, adapter=ADAPTER, **options):
         base = {"models": {"plan": "fixture"}} if adapter == ADAPTER else {}
         return Engine(self.settings(model_options={**base, **options}) if adapter == ADAPTER else
-                      Settings.parse({"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "checks": [],
+                      Settings.parse({"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*"], "checks": [],
                                       "adapter": adapter, "model_options": options}, self.root),
                       object(), LocalRunner())
 
@@ -110,9 +110,11 @@ class ChangedDeadline(Project):
     def test_a_run_recorded_before_this_rule_keeps_its_earlier_allowance(self):
         # Earlier builds hashed the timeout and left out only the output capacity.
         old, new = self.engine(timeout=240), self.engine(timeout=240, max_output_tokens=9000)
-        record = {"policy": old.policy, "recovery_policy": old.earlier_recovery_policy}
-        self.assertNotEqual(old.recovery_policy, old.earlier_recovery_policy)
-        self.assertTrue(new.matches_policy(record))
+        earlier = old.same_recovery - self.engine(timeout=600).same_recovery  # Those that hold the timeout.
+        self.assertTrue(earlier)
+        self.assertNotIn(old.recovery_policy, earlier)
+        for policy in earlier:
+            self.assertTrue(new.matches_policy({"policy": old.policy, "recovery_policy": policy}))
 
 
 BIG = "Fictional background, line {}. " + "x" * 60 + "\n"
@@ -180,7 +182,7 @@ class Recovery(Project):
 
     def start(self, implement, *, review=(PASS,), budgets=None, corrections=0):
         self.model = self.scripted(implement, review)
-        raw = {"repo": "app", "storage": "runs", "base": "main", "write": ["*"], "corrections": corrections, "checks": [],
+        raw = {"repo": "app", "storage": "runs", "base": "main", "ask_about_tests": False, "write": ["*"], "corrections": corrections, "checks": [],
                "adapter": ADAPTER}
         self.engine = Engine(Settings.parse(dict(raw, budgets=budgets) if budgets else raw, self.root), self.model, LocalRunner())
         return self.engine.change(REQUEST)

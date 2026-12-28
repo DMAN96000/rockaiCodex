@@ -112,6 +112,13 @@ def _depends(check, path):
             or bool(changed_baseline_assets(check, {path}, [path])))
 
 
+def _only_near(check, path):
+    """A visible unittest discovery that depends on this file by its folder alone. Who imports it is asked apart (_imported)."""
+    return (check.visibility == "visible" and _discovery(check.argv) is not None and not discovered_module(check, path)
+            and not check.protect_baseline_tests and not matches(path, check.protected_paths)
+            and check.regression_cases != path and path not in dict(check.literal_choices))
+
+
 def _named_in(check, path):
     """The file is part of how a check runs: its harness, or a module its command names."""
     stem = PurePosixPath(path).stem
@@ -156,28 +163,38 @@ def _imported(repo, revision, path, entries, checks):
 
 
 def supporting(checks, path):
-    """The checks that can show what a change to this test module does, and that declare it as the project's own."""
+    """The checks that can show what a change to this test module does."""
     return [c for c in checks if measures_inventory(c) and c.baseline and c.visibility == "visible"
             and tuple(c.argv[1:4]) == ("-m", "unittest", "discover") and not c.ui_probe
-            and discovered_module(c, path) and matches(path, c.project_tests)]
+            and discovered_module(c, path)]
 
 
-def eligible(repo, revision, settings, hidden):
+def eligible(repo, revision, settings, hidden, opened=frozenset()):
     """The existing test modules a candidate may change, read from trusted configuration and one Git revision.
 
     Never from a request, a plan or a model. A file is open only when a mandatory, visible, baseline unittest
     discovery runs it and declares it in project_tests, and every other check that protects it or depends on it
     declares it too.
+
+    opened: files the project owner said yes to in this run (rockflow.behaviors). That yes stands for project_tests, in
+    the visible discovery checks that run the file. Any other check that protects or uses it keeps it closed. A visible
+    discovery that neither runs nor protects it, and only stands for tests of the same folder, does not.
     """
     checks = settings.checks
-    if not any(c.project_tests for c in checks):
+    if not opened and not any(c.project_tests for c in checks):
         return frozenset()
     entries = repo.entries(revision)
+
+    def declared(check, path):
+        return matches(path, check.project_tests) or (path in opened and bool(supporting([check], path)))
+
     return frozenset(
         path for path, mode in entries.items()
-        if test_module(path) and mode == "100644" and scoped(path, settings.read) and scoped(path, settings.write)
-        and path not in settings.local_read and not matches(path, hidden) and supporting(checks, path)
-        and all(matches(path, c.project_tests) for c in checks if _depends(c, path))
+        if (path in opened or any(c.project_tests for c in checks))
+        and test_module(path) and mode == "100644" and scoped(path, settings.read) and scoped(path, settings.write)
+        and path not in settings.local_read and not matches(path, hidden)
+        and any(declared(c, path) for c in supporting(checks, path))
+        and all(declared(c, path) or path in opened and _only_near(c, path) for c in checks if _depends(c, path))
         and not any(_named_in(c, path) for c in checks) and not _imported(repo, revision, path, entries, checks))
 
 
@@ -262,7 +279,7 @@ def _literal(node):
         return False
 
 
-def _assertion(statement):
+def assertion(statement):
     """(name, operands, everything else) of one assertion statement, or None."""
     if isinstance(statement, ast.Assert):
         test = statement.test
@@ -282,7 +299,7 @@ def _assertion(statement):
 def _raises(statement):
     """A block that asserts an exception, such as with self.assertRaises(ValueError):"""
     return (isinstance(statement, ast.With) and len(statement.items) == 1
-            and bool(_assertion(ast.Expr(value=statement.items[0].context_expr))))
+            and bool(assertion(ast.Expr(value=statement.items[0].context_expr))))
 
 
 def _subtest(statement):
@@ -303,7 +320,7 @@ def _operand(node):
 
 def _compare(old, new):
     """"revised" or "strengthened" when one assertion replaces another without losing what it tests, else None."""
-    a, b = _assertion(old), _assertion(new)
+    a, b = assertion(old), assertion(new)
     if not a or not b or a[2] != b[2] or not a[1] or not b[1]:
         return None
     (name, before, _), (other, after, _) = a, b
@@ -352,7 +369,7 @@ def _used_once(function, name):
            for node in ast.walk(loop)):
         return None  # One failure in a loop hides the others.
     for statement in ast.walk(function):
-        found = _assertion(statement) if isinstance(statement, (ast.Expr, ast.Assert)) else None
+        found = assertion(statement) if isinstance(statement, (ast.Expr, ast.Assert)) else None
         if found and (found[0] in _EQUALITY or found[0] == "assert ==") and len(found[1]) == 2:
             named = [isinstance(node, ast.Name) and node.id == name for node in found[1]]
             if sum(named) == 1 and not _literal(found[1][named.index(False)]):
@@ -361,7 +378,7 @@ def _used_once(function, name):
 
 
 def _asserts_something(statement):
-    found = _assertion(statement)
+    found = assertion(statement)
     if found is None:
         return _raises(statement)
     return (not all(_literal(node) for node in found[1])
@@ -418,12 +435,12 @@ def _unsafe_statement(statement, helpers, nested=False):
     group them in self.subTest.
     """
     if _raises(statement):
-        if len(statement.body) != 1 or not isinstance(statement.body[0], ast.Expr) or _assertion(statement.body[0]):
+        if len(statement.body) != 1 or not isinstance(statement.body[0], ast.Expr) or assertion(statement.body[0]):
             return "expects an exception from more than one call"
         if statement.items[0].optional_vars and not nested:
             return "binds a name"
         return _unsafe(statement.items[0].context_expr, helpers) or _unsafe(statement.body[0].value, helpers)
-    if _assertion(statement):
+    if assertion(statement):
         return _unsafe(statement.value if isinstance(statement, ast.Expr) else statement.test, helpers) or (
             _unsafe(statement.msg, helpers) if isinstance(statement, ast.Assert) and statement.msg else "")
     if not nested:
@@ -507,7 +524,7 @@ def _align(old, new, functions, helpers, loop=False, nested=False):
                                      "end of the test" + (f" ({unsafe[j]})" if unsafe[j] else "")])
             options.append((step, solve(i, j + 1)))
         if i < len(old):
-            asserts = _assertion(old[i]) or _raises(old[i])
+            asserts = assertion(old[i]) or _raises(old[i])
             step = ((_LOST, [], [f"removes or weakens the assertion on line {old[i].lineno}"]) if asserts else
                     (_OTHER, [], [f"changes or removes the statement on line {old[i].lineno}"]))
             options.append((step, solve(i + 1, j)))
@@ -1150,7 +1167,7 @@ def _uses(module, code, removed, stored=None):
     for node in ast.walk(code):
         other = other or isinstance(node, (ast.Global, ast.Nonlocal))
         if isinstance(node, ast.stmt):
-            asserts = asserts or bool(_assertion(node) or _raises(node))
+            asserts = asserts or bool(assertion(node) or _raises(node))
         if not isinstance(node, (ast.Name, ast.Attribute)) or id(node) in inner or not isinstance(node.ctx, ast.Load):
             continue
         chain, root = [], node

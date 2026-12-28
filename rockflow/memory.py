@@ -21,7 +21,9 @@ def identity_notes_path(engine):
 
 def legacy_notes_path(engine):
     """Where notes were kept before the stable identity: one file per execution policy."""
-    return engine.cfg.storage / ("project-notes-" + engine.policy[:16] + ".json")
+    paths = [engine.cfg.storage / ("project-notes-" + policy[:16] + ".json") for policy in (
+        engine.policy, *sorted(engine.same_policies - {engine.policy}))]
+    return next((path for path in paths if path.exists()), paths[0])
 
 
 def notes_path(engine):

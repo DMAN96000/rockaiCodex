@@ -139,7 +139,7 @@ class Nursery:
         self.repo.git("commit", "-m", "A fictional label formatter")
         self.base = self.repo.head("main")
         config = root / "nursery.json"
-        save(config, {"repo": "nursery", "storage": "runs", "base": "main", "read": ["*"],
+        save(config, {"repo": "nursery", "storage": "runs", "base": "main", "ask_about_tests": False, "read": ["*"],
                       "write": ["labels.py", TEST], "corrections": 0, "adapter": "workflow_apps:AppModel",
                       "checks": [regression_check(sys.executable, "unittest", ["labels.py", SMOKE], [SMOKE])]})
         self.ws = Workspace(root / "home")

@@ -22,6 +22,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 import os
+from fnmatch import fnmatch
 from pathlib import Path
 import re
 import secrets
@@ -31,15 +32,17 @@ import sys
 import tempfile
 from dataclasses import replace
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 
+from .capacity import SHARED
 from .case_data import regression_preflight
-from .check_setup import describe as describe_discovery
-from .core import Settings, Stop, load, now, object_keys, save
+from .check_setup import RESULTS, VERIFIED, describe as describe_discovery, holds_tests
+from .core import Settings, Stop, load, matches, now, object_keys, save
 from .dashboard import theme
 from .engine import CONTEXT_GROUPS, Engine
 from .git import GitRepo
 from .memory import carry_notes
-from .model import (MODEL_OPTION_FIELDS, OVERRIDE_LABELS, accepts_png, adapter_capabilities, load_model, probe_model,
+from .model import (MODEL_OPTION_FIELDS, PROBE_SYSTEM, OVERRIDE_LABELS, accepts_png, adapter_capabilities, load_model, png_limit, probe_model,
                     selection_problems)
 from .onboarding import (_check_errors, _problems, _with_interpreter, build, check_problems, detect,
                          regression_check, scan, write_new)
@@ -284,6 +287,101 @@ def _manual_check(command, files, tests):
 
 def _parse_problems(checks):
     return [f"Test command: {error}." for error in _check_errors(checks or ())]
+
+
+def _covering(git, head, checks, unrun):
+    """The checks with what is missing to run the tests in these files: one for the unittest files of a folder, one for the
+    other runner.
+
+    Only files of the base branch: a check for one that the change adds could not be tried there. A pytest check stays
+    optional, because a mandatory one is refused; RockFlow selects it whenever nothing else runs its tests. They protect
+    the files they run, and close no other test to a change.
+    """
+    files, _, tests, _ = scan(git, head)
+    known, checks, other, plain = set(files), [dict(check) for check in checks], [], {}
+    closed = [path for check in checks if check.get("visibility") in ("contract-only", "hidden") for path in check.get("protected_paths", ())]
+
+    def read(path):
+        return git.git("cat-file", "blob", f"{head}:{path}", max_stdout=2000000).decode("utf-8", "replace")
+
+    def hides(folder, pattern):  # A visible check must not run a neighbour that a hidden one protects.
+        return any(matches(path, closed) and fnmatch(PurePosixPath(path).name, pattern)
+                   and PurePosixPath(folder) in PurePosixPath(path).parents for path in git.entries(head))
+
+    for path in unrun:
+        if path in known:
+            kinds = holds_tests(read(path))
+            (other if kinds[0] or kinds[3] and not kinds[1] else plain.setdefault(str(PurePosixPath(path).parent), [])).append(path)
+    commands = []
+    if other:
+        commands.append((["-m", "pytest", "-q", *other], other))
+    for folder, paths in sorted(plain.items()):
+        top = ["-t", "."] if folder != "." and folder + "/__init__.py" in known else []
+        while paths:
+            pattern = next(p for p in ("test*.py", "*_test.py", PurePosixPath(paths[0]).name) if fnmatch(PurePosixPath(paths[0]).name, p))
+            same = [path for path in paths if fnmatch(PurePosixPath(path).name, pattern)]
+            if len(same) == 1 or hides(folder, pattern):
+                same, pattern = same[:1], PurePosixPath(same[0]).name
+            if not hides(folder, pattern):
+                commands.append((["-m", "unittest", "discover", "-v", "-b", "-s", folder, *top, "-p", pattern], same))
+            paths = [path for path in paths if path not in same]
+    names, number = {check["name"] for check in checks}, 0
+    declared = sorted({path for check in checks for path in check.get("project_tests", ())})  # The owner opened these already.
+    for argv, paths in commands:
+        number += 1
+        while f"more-tests-{number}" in names:
+            number += 1
+        checks.append(dict(regression_check("{python}", "unittest", files, tests), name=f"more-tests-{number}", argv=["{python}", *argv],
+                           protected_paths=paths, protect_baseline_tests=False, purpose="Run the tests that no other check runs.",
+                           **({"always": False} if "pytest" in argv else {"project_tests": declared} if declared else {})))
+    return checks
+
+
+def missing_check(ws, project_id, unrun):
+    """What add_missing_check would save, as check_edit shows it, with added: the lines of the checks. Writes nothing."""
+    checked = check_edit(ws, project_id, _missing_form(ws, project_id, unrun))
+    before = [] if checked["raw"] is None else load(checked["config"])["checks"]
+    return dict(checked, added=[check for check in (checked["raw"] or {}).get("checks", ()) if check not in before])
+
+
+def _missing_form(ws, project_id, unrun):
+    return dict(edit_form(ws, project_id), checks="missing", unrun=tuple(unrun), limit=None)
+
+
+def add_missing_check(ws, project_id, unrun, runner=RUNNER):
+    """Add the checks that run the tests in these files, once each was seen to run tests on the base branch.
+
+    A check that runs nothing, or does not pass on the original, would only stop every later change. Tests that the project's
+    own settings leave out are its owner's to run: they can reach a live service, so nothing here turns them on.
+    """
+    shown = missing_check(ws, project_id, unrun)
+    if shown["problems"]:
+        raise Invalid(shown["problems"])
+    settings = Settings.parse(shown["raw"], shown["config"].parent)
+    names = {check["name"] for check in shown["added"]}
+    with runner.testing("Try the checks"), tempfile.TemporaryDirectory(prefix="rockflow-checks-") as scratch:
+        tried = Engine(replace(settings, storage=Path(scratch).resolve() / "runs",
+                               checks=tuple(check for check in settings.checks if check.name in names)), None).validate_checks()
+    for row in tried["checks"]:
+        if row.get("tests_deselected"):
+            raise Stop(f"Nothing was saved: the project's own pytest settings leave out {row['tests_deselected']} of these tests, so "
+                       "this check would not run them. If they are safe to run with every change, set up a check in the project's "
+                       "configuration file whose command selects them.")
+        if row["result"] in VERIFIED:
+            silent = [path for path in unrun if path in row["argv"] and path not in row.get("pytest_files", ())]
+            if silent:
+                raise Stop(f"Nothing was saved: {row['name']} passed on the original without showing that it ran {', '.join(silent[:6])}. "
+                           "Set up a check that does in the project's configuration file.")
+            continue
+        lines = [line for line in row["output"].splitlines() if re.match(r"(?:FAILED|ERROR) \S+\.py|\w*Error: ", line)] or (
+            row["output"].strip().splitlines()[-1:] or ["It printed nothing."])
+        raise Stop(f"Nothing was saved: {row['name']} does not pass on the original, so it would stop every change. "
+                   f"{RESULTS[row['result']]}. {' '.join(lines[:3])[:400]} "
+                   + ("Repair these tests on the base branch first" if row["result"] == "failed" else
+                      "Install what it needs for the project's Python") + ", or set up a check in Settings.")
+    if missing_check(ws, project_id, unrun)["added"] != shown["added"]:
+        raise Stop("Nothing was saved: the project changed while the check was tried. Try again.")
+    return save_edit(ws, project_id, _missing_form(ws, project_id, unrun), runner=runner)
 
 
 _INTERPRETER = re.compile(r"(?:pythonw?|pypy|py)(?:[0-9.]+)?(?:\.exe)?")
@@ -593,6 +691,10 @@ def check_edit(ws, project_id, form):
         else:
             checks = load(source["config"]).get("checks")
             problems += check_problems(checks, source["config"], LABELS["checks_from"])
+    elif mode == "missing" and not problems:
+        checks = _covering(git, git.resolve(raw["base"]), old_raw.get("checks") or [], form["unrun"])
+        if checks == old_raw.get("checks"):
+            problems.append("No check can be suggested for these files. Add one in the project's configuration file.")
     elif mode in ("detect", "manual") and not problems:
         head = git.resolve(raw["base"])
         if mode == "detect":
@@ -606,7 +708,7 @@ def check_edit(ws, project_id, form):
             check, trouble = _manual_check(form.get("command"), files, tests)
             problems += trouble + _parse_problems([check] if check else [])
             checks = [check] if check else None
-    elif mode not in ("keep", "reuse", "detect", "manual"):
+    elif mode not in ("keep", "reuse", "detect", "manual", "missing"):
         problems.append("Choose how to set up the regression checks.")
     impact, replaced, old_checks = [], [], old_raw.get("checks") or []
     if checks is not None and not problems:
@@ -786,6 +888,12 @@ def _adapter(settings):
     return _ADAPTERS[key]
 
 
+def screenshot_limit(ws, project_id):
+    """The largest PNG the project's model connection takes, in bytes. For accepts_screenshot's connections only."""
+    entry = ws.project(project_id)
+    return png_limit(_adapter(Settings.parse(load(entry["config"]), entry["config"].parent)))
+
+
 def accepts_screenshot(ws, project_id):
     """True when the project's model connection is set up to take a PNG screenshot. Loading makes no model call.
 
@@ -839,6 +947,8 @@ def _models_file(ws):
         data["automatic"] = dict(models["automatic"])
     if "default" in raw:
         data["default"] = models["default"]
+    if models.get("reviewer"):
+        data["reviewer"] = models["reviewer"]
     return data
 
 
@@ -909,8 +1019,9 @@ def check_model(ws, form, original=None):
         for purpose, target in (data.get("automatic") or {}).items():
             if target == original:
                 data["automatic"][purpose] = name
-        if data.get("default") == original:
-            data["default"] = name
+        for key in ("default", "reviewer"):
+            if data.get(key) == original:
+                data[key] = name
     data["models"] = models
     try:
         parse_models(data)
@@ -952,7 +1063,7 @@ def model_uses(ws, name):
             recorded = (latest.get("run") or {}).get("model_selection") or {}
             choice = latest["turn"].get("model_choice") or {}
             names = {recorded.get("name"), choice.get("name"), (choice.get("questions") or {}).get("name"),
-                     (choice.get("changes") or {}).get("name")}
+                     (choice.get("changes") or {}).get("name"), (recorded.get("reviewer") or choice.get("reviewer") or {}).get("name")}
             if name in names:
                 waiting.append(conversation)
     return waiting
@@ -968,6 +1079,8 @@ def remove_model(ws, name, runner=RUNNER):
                     for purpose, target in (data.get("automatic") or {}).items() if target == name]
         if data.get("default") == name:
             problems.append(f"{name} is the default model. Set another default first.")
+        if data.get("reviewer") == name:
+            problems.append(f"{name} reviews changes. Choose another reviewer first.")
         if problems:
             raise Invalid(problems)
         data["models"] = [m for m in data["models"] if m["name"] != name]
@@ -1013,6 +1126,21 @@ def set_automatic(ws, questions, changes, runner=RUNNER):
         return "Automatic now uses each project's own models. Tasks already started keep their model."
     return (f"Automatic now answers questions with {questions} and makes changes with {changes}. "
             "Tasks already started keep their model.")
+
+
+def set_reviewer(ws, name, runner=RUNNER):
+    """Choose the model that reviews every change made with a model of the list, or None: the one that made it."""
+    with runner.exclusive():
+        data = _models_file(ws)
+        data.pop("reviewer", None)
+        if name is not None:
+            if name not in {m["name"] for m in data["models"]}:
+                raise Invalid([f"{name} is not in the model list."])
+            data["reviewer"] = name
+        parse_models(data)
+        write_json(ws.home, ws.home / "models.json", data)
+    return (f"{name} now reviews changes." if name else "The model that makes a change now also reviews it, in a separate call."
+            ) + " Tasks already started keep their reviewer."
 
 
 def _fingerprint(entry, settings):
@@ -1062,7 +1190,12 @@ def run_model_test(ws, name, project_id, runner=RUNNER):
         except Stop as exc:
             result = {"ok": False, "summary": f"The model connection could not be loaded: {exc}", "details": {}}
         else:
-            result = probe_model(model, entry, nonce=secrets.token_hex(8))
+            def full(limit):
+                raise Stop("RockFlow is at the limit of model requests you set for it (" + limit.replace("_", " ") + "), and a test "
+                           "counts like any request. Test again in a minute")
+
+            with SHARED.model(len(PROBE_SYSTEM), full):
+                result = probe_model(model, entry, nonce=secrets.token_hex(8))
     result.update(time=now(), project=project_id, fingerprint=_fingerprint(entry, settings))
     results = model_tests(ws)
     results[name] = {key: result[key] for key in ("ok", "summary", "details", "time", "project", "fingerprint")}

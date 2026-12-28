@@ -120,7 +120,9 @@ def main():
     if mode == "smoke":
         output["text"] = json.dumps(smoke_reply(request, context))
     elif mode == "scripted":
-        output["text"] = json.dumps(scripted_reply(options["replies"], request, context))
+        output["text"] = scripted_reply(options["replies"], request, context)
+        if not isinstance(output["text"], str):  # Text is what the model wrote, as it is.
+            output["text"] = json.dumps(output["text"])
         if request.get("attachments"):  # "{staged}" in a scripted reply: a model repeating the path it was handed.
             output["text"] = output["text"].replace("{staged}", request["attachments"][0]["path"])
     elif mode == "incomplete":

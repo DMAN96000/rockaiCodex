@@ -1,0 +1,621 @@
+"""RockFlow asks once, in plain words, what a new or changed test should check, and holds the work to the answer.
+
+In the fictional shop of test_everyday_tasks. Model replies are scripted. Git, the test runs, approvals and Accept are real.
+"""
+import json
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from rockflow import behaviors, requested_checks
+from rockflow.conversation import Conversation
+from rockflow.core import Stop, load, save
+from rockflow.engine import _digest
+from rockflow.git import GitRepo
+from rockflow.workspace import RUNNER
+import test_everyday_tasks as everyday
+from test_everyday_tasks import TESTS, Engineer, edit, tested
+from test_verification_workflow import approval
+
+GIFT = '\n\ndef gift_note(name):\n    return "A gift from " + name\n'
+GIFT_TEST = '\n    def test_gift_note(self):\n        self.assertEqual(orders.gift_note("Ada"), "A gift from Ada")\n'
+REQUEST = "An order of exactly 50 is charged shipping. It should ship free."
+FIX = edit("orders.py", "amount > 50", "amount >= 50")
+SHOWN = tested("limit", "orders", "self.assertEqual(orders.shipping(50), 0)")
+FREE = dict(situation="A customer orders for exactly 50", expected="Shipping is free", example="an order of 50", value=0,
+            today="Shipping costs 5")
+CHEAPER = "Small orders should pay 4 for shipping instead of 5."
+OLD, NEW = "self.assertEqual(orders.shipping(20), 5)", "self.assertEqual(orders.shipping(20), 4)"
+LOWER = [edit("orders.py", "else 5", "else 4"), edit("tests/test_orders.py", OLD, NEW)]
+SMALL = dict(situation="A small order is shipped", expected="Shipping costs 4", example="an order of 20", value=4, old_value=5,
+             changes_test="tests/test_orders.py::Orders.test_small_orders_pay_shipping")
+
+
+class Asker(Engineer):
+    """edits: one batch per implementation, the last one repeated. rows: the behaviors of each plan, likewise."""
+
+    def __init__(self, *batches, rows=(FREE,), judge=None, paths=None):
+        super().__init__(batches[0])
+        self.batches, self.rows = list(batches), list(rows) if rows and isinstance(rows[0], list) else [list(rows)]
+        self.judge, self.paths, self.asked, self.calls = judge, paths, [], []
+
+    def complete(self, role, system, ctx):
+        self.asked.append((role, json.loads(json.dumps(ctx))))
+        if ctx.get("observations"):
+            self.calls.append(role)
+            if role == "implement" and self.calls.count(role) > 1 and len(self.batches) > 1:
+                self.batches.pop(0)
+                self.edits = self.batches[0]
+        reply = super().complete(role, system, ctx)
+        if role == "plan" and "paths" in reply:
+            reply["behaviors"] = self.rows.pop(0) if len(self.rows) > 1 else self.rows[0]
+            reply["paths"] = self.paths or reply["paths"]
+        if role == "review" and ctx.get("confirmed_behaviors"):
+            self.calls.append(role)
+            given = ctx["confirmed_behaviors"]
+            reply["behavior_findings"] = [dict(test=name, behavior=given["behaviors"][0]["id"], matches=True, evidence="It asserts it.")
+                                          for name in given["tests"]]
+            if self.judge:
+                reply["behavior_findings"] = self.judge(reply["behavior_findings"])
+        return reply
+
+    def last(self, role):
+        return [ctx for name, ctx in self.asked if name == role][-1]
+
+
+class Asked(everyday.EverydayTasks):
+    test_every_task_finishes_in_either_wording = None
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.ws.home.parent / "shop.json"
+        self.configure(ask_about_tests=True)
+        self.chat = self.ws.create_conversation("shop")["id"]
+
+    def configure(self, **settings):
+        save(self.config, dict(load(self.config), **settings))
+
+    def say(self, message, model=None):
+        self.model = model or self.model
+        with patch("rockflow.conversation.load_model", return_value=self.model):
+            return self.ws.send(self.chat, message)
+
+    def through(self, run):
+        """Yes to the one question."""
+        self.assertIn("behavior_review", run, run.get("error"))
+        run = self.say("yes")
+        self.assertNotIn("test_review_tree", run)
+        return run
+
+    def accept(self, run):
+        report = self.ws.acceptance("shop", run["id"], include_diff=True)
+        self.assertTrue(report["eligible"], report.get("reason"))
+        self.ws.accept("shop", run["id"], run["commit"], preview_id=report["preview_id"])
+
+
+class BeforeAnyEdit(Asked):
+    def test_one_plain_question_and_nothing_written(self):
+        run = self.say(REQUEST, Asker([FIX, SHOWN]))
+        self.assertEqual((run["status"], run["attempts"]), ("needs_input", []))
+        self.assertEqual(run["question"], (
+            "Before I change anything: is this what should happen?\n\n**A customer orders for exactly 50**\n"
+            "- Expected: Shipping is free\n- Example: an order of 50 → 0\n"
+            "- Today: Shipping costs 5 (read from the code, not confirmed)\n\nReply yes, or say what should be different.\n"
+            "After a yes RockFlow makes the change and runs the project's checks on it, with this account's own "
+            "access. You still see the whole change before you accept it."))
+        self.assertNotIn("implement", self.model.calls)
+        run = self.say("Yes, that's right.")
+        self.assertEqual((run["status"], run["consented_trees"]), ("ready", [run["candidate_tree"]]), run.get("error"))
+        self.assertEqual(self.model.calls.count("plan"), 1)
+
+    def test_no_question_when_no_test_changes(self):
+        run = self.say("Rename the total's argument.", Asker(
+            [edit("orders.py", "def total(lines):\n    return sum(price * count for price, count in lines)",
+                  "def total(rows):\n    return sum(price * count for price, count in rows)")], rows=()))
+        self.assertNotIn("behavior_review", run)
+        self.assertTrue(run["attempts"] or run.get("test_review_tree"))
+
+    def test_a_plan_that_adds_a_test_must_say_what_it_checks(self):
+        run = self.say(REQUEST, Asker([FIX, SHOWN], rows=([], [FREE])))
+        self.assertIn("behavior_review", run)
+        run = self.say("--new " + REQUEST, Asker([FIX, SHOWN], rows=([],)))
+        self.assertEqual(run["status"], "blocked")
+        self.assertIn("without saying what they will check", run["error"])
+
+    def test_technical_words_never_reach_the_owner(self):
+        for words in ("See orders.py", "test_limit fails", "`shipping` is 0", "@@ -1 +1 @@", "assertEqual(x, 0)", "blob 0123456789abcdef"):
+            with self.subTest(words), self.assertRaisesRegex(Stop, "shown to the project owner"):
+                behaviors.read([dict(FREE, expected=words)], (), {"orders.py"})
+        behaviors.read([dict(FREE, expected="The export is saved as orders.csv")], (), {"orders.py"})
+
+    def test_a_correction_is_planned_and_asked_again(self):
+        self.say(REQUEST, Asker([FIX, SHOWN], rows=([FREE], [dict(FREE, situation="A customer orders for 50 or more")])))
+        run = self.say("Yes, but say 50 or more")
+        self.assertIn("A customer orders for 50 or more", run["question"])
+        self.assertEqual(run["answers"][-1]["answer"], "Yes, but say 50 or more")
+        self.assertNotIn("implement", self.model.calls)
+        self.assertEqual(self.through(run)["status"], "ready")
+
+    def test_only_a_plain_yes_is_one(self):
+        for reply in ("yes", "Yes.", "ok", "that's right", "Yes, exactly", "Looks good!"):
+            self.assertTrue(behaviors.yes(reply), reply)
+        for reply in ("no", "yes but 5", "yes?", "yesterday", "not right", "ok if it is 5", ""):
+            self.assertFalse(behaviors.yes(reply), reply)
+        self.assertTrue(behaviors.no("No, leave it"))
+        self.assertFalse(behaviors.no("No, it should cost 1", alone=False))  # That is about the behavior.
+
+    def test_a_test_the_plan_did_not_name_is_asked_about_before_it_is_written(self):
+        run = self.say(REQUEST, Asker([FIX, SHOWN], rows=([], [FREE])))
+        self.assertIn("behavior_review", run)
+        model = Asker([FIX, SHOWN], rows=([], [FREE]))
+        model.paths = ["orders.py"]
+        complete = model.complete
+
+        def later(role, system, ctx):
+            if role == "plan" and ctx.get("revision_reason"):
+                model.paths = None
+            return complete(role, system, ctx)
+
+        model.complete = later
+        run = self.say("--new " + REQUEST, model)
+        self.assertIn("behavior_review", run)
+        self.assertEqual((run["attempts"], run.get("files_modified")), ([], None))
+        self.assertEqual(self.through(run)["status"], "ready")
+
+    def test_the_question_can_be_abandoned(self):
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        self.assertEqual(self.say("abandon")["status"], "abandoned")
+
+    def test_a_project_can_leave_the_question_out(self):
+        self.configure(ask_about_tests=False)
+        self.assertIn("test_review_tree", self.say(REQUEST, Asker([FIX, SHOWN], rows=())))
+
+
+class ChecksAfterAYes(Asked):
+    def test_a_correction_runs_without_another_question(self):
+        self.configure(corrections=2)
+        wrong = edit("orders.py", "amount > 50", "amount >= 50 or amount == 20")
+        run = self.through(self.say(REQUEST, Asker([wrong, SHOWN], [edit("orders.py", " or amount == 20", "")])))
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(len(set(run["consented_trees"])), 2)
+        self.assertEqual(run["consented_trees"][-1], run["candidate_tree"])
+
+    def test_a_run_without_a_yes_of_its_own_keeps_the_approval(self):
+        self.through(self.say(REQUEST, Asker([FIX, SHOWN])))
+        run = self.say("--new " + REQUEST, Asker([FIX, SHOWN]))  # Confirmed before, in another run.
+        self.assertIn("test_review_tree", run)
+        self.assertNotIn("consented_trees", run)
+
+    def test_a_yes_is_bound_to_its_run_project_base_checks_and_behaviors(self):
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        run, engine = self.say("yes"), self.ws.engine("shop")
+        engine.asking = True
+        self.assertTrue(engine._consented(run))
+        for field in ("run", "project", "base", "checks", "behaviors"):
+            self.assertFalse(engine._consented(dict(run, behavior_consent=dict(run["behavior_consent"], **{field: "other"}))), field)
+        engine.asking = False
+        self.assertFalse(engine._consented(run))
+
+    def test_a_removed_test_keeps_its_own_approval(self):
+        drop = edit("orders.py", '\n\ndef gift_note(name):\n    return "A gift from " + name\n', "")
+        run = self.say("Remove the gift note. We no longer offer it. An order of exactly 50 ships free.", Asker([drop, FIX, SHOWN]))
+        run = self.say("yes") if run.get("behavior_review") else run
+        self.assertNotIn("consented_trees", run)
+
+
+class HeldTo(Asked):
+    def test_another_result_is_corrected_once_and_then_stops(self):
+        other = tested("limit", "orders", "self.assertEqual(orders.shipping(51), 0 + 0)", "self.assertEqual(orders.shipping(20), 5)")
+        self.configure(corrections=2)
+        self.say(REQUEST, Asker([FIX, other], [edit(other["path"], other["new"], SHOWN["new"])]))
+        run = self.say("yes")
+        self.assertIn("no changed test asserts 0", self.model.last("implement")["feedback"]["confirmed_behavior"]["problem"])
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        run = self.say("--new " + REQUEST, Asker([FIX, other], []))  # Confirmed before: held to it without a question.
+        self.assertEqual((run["status"], run["blocker"]["code"]), ("blocked", "not_the_confirmed_behavior"))
+        self.assertNotIn("test_review_tree", run)
+
+    def test_implementer_and_reviewer_get_the_confirmed_behavior(self):
+        self.assertEqual(self.through(self.say(REQUEST, Asker([FIX, SHOWN])))["status"], "ready")
+        for role in ("implement", "review"):
+            row, = self.model.last(role)["confirmed_behaviors"]["behaviors"]
+            self.assertEqual((row["situation"], row["value"]), (FREE["situation"], 0))
+
+    def test_the_review_blocks_a_test_of_something_else(self):
+        ask = [dict(FREE, situation=f"A customer orders for exactly 50 {when}") for when in ("today", "tomorrow")]
+        for row, (judge, said) in zip(ask, ((lambda rows: [dict(row, matches=False) for row in rows], "does not check what the project owner confirmed"),
+                            (lambda rows: [dict(row, behavior="unchanged") for row in rows], "asserts a new behavior"))):
+            run = self.through(self.say("--new " + REQUEST, Asker([FIX, SHOWN], rows=([row],), judge=judge)))
+            self.assertEqual(run["status"], "blocked")
+            self.assertIn(said, run["attempts"][-1]["review"]["findings"][0]["issue"])
+
+    def test_a_review_that_says_nothing_about_it_counts_for_nothing(self):
+        run = self.through(self.say(REQUEST, Asker([FIX, SHOWN], judge=lambda rows: [])))
+        self.assertEqual(run["status"], "blocked")
+
+
+class ExistingTests(Asked):
+    def lower(self, *edits, rows=(SMALL,), **options):
+        return self.say("--new " + CHEAPER, Asker(list(edits) or LOWER, rows=rows, **options))
+
+    def test_a_yes_opens_the_one_expectation(self):
+        run = self.lower()
+        self.assertIn("A current test expects 5. Your yes changes that one expectation.", run["question"])
+        run = self.through(run)
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(run["files_modified"], ["orders.py", "tests/test_orders.py"])
+        self.assertEqual(run["proof_of_fix"]["status"], "evolution_demonstrated")
+        self.accept(run)
+        # The next request finds the test closed again.
+        run = self.lower(edit("orders.py", "else 4", "else 3"), edit("tests/test_orders.py", NEW, NEW.replace("4", "3")), rows=(FREE,))
+        self.assertEqual(run["status"], "blocked")
+        self.assertIn("protected", run["error"])
+
+    def test_nothing_else_in_that_file_may_change(self):
+        text = TESTS["tests/test_orders.py"]
+        weaker = "self.assertTrue(orders.shipping(20))"
+        gone = text[text.index("    def test_large_orders"):text.index("    def test_gift_note")]
+        added = "\n    def test_more(self):\n        self.assertEqual(orders.shipping(30), 4)\n"
+        for name, edits in (
+                ("another expectation", [edit("tests/test_orders.py", "shipping(80), 0)", "shipping(80), 4)")]),
+                ("another value", [edit("tests/test_orders.py", OLD, OLD.replace("5", "3"))]),
+                ("a weaker assertion", [edit("tests/test_orders.py", OLD, weaker)]),
+                ("a removed test", [LOWER[1], edit("tests/test_orders.py", gone, "")]),
+                ("an added test", [LOWER[1], edit("tests/test_orders.py", '"A gift from Ada")\n', '"A gift from Ada")\n' + added)])):
+            with self.subTest(name):
+                self.assertIn("behavior_review", self.lower(LOWER[0], *edits))
+                run = self.say("yes")
+                self.assertEqual(run["status"], "blocked")
+                self.assertNotIn("test_review_tree", run)
+
+    def test_the_owner_is_told_what_the_test_really_expects(self):
+        run = self.lower(rows=(dict(SMALL, old_value=6),))
+        self.assertEqual(run["status"], "blocked")
+        self.assertIn("does not assert 6 today", run["error"])
+
+    def test_no_answer_opens_a_test_that_another_check_uses(self):
+        config = load(self.config)
+        own, = config["checks"]
+        for name, extra in (
+                ("hidden", dict(own, name="second", visibility="hidden")),
+                ("protected by another check", dict(name="page", argv=["{python}", "-c", "pass"], kind="static",
+                                                    protected_paths=["tests/test_orders.py"])),
+                ("its harness", dict(name="page", argv=["{python}", "tests/test_orders.py"], kind="behavioral"))):
+            with self.subTest(name):
+                self.configure(checks=[own, extra])
+                self.chat = self.ws.create_conversation("shop")["id"]
+                run = self.lower()
+                self.assertEqual(run["status"], "blocked")
+                self.assertNotIn("behavior_review", run)
+                self.assertRegex(run["error"], "closed|protected")
+
+    def test_a_helper_stays_closed(self):
+        (self.repo.root / "tests/test_page.py").write_text("import test_orders\n" + TESTS["tests/test_page.py"])
+        self.repo.git("commit", "-am", "One fictional test uses another")
+        self.assertIn("closed", self.lower()["error"])
+
+
+class Reviewed(Asked):
+    """What an independent review of the first version found."""
+
+    def declare(self, **replaced):
+        for name, text in replaced.items():
+            (self.repo.root / f"tests/{name}.py").write_text(text)
+        if replaced:
+            self.repo.git("commit", "-am", "Fictional tests as this case needs them")
+        config = load(self.config)
+        self.configure(checks=[dict(config["checks"][0], project_tests=["tests/test_orders.py"])])
+
+    def orders(self, body, edits, *rows):
+        """Orders.test_small holds body. The run after a yes to rows, each about that test."""
+        text = "import unittest\n\nimport orders\n\n\nclass Orders(unittest.TestCase):\n    def test_small(self):\n"
+        (self.repo.root / "tests/test_orders.py").write_text(text + "".join(f"        {line}\n" for line in body))
+        self.repo.git("commit", "-am", "A fictional test in another form")
+        run = self.say("--new " + CHEAPER, Asker([LOWER[0], *edits], rows=[
+            dict(SMALL, changes_test="tests/test_orders.py::Orders.test_small", **row) for row in rows]))
+        return self.say("yes") if "behavior_review" in run else run
+
+    def test_a_removed_test_nobody_showed_keeps_the_exact_approval(self):
+        self.declare()
+        gone = "    def test_gift_note(self):\n        self.assertEqual(orders.gift_note(\"Ada\"), \"A gift from Ada\")\n"
+        text = (self.repo.root / "tests/test_orders.py").read_text()
+        self.assertIn(gone, text)
+        drop = edit("orders.py", everyday.ORDERS[everyday.ORDERS.index("def gift_note"):].rstrip("\n"), "GIFTS = False")
+        more = tested("ninety", "orders", "self.assertEqual(orders.shipping(90), 0)")
+        row = dict(FREE, situation="A customer orders for 90", example="an order of 90")
+        run = self.say("Remove the function gift_note from orders.py, and add a test that an order of 90 ships free.",
+                       Asker([drop, edit("tests/test_orders.py", gone, ""), more], rows=(row,)))
+        run = self.say("yes")
+        self.assertNotIn("consented_trees", run)
+
+    def test_two_expectations_of_one_test_need_a_row_each(self):
+        body = ["self.assertEqual(orders.shipping(20), 5)", "self.assertEqual(orders.shipping(45), 5)"]
+        both = [edit("tests/test_orders.py", line, line.replace(", 5)", ", 4)")) for line in body]
+        run = self.orders(body, both, {})
+        self.assertEqual((run["status"], run["blocker"]["code"]), ("blocked", "not_the_confirmed_behavior"))
+        self.chat = self.ws.create_conversation("shop")["id"]
+        self.repo.git("commit", "--allow-empty", "-m", "Next")
+        body[1] = "self.assertEqual(orders.shipping(45), 5, 'under fifty')"
+        both[1] = edit("tests/test_orders.py", body[1], body[1].replace(", 5,", ", 4,"))
+        self.assertEqual(self.orders(body, both, {}, {"example": "an order of 45"})["status"], "ready")
+
+    def test_no_question_about_a_form_that_cannot_take_the_new_value(self):
+        for line, old, new in (("self.assertTrue(orders.shipping(20) == 5)", True, False), ("self.assertIsNone(orders.shipping(20))", None, 4),
+                               ('self.assertIn("A gift", orders.gift_note("Ada"))', "A gift", "From"),
+                               ("self.assertTrue(orders.shipping(20))", True, 4)):
+            with self.subTest(line):
+                self.chat = self.ws.create_conversation("shop")["id"]
+                run = self.orders([line], [], dict(old_value=old, value=new))
+                self.assertEqual(run["status"], "blocked")
+                self.assertNotIn("confirmed_behaviors", run)
+
+    def test_a_yes_covers_no_other_expectation_of_a_declared_test(self):
+        self.declare()
+        body = ["self.assertEqual(orders.shipping(20), 5)", "self.assertEqual(orders.shipping(45), 5)"]
+        both = [edit("tests/test_orders.py", line, line.replace(", 5)", ", 4)")) for line in body]
+        run = self.orders(body, both, {})
+        self.assertNotEqual(run["status"], "ready")
+        self.assertNotIn("consented_trees", run)
+
+    def test_the_owner_is_still_asked_after_the_implementers_own_replan(self):
+        self.declare()
+        model = Asker(LOWER, [], rows=([], [], [SMALL]))
+        complete, used = model.complete, []
+
+        def replans_first(role, system, ctx):
+            if role == "implement" and ctx["observations"] and not used:
+                used.append(role)
+                return {"replan": "Look at the tests again."}
+            return complete(role, system, ctx)
+
+        model.complete = replans_first
+        self.assertIn("behavior_review", self.say(CHEAPER, model))
+        run = self.say("yes")
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual((len(run["attempts"]), run["attempts"][-1]["summary"]), (1, run["attempts"][-1]["summary"]))
+        self.assertNotIn("Repeat verification", run["attempts"][-1]["summary"])
+
+    def test_a_correction_after_the_edit_is_applied(self):
+        self.declare()
+        third = [edit("orders.py", "else 4", "else 3"), edit("tests/test_orders.py", NEW, NEW.replace("4", "3"))]
+        self.say(CHEAPER, Asker(LOWER, third, rows=([], [SMALL], [dict(SMALL, value=3, expected="Shipping costs 3")])))
+        run = self.say("No, it should cost 3")
+        self.assertIn("Shipping costs 3", run["question"])
+        run = self.say("yes")
+        self.assertEqual(run["status"], "ready", run.get("error"))
+
+    def test_an_expectation_read_from_a_name_may_change(self):
+        body = ["want = 5", "self.assertEqual(orders.shipping(20), want)"]
+        run = self.orders(body, [edit("tests/test_orders.py", "want = 5", "want = 4")], {})
+        self.assertEqual(run["status"], "ready", run.get("error"))
+
+    def test_no_question_about_an_expectation_that_cannot_be_compared(self):
+        for body, old in ((["for given, want in ((20, 5), (30, 5)):", "    self.assertEqual(orders.shipping(given), want)"], "5)"),
+                          (["self.assertGreaterEqual(orders.shipping(20), 5)"], "5)")):
+            with self.subTest(body[0]):
+                self.chat = self.ws.create_conversation("shop")["id"]
+                run = self.orders(body, [], {})
+                self.assertEqual((run["status"], run["attempts"]), ("blocked", []))
+                self.assertFalse([event for event in run.get("events", ()) if event == "behavior_question"])
+
+    def test_a_replaced_answer_no_longer_counts_in_the_run(self):
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        record = Path(self.ws.engine("shop").status_path(self.ws.view(self.chat)["turns"][-1]["run"]["id"]))
+        engine, state = self.ws.engine("shop"), load(record)
+        engine.context = dict(engine.context)
+        first, = state["behavior_review"]["rows"]
+        second = dict(first, id="b0000000000", value=1, supersedes=first["id"])
+        state["confirmed_behaviors"] = [first]
+        state["behavior_review"].update(rows=[second], digest=_digest([[second], {}]))
+        engine._answer_behaviors(type("R", (), dict(state=state, note=lambda *a, **k: None))(), "yes")
+        self.assertEqual([row["id"] for row in state["confirmed_behaviors"]], ["b0000000000"])
+
+    def test_a_declared_file_is_asked_about_too(self):
+        self.declare()
+        added = edit("tests/test_orders.py", "    def test_gift_note",
+                     "    def test_limit(self):\n        self.assertEqual(orders.shipping(50), 0)\n\n    def test_gift_note")
+        for request, edits, row in ((REQUEST, [FIX, added], FREE), (CHEAPER, LOWER, dict(SMALL))):
+            with self.subTest(request):
+                self.chat = self.ws.create_conversation("shop")["id"]
+                run = self.say(request, Asker(edits, [], rows=([], [row])))
+                self.assertIn("behavior_review", run, run.get("error"))
+                self.assertIn("Before I go on: is this", run["question"])
+                run = self.say("yes")
+                self.assertEqual(run["consented_trees"], [run["checkpoint"]])
+        self.assertEqual(run["status"], "ready", run.get("error"))
+
+    def test_the_opposite_of_a_value_is_not_the_value(self):
+        self.configure(corrections=0)
+        loose = tested("limit", "orders", "self.assertNotEqual(orders.shipping(20), 0)", "self.assertNotEqual(orders.shipping(50), 5)")
+        self.say(REQUEST, Asker([FIX, loose]))
+        run = self.say("yes")
+        self.assertIn("no changed test asserts 0", run["error"])
+
+    def test_a_correction_that_keeps_a_stated_call_keeps_the_request(self):
+        state = dict(request='Fix orders.tidy(" Fern ") to return "fern".', confirmed_behaviors=[{"value": "fern"}],
+                     answers=[{"question": "q", "answer": "Yes, and call it a plant label", "about": "tests"}])
+        self.assertTrue(requested_checks.answers_keep_examples(state))
+        self.assertFalse(requested_checks.answers_keep_examples(dict(state, confirmed_behaviors=[{"value": "FERN"}])))
+        self.assertFalse(requested_checks.answers_keep_examples(dict(state, answers=[{"question": "q", "answer": "Another thing"}])))
+
+    def test_the_second_question_says_what_settles_it(self):
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        run = self.say("I think that is it")
+        self.assertIn("reply with just yes", run["question"])
+        self.assertEqual(self.say("Yes, thanks")["status"], "ready")
+        self.assertFalse(behaviors.no("No problem, go ahead"))
+        self.assertFalse(behaviors.no("Don't worry"))
+
+    def test_a_candidate_changed_by_hand_is_approved_by_name(self):
+        self.configure(corrections=0)
+        other = tested("limit", "orders", "self.assertEqual(orders.shipping(20), 5)")
+        self.say(REQUEST, Asker([FIX, other], []))
+        run = self.say("yes")
+        self.assertEqual(run["status"], "blocked")
+        (Path(run["checkout"]) / "tests/test_limit.py").write_text(SHOWN["new"])
+        GitRepo(Path(run["checkout"])).git("add", "-A")
+        run = self.say("continue")
+        self.assertIn("test_review_tree", run, run.get("error"))
+
+
+class Known(Asked):
+    def test_the_same_behavior_is_not_asked_twice(self):
+        self.accept(self.through(self.say(REQUEST, Asker([FIX, SHOWN]))))
+        row, = behaviors.known(self.ws.engine("shop"))
+        self.assertEqual((row["expected"], row["in_project"]), ("Shipping is free", True))
+        more = tested("again", "orders", "self.assertEqual(orders.shipping(50), 0)")
+        run = self.say("--new Also keep a test of an order of 50 for the new page.", Asker([edit("page.py", "import html\n", "import html\n\n"), more], rows=([{"confirmed": row["id"]}],)))
+        self.assertNotIn("behavior_review", run)
+        self.assertIn("test_review_tree", run, run.get("error"))
+        self.assertEqual(self.model.last("plan")["test_questions"]["confirmed_behaviors"][0]["id"], row["id"])
+
+    def test_a_no_is_not_kept(self):
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        self.assertEqual(behaviors.known(self.ws.engine("shop")), [])
+
+    def test_a_new_answer_replaces_the_earlier_one(self):
+        self.accept(self.through(self.say(REQUEST, Asker([FIX, SHOWN]))))
+        first, = behaviors.known(self.ws.engine("shop"))
+        again = dict(FREE, expected="Shipping costs 1", value=1, today="", supersedes=first["id"])
+        run = self.say("--new An order of 50 pays 1.", Asker([edit("orders.py", "return 0 if amount", "return 1 if amount")], rows=([again],)))
+        self.assertIn("This replaces what you confirmed before: Shipping is free", run["question"])
+        self.say("yes")
+        self.assertEqual([row["expected"] for row in behaviors.known(self.ws.engine("shop"))], ["Shipping costs 1"])
+
+    def test_a_damaged_list_confirms_nothing_and_is_left_alone(self):
+        engine = self.ws.engine("shop")
+        path = behaviors._path(engine)
+        path.write_text("{")
+        self.assertEqual(behaviors.known(engine), [])
+        self.assertEqual((self.say(REQUEST, Asker([FIX, SHOWN])), self.say("yes"))[1]["status"], "ready")
+        self.assertEqual(path.read_text(), "{")
+
+
+class Removed(Asked):
+    declare = Reviewed.declare
+
+    def test_a_test_that_was_to_change_is_not_removed_under_the_same_yes(self):
+        """The question said that its expectation changes. The candidate deletes it: the exact candidate is shown first."""
+        self.declare()
+        run = self.say("Remove the function gift_note and print a thank-you note instead.", Asker([
+            edit("orders.py", GIFT, "\n\ndef thanks(name):\n    return \"Thanks \" + name\n"),
+            tested("thanks", "orders", 'self.assertEqual(orders.thanks("Ada"), "Thanks Ada")'),
+            edit("tests/test_orders.py", GIFT_TEST, "")], rows=(dict(
+                situation="A note is printed", expected="It says thanks", example="Ada", value="Thanks Ada",
+                old_value="A gift from Ada", changes_test="tests/test_orders.py::Orders.test_gift_note"),)))
+        run = self.say("yes")
+        self.assertFalse(run.get("consented_trees"))
+        self.assertFalse([row for attempt in run["attempts"] for row in attempt.get("checks", ())])  # Nothing ran under it.
+
+
+class Pressed(Asked):
+    def test_a_button_answers_only_the_question_it_was_drawn_for(self):
+        """The page showed one question; it was answered in another window and a different one waits now."""
+        self.say("--new " + REQUEST, Asker([FIX, SHOWN]))
+        write, waits = load(self.config)["write"], self.ws.view(self.chat)["turns"][-1]["run"]["behavior_review"]
+        self.configure(write=["orders.py", "tests/**"])  # Changed settings are said as what they are.
+        with self.assertRaisesRegex(Stop, "configuration changed.* --new"):
+            self.say(behaviors.button("Yes", waits["digest"]))
+        self.configure(write=write)
+        self.chat = self.ws.create_conversation("shop")["id"]
+        other = dict(FREE, situation="A customer orders for 50 or more", expected="Shipping costs 1", value=1, today="")
+        shown = self.say(REQUEST, Asker([FIX, SHOWN], rows=([FREE], [other])))
+        old = behaviors.button("Yes", shown["behavior_review"]["digest"])
+        waiting = self.say("It should cost 1")
+        with self.assertRaisesRegex(Stop, "no longer the one waiting"):
+            self.say(old)
+        run = self.ws.view(self.chat)["turns"][-1]["run"]
+        self.assertEqual((run["status"], run["behavior_review"]), ("needs_input", waiting["behavior_review"]))
+        self.assertFalse(run.get("confirmed_behaviors"))
+        run = self.say(behaviors.button("Yes", waiting["behavior_review"]["digest"]))
+        self.assertEqual([row["expected"] for row in run["confirmed_behaviors"]], ["Shipping costs 1"])
+        turns = len(self.ws.view(self.chat)["turns"])
+        with self.assertRaisesRegex(Stop, "no longer the one waiting"):  # Nor does a late press start a new request.
+            self.say(old)
+        self.assertEqual(len(self.ws.view(self.chat)["turns"]), turns)
+        with patch("rockflow.conversation.load_model", return_value=self.model):  # The command line passes no workspace.
+            with self.assertRaisesRegex(Stop, "no longer the one waiting"):
+                Conversation(self.ws.session(self.ws.conversation(self.chat))).send(old, self.config)
+        self.assertEqual(len(self.ws.view(self.chat)["turns"]), turns)
+        self.assertEqual(behaviors.said(old), "Yes")  # What another chat shows meanwhile holds no digest.
+
+
+class OnScreen(Asked):
+    def test_the_button_answers_and_the_answer_is_shown(self):
+        try:
+            from streamlit.testing.v1 import AppTest
+        except ImportError:
+            self.skipTest("needs Streamlit")
+        environment = patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        page = AppTest.from_file(str(Path(behaviors.__file__).parent / "dashboard/app.py"), default_timeout=60)
+        loaded = patch("rockflow.conversation.load_model", return_value=self.model)
+        loaded.start()
+        self.addCleanup(loaded.stop)
+        page.run()
+        page.button(key="open-shop").click().run()
+        self.assertEqual([e.value for e in page.exception], [])
+        found = [b for b in page.button if (b.key or "").startswith("behavior-yes-")]
+        self.assertEqual([b.label for b in found], ["Yes, that's right"])
+        self.assertFalse([b for b in page.button if (b.key or "").startswith("test-review-")])
+        found[0].click().run()
+        self.assertTrue(RUNNER.wait(60))
+        page.run()
+        self.assertEqual([e.value for e in page.exception], [])
+        self.assertEqual(self.ws.view(self.chat)["turns"][-1]["run"]["status"], "ready")
+        shown = " ".join(item.value for item in [*page.caption, *page.markdown]).replace("\\", "")
+        self.assertIn("You confirmed", shown)
+        self.assertIn("A customer orders for exactly 50: Shipping is free", shown)
+        self.assertIn("without another approval", shown)
+
+
+    def test_every_decision_waits_in_the_panel_at_the_top(self):
+        try:
+            from streamlit.testing.v1 import AppTest
+        except ImportError:
+            self.skipTest("needs Streamlit")
+
+        def below(node):
+            for child in getattr(node, "children", {}).values():
+                yield child
+                yield from below(child)
+
+        def keyed(page, key):
+            found = next(node for node in below(page.main) if getattr(getattr(node, "proto", None), "id", "").endswith("-" + key))
+            return [node for node in below(found)]
+
+        with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
+            for asks, prefix in ((True, "behavior-yes-"), (False, "test-review-")):
+                self.configure(ask_about_tests=asks)
+                self.chat = self.ws.create_conversation("shop")["id"]
+                self.say(REQUEST, Asker([FIX, SHOWN], rows=(FREE,) if asks else ()))
+                page = AppTest.from_file(str(Path(behaviors.__file__).parent / "dashboard/app.py"), default_timeout=60).run()
+                page.button(key="open-shop").click().run()
+                self.assertEqual([e.value for e in page.exception], [])
+                panel, talk = ([(node.key or "") for node in keyed(page, name) if node.type == "button"] for name in ("task-panel", "conversation"))
+                self.assertEqual(len([key for key in panel if key.startswith(prefix)]), 1, panel)
+                self.assertFalse([key for key in talk if key.startswith(prefix)])
+                if not asks:  # What is approved is beside its button: the whole recorded change.
+                    diff, = [node.value for node in keyed(page, "decision") if node.type == "code"]
+                    run = self.ws.view(self.chat)["turns"][-1]["run"]
+                    self.assertEqual(diff.strip(), self.ws.diff("shop", run["id"]).strip())
+
+
+class Asserted(unittest.TestCase):
+    def test_what_a_test_compares_with(self):
+        import ast
+        for body, value, there in (
+                ("self.assertEqual(f(50), 0)", 0, True), ("self.assertEqual(f(0), 5)", 0, False),
+                ("self.assertTrue(f(1))", True, True), ("self.assertTrue(f(1))", 1, False),
+                ("want = 'a'\n    self.assertEqual(f(), want)", "a", True), ("self.assertEqual(f(), (1, 2))", [1, 2], True),
+                ("for given, want in ((1, 'x'), (2, 'y')):\n        self.assertEqual(f(given), want)", "y", True),
+                ("assert f(1) == 3", 3, True), ("f(3)", 3, False)):
+            module = ast.parse("def test(self):\n    " + body)
+            self.assertEqual(any(behaviors.same(found, value) for found in behaviors.asserted(module.body[0], module)), there, body)
+
+
+if __name__ == "__main__":
+    unittest.main()

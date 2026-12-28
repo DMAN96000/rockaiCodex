@@ -175,7 +175,7 @@ def project(root, name, files, *, check=None, **settings):
     repo.git("add", ".")
     repo.git("commit", "-qm", "Start the fictional project")
     config = root / f"{name}.json"
-    save(config, dict({"repo": name, "storage": name + ".runs", "base": "main", "read": ["*"], "write": ["*"], "corrections": 1,
+    save(config, dict({"repo": name, "storage": name + ".runs", "base": "main", "ask_about_tests": False, "read": ["*"], "write": ["*"], "corrections": 1,
                        "adapter": "scenarios:Adapter", "model_options": {"project": name},
                        "checks": [dict(CHECK, **(check or {}))]}, **settings))
     return config

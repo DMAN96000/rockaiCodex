@@ -146,7 +146,7 @@ class SelfUpdate(unittest.TestCase):
         unit["argv"] += ["-b", "-p", TESTS]  # Buffered: Streamlit writes warnings into the listing otherwise.
         probe = load(UPDATE / "ui_probe_check.json")
         probe["argv"] += ["--browser", CHROMIUM]
-        save(self.config, {"repo": "source", "storage": "rockflow.runs", "base": "main", "read": ["*"], "write": ["*"],
+        save(self.config, {"repo": "source", "storage": "rockflow.runs", "base": "main", "ask_about_tests": False, "read": ["*"], "write": ["*"],
                            "corrections": 1, "adapter": "example.self_update.model:SelfUpdateModel", "model_options": {},
                            "checks": [unit, probe]})
         self.pictures = os.environ.get("ROCKFLOW_SCREENSHOTS")

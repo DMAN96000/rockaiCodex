@@ -450,8 +450,10 @@ def model_form(ws, found, busy, original=None):
             st.warning("No registered project's model connection declares the API types it supports, so models "
                        "cannot be added or changed here yet. See SUBPROCESS_RUNNER.md.")
         with st.expander("Advanced"):
-            st.caption("Optional, one-time properties of this model. When set, a value replaces the model "
-                       "connection's configured value for tasks that use this model; empty keeps it.")
+            st.caption("Optional properties of this model, for tasks that use it. An empty output capacity or timeout keeps the "
+                       "model connection's own values. A timeout set here replaces them for every step, also where the connection "
+                       "has one of its own for a step. An empty context window means unknown: the connection's value is for its own "
+                       "models and is not used.")
             st.text_input("Output capacity override (tokens)", key="mf_max_output_tokens",
                           placeholder="Not set", help=f"Accepted by the model connections: {ranges(found, 'max_output_tokens')}.")
             st.text_input("Timeout override (seconds)", key="mf_timeout", placeholder="Not set",
@@ -531,6 +533,25 @@ def automatic_row(ws, models, busy):
                 st.button("Cancel", key="automatic-cancel", type="tertiary", on_click=close_model_form)
 
 
+SAME_MODEL = "The model that makes the change"
+
+
+def reviewer_choice(ws, models, busy):
+    """Who reviews. Nothing chosen: the model that made the change, asked again in a separate call without its history."""
+    choices = [SAME_MODEL] + [m["name"] for m in models["models"]]
+    if S.get("reviewer_saved") != models.get("reviewer"):  # Follow the file, also after a rename.
+        S.pop("reviewer", None)
+    S["reviewer_saved"] = models.get("reviewer")
+    S.setdefault("reviewer", models.get("reviewer") or SAME_MODEL)
+
+    def save():
+        attempt(C.set_reviewer, ws, None if S["reviewer"] == SAME_MODEL else S["reviewer"])
+
+    st.selectbox("Reviewer", choices, key="reviewer", disabled=busy, on_change=save,
+                 help="Used only for the review of a change made with a model of this list. A project that runs on its own "
+                      "connection's models keeps the reviewer set there.")
+
+
 def run_test(ws, name, project_id):
     try:
         result = C.run_model_test(ws, name, project_id)
@@ -553,6 +574,8 @@ def models_section(ws, project, busy):
         st.button("Add model", key="model-add", type="primary", on_click=start_model)
     st.caption(f"Model tests use the connection for {md(project['name'])}.")
     automatic_row(ws, models, busy)
+    if models["models"]:
+        reviewer_choice(ws, models, busy)
     for index, entry in enumerate(models["models"]):
         with st.container(key=f"srow-m-{index}"):
             cells = st.columns([2, 5], vertical_alignment="center")
@@ -562,6 +585,8 @@ def models_section(ws, project, busy):
                 test_line(ws, entry, project["id"])
             with cells[1], st.container(horizontal=True, horizontal_alignment="right"):
                 st.button("Test", key=f"model-test-{index}", type="tertiary", disabled=busy or bool(project["error"]),
+                          help="Sends one small text request. It shows that the model answers through this connection, not that "
+                               "it can read images or do a whole task.",
                           on_click=lambda name=entry["name"]: S.update(testing=name))
                 st.button("Edit", key=f"model-edit-{index}", type="tertiary", on_click=start_model, args=(entry,))
                 st.button("Set default", key=f"model-default-{index}", type="tertiary",

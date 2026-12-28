@@ -13,14 +13,15 @@ from hashlib import sha256
 from html import escape
 import json
 from pathlib import Path
+import re
 from urllib.parse import quote
 from uuid import uuid4
 
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import candidates, outcomes, protected_expectations, release, requested_checks, retirement, reviews
-from rockflow.configure import accepts_screenshot, appearance
+from rockflow import behaviors, candidates, outcomes, protected_expectations, release, requested_checks, retirement, reviews
+from rockflow.configure import accepts_screenshot, add_missing_check, appearance, missing_check, screenshot_limit
 from rockflow.core import Stop
 from rockflow.dashboard import board, drafts, run_details, settings_page, theme
 from rockflow.dashboard.copy_button import HEIGHT as COPY_HEIGHT, SHORT as COPY_SHORT, copy_button
@@ -28,7 +29,7 @@ from rockflow.dashboard.setup_panel import setup_button, setup_panel
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
 from rockflow.troubleshooting import COMPLETED, bundle, time_spent
-from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, acceptance_detail, has_candidate, task_status
+from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, acceptance_detail, chat_state, has_candidate, task_status
 
 S = st.session_state  # A proxy: each browser session reads its own state.
 DETAILS = {"answer": "Answer", "question": "Question", "previews": "Previews", "plan": "Plan", "changes": "Changes",
@@ -43,7 +44,7 @@ md = V.md  # Model and operator text is shown literally: no markdown links, imag
 
 
 TRASH_HELP = ("Takes this chat out of your lists. Nothing is deleted: you can restore it under Chats, Trash. "
-              "If it is working, it is stopped first.")
+              "A chat that is working has to be stopped first.")
 
 
 def label(text):
@@ -173,10 +174,10 @@ def open_waiting(project_id, conversation, earlier):
         open_sheet("task", earlier, "decision")
 
 
-def trash_chat(ws, conversation):
+def trash_chat(ws, conversation, shown):
     """Move one chat to the trash. The page stays where it is, unless that chat was open."""
     try:
-        moved = ws.trash(conversation)
+        ws.trash(conversation, shown=shown)
     except Stop as exc:
         flash(str(exc))
         return
@@ -185,9 +186,7 @@ def trash_chat(ws, conversation):
         close_accept()
         S.pop("conversation", None)  # The chat the project's card shows opens.
         S.update(sheet=None, detail=None)
-    flash("Moved to the trash. " + ("Its task is being stopped. " if moved == "stopping" else
-                                     "Its message had not started and was taken back. " if moved == "taken back" else "")
-          + "Restore it under Chats, Trash.")
+    flash("Moved to the trash. Restore it under Chats, Trash.")
 
 
 def restore_chat(ws, conversation):
@@ -538,11 +537,13 @@ def main():
             with st.container(horizontal=True, key=f"chat-row-{entry['id']}", vertical_alignment="center", gap=None):
                 st.button(nav_title(entry["title"]), key=f"conv-{entry['id']}", width="stretch",
                           type="secondary" if current else "tertiary", on_click=open_task, args=(project_id, entry["id"]))
-                trash_button(f"trash-{entry['id']}", entry["id"])
+                trash_button(f"trash-{entry['id']}", entry)
 
-    def trash_button(key, conversation):
+    def trash_button(key, entry):
+        """entry: the chat as this page shows it. A click is for that state of it and no later one."""
         st.button("Move to trash", key=key, icon=":material/delete:", type="tertiary", on_click=trash_chat,
-                  args=(ws, conversation), help=TRASH_HELP)
+                  disabled=any(job["conversation"] == entry["id"] for job in working), args=(ws, entry["id"], chat_state(entry)),
+                  help=TRASH_HELP)
 
     def trash_menu():
         if not in_trash:
@@ -676,15 +677,16 @@ def main():
             with st.expander("**You** · " + md(nav_title(text, 105)) + (f" · :gray[{md(note)}]" if note else "")):
                 st.markdown(md(text))
 
-    def response_text(text, *, question=False):
-        """Fold long prose with a preview. Actions and Details stay outside the fold."""
+    def response_text(text, *, question=False, whole=False):
+        """Fold long prose with a preview. Actions and Details stay outside the fold. whole: it is what a button answers."""
         if not text:
             return
         title = "Question" if question else "Read full response"
-        long = len(text) > 420 or len(text.splitlines()) > 5
+        long = not whole and (len(text) > 420 or len(text.splitlines()) > 5)
         with (st.expander(f"**{title}** · {md(nav_title(text, 110))}") if long else nullcontext()):
             if question:
-                st.html(f'<div class="rf-question">{escape(text)}</div>')
+                said = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escape(text))
+                st.html(f'<div class="rf-question">{said}</div>')
             else:
                 st.markdown(md(text))
 
@@ -867,6 +869,8 @@ def main():
             st.markdown(f":{tone}[●] **{decision}** · `{run['commit'][:12]}`")
             st.markdown(md(attempt.get("summary", run.get("commit_message", "").split("\n")[0])) + ".")
             show_stages(stages)
+            if V.confirmed(run):
+                st.caption("  \n".join(["You confirmed"] + [f"- {md(line)}" for line in V.confirmed(run)]))
             if acceptance:
                 branch = acceptance["branch"].removeprefix("refs/heads/")
                 st.caption(f"Accepted into {md(branch)}.")
@@ -905,14 +909,8 @@ def main():
         st.caption("Only this expected value changes in that file. Approval covers this exact edit in this exact "
                    f"candidate ({decision['tree'][:12]}) on this project's current base and checks, and permits the "
                    "configured checks and baseline comparison. Accepting the change into the target is a separate decision.")
-        diff = ws.diff(project["id"], run["id"])
-        if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
-            st.code(diff, language="diff")
-            st.button("Approve this expectation change and run checks",
-                      key=f"expectation-review-{run['id']}-{decision['digest'][:16]}", disabled=bool(taken()),
-                      on_click=start, args=(protected_expectations.reply(decision),))
-        else:
-            st.warning("The recorded review diff is unavailable. Start a fresh request.")
+        approval(run, "Approve this expectation change and run checks", f"expectation-review-{run['id']}-{decision['digest'][:16]}",
+                 protected_expectations.reply(decision))
 
     def retirement_review(run):
         """The tests that go with removed behavior, by name, with the complete diff and the one yes that names them."""
@@ -924,13 +922,126 @@ def main():
             st.markdown(":orange[●] " + md(replaced))
         st.caption("Nothing has run yet. Your yes covers exactly these tests in this candidate, and runs its checks. "
                    "Accepting the change is a separate decision.")
+        approval(run, "Remove these tests and run checks", f"retirement-review-{run['id']}-{decision['digest'][:16]}",
+                 retirement.reply(decision))
+
+    def approval(run, name, key, message):
+        """The one button that answers for the exact candidate, and the whole change it covers in a box of its own."""
         diff = ws.diff(project["id"], run["id"])
-        if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
-            st.code(diff, language="diff")
-            st.button("Remove these tests and run checks", key=f"retirement-review-{run['id']}-{decision['digest'][:16]}",
-                      disabled=bool(taken()), on_click=start, args=(retirement.reply(decision),))
-        else:
+        if not diff or sha256(diff.encode("utf-8")).hexdigest() != run.get("test_review_digest"):
             st.warning("The recorded review diff is unavailable. Start a fresh request.")
+            return
+        st.button(name, key=key, type="primary", disabled=bool(taken()), on_click=start, args=(message,))
+        st.caption("This is the whole change. The button covers exactly this.")
+        with st.container(key="decision-diff", height=320):
+            st.code(diff, language="diff")
+
+    def decision(turn, status):
+        """What waits for the person, always in the panel at the top. The conversation below only points here."""
+        run = turn.get("run") or {}
+        with st.container(key="decision", gap="small"):
+            if run.get("test_review_tree"):
+                if run.get("retirement_review"):
+                    retirement_review(run)
+                elif run.get("protected_expectation_review"):
+                    expectation_review(run)
+                else:
+                    checks_review(run)
+                return
+            response_text(status.get("question") or "", question=True, whole=True)
+            choice = requested_checks.scope_choice(turn["turn"])
+            code = (run.get("behavior_review") or run.get("scope_review") or {}).get("digest", "")[:12]
+            if status.get("behavior"):
+                st.button("Yes, that's right", key=f"behavior-yes-{turn['id']}-{code}", type="primary", disabled=bool(taken()),
+                          on_click=start, args=(behaviors.button("Yes", code),))
+                st.caption("If something is different, write what should happen in the message box above.")
+            elif status.get("scope"):
+                with st.container(horizontal=True, key="scope-answers", gap="small"):
+                    st.button("Yes, add them", key=f"scope-yes-{turn['id']}-{code}", type="primary", disabled=bool(taken()),
+                              on_click=start, args=(behaviors.button("Yes", code),))
+                    st.button("No", key=f"scope-no-{turn['id']}-{code}", disabled=bool(taken()), on_click=start,
+                              args=(behaviors.button("No", code),))
+            elif choice and not turn.get("settings_changed"):
+                st.caption(f"If this only asks which project to use, confirm these exact examples for {md(project['name'])}. "
+                           "For a change or another answer, use the message box.")
+                rows = requested_checks.requested_examples(turn["message"])
+                st.code("\n".join(map(requested_checks.describe, rows)), language="text", wrap_lines=True)
+                st.button("Use these exact examples in this project", key=f"confirm-scope-{turn['id']}",
+                          disabled=bool(taken()), on_click=start, args=(requested_checks.PROJECT_SCOPE_REPLY,),
+                          kwargs={"scope_confirmation": choice})
+            else:
+                st.caption("Answer in the message box above.")
+
+    def add_check(files, key):
+        """Save the check that was missing, then check the same change again under it."""
+        try:
+            ws.engine(project["id"]).candidate_can_be_revalidated(key)  # Before the settings change, not after.
+            with st.spinner("Trying the check on the original"):
+                add_missing_check(ws, project["id"], files)
+        except (Stop, OSError, ValueError) as exc:
+            flash(str(exc))
+            return
+        start("revalidate")
+
+    def unrun_tests(turn, files, key):
+        """The one way on for a change some of whose project's tests ran nowhere: a check that runs them."""
+        try:
+            shown = missing_check(ws, project["id"], files)
+        except (Stop, OSError, ValueError) as exc:
+            st.caption(md(str(exc)))
+            return
+        if shown["problems"]:
+            st.caption(md(" ".join(shown["problems"])))
+            return
+        if not shown["added"]:
+            return
+        st.button("Add this check and check again", key=f"add-check-{turn['id']}", type="primary", disabled=bool(taken()),
+                  on_click=add_check, args=(files, key),
+                  help="Tries the check on the original first. If it runs tests there, it is added to this project's settings and "
+                       "this same change is checked and reviewed again under them.")
+        st.code("\n".join(" ".join(map(str, check["argv"])) for check in shown["added"]), language=None, wrap_lines=True)
+        st.caption("It runs with later changes too, with your own account's access. " + md(" ".join(shown["impact"][:1])))
+
+    def going_on(turn, status):
+        """The ways on from a task that stopped."""
+        run, reviewed = turn.get("run") or {}, status["key"] == "review_blocked"
+        if turn.get("recovery") and not reviewed:
+            recovery(turn, run, turn["recovery"])
+        if not (reviewed or status.get("continuable") or status.get("blocker")):
+            return
+        blocker = run.get("blocker") or {}
+        if blocker.get("code") == "unrun_tests" and run.get("status") == "blocked" and not turn.get("settings_changed"):
+            unrun_tests(turn, blocker["files"], run["id"])
+        with st.container(horizontal=True, key="going-on", gap="small"):
+            if reviewed or status.get("continuable"):
+                st.button("Continue", key=f"continue-{turn['id']}", type="primary", disabled=bool(taken()), on_click=start,
+                          args=("continue",), help="Restores this candidate, corrects the open findings and has it reviewed again."
+                          if reviewed else "Takes this up again from what is kept. Every check and approval still applies.")
+            if status.get("blocker"):
+                made = has_candidate(run)
+                st.button("Abandon this candidate" if made else "Close this request", key=f"abandon-{turn['id']}",
+                          type="tertiary", disabled=bool(taken()), on_click=start, args=("abandon",),
+                          help=("Ends this candidate. " if made else "Ends this request. ")
+                          + "Its record is kept and nothing is written to the target branch.")
+
+    def checks_review(run):
+        """The approval that runs the checks on one exact candidate."""
+        tree = run["test_review_tree"]
+        st.markdown("**Candidate checks await approval**")
+        # Before the button: why this is asked again, and that an approved run cannot show something it should.
+        replaced, shows, assembled = V.approval_notes(run)
+        limits = "**What these checks can show**  \n" + "  \n".join(map(md, shows))
+        if replaced:
+            st.markdown(":orange[●] " + md(replaced))
+        if assembled:
+            st.markdown(limits)
+        else:
+            st.warning(limits)
+        st.caption("Approval permits the configured checks and baseline comparison. Accepting the change into the target is "
+                   "a separate decision.")
+        approval(run, "Approve this candidate to run checks", f"test-review-{run['id']}-{tree}",
+                 f"Run reviewed tests {run['id']} {tree}")
+        st.caption(f"Candidate tree {tree}")
 
     def recovery(turn, run, report):
         """What is kept of a candidate whose evidence no longer counts, and the explicit ways on. Nothing starts."""
@@ -979,45 +1090,10 @@ def main():
                           on_click=open_sheet, args=("task", turn["id"], "answer"))
             options_block(turn, latest, cards=True, summary=summary)
         elif key == "needs_answer":
-            if run.get("test_review_tree") and latest and run.get("retirement_review"):
-                retirement_review(run)
-                return
-            if run.get("test_review_tree") and latest and run.get("protected_expectation_review"):
-                expectation_review(run)
-                return
-            if run.get("test_review_tree") and latest:
-                tree = run["test_review_tree"]
-                st.markdown("**Candidate checks await approval**")
-                # Before the button: why this is asked again, and what an approved run can and cannot show.
-                replaced, shows, assembled = V.approval_notes(run)
-                if replaced:
-                    st.markdown(":orange[●] " + md(replaced))
-                (st.markdown if assembled else st.warning)("**What these checks can show**  \n" + "  \n".join(map(md, shows)))
-                st.caption(f"Review every changed file in the diff for tree {tree}. "
-                           "Approval permits the configured checks and baseline comparison. "
-                           "Accepting the change into the target is a separate decision.")
-                diff = ws.diff(project["id"], run["id"])
-                if diff and sha256(diff.encode("utf-8")).hexdigest() == run.get("test_review_digest"):
-                    st.code(diff, language="diff")
-                    st.button("Approve this candidate to run checks", key=f"test-review-{run['id']}-{tree}",
-                              disabled=bool(taken()), on_click=start,
-                              args=(f"Run reviewed tests {run['id']} {tree}",))
-                else:
-                    st.warning("The recorded review diff is unavailable. Start a fresh request.")
-                return
-            response_text(status.get("question") or "", question=True)
-            if latest:
-                choice = requested_checks.scope_choice(turn["turn"])
-                if choice and not turn.get("settings_changed"):
-                    st.caption(f"If this only asks which project to use, confirm these exact examples for {md(project['name'])}. "
-                               "For a change or another answer, use the message box.")
-                    rows = requested_checks.requested_examples(turn["message"])
-                    st.code("\n".join(map(requested_checks.describe, rows)), language="text", wrap_lines=True)
-                    st.button("Use these exact examples in this project", key=f"confirm-scope-{turn['id']}",
-                              disabled=bool(taken()), on_click=start, args=(requested_checks.PROJECT_SCOPE_REPLY,),
-                              kwargs={"scope_confirmation": choice})
-                else:
-                    st.caption("Answer in the message box above.")
+            if latest and not trashed:
+                st.caption("RockFlow waits for you: see the top of this page.")
+            else:
+                response_text(status.get("question") or "", question=True)
         elif key == "review_blocked":
             with st.container(key=f"candidate-review-{turn['id']}", gap="small"):
                 label("Candidate review")
@@ -1026,10 +1102,8 @@ def main():
                             "Nothing has touched the target branch.")
                 for finding in V.open_findings(run):
                     st.markdown(f"**{md(finding.get('id', ''))}** `{finding['path']}`  \n{md(finding['issue'])}")
-                if latest:
-                    st.button("Continue", key=f"continue-{turn['id']}", type="primary", disabled=bool(taken()),
-                              on_click=start, args=("continue",), help="Restores this candidate, corrects the open "
-                                                                     "findings and has it reviewed again.")
+                if latest and not trashed:
+                    st.caption("Continue is at the top of this page.")
         elif key == "stopped":
             blocker = status.get("blocker")
             if blocker:
@@ -1045,17 +1119,8 @@ def main():
                 st.markdown("**What you can do**  \n" + md(blocker["action"]))
             else:
                 st.markdown(md(status["detail"]))
-            if latest and turn.get("recovery"):
-                recovery(turn, run, turn["recovery"])
-            if latest and status.get("continuable"):
-                st.button("Continue", key=f"continue-{turn['id']}", disabled=bool(taken()),
-                          on_click=start, args=("continue",))
-            if latest and blocker:
-                made = has_candidate(run)
-                st.button("Abandon this candidate" if made else "Close this request", key=f"abandon-{turn['id']}",
-                          type="tertiary", disabled=bool(taken()), on_click=start, args=("abandon",),
-                          help=("Ends this candidate. " if made else "Ends this request. ")
-                          + "Its record is kept and nothing is written to the target branch.")
+            if latest and not trashed and (status.get("continuable") or blocker or turn.get("recovery")):
+                st.caption("What you can do is at the top of this page.")
         elif key in ("ready", "accepted"):
             candidate_review(turn, run, latest, current or status)
         elif key == "no_change":
@@ -1110,7 +1175,7 @@ def main():
                                   on_click=RUNNER.cancel, args=(job["conversation"],))
                 continue
             st.button(f"{'Waiting' if job['waiting'] else 'Working'} in another chat of this project: "
-                      + md(nav_title(job["message"] or "Review", 60)), key=f"other-{job['conversation']}", type="tertiary",
+                      + md(nav_title(behaviors.said(job["message"] or "Review"), 60)), key=f"other-{job['conversation']}", type="tertiary",
                       on_click=open_task, args=(job["project"], job["conversation"]))
 
     def keep_choice(key, value, options):
@@ -1197,7 +1262,7 @@ def main():
                 with st.container(horizontal=True, key="attach-row", vertical_alignment="center", gap="small"):
                     upload = st.file_uploader("PNG screenshot", type=["png"], key=attach_key(), label_visibility="collapsed")
                     st.button("Remove screenshot", key="attach-remove", icon=":material/close:", on_click=close_attach)
-                held, why = V.held_screenshot(upload, supported=offered)
+                held, why = V.held_screenshot(upload, supported=offered, **({"limit": screenshot_limit(ws, target["id"])} if offered else {}))
                 waiting = bool(turn) and pending and not status.get("screenshot_gone")
                 if held is None:
                     st.caption(":orange[●] " + md(why))
@@ -1770,6 +1835,9 @@ def main():
             for name, field in fields:
                 items = notes["current"].get(field, [])
                 st.markdown(f"**{name}**  \n" + ("\n".join(f"- {md(i)}" for i in items) if items else ":gray[Nothing yet]"))
+        label("What tests should check, as you confirmed it")
+        st.markdown("\n".join(f"- {md(row['situation'])}: {md(row['expected'])}" + ("" if row.get("in_project") else " (not in the project yet)")
+                              for row in notes["behaviors"]) or ":gray[Nothing yet]")
         for earlier in notes["earlier"]:
             with st.expander(f"Notes kept under earlier project settings ({earlier['file']})"):
                 for field, items in earlier["notes"].items():
@@ -2068,10 +2136,16 @@ def main():
             if states:
                 progress_bar(states)
             stopping = bool(job and job.get("stopping"))
-            st.html(f'<p class="rf-line">'
-                    f'{escape(board.explanation(dict(turn, status=status), project["base"] or "", 900))}</p>')
+            asks = status["key"] == "needs_answer" and not (view["live"] or trashed)
+            if not asks or status.get("approval"):  # A question is shown whole below instead.
+                st.html(f'<p class="rf-line">'
+                        f'{escape(board.explanation(dict(turn, status=status), project["base"] or "", 900))}</p>')
+            if asks:
+                decision(turn, status)
+            elif status["key"] in ("stopped", "review_blocked") and not (view["live"] or trashed):
+                going_on(turn, status)
             patch = exact_patch(turn) if states else None
-            if patch and patch["diff"]:
+            if patch and patch["diff"] and not (asks and status.get("approval")):  # The approval shows it whole.
                 code_excerpt(patch["diff"])
             with st.container(horizontal=True, key="panel-actions", gap="small"):
                 if status["key"] == "ready" and record.get("status") == "ready":
@@ -2086,10 +2160,13 @@ def main():
                 st.button("Details", key="toggle-details", on_click=toggle_details, args=(turn["id"],))
                 if view["live"]:
                     st.button("Stopping…" if stopping else "Stop", key="panel-stop", icon=":material/stop_circle:",
-                              disabled=stopping, on_click=RUNNER.stop, args=(view["conversation"]["id"],),
+                              disabled=stopping or not any(job["conversation"] == view["conversation"]["id"] for job in working),
+                              on_click=RUNNER.stop, args=(
+                                  view["conversation"]["id"], next((job["id"] for job in working if job["conversation"]
+                                                                    == view["conversation"]["id"]), None)),
                               help="Interrupts this task only. What it has done is kept, and Continue takes it up again.")
                 if not trashed:
-                    trash_button("panel-trash", view["conversation"]["id"])
+                    trash_button("panel-trash", view["conversation"])
             if stopping:
                 st.caption("The step under way ends first. A model reply that is on its way can take a few minutes.")
 
@@ -2110,7 +2187,8 @@ def main():
                               key=f"waiting-{item['turn']}", width="stretch", on_click=open_waiting,
                               args=(project["id"], item["conversation"], item["turn"] if item["earlier"] else None))
                     if item["conversation"] != S.get("conversation"):  # The open chat has its own button.
-                        trash_button(f"trash-waiting-{item['turn']}", item["conversation"])
+                        for entry in (c for c in conversations if c["id"] == item["conversation"]):
+                            trash_button(f"trash-waiting-{item['turn']}", entry)
 
     def checks_panel(view):
         turn = view["turns"][-1] if view and view["turns"] else None

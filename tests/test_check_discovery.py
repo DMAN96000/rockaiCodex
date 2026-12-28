@@ -42,7 +42,7 @@ class Case(unittest.TestCase):
         app = self.root / "app"
         app.mkdir()
         self.repo = git_repo(app, files)
-        raw = dict(repo="app", storage="runs", base="main", write=["*"], checks=[
+        raw = dict(repo="app", storage="runs", base="main", ask_about_tests=False, write=["*"], checks=[
             dict(dict(name=f"check-{n}", kind="behavioral", visibility="visible", baseline=True), **check)
             for n, check in enumerate(checks, 1)])
         return Engine(Settings.parse(raw, self.root), None, runner)
@@ -268,6 +268,13 @@ class Detection(Case):
         # What it leaves out is said, never folded into a claim about the whole suite.
         self.assertEqual(report["coverage"]["claim"], "partial")
         self.assertEqual(report["coverage"]["unreached"], ["example/shop/tests/test_shop.py"])
+
+    def test_tests_for_another_runner_are_named_before_anything_is_claimed(self):
+        engine = self.project({"tests/test_a.py": PASSING, "tests/test_floor.py": "def test_floor():\n    assert True\n"})
+        check, evidence = detect(self.repo, "main", "{python}")
+        self.assertIn("1 of 2 test file(s) use unittest. This check runs no test from tests/test_floor.py", evidence)
+        report = Engine(replace(engine.cfg, checks=(Check.parse(check),)), None).validate_checks()
+        self.assertEqual((report["coverage"]["claim"], report["coverage"]["unreached"]), ("partial", ["tests/test_floor.py"]))
 
     def test_a_layout_the_top_directory_does_collect_keeps_it(self):
         self.project({"test_root.py": PASSING, "pkg/__init__.py": "", "pkg/test_inner.py": PASSING})
