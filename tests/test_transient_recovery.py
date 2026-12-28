@@ -144,6 +144,65 @@ class Recovery(Project):
                 self.assertEqual(self.waits, [2])
                 self.assertEqual(state["model_retries"][0]["status_code"], status)
 
+    def reviewed_with(self, exit=0, **fields):
+        """One change whose first review call answers with the fixture's whole, passing verdict and these fields."""
+        self.waits.clear()
+        (self.root / "failed.count").unlink(missing_ok=True)
+        fields = dict({"success": True, "complete": True, "status_code": 200, "error": None, "text": json.dumps(REPLIES["review"])}, **fields)
+        return self.run_with_provider(dict(count=1, roles=["review"], exit=exit, fields=fields), retries=1)
+
+    def test_a_review_the_model_declined_or_a_filter_ended_never_passes(self):
+        """However whole the verdict beside it looks, and whatever status stands there: one call, no retry, not eligible."""
+        for reason, words in (("refusal", "declined"), ("REFUSAL", "declined"), ("content_filter", "content filter"),
+                              ("SAFETY", "content filter"), ("content-filter", "content filter")):
+            for extra in ({}, {"status_code": 503}, {"status_code": 429}, {"status_code": 503, "success": False},
+                          {"status_code": 503, "exit": 1}, {"complete": False}, {"text": ""}):
+                with self.subTest(reason=reason, **extra):
+                    state = self.reviewed_with(finish_reason=reason, **extra)
+                    self.assertEqual(state["status"], "blocked")
+                    self.assertIn(words, state["error"])
+                    self.assertFalse(self.engine.acceptance_status(state["id"])["eligible"])
+                    self.assertEqual((self.calls(), self.waits), (["plan", "plan", "implement", "review"], []))
+                    self.assertNotIn("model_retries", state)
+                    self.assertNotIn("verdict", state["review_calls"][-1])
+                    self.assertEqual(self.repo.head("main"), self.base)
+
+    def test_the_engine_uses_no_reply_an_adapter_of_its_own_reports_as_declined_or_failed(self):
+        class Own(ScriptedReplies):
+            def complete(self, role, system, context):
+                reply = super().complete(role, system, context)
+                if role == "review":
+                    self.last_call["finish_reason"] = reason
+                return reply
+
+        for reason, words in (("refusal", "declined"), ("safety", "content filter"), ("cancelled", "did not end by itself")):
+            with self.subTest(reason):
+                engine = Engine(self.settings(2), Own([(PLAN, {})]), LocalRunner())
+                state = engine.change(REQUEST)
+                self.assertEqual((state["status"], self.waits), ("blocked", []))
+                self.assertIn(words, state["error"])
+                self.assertFalse(engine.acceptance_status(state["id"])["eligible"])
+                self.assertEqual(len(state["review_calls"]), 1)
+                self.assertNotIn("verdict", state["review_calls"][0])
+
+    def test_a_cancelled_review_stops_unless_the_provider_names_a_temporary_cause(self):
+        """Someone may have stopped it: a status alone does not say otherwise. Its verdict is never used."""
+        for reason in ("cancelled", "canceled", "aborted"):
+            for extra in ({}, {"status_code": 503}, {"status_code": 503, "success": False}, {"status_code": 503, "exit": 1}, {"status_code": 429, "retry_after": 1},
+                          {"status_code": 503, "error": MARKER}, {"status_code": 503, "error": {"code": "permission_denied"}}):
+                with self.subTest(reason=reason, **extra):
+                    state = self.reviewed_with(finish_reason=reason, **extra)
+                    self.assertEqual((state["status"], self.calls().count("review"), self.waits), ("blocked", 1, []))
+                    self.assertFalse(self.engine.acceptance_status(state["id"])["eligible"])
+                    self.assertNotIn("model_retries", state)
+                    self.assert_no_secret(state, state["error"])
+        self.assertIn("cancelled", self.reviewed_with(finish_reason="cancelled", status_code=503)["error"])
+        state = self.reviewed_with(finish_reason="cancelled", status_code=529, error={"type": "overloaded_error"})
+        self.assertEqual((state["status"], self.calls().count("review"), self.waits), ("ready", 2, [2]), state.get("error"))
+        # The verdict is the second call's; the cancelled one left none.
+        self.assertEqual([(call["result"], call.get("verdict")) for call in state["review_calls"]],
+                         [("temporary failure", None), ("verdict", "pass")])
+
 
 class AskedToWait(Project):
     """What the provider says about when to come back, on a failure that is retried."""

@@ -172,8 +172,14 @@ def response_shape(value):
 # identical request cannot succeed. A normal finish means a cut-off-looking reply is malformed, not truncated.
 OUTPUT_LIMIT_FINISHES = ("length", "max_tokens", "max_output_tokens", "model_length")
 NORMAL_FINISHES = ("stop", "end_turn", "stop_sequence")
-FAILED_FINISHES = ("error", "failed", "incomplete", "cancelled", "canceled", "aborted")  # The reply did not end by itself.
-KNOWN_FINISHES = OUTPUT_LIMIT_FINISHES + NORMAL_FINISHES + FAILED_FINISHES + ("content_filter", "tool_use", "tool_calls", "refusal")
+CANCELLED_FINISHES = ("cancelled", "canceled", "aborted")  # Perhaps by a person: a status alone is no reason to ask again.
+FAILED_FINISHES = ("error", "failed", "incomplete") + CANCELLED_FINISHES  # The reply did not end by itself.
+# The model or the provider's filter would not answer. What stands beside it is no reply, and asking the same again is no use.
+DECLINED_FINISHES = ("refusal", "refused", "declined")
+FILTERED_FINISHES = ("content_filter", "content_filtered", "guardrail_intervened", "safety", "image_safety", "prohibited_content", "blocklist", "recitation", "spii")
+KNOWN_FINISHES = (OUTPUT_LIMIT_FINISHES + NORMAL_FINISHES + FAILED_FINISHES + DECLINED_FINISHES + FILTERED_FINISHES
+                  + ("tool_use", "tool_calls"))
+_FINISHES = {name.replace("_", ""): name for name in KNOWN_FINISHES}  # Compared without case, spaces, "-" and "_", and without an enum's name before a dot.
 # Token counts in the shapes common runners and SDKs report, mapped to RockFlow's three names.
 USAGE_ALIASES = {
     "input_tokens": ("input_tokens", "prompt_tokens", "inputTokens", "promptTokens", "promptTokenCount"),
@@ -192,8 +198,26 @@ def finish_reason(value):
     """(known reason in lowercase or None, safe label of an unrecognized one or None)."""
     if value is None:
         return None, None
-    key = value.strip().lower() if isinstance(value, str) else None
-    return (key, None) if key in KNOWN_FINISHES else (None, diagnostic_label(value))
+    known = _FINISHES.get(re.sub(r"[\s_-]", "", value.rpartition(".")[2]).lower()) if isinstance(value, str) else None
+    return (known, None) if known else (None, diagnostic_label(value))
+
+
+def unused_reply(reason):
+    """Why a reply that ended with this known finish reason is not used, or ''. Its text is no answer, however whole it looks."""
+    if reason in DECLINED_FINISHES:
+        return f"The model declined the request. Reword it, or use another model (finish_reason {reason})."
+    if reason in FILTERED_FINISHES:
+        return ("The provider's content filter ended the reply. Reword the request, or ask who runs the model connection "
+                f"about its filter (finish_reason {reason}).")
+    return f"The model's reply did not end by itself (finish_reason {reason}). It was not used." if reason in FAILED_FINISHES else ""
+
+
+def used_reply(model):
+    """Stop when the adapter reports that its last reply is none. The built-in runner adapter stops by itself."""
+    last = getattr(model, "last_call", None)
+    unused = unused_reply(finish_reason(last.get("finish_reason"))[0]) if isinstance(last, dict) else ""
+    if unused:
+        raise Stop(unused, category="model")
 
 
 def usage_counts(usage):
@@ -614,6 +638,7 @@ def probe_model(model, entry, *, nonce):
     result["adapter"] = getattr(bound, "label", "")
     try:
         reply = bound.complete(PROBE_ROLE, PROBE_SYSTEM, {"connection_test": True, "reply_with": nonce})
+        used_reply(bound)
     except Stop as exc:
         shown["text"] = "untested" if _passing(exc) else "failed"
         result.update(summary=f"The model call failed: {str(exc)[:600]}")
@@ -685,6 +710,7 @@ def probe_image(model, entry, *, nonce, colours):
     try:
         reply = bound.complete("analysis", IMAGE_SYSTEM, {"connection_test": True, "reply_with": nonce, "colours": sorted(BANDS)},
                                attachments=(bands(colours),))
+        used_reply(bound)
         value = model_object(reply, allow_fence=True, max_chars=20000)
     except Stop as exc:
         return dict(state="untested" if _passing(exc) else "failed", reason=f"The image test failed: {str(exc)[:600]}")

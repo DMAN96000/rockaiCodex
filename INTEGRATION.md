@@ -364,7 +364,9 @@ An adapter may expose its last call's transport details as a `last_call`
 dictionary. The engine reads its `finish_reason` and `usage` in the shapes the
 [runner response contract](SUBPROCESS_RUNNER.md#response-contract) lists. A
 reply whose JSON was cut off at a reported output limit gets one shorter
-attempt, and an identical invalid reply is never requested again.
+attempt, and an identical invalid reply is never requested again. A reply
+whose finish reason says that the model declined, a filter ended it or it
+failed is not used and not requested again.
 An adapter may raise `TemporaryFailure` for a confirmed safe-to-retry
 transport failure. Keep rate limits and authorization failures actionable
 for the operator. Ordinary adapter errors stop the model call sequence.

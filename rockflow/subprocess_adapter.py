@@ -16,8 +16,8 @@ from datetime import datetime, timedelta, timezone
 from . import attachments as screenshots
 from .attachments import CAPABILITY as PNG_ATTACHMENTS, MAX_BYTES, SIZE_CAPABILITY as PNG_MAX_BYTES
 from .core import CONTEXT_BYTES_UNSTATED, Stop, TemporaryFailure, capture, number, object_keys, text
-from .model import (BYTES_PER_TOKEN, FAILED_FINISHES, JSON_FENCE, MAX_SENT_BYTES, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
-                    response_shape, role_timeouts, usage_counts)
+from .model import (BYTES_PER_TOKEN, CANCELLED_FINISHES, FAILED_FINISHES, JSON_FENCE, MAX_SENT_BYTES, OUTPUT_LIMIT_FINISHES, ROLES, diagnostic_label, finish_reason, json_object,
+                    response_shape, role_timeouts, unused_reply, usage_counts)
 from .troubleshooting import (ERROR_CLASSES, PROVIDER_CAUSES, REQUEST_ID, RUNNER_FAILURES, TEMPORARY_CODES, TEMPORARY_STATES,
                               TRANSIENT_STATUS, subprocess_failure)
 
@@ -275,7 +275,9 @@ class SubprocessModel:
         def fail(kind, message):
             nonlocal category, metadata
             category = kind
-            if kind in RUNNER_FAILURES or kind == "request_size":
+            # A declined, filtered or cancelled reply says so itself, also when its runner then failed.
+            named = message if kind == "incomplete" and unused_reply(metadata.get("finish_reason")) else ""
+            if kind in RUNNER_FAILURES or kind == "request_size" or named:
                 # On transport failure even a short, valid-looking provider label can contain private data.
                 metadata = {key: metadata[key] for key in (
                     "deadline_seconds", "status_code", "provider_code",
@@ -284,7 +286,7 @@ class SubprocessModel:
                 if exit_code is not None:
                     metadata["exit_code"] = exit_code
                 metadata["elapsed_seconds"] = round(time.monotonic() - started, 3)
-                message = subprocess_failure(dict(metadata, role=role, category=kind)) or message
+                message = named or subprocess_failure(dict(metadata, role=role, category=kind)) or message
             if kind in TEMPORARY_STATES:
                 raise TemporaryFailure(message)
             raise Stop(message, category=kind)
@@ -429,6 +431,11 @@ class SubprocessModel:
                 if not success:  # Whether the runner passed on a provider error at all, and never its text.
                     metadata["provider_error"] = ("recognized" if "provider_code" in metadata else
                                                   "unrecognized" if error else "absent")
+                # Before any status is read: beside a reply that was declined or filtered, a temporary one is no reason to ask again.
+                # A cancelled one is asked again only when the provider names a cause of its own that is temporary.
+                stopped = reason in CANCELLED_FINISHES and "provider_code" not in metadata
+                if unused_reply(reason) and (stopped or reason not in FAILED_FINISHES):
+                    fail("incomplete", unused_reply(reason))
                 if not success and re.search(r"insufficient_quota|billing_hard_limit_reached|quota exhausted",
                                              str(error_info), re.I):
                     fail("quota_exhausted", "Model provider quota exhausted. Resume after restoring quota.")
@@ -453,7 +460,7 @@ class SubprocessModel:
                     # from a signal, a named permanent cause, or a failure without such a status is never read this way.
                     fail("provider_unavailable", "Model provider was temporarily unavailable.")
                 if result.code != 0:
-                    if metadata["provider_error"] == "absent":
+                    if metadata.get("provider_error") == "absent":
                         named = [name for name in _ERROR_LINE.findall(result.output) if name in ERROR_CLASSES]
                         if named:
                             metadata["error_classes"] = list(dict.fromkeys(named))[:3]
@@ -465,19 +472,12 @@ class SubprocessModel:
                                          "limit in the runner's own configuration if the provider allows it.")
                 if not success:
                     fail("runner_failure", "Model runner reported failure")
-                ended = {"content_filter": "The provider's content filter ended the reply. Reword the request, or ask who runs the "
-                                           "model connection about its filter",
-                         "refusal": "The model declined the request. Reword it, or use another model"}.get(reason)
-                if data.get(self.response_fields["complete"]) is not True or reason == "content_filter" and raw_reply:
-                    if ended:
-                        fail("incomplete", ended + f" (finish_reason {reason}).")
+                if data.get(self.response_fields["complete"]) is not True:
                     fail("incomplete", "Model runner did not report complete output" + (
                         f" (finish_reason {odd_reason} is not one RockFlow recognizes)" if odd_reason else
                         "" if reason else "; it reported no finish_reason, so the cause is unknown"))
                 reply = data.get(self.response_fields["text"])
                 if not isinstance(reply, str) or not reply.strip():
-                    if ended:
-                        fail("response", ended + f" (finish_reason {reason}).")
                     if metadata.get("usage", {}).get("output_tokens"):
                         fail("response", f"The model returned an empty reply although it used {metadata['usage']['output_tokens']} output "
                                          "tokens, most likely on reasoning. Raise the output limit or lower the reasoning setting in "

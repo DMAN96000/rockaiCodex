@@ -39,7 +39,7 @@ from .verification import _BLOCK, _test_id, assertion_values, reproduction
 from .capacity import SHARED
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model, bind_reviewer,
                     finish_reason, input_capacity, limit_source, model_object, model_selection, MAX_SENT_BYTES, response_shape, sent_room,
-                    unwrapped, usage_counts)
+                    unwrapped, usage_counts, used_reply)
 
 SUBPROCESS_ADAPTER = "rockflow.subprocess_adapter:SubprocessModel"
 CODEX_ADAPTER = "rockflow.model:CodexModel"
@@ -996,6 +996,7 @@ class Engine:
                         counts["input_tokens"] + counts["output_tokens"] if {"input_tokens", "output_tokens"} <= set(counts) else 0)
                     if tokens:  # Nothing, half a report or a zero says nothing of what was used: the estimate stands.
                         place.used(tokens)
+                used_reply(model)
             except Stop as exc:
                 # What the adapter itself identified, as typed facts. Its message is kept out of the retry record.
                 reported = getattr(model, "last_call", None)

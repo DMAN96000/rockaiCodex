@@ -14,7 +14,7 @@ from rockflow import attachments, capacity, configure
 from rockflow.core import Settings, Stop, TemporaryFailure, load, save
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
-from rockflow.model import adapter_capabilities, bind_model, limit_source, load_model, png_limit, probe_image, probe_model
+from rockflow.model import finish_reason, adapter_capabilities, bind_model, limit_source, load_model, png_limit, probe_image, probe_model
 from rockflow.workspace import Workspace
 
 from synthetic_png import png
@@ -198,6 +198,26 @@ class AnErrorIsNoAnswer(Runner):
     def test_a_reply_the_filter_cut_is_not_whole(self):
         self.assertIn("content filter", str(self.refused({"finish_reason": "content_filter"})[0]))
 
+    def test_a_finish_reason_is_known_however_it_is_spelled(self):
+        for spelled, known in (("content-filter", "content_filter"), ("contentFilter", "content_filter"), (" Content Filter ", "content_filter"),
+                               ("IMAGE_SAFETY", "image_safety"), ("FinishReason.SAFETY", "safety"), ("sdk.types.StopReason.end_turn", "end_turn"), ("guardrail_intervened", "guardrail_intervened"), ("REFUSAL", "refusal"),
+                               ("maxTokens", "max_tokens"), ("END-TURN", "end_turn"), ("tool_use", "tool_use")):
+            self.assertEqual(finish_reason(spelled), (known, None))
+        for other in ("safety.unknown", "safe", "unfiltered", "somethingnew", "", "_"):
+            self.assertIsNone(finish_reason(other)[0], other)
+
+    def test_a_declined_reply_leaves_only_what_a_failure_leaves(self):
+        for code in (0, 1):
+            stopped, call = self.refused({"finish_reason": "refusal", "provider_model": "PRIVATE-name", "PRIVATE_field": 1}, exit=code)
+            self.assertIn("declined", str(stopped))
+            self.assertEqual((call["finish_reason"], call["exit_code"]), ("refusal", code))
+
+    def test_a_whole_reply_from_a_runner_that_then_failed_names_its_exit_code(self):
+        for fields in ({}, {"status_code": 503}, {"finish_reason": "stop"}):
+            stopped, call = self.refused(fields, exit=7)
+            self.assertIn("exit 7", str(stopped))
+            self.assertEqual((call["category"], call["exit_code"]), ("process", 7))
+
     def test_an_empty_error_field_beside_a_whole_reply_is_none(self):
         for fields in ({"error": None}, {"status_code": 503}, {"error": ""}, {"error": {}}, {"error": {"code": None, "message": ""}}, {"error": False}, {"error": [None, {}]}, {"status_code": 200},
                        {"finish_reason": "stop"}, {"finish_reason": "somethingnew"}):
@@ -320,6 +340,23 @@ class WhatATestShows(Runner):
             model = self.model("probe", serves)
             with patch.object(type(model), "complete", lambda self, *given: answer):
                 self.assertEqual(probe_model(model, BIRCH, nonce="5f1e")["capabilities"], {"text": found, "structured": "untested"})
+
+    def test_a_reply_an_adapter_reports_as_declined_shows_no_capability(self):
+        class Own:
+            label, last_call = "own", None
+            capabilities = staticmethod(lambda: {"png_attachments": True})
+
+            def for_model(self, entry):
+                return self
+
+            def complete(self, role, system, context, attachments=()):
+                self.last_call = {"model_label": BIRCH["deployment"], "api_type": BIRCH["api_type"], "finish_reason": reason}
+                return {"reply": "5f1e", "bands": ["red", "blue", "green"]}
+
+        for reason, state in (("stop", "verified"), ("refusal", "failed"), ("cancelled", "failed")):
+            found = probe_model(Own(), BIRCH, nonce="5f1e")
+            self.assertEqual((found["ok"], found["capabilities"]["text"]), (reason == "stop", state))
+            self.assertEqual(probe_image(Own(), BIRCH, nonce="5f1e", colours=("red", "blue", "green"))["state"], state)
 
     def test_a_busy_provider_shows_nothing_of_the_model(self):
         for fields in ({"status_code": 503}, {"status_code": 429}):

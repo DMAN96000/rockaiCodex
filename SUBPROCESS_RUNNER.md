@@ -131,7 +131,7 @@ The runner writes one JSON object to the response file. Rename any field with
 | --- | --- |
 | `success`, `complete` | Both must be `true` for the reply to be used. |
 | `text` | The model's reply: one JSON object, optionally in a single JSON fence. |
-| `finish_reason` | Optional. Compared case-insensitively. `length`, `max_tokens`, `max_output_tokens` and `model_length` mean the output limit was reached. `stop`, `end_turn` and `stop_sequence` mean a normal finish. `content_filter`, `tool_use`, `tool_calls` and `refusal` are also recognized. `error`, `failed`, `incomplete`, `cancelled`, `canceled` and `aborted` mean that the reply did not end by itself, so it is not used. |
+| `finish_reason` | Optional. Compared without case, spaces, `-` and `_`, and without a name before a dot, as in `FinishReason.STOP`. `length`, `max_tokens`, `max_output_tokens` and `model_length` mean the output limit was reached. `stop`, `end_turn` and `stop_sequence` mean a normal finish. `tool_use` and `tool_calls` are also recognized. `refusal`, `refused` and `declined` mean that the model would not answer; `content_filter`, `content_filtered`, `guardrail_intervened`, `safety`, `image_safety`, `prohibited_content`, `blocklist`, `recitation` and `spii` that a filter ended the reply. Neither is used or sent again. `error`, `failed`, `incomplete`, `cancelled`, `canceled` and `aborted` mean that the reply did not end by itself, so it is not used. |
 | `usage` | Optional token counts: an object, or a JSON string holding one. Read as input tokens: `input_tokens`, `prompt_tokens`, `inputTokens`, `promptTokens`, `promptTokenCount`. Read as output tokens: `output_tokens`, `completion_tokens`, `outputTokens`, `completionTokens`, `candidatesTokenCount`. Read as total tokens: `total_tokens`, `totalTokens`, `totalTokenCount`. Values are whole numbers, digit strings or whole floats. |
 | `error`, `status_code`, `retry_after` | Optional failure details, used for rate limits, quota and context-window errors. Leave `error` empty for a reply that is whole: any other value means the call failed, also beside `success: true` and text. A status alone beside `success: true` does not. A runner that puts words such as "none" there for a whole reply has to stop doing so. |
 | `provider_model` | Optional. The model name the provider reports, shown by Model Test. |
@@ -139,8 +139,15 @@ The runner writes one JSON object to the response file. Rename any field with
 **A stream that ends in an error** has no reply, however much text arrived
 before it and even when that text is valid JSON. RockFlow uses none of it. The
 runner has to pass the error on: RockFlow cannot see a cut that is reported as
-`success` and `complete` without one. A reply with text and the finish reason
-`content_filter` was cut by the filter and is not used either.
+`success` and `complete` without one.
+
+**A reply the model declined or a filter ended** is not used either, whatever
+text stands beside it. The same request is not sent again, also when a temporary
+status such as 503 is reported with it. A cancelled reply (`cancelled`,
+`canceled`, `aborted`) may have been stopped by a person, so a status alone does
+not repeat it either: only a temporary cause the provider names, such as
+`overloaded_error`, does. Pass the provider's finish reason on as
+it is: one RockFlow does not know is shown by name and stops nothing.
 
 **A runner that fails** should still write this object before it exits: `success`
 `false`, `complete` `false`, `error` with the provider's own error code (such as
