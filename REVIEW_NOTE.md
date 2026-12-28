@@ -1,12 +1,79 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `606cbbe45cb7a4e4040ff525c2ac5b27c9d00b0b`, tree `73f53ac71ad30f53533e09f9176a4313026f9ee5`. The code is `76ef86b564ed3d8027b6b66472a9552648c443c9`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `019406d5db971c504152915c5857f547675420d0`, tree `179dbf3da585de805b15db2a9d498a2b9b3f7db6`. The code is `4eaeecb33da44d9659924f9eb7f77272ca5a77bf`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: READY FOR INDEPENDENT REVIEW.** Not merged, not deployed. Scripted model and fictional projects only. No live model, private
   runner or notebook host.
 
-## Since the previous candidate (`446dacd`)
+## Since the previous candidate (`606cbbe`)
+
+`git diff ef69c91..4eaeecb` is the whole change. It was built on the owner's word; the owner decided the points marked *owner*.
+
+**Your no-go on `606cbbe` (comment 8139367402), point by point:**
+
+| Finding | Now | Files |
+| --- | --- | --- |
+| 1. A regression only a test nobody ran would find reached eligibility | Your answer 1B (comment 8139704852) is built. Such a change is held, kept and never committed, and no reply passes over it. An optional check for every change that covers the files runs by itself. Otherwise the page offers the smallest check for exactly these tests, tries it on the original, saves it only if it passes there, and checks the same candidate again with a new approval and review. What pytest ran is read from its own closing list; tests left out by a selection or a setting count as not run | `rockflow/check_setup.py` (`holds_tests`, `unrun`, `completing`), `rockflow/configure.py` (`add_missing_check`), `rockflow/engine.py` |
+| 2. No bound decision for a file staged by hand | Continue asks about exactly those files, bound to run, project, base, plan and candidate. A yes adds them to the same run; the new candidate gets its own approval, checks and review. No, another answer, a changed candidate, a second file and a file no plan may name are tested in `ChangedCandidate` | `rockflow/engine.py` (`_ask_unplanned`, `_answer_unplanned`) |
+| 3. A stale Trash click stopped newer work, and a chat was marked while its task ended | Trash refuses a chat whose task runs, stops or waits, and a chat that has a newer turn than the page showed. Stop is its own step, and it too is only for the task the page showed | `rockflow/workspace.py` (`trash`, `idle`, `stop`), `rockflow/dashboard/app.py` |
+
+Tests: `tests/test_unrun_tests.py`, `tests/test_resume_blocked.py`, `tests/test_trash.py`.
+
+**What point 1 means in practice.** A project with test files that no check runs is held until a check covers them. If pytest is not installed for the
+project's Python, a file fails on the original, or every test of an uncovered file is skipped, the owner has to repair that or set up a check in
+Settings. A candidate built on another unaccepted one cannot be checked again: its patch can be exported. Adding a check changes the settings, so other
+open chats of that project become read-only. Not seen: tests a program makes while it runs, or takes from another module, and a test class that pytest cannot
+collect (one with an `__init__`) in a file whose other tests ran. A project without
+any check that reports its tests one by one is not held; its result says that the suite was not shown to pass.
+
+| Asked for | Now | Files |
+| --- | --- | --- |
+| The owner should confirm what a test checks, not manage test files | After planning and before any edit, one plain question: the situation, the expected result with an example, and what happens today if that changes. No question when no test changes. The answer goes to the implementer and the reviewer, and the run stops if the final test asserts something else | `rockflow/behaviors.py`, `rockflow/engine.py` |
+| Do not ask the same thing twice | Confirmed behaviors are kept per project and used with the current tests when planning. What was only read from code is marked as inferred | `rockflow/behaviors.py`, `rockflow/memory.py` |
+| Decisions were spread down the page | Everything that waits for the owner is in one place at the top. No check is loosened by it | `rockflow/dashboard/` |
+| Corrections ran out too soon | Four by default instead of two. A step refused before anything was tested is counted apart, and that count is limited too | `rockflow/engine.py`, `rockflow/core.py` |
+| Your follow-up of 28 December: a file staged by hand | Continue asks about exactly those files; a yes adds them to the same run, which then goes on with its checks | `rockflow/engine.py` |
+| Your follow-up: tests that never ran | A missing import on both versions is said as what it is. Test files written for another runner are named at registration | `rockflow/check_setup.py`, `rockflow/onboarding.py`, `rockflow/engine.py` |
+| Your configuration audit | A stated wait of up to 60 seconds is kept to for temporary failures; a longer one stops with the earliest time. A model test counts as one of the requests a minute. The settings page says what an empty field and a passed test mean | `rockflow/engine.py`, `rockflow/configure.py`, `rockflow/dashboard/` |
+
+**Please look at these. They change a safeguard, or stand close to one.**
+
+1. *Owner.* **A yes to the behavior question replaces the approval before checks run**, for that run, and only while the test still asserts what was
+   confirmed. It is bound to project, base and checks, and Details shows the exact tree. Checks run with the account's own access.
+2. *Owner.* **A yes opens one expectation of an existing test**, for that request, without listing the file in `project_tests`. Hidden checks, fixtures,
+   helpers and probes stay closed. No test is dropped or weakened without that yes.
+3. *Owner.* **A yes can add one named app file that a selected option did not list**, for that run. A no keeps the limits and the work. A test file
+   that the option did not list is added without asking, told to the reviewer and listed in the result.
+4. **Raising only the correction limit keeps open conversations open.** Every other change of settings strands them as before. This relaxes the check that
+   settings did not change under a run; it is not extended to budgets or any other limit.
+5. **The offered check does not close other tests.** With an answer of the owner, a visible discovery that neither runs nor protects a file, and only
+   stands for tests of the same folder, no longer keeps that file closed. Without an answer the rule is as before.
+6. The setting `ask_about_tests` (on unless a project turns it off) brings back the earlier approval for a project.
+7. What the engine cannot compare with a confirmed behavior by itself is left to the reviewer, who must answer for each behavior.
+
+Independent review, protected files, exact-tree checks and the final Accept are as before.
+
+**Also in this version, from the owner's list of model-connection improvements:**
+
+| Improvement | How | Files |
+| --- | --- | --- |
+| Your answer 2A: wait out a short rate limit | Only a delay the provider states, up to `automatic_wait_seconds` in `capacity.json` (60 by default, 0 turns it off, at most 300). The model slot is free during the wait, Stop works, the delay is never shortened, and each retry counts against `temporary_retries`. A longer or unstated delay, a spent quota or a permanent error ends the run with the earliest time to go on. Retries inside a runner cannot be seen, so they are not counted | `rockflow/engine.py`, `rockflow/capacity.py` |
+| Plain causes for failed model calls | Known codes and error classes only, never the provider's text. A request ID is kept for support | `rockflow/troubleshooting.py`, `rockflow/subprocess_adapter.py` |
+| A correct reply with text around it is read | Only after normal reading failed. For a review only a closed reasoning block or a fence around it is taken off, so nothing said beside a verdict is passed over. The event is recorded | `rockflow/model.py` |
+| Limits that follow the provider | Sizes are estimated at 2 bytes a token instead of 3, on the safe side. A stated context window can raise the request size; without one the old limit stays. Limits a runner reports as spent hold requests until they start again. Limits a minute can be stated for one model | `rockflow/model.py`, `rockflow/capacity.py`, `rockflow/subprocess_adapter.py` |
+| Another model can review | Chosen in Settings, used only for the review, recorded with the run. Without one nothing changes. If only the reviewer is gone, Continue says so, and `revalidate` lets the model that made the change review it in a call of its own, as without a reviewer. A project that runs on its connection's own models keeps the reviewer set there | `rockflow/engine.py`, `rockflow/configure.py` |
+| A connection can state its image limit | A larger screenshot is refused when it is attached, with the limit named | `rockflow/attachments.py` |
+
+No settings panel was added for the minute limits: they are in `capacity.json`, and the context window already has a field on the model form.
+
+**Not built, from your configuration audit:** one shared pace for two projects on the same connection under different names, a clear stop for an oversized
+request with an image, a check that a stream ending in an error is never an answer, and tests of image or structured output support.
+
+A reviewer without part in the code looked at this version in nine rounds. Each finding of high or medium weight has a fix, with a test that failed before it, or
+is a limit named above.
+
+## `606cbbe`, since `446dacd`
 
 `git diff 5a95031..76ef86b` is the whole change. It answers reports from use; each was reproduced on fictional projects first.
 
@@ -81,16 +148,17 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2007 | 0 | 0 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1805 | 0 | 202 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2131 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1925 | 0 | 207 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
+| `test_unrun_tests` with a real pytest | Python 3.13.18 | 18 | 0 | 1 |
 
-All from fresh clones of the tested commit. The skipped tests on 3.13 need Streamlit or setuptools. The offline smoke and its check exit 0.
-The two demos and the conversation replay exit 2, as on the base: they stop at an approval.
+All from fresh clones of the tested commit. The skipped tests on 3.13 need Streamlit, setuptools or pytest; the one on 3.9 needs pytest. The offline smoke and its check exit 0.
+The two demos and the conversation replay exit 2, as on the base: they stop at an approval or for want of a before-and-after case.
 
 One CPU and 2 GB for all processes, `python example/performance/benchmark.py --only B08,B09,B10,B11`, seconds in all, `00a20ab` (measured
-earlier the same day) → the previous candidate `446dacd`; not repeated for this one: 40-second suite 141.6 → 131.7; suite longer than its limit 230.9 (blocked) → 126.3 (correct, four
+earlier the same day) → the earlier candidate `446dacd`; not repeated since: 40-second suite 141.6 → 131.7; suite longer than its limit 230.9 (blocked) → 126.3 (correct, four
 Continues); two wrong attempts first 165.4 → 126.2; second change after Accept 163.7 → 124.7. The last three need the settings `workers`
 or `reuse_baseline`; without them the gain is modest. The suites sleep, so this shows what is run and when, not how fast a machine is.
 
