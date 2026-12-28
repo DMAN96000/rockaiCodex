@@ -82,7 +82,10 @@ class RegistrationTests(unittest.TestCase):
             pending = cli("talk", "Add a floor for negative invoice totals.", code=2)
             self.assertIn("an invoice adds up to less than zero", pending)  # Asked before anything was edited or run.
             self.assertNotIn("Reviewed diff:", pending)
-            summary = cli("talk", "yes")
+            pending = cli("talk", "yes", code=2)  # The change is made and shown. Nothing of it has run.
+            approval = pending.split("reply: ")[1].splitlines()[0]
+            self.assertTrue(approval.startswith("Run reviewed tests "))
+            summary = cli("talk", approval)
             self.assertIn("regression ran 2 tests", summary)
             self.assertIn("baseline passed", cli("talk"))
             self.assertEqual(repo.head("trunk"), base)

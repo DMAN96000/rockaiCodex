@@ -165,10 +165,11 @@ def files(rows, wanted):
     return found
 
 
-def question(rows, known=(), extra=None, *, begun=False, again=False):
+def question(rows, known=(), extra=None, *, begun=False, again=False, runs=False):
     """The one question before any edit. A yes covers all that it shows, and nothing else.
 
-    begun: a change is staged already, so the question comes later. again: it follows an answer that was not a yes."""
+    begun: a change is staged already, so the question comes later. again: it follows an answer that was not a yes.
+    runs: this project lets the yes run the checks too, before the change was shown."""
     earlier = {row["id"]: row for row in known}
     lines = [("Before I go on" if begun else "Before I change anything") + ": is this what should happen?"] if rows else []
     for number, row in enumerate(rows, 1):
@@ -191,7 +192,8 @@ def question(rows, known=(), extra=None, *, begun=False, again=False):
               "Reply yes, or say what should be different."]
     if rows:
         lines.append("After a yes RockFlow makes the change and runs the project's checks on it, with this account's own "
-                     "access. You still see the whole change before you accept it.")
+                     "access. You still see the whole change before you accept it." if runs else
+                     "After a yes RockFlow makes the change and shows it to you before anything of it runs.")
     return "\n".join(lines)
 
 

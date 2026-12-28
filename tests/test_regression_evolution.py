@@ -1045,6 +1045,7 @@ class Compatibility(Garden):
         settings = Settings.parse(raw, self.config.parent)
         policy = asdict(settings)
         policy.pop("local_read"), policy.pop("budgets"), policy.pop("ask_about_tests")
+        self.assertFalse(policy.pop("run_checks_after_yes"))  # Off changes nothing. On is another policy.
         for check in policy["checks"]:  # The schema before project_tests, by the names it hashed.
             for field in ("applies_when", "purpose", "failure_report", "exclusive_group", "regression_cases", "case_test_class",
                           "literal_choices", "ui_probe", "project_tests"):

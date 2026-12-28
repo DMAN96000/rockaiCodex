@@ -725,12 +725,15 @@ diff is in the question; a plan whose words contain one is refused. A change wit
 
 - **Yes** (`yes`, `ok`, `that's right`, or the button) confirms exactly what was shown. Anything else is a correction: the plan is
   made again and the question asked again. `abandon` ends the request.
-- **The yes also permits the checks.** After it RockFlow runs the project's checks on the candidate without asking again. They run
-  with the access of the account that runs RockFlow, before anyone has read the change, and the question says so. The yes is bound to
-  the run, project, base, check configuration and confirmed behaviors (`behavior_consent`), and counts only while the tests assert
-  those behaviors. Each exact tree that ran is recorded in `consented_trees` and shown in the result. Every run without such a yes, one that cites
-  only behaviors confirmed earlier included, keeps the approval of the exact candidate. So do a candidate that removes or changes an existing test the question did not show, one edited by hand, and an edit to a protected
-  expectation. Independent review, protected and hidden files, the whole diff and Accept are unchanged.
+- **A yes runs nothing.** RockFlow makes the change, shows the complete diff and asks for the approval of that exact candidate, as for every other
+  run. A corrected candidate is another one and is shown again. This is the default, because a test can do more than what it checks, and a check
+  runs with the access of the account that runs RockFlow.
+- **A project may let the yes run the checks as well:** `"run_checks_after_yes": true` in its configuration. Then code that nobody has read yet runs with
+  that access, and the question says so. That yes is bound to the run, project, base, check configuration and confirmed behaviors
+  (`behavior_consent`), and counts only while the tests assert those behaviors. Each exact tree that ran is recorded in `consented_trees` and shown
+  in the result. A run without such a yes, one that cites only behaviors confirmed earlier included, keeps the approval of the exact candidate. So do a
+  candidate that removes or changes an existing test the question did not show, one edited by hand, and an edit to a protected expectation.
+  Changing this setting makes open conversations of the project read-only. Independent review, protected and hidden files and Accept are the same either way.
 - **The work is held to it.** The implementer and the reviewer receive `confirmed_behaviors`. Before the approval is asked for,
   RockFlow reads the changed tests: each confirmed value must be asserted by one of them. If not, the implementer is told once, then the
   change stops (`blocker.code` `not_the_confirmed_behavior`). The reviewer returns `behavior_findings`, one row per changed test; a test that checks

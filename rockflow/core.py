@@ -430,6 +430,8 @@ class Settings:
     model_options: dict
     budgets: Budgets = Budgets()
     local_read: tuple[str, ...] = ()
+    # On: the owner's yes about what the tests check also lets the checks run, on code nobody was shown yet.
+    run_checks_after_yes: bool = False
     ask_about_tests: bool = True  # Off for work nobody answers: then no existing test opens by an answer either.
 
     @classmethod
@@ -437,10 +439,11 @@ class Settings:
         object_keys(
             raw, ("repo", "storage", "base", "write", "checks"),
             ("read", "corrections", "lookback_days", "max_weekly_repairs", "adapter", "model_options", "budgets", "local_read",
-             "ask_about_tests"),
+             "ask_about_tests", "run_checks_after_yes"),
         )
-        if type(raw.get("ask_about_tests", True)) is not bool:
-            raise Stop("ask_about_tests must be true or false")
+        for name in ("ask_about_tests", "run_checks_after_yes"):
+            if type(raw.get(name, True)) is not bool:
+                raise Stop(f"{name} must be true or false")
         repo = (directory / text(raw["repo"], "repo")).resolve()
         storage = (directory / text(raw["storage"], "storage")).resolve()
         if repo == storage or repo in storage.parents or storage in repo.parents:
@@ -469,7 +472,7 @@ class Settings:
             number(raw.get("lookback_days", 7), 1, 90, "lookback_days"),
             number(raw.get("max_weekly_repairs", 2), 1, 10, "max_weekly_repairs"),
             text(raw.get("adapter", ""), "adapter") if "adapter" in raw else "", options,
-            Budgets.parse(raw.get("budgets", {})), local_read, raw.get("ask_about_tests", True),
+            Budgets.parse(raw.get("budgets", {})), local_read, raw.get("run_checks_after_yes", False), raw.get("ask_about_tests", True),
         )
 
 

@@ -336,6 +336,8 @@ class Engine:
         # Bind resumable state to the checked-out project and its configured policy.
         policy = asdict(settings)
         policy.pop("ask_about_tests")  # Whether RockFlow asks changes no permission, so it strands no recorded work.
+        if not settings.run_checks_after_yes:  # This one is a permission: a yes given without it never counts with it.
+            policy.pop("run_checks_after_yes")
         if not settings.local_read:
             policy.pop("local_read")
         if settings.budgets == Budgets():
@@ -1430,7 +1432,8 @@ class Engine:
         record.note("behavior_question", digest=state["behavior_review"]["digest"], behaviors=[row["id"] for row in open_],
                     files=sorted(extra))
         return record.finish("needs_input", question=behaviors.question(
-            open_, self.confirmed, extra, begun=bool(state.get("checkpoint")), again=state["behavior_rounds"] > 1))
+            open_, self.confirmed, extra, begun=bool(state.get("checkpoint")), again=state["behavior_rounds"] > 1,
+            runs=self.cfg.run_checks_after_yes))
 
     @staticmethod
     def _ask_owner_first(state):
@@ -1445,7 +1448,7 @@ class Engine:
 
     def _consented(self, state):
         given = state.get("behavior_consent") or {}
-        return self.asking and bool(given) and {key: value for key, value in given.items() if key != "time"} == self._consent(state)
+        return self.asking and self.cfg.run_checks_after_yes and bool(given) and {key: value for key, value in given.items() if key != "time"} == self._consent(state)
 
     def _answer_behaviors(self, record, reply):
         """The owner's answer. A yes confirms exactly the shown behaviors; anything else is planned again."""
@@ -1460,7 +1463,8 @@ class Engine:
                 replaced = {row.get("supersedes") for row in asked["rows"]}
                 state["confirmed_behaviors"] = [*(row for row in state.get("confirmed_behaviors", ()) if row["id"] not in replaced),
                                                 *asked["rows"]]
-                state["behavior_consent"] = dict(self._consent(state), time=now())
+                if self.cfg.run_checks_after_yes:
+                    state["behavior_consent"] = dict(self._consent(state), time=now())
                 kept = behaviors.keep(self, state["id"], asked["rows"])
             if asked["files"]:
                 state["option_files"] = {**(state.get("option_files") or {}), **asked["files"]}
@@ -4280,6 +4284,12 @@ class Engine:
         self.asking = self.cfg.ask_about_tests and not (reproducing or state["forced_checks"] or trigger.get("setup") or (
             state.get("plan") and "behaviors" not in state["plan"]))
         self.confirmed = behaviors.known(self) if self.asking else ()
+        if state.get("behavior_consent") and not self.cfg.run_checks_after_yes:
+            # An earlier version kept that yes as an approval of the candidate, which nobody was shown.
+            del state["behavior_consent"]
+            if state.get("approved_test_tree") in state.get("consented_trees", ()):
+                for name in ("approved_test_tree", "approved_check_names", "approved_call_observation"):
+                    state.pop(name, None)
 
         def unopenable(row):
             path = behaviors.test_named(row)[0]

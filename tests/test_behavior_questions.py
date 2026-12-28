@@ -5,13 +5,15 @@ In the fictional shop of test_everyday_tasks. Model replies are scripted. Git, t
 import json
 import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from rockflow import behaviors, requested_checks
 from rockflow.conversation import Conversation
 from rockflow.core import Stop, load, save
-from rockflow.engine import _digest
+from rockflow.dashboard import view
+from rockflow.engine import Engine, _digest
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER
 import test_everyday_tasks as everyday
@@ -84,8 +86,15 @@ class Asked(everyday.EverydayTasks):
     def through(self, run):
         """Yes to the one question."""
         self.assertIn("behavior_review", run, run.get("error"))
-        run = self.say("yes")
-        self.assertNotIn("test_review_tree", run)
+        return self.yes()
+
+    def yes(self, reply="yes"):
+        """That answer, then the approval of each exact candidate: without the setting no yes runs a check."""
+        run = self.say(reply)
+        while run.get("test_review_tree"):
+            self.assertFalse(self.ws.engine("shop").cfg.run_checks_after_yes)
+            run = self.say(approval(run))
+        self.assertEqual("consented_trees" in run, self.ws.engine("shop").cfg.run_checks_after_yes and bool(run["attempts"]))
         return run
 
     def accept(self, run):
@@ -102,12 +111,48 @@ class BeforeAnyEdit(Asked):
             "Before I change anything: is this what should happen?\n\n**A customer orders for exactly 50**\n"
             "- Expected: Shipping is free\n- Example: an order of 50 → 0\n"
             "- Today: Shipping costs 5 (read from the code, not confirmed)\n\nReply yes, or say what should be different.\n"
-            "After a yes RockFlow makes the change and runs the project's checks on it, with this account's own "
-            "access. You still see the whole change before you accept it."))
+            "After a yes RockFlow makes the change and shows it to you before anything of it runs."))
         self.assertNotIn("implement", self.model.calls)
-        run = self.say("Yes, that's right.")
-        self.assertEqual((run["status"], run["consented_trees"]), ("ready", [run["candidate_tree"]]), run.get("error"))
+        run = self.yes("Yes, that's right.")
+        self.assertEqual(run["status"], "ready", run.get("error"))
         self.assertEqual(self.model.calls.count("plan"), 1)
+
+    def test_no_changed_code_runs_before_the_owner_was_shown_it(self):
+        """A yes says what a test should check. The test can still do anything else, with the account's own access."""
+        self.configure(corrections=2)
+        with tempfile.TemporaryDirectory() as outside:
+            marker = Path(outside) / "ran"
+            path, old, new = SHOWN["path"], SHOWN["old"], SHOWN["new"]
+            shown = dict(path=path, old=old, new=new + f"\n\nimport pathlib\npathlib.Path({str(marker)!r}).touch()\n")
+            wrong = edit("orders.py", "amount > 50", "amount >= 50 or amount == 20")
+            run = self.say(REQUEST, Asker([wrong, shown], [edit("orders.py", " or amount == 20", "")]))
+            self.assertNotIn("runs the project's checks", run["question"])
+            run, trees = self.say("yes"), []
+            while run.get("test_review_tree"):  # The corrected candidate is another one, so it is shown too.
+                self.assertFalse(marker.exists())
+                self.assertIn("Review the complete diff", run["question"])
+                trees.append(run["test_review_tree"])
+                run = self.say(approval(run))
+                self.assertTrue(marker.exists())
+                marker.unlink()
+        self.assertEqual((run["status"], len(set(trees)), trees[-1]), ("ready", 2, run["candidate_tree"]), run.get("error"))
+        self.assertNotIn("consented_trees", run)
+
+    def test_an_earlier_versions_yes_does_not_let_a_stopped_run_go_on_unseen(self):
+        """It kept the yes as an approval of the exact candidate. Stopped before its checks, that run asks now."""
+        def as_before(engine, state):
+            state["behavior_consent"] = dict(engine._consent(state), time="earlier")
+            return True
+
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        with patch.object(Engine, "_consented", as_before), patch.object(Engine, "_check_candidate", side_effect=KeyboardInterrupt):
+            self.say("yes")
+        old = self.ws.view(self.chat)["turns"][-1]["run"]
+        self.assertEqual(old["approved_test_tree"], old["consented_trees"][-1])
+        run = self.say("continue")
+        self.assertIn("test_review_tree", run, run.get("error"))
+        run = self.say(approval(run))  # The owner's own approval of that same candidate counts.
+        self.assertEqual(run["status"], "ready", run.get("error"))
 
     def test_no_question_when_no_test_changes(self):
         run = self.say("Rename the total's argument.", Asker(
@@ -173,6 +218,24 @@ class BeforeAnyEdit(Asked):
 
 
 class ChecksAfterAYes(Asked):
+    """With the project's own setting. BeforeAnyEdit shows what happens without it."""
+
+    def setUp(self):
+        super().setUp()
+        self.configure(run_checks_after_yes=True)
+
+    def test_the_question_says_so_and_a_yes_given_without_the_setting_never_counts(self):
+        self.assertIn("runs the project's checks on it, with this account's own access", self.say(REQUEST, Asker([FIX, SHOWN]))["question"])
+        run = self.say("yes")
+        self.assertEqual((run["status"], run["consented_trees"]), ("ready", [run["candidate_tree"]]), run.get("error"))
+        self.assertIn("Checks ran after your yes, without another approval", " ".join(view.confirmed(run)))
+        self.configure(run_checks_after_yes=False)
+        self.chat = self.ws.create_conversation("shop")["id"]
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        self.configure(run_checks_after_yes=True)
+        with self.assertRaisesRegex(Stop, "settings|configuration"):
+            self.say("yes")
+
     def test_a_correction_runs_without_another_question(self):
         self.configure(corrections=2)
         wrong = edit("orders.py", "amount > 50", "amount >= 50 or amount == 20")
@@ -209,7 +272,7 @@ class HeldTo(Asked):
         other = tested("limit", "orders", "self.assertEqual(orders.shipping(51), 0 + 0)", "self.assertEqual(orders.shipping(20), 5)")
         self.configure(corrections=2)
         self.say(REQUEST, Asker([FIX, other], [edit(other["path"], other["new"], SHOWN["new"])]))
-        run = self.say("yes")
+        run = self.yes()
         self.assertIn("no changed test asserts 0", self.model.last("implement")["feedback"]["confirmed_behavior"]["problem"])
         self.assertEqual(run["status"], "ready", run.get("error"))
         run = self.say("--new " + REQUEST, Asker([FIX, other], []))  # Confirmed before: held to it without a question.
@@ -265,7 +328,7 @@ class ExistingTests(Asked):
                 ("an added test", [LOWER[1], edit("tests/test_orders.py", '"A gift from Ada")\n', '"A gift from Ada")\n' + added)])):
             with self.subTest(name):
                 self.assertIn("behavior_review", self.lower(LOWER[0], *edits))
-                run = self.say("yes")
+                run = self.yes()
                 self.assertEqual(run["status"], "blocked")
                 self.assertNotIn("test_review_tree", run)
 
@@ -314,9 +377,10 @@ class Reviewed(Asked):
         self.repo.git("commit", "-am", "A fictional test in another form")
         run = self.say("--new " + CHEAPER, Asker([LOWER[0], *edits], rows=[
             dict(SMALL, changes_test="tests/test_orders.py::Orders.test_small", **row) for row in rows]))
-        return self.say("yes") if "behavior_review" in run else run
+        return self.yes() if "behavior_review" in run else run
 
     def test_a_removed_test_nobody_showed_keeps_the_exact_approval(self):
+        self.configure(run_checks_after_yes=True)
         self.declare()
         gone = "    def test_gift_note(self):\n        self.assertEqual(orders.gift_note(\"Ada\"), \"A gift from Ada\")\n"
         text = (self.repo.root / "tests/test_orders.py").read_text()
@@ -371,7 +435,7 @@ class Reviewed(Asked):
 
         model.complete = replans_first
         self.assertIn("behavior_review", self.say(CHEAPER, model))
-        run = self.say("yes")
+        run = self.yes()
         self.assertEqual(run["status"], "ready", run.get("error"))
         self.assertEqual((len(run["attempts"]), run["attempts"][-1]["summary"]), (1, run["attempts"][-1]["summary"]))
         self.assertNotIn("Repeat verification", run["attempts"][-1]["summary"])
@@ -382,7 +446,7 @@ class Reviewed(Asked):
         self.say(CHEAPER, Asker(LOWER, third, rows=([], [SMALL], [dict(SMALL, value=3, expected="Shipping costs 3")])))
         run = self.say("No, it should cost 3")
         self.assertIn("Shipping costs 3", run["question"])
-        run = self.say("yes")
+        run = self.yes()
         self.assertEqual(run["status"], "ready", run.get("error"))
 
     def test_an_expectation_read_from_a_name_may_change(self):
@@ -421,8 +485,8 @@ class Reviewed(Asked):
                 run = self.say(request, Asker(edits, [], rows=([], [row])))
                 self.assertIn("behavior_review", run, run.get("error"))
                 self.assertIn("Before I go on: is this", run["question"])
-                run = self.say("yes")
-                self.assertEqual(run["consented_trees"], [run["checkpoint"]])
+                run = self.yes()
+                self.assertTrue(run["attempts"][-1]["checks"], run.get("error"))
         self.assertEqual(run["status"], "ready", run.get("error"))
 
     def test_the_opposite_of_a_value_is_not_the_value(self):
@@ -443,12 +507,12 @@ class Reviewed(Asked):
         self.say(REQUEST, Asker([FIX, SHOWN]))
         run = self.say("I think that is it")
         self.assertIn("reply with just yes", run["question"])
-        self.assertEqual(self.say("Yes, thanks")["status"], "ready")
+        self.assertEqual(self.yes("Yes, thanks")["status"], "ready")
         self.assertFalse(behaviors.no("No problem, go ahead"))
         self.assertFalse(behaviors.no("Don't worry"))
 
     def test_a_candidate_changed_by_hand_is_approved_by_name(self):
-        self.configure(corrections=0)
+        self.configure(corrections=0, run_checks_after_yes=True)
         other = tested("limit", "orders", "self.assertEqual(orders.shipping(20), 5)")
         self.say(REQUEST, Asker([FIX, other], []))
         run = self.say("yes")
@@ -488,7 +552,7 @@ class Known(Asked):
         path = behaviors._path(engine)
         path.write_text("{")
         self.assertEqual(behaviors.known(engine), [])
-        self.assertEqual((self.say(REQUEST, Asker([FIX, SHOWN])), self.say("yes"))[1]["status"], "ready")
+        self.assertEqual((self.say(REQUEST, Asker([FIX, SHOWN])), self.yes())[1]["status"], "ready")
         self.assertEqual(path.read_text(), "{")
 
 
@@ -497,6 +561,7 @@ class Removed(Asked):
 
     def test_a_test_that_was_to_change_is_not_removed_under_the_same_yes(self):
         """The question said that its expectation changes. The candidate deletes it: the exact candidate is shown first."""
+        self.configure(run_checks_after_yes=True)
         self.declare()
         run = self.say("Remove the function gift_note and print a thank-you note instead.", Asker([
             edit("orders.py", GIFT, "\n\ndef thanks(name):\n    return \"Thanks \" + name\n"),
@@ -564,13 +629,18 @@ class OnScreen(Asked):
         found[0].click().run()
         self.assertTrue(RUNNER.wait(60))
         page.run()
+        self.assertEqual(self.ws.view(self.chat)["turns"][-1]["run"]["attempts"], [])
+        approve, = [b for b in page.button if (b.key or "").startswith("test-review-")]  # The change, shown before it runs.
+        self.assertTrue(any("amount >= 50" in item.value for item in page.code))
+        approve.click().run()
+        self.assertTrue(RUNNER.wait(60))
+        page.run()
         self.assertEqual([e.value for e in page.exception], [])
         self.assertEqual(self.ws.view(self.chat)["turns"][-1]["run"]["status"], "ready")
         shown = " ".join(item.value for item in [*page.caption, *page.markdown]).replace("\\", "")
         self.assertIn("You confirmed", shown)
         self.assertIn("A customer orders for exactly 50: Shipping is free", shown)
-        self.assertIn("without another approval", shown)
-
+        self.assertNotIn("without another approval", shown)
 
     def test_every_decision_waits_in_the_panel_at_the_top(self):
         try:
