@@ -1,11 +1,33 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, tree `74eeab3a1db2f6eff26524b841f35fe1f6f0198d`. The code is `f0698daaf1ac739754a213b4da53124258a39a54`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `4ae8cdba52f7ed90a472839d744461e77b6323a8`, tree `e8e99bdb80531d4d1782770162b05ccabe244629`. The code is `9d526c7065e6594751204a82bc191ab10f956415`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: GO for a bounded, disposable Studio copy only** (your comment 8149832915), with `run_checks_after_yes` off. The owner has the steps
-  pinned to this commit, given to them in chat (comment 8150044088). Not a GO for a merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private
-  runner or notebook host.
+- **Status: waiting for review.** The version before it, `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
+  copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
+  merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `ea0fb3f`: rethink a workflow, rethink a report
+
+The owner asked for RockFlow to be creative enough to reimagine how work is done, mostly workflows and reporting. The change is two guidance
+texts for an analysis (`rockflow/guidance.py`), their choice, tests and documentation. Nothing else differs from `ea0fb3f`.
+
+- An answer has three options that differ in kind: a small fix, a redesign, and dropping the step or the report. The recommended one has a worked example
+  that is called invented, and a trial that can start by hand. What the user tells in the chat is used as their account.
+- No evidence, permission or acceptance rule changed. A change still needs a finding that cites a file and is not an assumption. A model that
+  calls the account an observation and cites a file it did read is not caught by the engine, as before.
+- **Trial:** [design/rethink-trial.md](design/rethink-trial.md). On new cases both blind judges preferred the answer with the shipped text in 16 of 16
+  pairs, with a stronger and a weaker model. An earlier draft lost to no text with the stronger model and was rewritten. Agents stood in for the
+  models: no private runner took part.
+- A request that mentions rethinking no longer switches guidance off by accident: only the name declines one of these texts.
+  Declining one text still declines all, unless another is asked for by name.
+
+**Please look at:** the wording of the two texts, and whether a change request could be read as a request to rethink (none was in 32 messages).
+Your GO for `ea0fb3f` does not cover this version. The owner's trial steps stay pinned to `ea0fb3f`.
+
+A reviewer without part in the change read it in three rounds: no fault of high weight, two of medium and ten of low weight. All but two are fixed.
+Left as they are, both only when the model that chooses a text fails or names none: "There is no reason to rethink the report" still picks the
+report text, and "Instead of patching it rethink the report" picks none. The reviewer did not run the full suite or use a real model.
 
 ## Since the earlier version `271cc1d`
 
@@ -192,8 +214,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2180 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1974 | 0 | 207 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2183 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1977 | 0 | 207 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -208,10 +230,10 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 125
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 128
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
-   purpose. Rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
-   exactly the tested tree. Only the two locally edited files then differ from this branch.
+   purpose. For `ea0fb3f` it was rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
+   exactly the tested tree. For this version only its own tests ran. Only the two locally edited files then differ from this branch.
 2. **The test that hung on Python 3.12 and 3.13** (`test_stopping.Places`). The lock of the shared places is now freed however a step is
    interrupted (`_alone` in `rockflow/capacity.py`). The test interrupts every line and every bytecode step, with bounded waits, and
    nothing is skipped. It passes on 3.9, 3.11, 3.12 and 3.13.
