@@ -31,7 +31,9 @@ STEP_1 = {"analysis": "933510bb6e157ddca662ca41c7dd99a2a126619d7883139b7c0904aaf
           "suffix": "aae64072a46dd0799e494b57bcca1b21413c7549380029975b662d742fe08f61"}
 # The digest of each text as composed, per revision. Changing a text's words without raising its revision fails here.
 PINNED = {NAME: {2: "2550a88323d043f47086120b9ed04b5d1ae274c9d4212f7f53c91ef4183545e7",
-                 3: "b650db1159fbb55eea6cd22cd5e50a85094efae024a52a13f8c85c991d63812e"}}
+                 3: "b650db1159fbb55eea6cd22cd5e50a85094efae024a52a13f8c85c991d63812e"},
+          "rethink-a-workflow": {1: "ffa698acd6c24079dd6d09eeb159806ec3a8280f3ac26dac2a9f920e9e35f13d"},
+          "rethink-a-report": {1: "015b1d4a401c95e6c2ffc7d59509c6ed42a9abb464996c673de83d540bbb6e0e"}}
 FIELDS = ["asks", "body", "example", "expects", "if_missing", "keyword", "name", "near_miss", "output", "purpose",
           "revision", "use_when"]
 ANALYSIS_KEYS = ["answers", "inspection_progress", "observations", "previous_candidate", "project_decisions",
@@ -112,14 +114,14 @@ def named(context=None):
 class RegistryTests(unittest.TestCase):
     def test_every_entry_is_complete_short_plain_instruction(self):
         self.assertEqual((guidance.MAX_BYTES, guidance.MAX_TOTAL_BYTES, guidance.MAX_SELECTED), (4000, 6000, 2))
-        self.assertEqual(list(guidance.GUIDANCE), [NAME])  # One text. Another is a decision, not a side effect.
+        self.assertEqual(list(guidance.GUIDANCE), [NAME, "rethink-a-workflow", "rethink-a-report"])  # Another is a decision, not a side effect.
         banned = ("http", "www.", "pip ", "npm", "npx", "curl", "wget", "install", "download", "execute", "sudo",
                   "api key")
         for name, entry in guidance.GUIDANCE.items():
             with self.subTest(name):
                 self.assertRegex(name, r"\A[a-z][a-z0-9-]{2,39}\Z")
                 self.assertNotEqual(name, guidance.NONE)
-                self.assertEqual(sorted(set(entry) - {"adds", "overlaps"}), FIELDS)
+                self.assertEqual(sorted(set(entry) - {"adds", "overlaps", "named"}), FIELDS)
                 self.assertTrue(type(entry["revision"]) is int and entry["revision"] >= 1)
                 text = guidance.text(name)
                 self.assertLessEqual(len(text.encode("utf-8")), guidance.MAX_BYTES)
@@ -152,6 +154,44 @@ class RegistryTests(unittest.TestCase):
         mapping = text[text.index("Reply mapping."):]
         for field in ("summary:", "findings:", "items:", "open_questions:", "verification:"):
             self.assertIn(field, mapping)
+
+    def test_the_rethink_texts_ask_for_three_kinds_of_option_and_keep_the_users_account_apart(self):
+        for name in ("rethink-a-workflow", "rethink-a-report"):
+            with self.subTest(name):
+                text = guidance.text(name)
+                for phrase in ("their account", "It is never a finding: findings cite files you read", "as theirs that they did not give",
+                               "Offer exactly three options that differ in kind", "Recommend one",
+                               'titles starting "Small fix:", "Redesign:" or "Drop it:"', "Everything new is proposed",
+                               "does not read code", "called invented",
+                               "read one file that says what the project is"):
+                    self.assertIn(phrase, text)
+                mapping = text[text.index("Reply mapping."):]
+                for field in ("summary:", "findings:", "items:", "open_questions:", "verification:"):
+                    self.assertIn(field, mapping)
+
+    def test_rethinking_is_chosen_by_name_or_its_own_words_and_not_by_everyday_ones(self):
+        flow, report = "rethink-a-workflow", "rethink-a-report"
+        for request, expected in (("Use rethink-a-report on the shop list.", [report]), ("Please apply the rethink-a-workflow.", [flow]),
+                                  ("Don't use rethink-a-workflow here.", []), ("No rethink-a-report, please.", []),
+                                  ("I want rethink-a-report, no methodology review.", [report]),
+                                  # Declining is final: the words of a text that was not asked for by name do not undo it.
+                                  ("Rethink our weekly report. I don't want a methodology review.", []),
+                                  ("We are rethinking our weekly report. Don't use rethink-a-report, just explain the code.", []),
+                                  ("No rethink-a-workflow, please. Rethink the process behind the weekly report.", [])):
+            self.assertEqual(guidance.explicit(request), expected, request)
+        for request, expected in (("Reimagine the way we do our intake process.", [flow]), ("Rethink our weekly report.", [report]),
+                                  ("Fix the report process.", []), ("Explain the import workflow.", []),
+                                  ("Add a dashboard column.", []), ("Let's reinvent our dashboards.", [report]),
+                                  ("Why not rethink our weekly report?", [report]), ("Why don't we rethink our reports?", [report]),
+                                  ("Should we not rethink our weekly report?", [report]), ("A rethink-a-report, please.", [report]),
+                                  ("I am rethinking the processes we use.", [flow]),
+                                  ("Rethink the process behind the weekly report.", [flow, report]),  # The first one is used.
+                                  # Not wanting it is no wish for it, and says nothing about the other texts.
+                                  ("Don't rethink the report. Explain how it is built.", []),
+                                  ("What happens if we do not rethink our intake process?", []),
+                                  ("We will not reinvent the reporting process. Is the methodology sound?", [NAME])):
+            self.assertEqual(guidance.explicit(request), None, request)
+            self.assertEqual(guidance.matching(request), expected, request)
 
     def test_each_revision_is_pinned_to_its_words_and_step_1_text_is_kept(self):
         for name, entry in guidance.GUIDANCE.items():
@@ -341,7 +381,8 @@ class RegistryTests(unittest.TestCase):
         line = (f"- {NAME}: {entry['purpose']}. Use when {entry['use_when']}. Fits: \"{entry['example']}\" "
                 f"Does not fit: {entry['near_miss']}.")
         # Both ways of asking a model describe the texts with the same lines.
-        self.assertTrue(hint.endswith(line) and fixed.endswith(line))
+        self.assertTrue(hint.endswith(guidance.catalogue()) and fixed.endswith(guidance.catalogue()))
+        self.assertTrue(guidance.catalogue().startswith(line + "\n"))
         self.assertTrue(fixed.startswith("\n\nGuidance selection only. The action for this message is already fixed as "
                                          "a read-only analysis: do not route it, ask a question or request an inspection."))
         with patch.dict(guidance.GUIDANCE, clear=True):
@@ -416,6 +457,31 @@ class EngineGuidanceTests(unittest.TestCase):
                          {"source": "automatic", "selected": []})
         self.assertFalse(self.saved(engine, state).exists())
         self.assertTrue(all("suffix_bytes" not in event for event in self.events(engine, state) if event["role"] == "analysis"))
+        self.untouched(state)
+
+    def test_a_change_that_rests_only_on_the_users_account_is_held_back(self):
+        def item(title, **fields):
+            return dict({"title": title, "description": "Proposed. By your account the list is typed twice.",
+                         "intent": "discuss_or_clarify", "support": [], "tradeoffs": [], "blockers": []}, **fields)
+
+        change = {"intent": "implement_change", "targets": [{"path": "records.py", "operation": "modify", "change": "Load the list."}],
+                  "verification": [{"expectation": "The list loads.", "required": True}]}
+
+        def answer(context):
+            return {"contract_version": items.CONTRACT, "summary": "By your account, the wait comes from typing the list twice.",
+                    "findings": [{"claim": "The list is typed twice, by your account.", "basis": "assumed", "evidence": ["records.py"],
+                                  "qualification": "Not visible in the file."}],
+                    "items": [item("Drop it: no second list"), item("Small fix: from the account alone", **change),
+                              item("Redesign: from an assumption", **dict(change, support=[1]))],
+                    "open_questions": []}
+
+        engine, model, state = self.run_analysis("We type every list twice. How could we do this differently?",
+                                                 Scripted(answer), guidance="rethink-a-workflow")
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        self.assertEqual(state["guidance"], ["rethink-a-workflow"])
+        self.assertEqual([(entry["effective_action"], entry["reason_codes"]) for entry in state["published"]["items"]],
+                         [("discuss_or_clarify", []), ("discuss_or_clarify", ["no_support"]),
+                          ("discuss_or_clarify", ["assumption_only_support"])])
         self.untouched(state)
 
     def test_direct_analyze_asks_one_small_selector_call_and_reads_only_names(self):

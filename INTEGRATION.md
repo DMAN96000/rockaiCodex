@@ -276,14 +276,14 @@ assessment whose findings are all labelled as assumptions raises `Stop` with cat
 describes directly, so that change starts with no `prior_analysis`.
 
 **Specialist guidance.** `rockflow/guidance.py` holds short instruction texts for analyses.
-It has one, `methodology-review`, now at revision 3. What an adapter and a host see:
+It has three: `methodology-review` (revision 3), `rethink-a-workflow` and `rethink-a-report` (both revision 1). What an adapter and a host see:
 
 - While the registry holds a text, the intake role's `system` ends with one line per text:
   what it is for, when it applies, a request that fits and one that does not. On an analysis
   reply the model may add `"guidance": ["name"]`, or `"guidance": []` to choose none. Only
   registry names are kept: one primary, and a second only as a complementary check that the
   registry declares. The key is ignored on any other reply, and the routing checks run
-  unchanged. That suffix grew from about 0.4 KB to about 0.9 KB.
+  unchanged. That suffix is about 1.8 KB.
 - An explicit analysis-only message, and `Engine.analyze` called without a selection, now
   make **one extra `intake`-role call** inside the analysis run. The action is fixed before
   it. Its `system` says so and asks only for the list, and its `context` has the routing keys
@@ -299,16 +299,17 @@ It has one, `methodology-review`, now at revision 3. What an adapter and a host 
 - Order of precedence for a new analysis: a trusted host's choice, the operator's own wording
   (which can also choose none, including by declining the text: "no methodology review,
   please"), the names a routing or selector reply chose (an empty list is a choice of none),
-  and only when that reply named nothing at all, a narrow keyword: the word stem "methodolog".
+  and only when that reply named nothing at all, a narrow keyword: the word stem "methodolog", or "rethink",
+  "reimagine" or "reinvent" shortly before a workflow, process, report or dashboard.
 - A host can call `Engine.analyze(request, guidance=["methodology-review"])`, or pass
   `guidance="none"` for ordinary analysis whatever the request says. A value that names
   nothing registered is handled as if none was given, and `guidance=None` lets the engine
   choose.
 - For a guided analysis the text is appended to the analysis role's `system` on every call
-  of that run. `methodology-review` revision 3 adds about 4.0 KB (revision 1 added 3.6 KB);
+  of that run. `methodology-review` revision 3 adds about 4.0 KB (revision 1 added 3.6 KB) and the two others 3.6 to 3.9 KB;
   revision 3 only maps its report sections onto the analysis contract's fields. Under the
   contract the analysis role text is about 3.1 KB instead of 1.4 KB, so an unguided analysis's
-  instructions are about 5.1 KB and a guided one's about 9.1 KB. The limits are 4,000 bytes per text and
+  instructions are about 5.1 KB and a guided one's at most about 9.1 KB. The limits are 4,000 bytes per text and
   6,000 bytes for everything one request selects. Pass `system` through unchanged and compare
   that size with any host prompt limit. `context` gains no key.
 - The run record keeps `guidance` (the names, as before) and adds `guidance_selection`:

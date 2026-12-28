@@ -11,7 +11,10 @@ that resumes or retries carries the text it started with even after this file ch
 The texts are written for RockFlow. `methodology-review` restates, in its own words, common practice for
 reviewing an analytical method: keep kinds of statement apart, start from the simplest credible baseline, fix
 the measure and the difference that matters before running anything, and look for the usual ways a method
-misleads.
+misleads. `rethink-a-workflow` and `rethink-a-report` look for a different way of working and for a report built
+around its reader's decision. What the user tells about their work is theirs to tell: an answer may build on it and
+says so. The texts forbid making it a finding, and the engine holds back a change without a cited finding that is not
+an assumption.
 """
 from hashlib import sha256
 import re
@@ -50,11 +53,54 @@ For each weakness give the location, what you saw, the consequence and a feasibl
 _STEP_1_OUTPUT = """Reply mapping. summary: the verdict, what is done well and the most important weakness, in two or three sentences. findings: at most six, one or two sentences each; weaknesses go here. recommendation: your next step and why. alternatives: at most two other options. tradeoffs: one per option, in option order. open_questions: up to four experiments first, numbered "Experiment 1:", "Experiment 2:", then anything only the user can answer. verification: one sentence naming the experiment to run first, or what to check if you propose none."""
 _METHOD_OUTPUT = """Reply mapping. summary: the verdict, what is done well and the most important weakness, in two or three sentences. findings: at most six, one or two sentences each; weaknesses go here. items: your recommended next step first, then at most two other options, each with its own tradeoffs; an experiment is an item with intent prepare_evaluation. open_questions: up to four experiments first, with kind experiment, then anything only the user can answer, with kind question. verification: one sentence naming the experiment to run first, or what to check if you propose none."""
 
+_ACCOUNT = "otherwise ignore it. The reply format, the evidence rules and the permissions are unchanged."
+_PLAIN = """Be bold in the ideas and strict about facts. Everything new is proposed. Repeat what the user told you as they told it, adding nothing. A cause they did not name is your reading: say "probably". Say something is missing only from the files you read.
+
+Write as you would tell a busy person who does not read code. Open with the one idea in a plain sentence. Everyday words and running prose, no labels such as "Needs:" or "Pilot:", no code, file or column names outside findings and targets. At most 150 words for the recommended option, 80 for the other bold one, 50 for the small fix, two tradeoffs each. Say each thing once. Show, do not describe: one worked example with invented names and figures, called invented; never a blank to fill in. "Find out more" or "ask people" is not an option; it is an open question."""
+_WORKFLOW = "Rethink a workflow. Apply this only if the request asks how people could do their work differently; " + _ACCOUNT + """
+
+1. What the user says about their own work is their account. Use it and call it that. It is never a finding: findings cite files you read. Inspect source only for what bears on the work, such as a tool or data it uses; if nothing does, read one file that says what the project is, then answer. Never state a step, figure, system or opinion as theirs that they did not give. Where the account is silent, say so and go on; ask instead of answering only if you cannot tell what work is meant.
+
+2. Follow one piece of work from its trigger to the result somebody needs. Mark each handoff, wait, re-entry of the same facts, check and decision. Which steps change the result, and which only move, repeat or approve it? Name the one cause behind most of the trouble.
+
+3. Ask of the steps that matter: who would notice if it stopped? What has to be true for it to be needed? Typical answers to doubt: everything takes the same path, it goes in batches, one person must approve, a document carries it, it is checked at the end.
+
+4. Offer exactly three options that differ in kind:
+- a small fix inside today's way of working;
+- a redesign: who does what, when, or in which order changes;
+- dropping a central step, or the assumption that makes it necessary.
+If one is only a larger or later version of another, replace it. For each say which assumption goes, how one case runs afterwards, and who loses something or could be hurt.
+
+5. Recommend one. Deal with its main risk in the design, not only as a warning. Give a trial that can start next week by hand: who, how many cases, how long, the one thing to count today and again after, and the result that would stop it.
+
+""" + _PLAIN
+_WORKFLOW_OUTPUT = """Reply mapping. summary: the recommended idea first, then the cause behind today's trouble, in at most 80 words. findings: at most three, only what files you read show and only if it changes an option; often none. items: the three options, recommended first, titles starting "Small fix:", "Redesign:" or "Drop it:"; intent discuss_or_clarify, or prepare_evaluation if its pilot could start now; implement_change only for a patch to files you read. Put the worked example and trial in the recommended one, and losses and risk in tradeoffs. open_questions: at most three facts that could change the choice. verification: the measure to take first."""
+
+_REPORT = "Rethink a report. Apply this only if the request asks what a report, dashboard or regular update should be; " + _ACCOUNT + """
+
+1. What the user says about readers and use is their account. Use it and call it that. It is never a finding: findings cite files you read, such as the code or data behind the report. If the source holds nothing about it, read one file that says what the project is, then answer. Never state a figure, field, reader or opinion as theirs that they did not give. Where the account is silent, say so and go on; ask instead of answering only if you cannot tell which report is meant.
+
+2. Start from the reader, not from today's columns. Who reads it, at what moment, and what do they decide or do next? If nobody acts on it, say so: stopping it is a real option.
+
+3. Sort what it holds now. Keep what changes a decision. Stop what is only shown because it exists. Move what is needed rarely to a place to look it up.
+
+4. Design what replaces it. First thing seen: the answer to the reader's question, in one line. Then only the exceptions, each with why it is there, since when, who acts and by when. For each signal give the rule that raises it and the action it asks for; a threshold nobody has set is proposed, to be set by the reader. Say what a quiet day looks like, and how missing or late data is shown.
+
+5. Check the data for each part: exists (you read it), exists by the user's account, or has to be collected, by whom.
+
+6. Offer exactly three options that differ in kind: a small fix to today's report; a report built around the decision; and no regular report, for instance a message only when something needs someone, or a decision made without one. If one is only a longer version of another, replace it. Recommend one. Deal with its main risk in the design, not only as a warning. Give a trial that can start next week by hand: which reader, how long, what would show that decisions changed, and what would stop it.
+
+""" + _PLAIN
+_REPORT_OUTPUT = """Reply mapping. summary: the recommended idea first, then the decision it serves that today's report does not, in at most 80 words. findings: at most three, only what files you read show and only if it changes an option. items: the three options, recommended first, titles starting "Small fix:", "Redesign:" or "Drop it:"; intent discuss_or_clarify, or prepare_evaluation if its trial could start now; implement_change only for a patch to files you read. In the recommended one, show the new report as its reader would see it, filled in with invented figures that you call invented. Put losses and risk in tradeoffs. open_questions: at most three facts that could change the choice. verification: how to tell that it helps decide."""
+
+_RETHINK = r"\b(?:rethink|reimagin|reinvent)(?:e|ing)?\s+(?:\w+\s+){0,6}?"
+
 # Each entry: revision (raise it with any change to the words below), a display name, what it is for, when it
 # applies, one request that fits and one that looks close but does not, the evidence it expects and what to say
 # without it, a narrow keyword for when no model chose, the operator's own way of asking for it, the body, and
 # the output section that maps it onto the existing reply fields. Optional: adds (what it contributes as a
-# complementary second text; without it an entry is never one) and overlaps (names it must not accompany).
+# complementary second text; without it an entry is never one), overlaps (names it must not accompany) and named (its
+# name alone, for a keyword that is about the operator's work: only the name declines such a text).
 GUIDANCE = {
     "methodology-review": {
         "revision": 3,
@@ -74,6 +120,38 @@ GUIDANCE = {
                            r"|\b(?:do|run|give\s+me|want|use|apply|need)\s+an?\s+methodolog\w*\s+review\b", re.IGNORECASE),
         "body": _METHOD,
         "output": _METHOD_OUTPUT,
+    },
+    "rethink-a-workflow": {
+        "revision": 1,
+        "name": "Rethink a workflow",
+        "purpose": "finds different ways for people to do a piece of work, beyond improving its steps",
+        "use_when": "the message describes how people do some work, or names it, and asks how it could work better or differently",
+        "example": "Every new shop takes us weeks to set up, with three handovers. How could we do this differently?",
+        "near_miss": "Why did last night's import fail? (a fault to trace, not a way of working), or Add a retry to the import "
+                     "(a change to make)",
+        "expects": "the user's account of the work, and any source that does part of it",
+        "if_missing": "say which step you know nothing about and what your options assume there",
+        "keyword": re.compile(r"\brethink-a-workflow\b|" + _RETHINK + r"(?:workflows?|process(?:es)?)\b", re.IGNORECASE),
+        "named": re.compile(r"\brethink-a-workflow\b", re.IGNORECASE),
+        "asks": re.compile(r"\b(?:use|run|apply|want|need|give\s+me)\s+(?:the\s+|a\s+)?rethink-a-workflow\b", re.IGNORECASE),
+        "body": _WORKFLOW,
+        "output": _WORKFLOW_OUTPUT,
+    },
+    "rethink-a-report": {
+        "revision": 1,
+        "name": "Rethink a report",
+        "purpose": "redesigns a report, dashboard or regular update around what its reader decides",
+        "use_when": "the message asks openly what a report, dashboard or update should be or show, without saying which change to make",
+        "example": "Nobody acts on our weekly shop report. What should it be instead?",
+        "near_miss": "Is the score in the report calculated soundly? (methodology-review), or Add a column to the report "
+                     "(a change to make)",
+        "expects": "the user's account of who reads it and why, and the source and data behind it",
+        "if_missing": "say what you do not know about the reader or the data and what your options assume there",
+        "keyword": re.compile(r"\brethink-a-report\b|" + _RETHINK + r"(?:reports?|reporting|dashboards?)\b", re.IGNORECASE),
+        "named": re.compile(r"\brethink-a-report\b", re.IGNORECASE),
+        "asks": re.compile(r"\b(?:use|run|apply|want|need|give\s+me)\s+(?:the\s+|a\s+)?rethink-a-report\b", re.IGNORECASE),
+        "body": _REPORT,
+        "output": _REPORT_OUTPUT,
     },
 }
 
@@ -101,7 +179,7 @@ _DECLINED = re.compile(r"\b(?:no|not|never|without|skip(?:ping)?|rather\s+than|i
                        r"|(?:don['’]?t|do\s+not|rather\s+not)\s+(?:want|need|do|run|use|apply|have))"
                        r"\s+(?:(?:a|an|the|any|another|that|this|about|about\s+the)\s+)?$", re.IGNORECASE)
 # A negation that is about something else: a suggestion ("why not ...") or a fact ("there is no ... section").
-_ASIDE = re.compile(r"\b(?:why\s+not|there\s+(?:is|are|was|were)\s+no|has\s+no|have\s+no)\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
+_ASIDE = re.compile(r"\b(?:why\s+not|why\s+don['’]?t\s+(?:we|you)|should\s+(?:we|I)\s+not|there\s+(?:is|are|was|were)\s+no|has\s+no|have\s+no)\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
 _SOURCE_WORDS = {"automatic": "selected automatically", "keyword": "selected by keyword",
                  "explicit_user": "requested in the message", "trusted_host": "set by the host application"}
 
@@ -169,15 +247,20 @@ def arrange(names):
 
 
 def matching(request):
-    """Names whose narrow keyword appears in the request."""
-    return [name for name, entry in GUIDANCE.items() if isinstance(request, str) and entry["keyword"].search(request)]
+    """Names whose narrow keyword appears in the request. "Don't rethink the report" does not count as one."""
+    if not isinstance(request, str):
+        return []
+    return [name for name, entry in GUIDANCE.items()
+            if any("named" not in entry or not _NEGATED.search(request[:match.start()]) or _ASIDE.search(request[:match.start()])
+                   for match in entry["keyword"].finditer(request))]
 
 
 def explicit(request):
     """What the operator asked for in their own words: [] for ordinary analysis, [name] for a text, else None.
 
     Declining a text is a choice of none too, and as final: "no methodology review, please" is not undone by
-    the keyword in it or by a selector's reply.
+    the keyword in it or by a selector's reply. Only another text
+    asked for by name still stands.
     """
     if not isinstance(request, str):
         return None
@@ -193,7 +276,7 @@ def explicit(request):
                 return [name]
             declined = True
         declined = declined or any(_DECLINED.search(request[:match.start()]) and not _ASIDE.search(request[:match.start()])
-                                   for match in entry["keyword"].finditer(request))
+                                   for match in entry.get("named", entry["keyword"]).finditer(request))
     return [] if declined else None
 
 

@@ -646,29 +646,46 @@ again". A cited read-only input outside the commit cannot be compared at all,
 so it is never reported as unchanged and must be read again as well.
 
 **Specialist guidance.** An analysis can carry a short guidance text that the
-engine owns. The one text is `methodology-review`, for questions such as
-whether a method is sound, what its weaknesses are and which experiments would
-test an alternative. It is chosen the same way wherever an analysis starts:
+engine owns. There are three:
+
+- `methodology-review`: is a method sound, what are its weaknesses and which
+  experiments would test an alternative.
+- `rethink-a-workflow`: how could people do a piece of work differently. Tell
+  it in the chat how the work goes today. For example: "Setting up a new shop
+  takes us weeks, with three handovers. How could we do this differently?"
+- `rethink-a-report`: what should a report, dashboard or regular update be.
+  For example: "Nobody acts on our weekly report. What should it be instead?"
+
+The last two offer three options that differ in kind: a small fix, a redesign,
+and dropping the step or the report. Each comes with its price and, for the
+recommended one, a small trial. What you say about your work is used as your
+account. It is not evidence for a change to the code: that still needs files
+that were read. A text is chosen the same way wherever an analysis starts:
 
 - You can ask for it or decline it in your own words. "Review this as a
   measurement problem" or "focus on methodology" selects it. "Use ordinary
   analysis, not a specialist review", "no methodology review, please" and "I
   don't want a methodology review" select none, and that is final: neither
-  the word "methodology" in the message nor the model can bring it back.
+  the word "methodology" in the message nor the model can bring it back. The
+  two others go by name: "use rethink-a-report", "no rethink-a-report, please".
+  Declining one declines all, unless you ask for another by name.
 - Otherwise the model that routes messages names the text that fits, or none.
   A message that starts with "Analysis only." is fixed as a read-only analysis
   first. One small call then asks only which text fits, and nothing else in
   its reply is read. It is a single call and is never repeated.
   `python -m rockflow analyze` does the same.
-- If that reply names nothing at all, or the call fails, the text applies when
-  the request contains "methodology" or another word from that stem. If the
-  provider reports a rate limit on that call, the analysis stops like any
-  rate-limited call, with nothing chosen yet, and `talk continue` asks again.
+- If that reply names nothing at all, or the call fails, a text applies when
+  the request contains its own words: "methodology" or another word from that
+  stem, or "rethink", "reimagine" or "reinvent" with a workflow, process, report
+  or dashboard. If the provider reports a rate limit on that call, the analysis
+  stops like any rate-limited call, with nothing chosen yet, and
+  `talk continue` asks again.
 
-The text is added to the analysis instructions for that one run. It asks for
-findings labelled Observed, Inferred or Assumed and for proposed experiments,
-which appear among the open questions as "Experiment N:". It also says what
-evidence it expects and what to report when that is missing. The reply format,
+The text is added to the analysis instructions for that one run. The
+methodology text asks for findings labelled Observed, Inferred or Assumed and
+for proposed experiments, which appear among the open questions as
+"Experiment N:". Each text also says what evidence it expects and what to
+report when that is missing. The reply format,
 the source citations and the limits above are unchanged, and nothing is
 executed. A finding labelled Assumed still cites a file, but the file is where
 the assumption is relied on, not evidence for it. `talk` prints the text's
