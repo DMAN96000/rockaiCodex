@@ -2,7 +2,7 @@
 
 ## One combined release
 
-**READY FOR REVIEW. Not merged, not deployed, no live model, private runner or notebook host used.** Base
+**Independent GO for a bounded, disposable Studio copy only. Not merged, not deployed, no live model, private runner or notebook host used.** Base
 `00a20abbde09267069664699b89eb180b149e64f`. Branch `review/rockflow-combined-dec27`. Tested commit
 `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, tree `74eeab3a1db2f6eff26524b841f35fe1f6f0198d`; later commits change only documentation. Model
 replies are scripted, projects fictional. The sections below it are of the parts and of earlier versions.

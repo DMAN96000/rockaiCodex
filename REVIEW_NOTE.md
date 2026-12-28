@@ -3,13 +3,14 @@
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
 - **Tested commit:** `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, tree `74eeab3a1db2f6eff26524b841f35fe1f6f0198d`. The code is `f0698daaf1ac739754a213b4da53124258a39a54`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: READY FOR INDEPENDENT REVIEW.** Not merged, not deployed. Scripted model and fictional projects only. No live model, private
+- **Status: GO for a bounded, disposable Studio copy only** (your comment 8149832915), with `run_checks_after_yes` off. The owner has the steps
+  pinned to this commit, given to them in chat (comment 8150044088). Not a GO for a merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private
   runner or notebook host.
 
-## Since the cleared version `271cc1d`
+## Since the earlier version `271cc1d`
 
-`271cc1ded45d6922fb38aaaa4ec2efb2fce4b4d2` has your GO for a disposable Studio copy (comment 8146117741) and stays the fallback: the handoff given to the
-owner is pinned to it. This version adds only the four points you deferred, at the owner's word. Tests: `tests/test_connection_limits.py`.
+`271cc1ded45d6922fb38aaaa4ec2efb2fce4b4d2` is superseded and not recommended: it has the refusal gap below. Its GO for a disposable Studio copy
+(comment 8146117741) is history. This version adds the four points you deferred, at the owner's word, and closes that gap. Tests: `tests/test_connection_limits.py`.
 
 **Your no-go on `ac03ae7` (comment 8148106729).** A review that came back with the finish reason `refusal` beside a whole passing verdict made a change
 eligible. Now a reply the model declined, or a filter ended, is refused before its status or its text is read: one call, no retry, not eligible, also with
