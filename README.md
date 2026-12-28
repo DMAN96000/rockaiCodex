@@ -226,6 +226,10 @@ Review, Ready) and one line on what is happening. **Open** opens the project; a 
 was accepted recently. What waits in an older chat counts too: the project's page lists it under
 **Also waiting for you**.
 
+The bin beside a chat there, in **Chats** or on its own page **moves it to the trash**, also while another task of the
+project runs. It then counts nowhere as waiting, and nothing can be sent or accepted in it. Nothing is deleted: **Chats**,
+**Trash** shows it, and **Restore** brings it back as it was. A chat that is working is stopped first.
+
 Under the headline and in **What came of it, by project**, the board says what the work led to. Each change has a mark:
 filled when you accepted it, outlined while it is open. **Time and cost** opens the rest: questions answered, your own
 time, how long RockFlow worked, its model calls and how often it stopped for you.

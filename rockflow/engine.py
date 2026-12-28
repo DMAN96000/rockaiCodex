@@ -32,7 +32,7 @@ from .memory import read_notes
 from .troubleshooting import TEMPORARY_STATES, review_input, runtime_identity
 from .verification import (assets_blocker, change_intent, changed_baseline_assets, changed_cases, classify, comparable_module, compare_protected_failures, compare_tests, discovered_module, _discovery, errors_attributed,
                            inventory_diagnostic, inventory_problem, measures_inventory, missing_required_cases, partial_run, partial_statement, protected_failures, keeps_behavior, presentation_only, about_display, presentation_wording, proof_summary, rewritten_source, run_counts, test_module, test_outcomes, _program)
-from .verification import characterization, characterization_intent, characterized, characterizes, tests_only
+from .verification import TEST_FORM, characterization, characterization_intent, characterized, characterizes, test_form, tests_only
 from .verification import _BLOCK, _test_id, assertion_values, reproduction
 from .capacity import SHARED
 from .model import (COMMON, NORMAL_FINISHES, OUTPUT_LIMIT_FINISHES, REVISION_REVIEW, ROLES, accepts_png, bind_model,
@@ -3702,7 +3702,8 @@ class Engine:
             # What only described the stop, or limited the pass that stopped. A failure recorded for a tree is
             # observed again when the operator asks to continue; a tree the review blocked stays blocked.
             for field in ("failure_category", "mid_write", "retry_at", "evidence_blocker", "failed_trees",
-                          "rejected_edits", "requested_expectation_edit", "requested_regression_evidence"):
+                          "rejected_edits", "requested_expectation_edit", "requested_regression_evidence",
+                          "requested_test_form"):
                 state.pop(field, None)
             # A run of the original that did not complete (a timeout, a runner that never started, an inventory cut
             # short) is not a result of the original. Kept, it would stop every Continue the same way.
@@ -4639,6 +4640,7 @@ class Engine:
             proof = compare_tests(self, repo, record, tree, paths, selected, comparison_cases, diff, observation=observation,
                                   fixtures=ui_observations.approved_fixtures(repo, state["base"], tree, ui_declared),
                                   not_automated=set(ui_declared))
+            form = test_form(proof)  # Before other evidence is written into the report.
             for check, result in zip(selected, results):
                 path = check.regression_cases
                 # Registered proof checks relevance below. Otherwise, changed tests must supply their own proof.
@@ -4766,6 +4768,17 @@ class Engine:
             if (unverified_fix and not counted and not needs_approval and all(automatic_tree(repo, state["base"], tree, c) for c in selected)
                     and self._request_case(record, plan, selected, base_files)):
                 continue
+            if not unverified_fix or counted or bindings or examples or ui_declared or ui_required or expectation or evolved:
+                form = ""  # Another rule decides, and says itself what is missing.
+            if form:
+                form = {"test_form": {"problem": form, "instruction": TEST_FORM}}
+                if not state.get("requested_test_form") and self._may_correct(state):
+                    # A right change whose test does not show it. What is corrected is another candidate: this approval
+                    # and these results do not carry over to it.
+                    attempt["proof"] = proof
+                    state.update(verify_checkpoint=False, requested_test_form=True, feedback=form)
+                    record.note("verification_incomplete", reason="test_form", problem=form["test_form"]["problem"][:600])
+                    continue
             subjects = list(cases)
             for path in paths:
                 if test_module(path) and not any(key.startswith(path + "::") for key in cases):
@@ -4826,7 +4839,12 @@ class Engine:
             if counted and confirm(proof, counted, review, state["base"], tree):
                 unverified_fix = False
             if unverified_fix:
-                if not bindings:
+                if form:
+                    # Continue takes up this candidate and asks for the test, instead of the whole request again.
+                    proof["reason"] = form["test_form"]["problem"] + " Continue keeps the change and asks for a corrected test."
+                    state.update(verify_checkpoint=False, feedback=form,
+                                 evidence_blocker={"code": "test_form", "missing": proof["reason"]})
+                elif not bindings:
                     if (not examples and not proof["fail_to_pass"] and not proof.get("incomplete") and not changes_existing
                             and not ui_required):  # A requested control's own correction is already in the reason.
                         proof["reason"] += " " + (ui_observations.DISPLAY_ACTION if display else SETUP_ACTION)

@@ -751,7 +751,7 @@ it in its command or uses it as a probe or example harness; when it is a local r
 Python code, or a script a check runs, imports it or names its path. RockFlow cannot see what an opaque command
 (`make test`) runs: declare a module only when no such check depends on it.
 Fixtures, helpers, example files, probes and commands never open, whatever the pattern. Planning, option targets,
-edits and the staged candidate use the same answer (`rockflow.evolution.eligible`). An edit outside the plan is
+edits and the staged candidate use the same answer (`rockflow.evolution.eligible`). The first edit of one outside the plan is
 refused and needs a replan. A weekly repair opens nothing.
 
 **What may change there.** Test methods only:
@@ -899,6 +899,23 @@ event, interrupts it: the run is recorded as `interrupted`, the checkout stays a
 where RockFlow waits or records a step, never in the middle of taking a place. Do not raise an exception in the thread from outside:
 that can arrive while it holds a lock. A check or a program started through `rockflow.core.capture` ends with everything it started before
 the task is over, also when RockFlow's main thread ends, whatever other threads still do (but not when the process is killed outright). It takes about two seconds. A model call inside an adapter's own code is answered first. A program started with `input_text` finds it in a file on its standard input.
+
+### Files the plan did not name
+
+An implementation may edit a file its plan did not name when the plan could have named it: inside the write scope, not
+protected, not a local reference, and inside the targets of a selected option. The plan is extended before anything is
+written, the checks of the original are chosen again for the new list, and the implementer is not asked twice
+(`plan_extended` event, `plan_additions`, `plan_history`). The independent review is told which files were added
+(`added_files`) and blocks one the request does not need. One file outside those limits refuses the whole batch, with the
+reason. A test the project may revise (`project_tests`) is asked for as a plan revision first, while one is left. A
+reproduction never grows.
+
+### A chat in the trash
+
+`Workspace.trash(conversation)` sets `trashed` on its entry in `conversations.json` and nothing else: messages, runs, patches,
+checkouts, approvals and branches stay as they are. `send`, `RUNNER.start` and `accept` refuse it. Its running task is
+stopped, a waiting one is taken back. `Workspace.restore(conversation)` removes the mark. Accepted work of a trashed chat
+still counts in the results. The command line's own `talk` and `accept` do not read this list.
 
 ### Continuing, abandoning or revising a stopped candidate
 
@@ -1599,6 +1616,12 @@ helper or the program, and never when the test turns an error into a value: `exc
 default), passes on the candidate, and the independent review confirms that it shows the request. The reviewer
 receives `request_tests` and returns one `request_findings` row per test (`test`, `shows_request`, `evidence`); without a
 confirmed row the fix stays unverified. Accept checks that confirmation again.
+
+When the change is right but its own test does not show it (the test raised an error on the original, could not be
+imported there, or passed there too), RockFlow asks the implementer once for a corrected test (`test_form` feedback). The
+corrected candidate is another one: it needs its own approval, checks and review. When that does not settle it, the stop
+says what the test lacks, and Continue takes up the same candidate (`evidence_blocker` code `test_form`). New data files
+beside the tests (`.json`, `.csv` and similar) are given to both versions; a new helper module or a changed file is not.
 
 A catalogue example is `{"id":"repeat_space","input":"blue  moon","expected":"Blue Moon"}`.
 The harness exposes a method named `test_<id>` for each case. RockFlow validates

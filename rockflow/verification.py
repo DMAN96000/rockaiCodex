@@ -893,10 +893,14 @@ def _run_problem(before, after, listed=False):
     return ""
 
 
+# A new file of these kinds beside the tests is input. Both versions read the same one, as with a declared fixture.
+TEST_DATA = frozenset((".json", ".csv", ".tsv", ".txt", ".xml", ".html", ".yaml", ".yml", ".md", ".sql"))
+
+
 def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, observation=None, fixtures=(),
                   not_automated=()):
-    """fixtures: new data files a changed test declares as its fixture. The original is run with them as well, so
-    both versions are fed the same approved file. Never a module, and never a file the original already has.
+    """fixtures: new data files a changed test declares as its fixture. The original is run with them, and with other
+    new data files beside the tests, as well, so both versions are fed the same approved file. Never a module, and never a file the original already has.
 
     not_automated: labels of declared UI checks. When all of a module's changed tests are among them and the
     candidate skipped them, the pair is recorded with those skips instead of as unusable evidence.
@@ -924,6 +928,8 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, 
                 raw = repo.git("cat-file", "blob", tree + ":" + path, max_stdout=4097)
                 if len(raw) <= 4096 and all(not line.strip() or line.lstrip().startswith(b"#") for line in raw.splitlines()):
                     initializers.append(path)
+        fixtures += [p for p in paths if "tests" in PurePosixPath(p).parts[:-1] and p not in existing
+                     and PurePosixPath(p).suffix.lower() in TEST_DATA and p not in fixtures]
         support = [p for p in paths if "tests" in PurePosixPath(p).parts[:-1]
                    and p not in modules and p not in initializers and p not in fixtures]
         if support:
@@ -1040,6 +1046,35 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, 
         report["reason"] = "No changed test was observed failing on the baseline and passing on the candidate."
         report["reason_code"] = "insufficient_behavioral_evidence"
     return report
+
+
+TEST_FORM = ("The program change is not in question. Change only the new test, so that it calls code both versions have, "
+             "reaches its own assertion on the original and fails there, and passes on the candidate. Compare what the request "
+             "is about directly: a returned value, a saved record, a file. Do not catch, hide or replace an error of the original, "
+             "do not weaken the assertion, and leave the existing tests alone. If no test can show this, return the summary with "
+             "no edits.")
+
+
+def test_form(report):
+    """What keeps the candidate's own tests from showing the change when only their form does, or "".
+
+    Only for tests that ran and were compared. A run that did not complete, or a module no check collects, is not
+    something a rewritten test puts right.
+    """
+    if report["fail_to_pass"] or report.get("incomplete") or report.get("not_discovered"):
+        return ""
+    if report.get("reason_code") == "baseline_import_failure":
+        modules = sorted({row["module"] for row in report["comparisons"] if row.get("module")})
+        return "The new test could not be imported on the original: " + ", ".join(modules[:8]) + "."
+    named = {}
+    for row in report["comparisons"]:
+        for label, case in row["cases"].items():
+            if case["candidate"] == "ok":
+                named.setdefault(case["baseline"], []).append(label)
+    said = [text + ", ".join(sorted(set(named[status]))[:8]) + "." for status, text in (
+        ("ERROR", "The test raised an error on the original before it reached its own assertion: "),
+        ("ok", "The test passes on the original too, so it does not show the change: ")) if named.get(status)]
+    return " ".join(said)
 
 
 def run_counts(run):

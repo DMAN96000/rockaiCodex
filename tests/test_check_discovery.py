@@ -305,6 +305,7 @@ class Claims(Case):
             "tests/sub/test_c.py": PASSING.replace("True)", "False)")})
 
     def test_one_named_module_cannot(self):
+        self.FILES = {"tests/__init__.py": "", **self.FILES}  # Python may have a package named tests of its own.
         found = self.claim("-m", "unittest", "tests.test_a")
         self.assertEqual(found["claim"], "focused")
         self.assertIn("does not show that the whole suite passes", found["statement"])
