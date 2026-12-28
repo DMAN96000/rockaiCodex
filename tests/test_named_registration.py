@@ -43,6 +43,8 @@ class NamedModel(Model):
         result = super().complete(role, system, ctx)
         if role == "plan" and "paths" in result:
             result["paths"] = [SOURCE] + ([NEW] if self.named else []) + ([CASES] if self.literal else [])
+        if role == "implement" and "test_form" in (ctx.get("feedback") or {}):
+            return {"summary": "No other test shows this.", "edits": []}  # Asked once; the outcome must stay unproven.
         if role == "implement" and "edits" in result:
             editing, literal = result["edits"]
             result["edits"] = []

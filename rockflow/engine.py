@@ -4841,7 +4841,7 @@ class Engine:
             if unverified_fix:
                 if form:
                     # Continue takes up this candidate and asks for the test, instead of the whole request again.
-                    proof["reason"] = form["test_form"]["problem"] + " Continue keeps the change and asks for a corrected test."
+                    proof["reason"] += " Continue keeps the change and asks for a corrected test."
                     state.update(verify_checkpoint=False, feedback=form,
                                  evidence_blocker={"code": "test_form", "missing": proof["reason"]})
                 elif not bindings:
