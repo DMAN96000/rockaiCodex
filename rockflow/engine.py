@@ -4786,6 +4786,8 @@ class Engine:
                 continue
             if not unverified_fix or counted or bindings or examples or ui_declared or ui_required or expectation or evolved:
                 form = ""  # Another rule decides, and says itself what is missing.
+            if all(test_module(path) or path.startswith("tests/") for path in paths):
+                form = ""  # No program change is there to show, so no other test shows one.
             if form:
                 form = {"test_form": {"problem": form, "instruction": TEST_FORM}}
                 if not state.get("requested_test_form") and self._may_correct(state):

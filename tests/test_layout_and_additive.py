@@ -1669,7 +1669,7 @@ class InsertedIntoExisting(Board):
         self.assertEqual(self.model.reviewed, [])
 
     def test_a_new_unrelated_passing_test_is_not_evidence_for_it(self):
-        run = self.run_request(self.REQUEST, [edit(APP, self.COUNTED), added(UNRELATED)])
+        run = self.run_request(self.REQUEST, [edit(APP, self.COUNTED), added(UNRELATED)], [])
         self.assert_held(run)
         self.assertEqual(run["proof_of_fix"]["reason_code"], "existing_behavior_unproven")
         self.assertEqual(run["attempts"][-1]["checks"][0]["code"], 0)  # The checks ran and passed: still not proof.
