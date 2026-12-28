@@ -1,14 +1,14 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `019406d5db971c504152915c5857f547675420d0`, tree `179dbf3da585de805b15db2a9d498a2b9b3f7db6`. The code is `4eaeecb33da44d9659924f9eb7f77272ca5a77bf`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `be528ed25d780f539c6687f41ae36826f0c54199`, tree `9761cc17e20b81358433a20bc5e640914e660667`. The code is `7b2ccd4ab87fe5c0a1b91f2fb5a59cf2473febdd`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: NOT READY: two tests of `browser_release` do not pass.** A corrected version follows. Not merged, not deployed. Scripted model and fictional projects only. No live model, private
+- **Status: READY FOR INDEPENDENT REVIEW.** Not merged, not deployed. Scripted model and fictional projects only. No live model, private
   runner or notebook host.
 
 ## Since the previous candidate (`606cbbe`)
 
-`git diff ef69c91..4eaeecb` is the whole change. It was built on the owner's word; the owner decided the points marked *owner*.
+`git diff ef69c91..7b2ccd4` is the whole change. It was built on the owner's word; the owner decided the points marked *owner*.
 
 **Your no-go on `606cbbe` (comment 8139367402), point by point:**
 
@@ -70,8 +70,16 @@ No settings panel was added for the minute limits: they are in `capacity.json`, 
 **Not built, from your configuration audit:** one shared pace for two projects on the same connection under different names, a clear stop for an oversized
 request with an image, a check that a stream ending in an error is never an answer, and tests of image or structured output support.
 
-A reviewer without part in the code looked at this version in nine rounds. Each finding of high or medium weight has a fix, with a test that failed before it, or
+A reviewer without part in the code looked at this version in nine rounds, all before the last fix below. Each finding of high or medium weight has a fix, with a test that failed before it, or
 is a limit named above.
+
+**`019406d` was posted by mistake as passing all browser tests. Two of `browser_release` did not pass.** The rehearsal of a RockFlow self-update was held by
+the new rule of point 1. Two causes, both fixed:
+
+- The tests of a project inside the project (RockFlow's bundled examples are such) import its program from its own folder. The check that the page offers
+  started them from the top of the repository, so it was refused and the change could not go on. It starts from the right folder now (`rockflow/configure.py`, `_covering`).
+  For RockFlow itself the checks are given in `example/self_update/example_checks.json`, and a test shows that the documented checks reach every test file.
+- The rehearsal registered one test file of many, on purpose, to be short. Its source now holds only that file. What it expects is unchanged.
 
 ## `606cbbe`, since `446dacd`
 
@@ -148,11 +156,11 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2131 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1925 | 0 | 207 |
-| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 13 | 2 | 0 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2133 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1927 | 0 | 207 |
+| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
-| `test_unrun_tests` with a real pytest | Python 3.13.18 | 18 | 0 | 1 |
+| `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
 
 All from fresh clones of the tested commit. The skipped tests on 3.13 need Streamlit, setuptools or pytest; the one on 3.9 needs pytest. The offline smoke and its check exit 0.
 The two demos and the conversation replay exit 2, as on the base: they stop at an approval or for want of a before-and-after case.
