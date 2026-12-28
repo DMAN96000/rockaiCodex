@@ -316,7 +316,11 @@ def _covering(git, head, checks, unrun):
     if other:
         commands.append((["-m", "pytest", "-q", *other], other))
     for folder, paths in sorted(plain.items()):
-        top = ["-t", "."] if folder != "." and folder + "/__init__.py" in known else []
+        # From above the outermost package, as an import needs it: a project inside this one has its own such folder.
+        place = PurePosixPath(folder)
+        while str(place) != "." and f"{place}/__init__.py" in known:
+            place = place.parent
+        top = ["-t", str(place)] if str(place) != folder else []
         while paths:
             pattern = next(p for p in ("test*.py", "*_test.py", PurePosixPath(paths[0]).name) if fnmatch(PurePosixPath(paths[0]).name, p))
             same = [path for path in paths if fnmatch(PurePosixPath(path).name, pattern)]

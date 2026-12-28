@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from rockflow import suites
+from rockflow import check_setup, suites
 from rockflow.__main__ import main
 from rockflow.core import Check, LocalRunner, Settings, Stop, load, save
 from rockflow.engine import Engine
@@ -230,6 +230,18 @@ class RockFlowItself(unittest.TestCase):
             for paths in ([f"rockflow/{path}.py"], [f"rockflow/{path}.py", "rockflow/dashboard/app.py"]):
                 self.assertEqual(self.decide(*paths)["level"], "full", paths)
 
+
+    def test_the_documented_checks_reach_every_test_file(self):
+        """A file that none reaches would hold every change to RockFlow."""
+        root = Path(__file__).resolve().parents[1]
+        files = [path.relative_to(root).as_posix() for path in root.rglob("*.py")
+                 if not {"__pycache__", ".git"} & set(path.relative_to(root).parts)]
+        checks = [load(root / "example/self_update/regression_check.json"), *load(root / "example/self_update/example_checks.json")]
+        reached = {path for check in checks for path in check_setup.discovery(Check.parse(check).argv, files)["reached"]}
+        self.assertEqual(set(check_setup.test_files(files)) - reached, set())
+        for check in checks[1:]:
+            done = subprocess.run([sys.executable, *check["argv"][1:]], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(done.returncode, 0, done.stdout.decode("utf-8", "replace"))
 
     def test_the_command_that_lists_the_tests_runs_only_the_pages_area_for_a_page_change(self):
         """Through the engine, which also has to find that each test file can run by itself."""

@@ -1,0 +1,65 @@
+[
+  {
+    "name": "example-pantry-planner",
+    "kind": "behavioral",
+    "argv": [
+      "{python}",
+      "-m",
+      "unittest",
+      "discover",
+      "-v",
+      "-b",
+      "-s",
+      "example/dashboard/pantry-planner/tests",
+      "-t",
+      "example/dashboard/pantry-planner"
+    ],
+    "timeout": 120,
+    "baseline": true,
+    "visibility": "visible",
+    "purpose": "The tests of the bundled example, which RockFlow's own suite does not run.",
+    "protect_baseline_tests": false
+  },
+  {
+    "name": "example-reading-room",
+    "kind": "behavioral",
+    "argv": [
+      "{python}",
+      "-m",
+      "unittest",
+      "discover",
+      "-v",
+      "-b",
+      "-s",
+      "example/dashboard/reading-room/tests",
+      "-t",
+      "example/dashboard/reading-room"
+    ],
+    "timeout": 120,
+    "baseline": true,
+    "visibility": "visible",
+    "purpose": "The tests of the bundled example, which RockFlow's own suite does not run.",
+    "protect_baseline_tests": false
+  },
+  {
+    "name": "example-parcel-dispatch",
+    "kind": "behavioral",
+    "argv": [
+      "{python}",
+      "-m",
+      "unittest",
+      "discover",
+      "-v",
+      "-b",
+      "-s",
+      "example/reliability/tests",
+      "-t",
+      "example/reliability"
+    ],
+    "timeout": 120,
+    "baseline": true,
+    "visibility": "visible",
+    "purpose": "The tests of the bundled example, which RockFlow's own suite does not run.",
+    "protect_baseline_tests": false
+  }
+]

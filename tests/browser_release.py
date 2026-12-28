@@ -29,7 +29,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from example.dashboard import fixture  # noqa: E402
 from example.self_update.model import HEADER, NOTE, NOTE_PATH  # noqa: E402
 from browser_accept import choose_project  # noqa: E402
-from rockflow import launcher, release, ui_requests  # noqa: E402
+from rockflow import check_setup, launcher, release, ui_requests  # noqa: E402
 from rockflow.core import Stop, load, save  # noqa: E402
 from rockflow.git import GitRepo  # noqa: E402
 from rockflow.workspace import Workspace  # noqa: E402
@@ -135,6 +135,11 @@ class SelfUpdate(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name).resolve()
         self.source, self.home = copy(root / "source"), root / "live"
+        # One test file stands for the suite, to keep this short. The others are not there: a change is held while a
+        # project has tests that no check runs.
+        for path in check_setup.test_files([path.relative_to(self.source).as_posix() for path in self.source.rglob("*.py")]):
+            if path != "tests/" + TESTS:
+                (self.source / path).unlink()
         self.repo = GitRepo(self.source)
         self.repo.init("main")
         self.repo.git("config", "user.name", "Fictional author")
@@ -251,8 +256,11 @@ class SelfUpdate(unittest.TestCase):
         hidden = dict(path=style, old=end, new=end + ".st-key-open-reviews { display: none !important; }\n")
         # Without the project's own header test, which stops this candidate too: here the probe has to do it alone.
         raw = load(self.config)
-        raw["checks"][0]["argv"][-1] = "test_dashboard_launcher.py"
+        raw["checks"][0]["argv"][-1] = other = "test_dashboard_launcher.py"
         save(self.config, raw)
+        (self.source / "tests" / TESTS).unlink()
+        shutil.copy2(ROOT / "tests" / other, self.source / "tests" / other)
+        self.first = self.commit("Another test file stands for the suite")
         release._register(Workspace(self.dash), self.config, "rockflow")
         ws = Workspace(self.dash)
         chat = ws.create_conversation("rockflow")["id"]

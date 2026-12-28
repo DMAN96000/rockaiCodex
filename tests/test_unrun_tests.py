@@ -207,6 +207,19 @@ class Unrun(Asked):
             configure.add_missing_check(self.ws, "shop", many, runner=RUNNER)
         self.assertEqual(path.read_bytes(), before)
 
+    def test_the_tests_of_a_project_inside_the_project_start_from_its_own_folder(self):
+        """They import its program by its own name, which only its folder makes possible."""
+        for path, text in (("examples/till/till/__init__.py", "def total(rows):\n    return sum(rows)\n"), ("examples/till/tests/__init__.py", "")):
+            self.file(path, text)
+        self.file("examples/till/tests/test_till.py", "import unittest\n\nfrom till import total\n\n\nclass Till(unittest.TestCase):\n"
+                                                      "    def test_total(self):\n        self.assertEqual(total([1, 2]), 3)\n")
+        old = self.verified()
+        self.assertEqual(old["blocker"]["files"], ["examples/till/tests/test_till.py"])
+        self.add(old)
+        self.say("revalidate")
+        run = self.ws.view(self.chat)["turns"][-1]["run"]
+        self.assertEqual(self.say(approval(run))["status"], "ready")
+
     def test_an_optional_check_for_a_file_only_the_pattern_names_is_run(self):
         """The project's check looks for test*.py, so tests.py holds tests for it, although its name is no usual one."""
         own, = self.ws.engine("shop").checks.values()

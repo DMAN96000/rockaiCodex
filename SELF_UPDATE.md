@@ -33,6 +33,9 @@ dashboard, not another one that happens to be on the terminal.
    its files side by side, and only the modules that open the page for a change of the page's own files
    ([how it decides](INTEGRATION.md#how-much-of-a-suite-runs-and-for-how-long)). Check it before the first request with
    `python -m rockflow --config CONFIG check --collect-only rockflow/dashboard/app.py`.
+   Add the three checks in [`example/self_update/example_checks.json`](example/self_update/example_checks.json) too: they run the
+   tests of the bundled examples, which that suite does not reach. Without them a change to RockFlow is held until a check
+   runs these tests, and the page offers to add them.
    Changing a configuration makes older chats of that project read-only.
 4. Import, from the source checkout:
 

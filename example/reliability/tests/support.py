@@ -20,7 +20,7 @@ class DispatchTest(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-B", "-m", "dispatch", "--database", str(self.database), "--actor", actor,
              *map(str, args)],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, cwd=Path(__file__).resolve().parents[1],
         )
 
     def run_desk(self, actor, *args):
