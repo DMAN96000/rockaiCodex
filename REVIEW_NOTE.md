@@ -3,7 +3,7 @@
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
 - **Tested commit:** `019406d5db971c504152915c5857f547675420d0`, tree `179dbf3da585de805b15db2a9d498a2b9b3f7db6`. The code is `4eaeecb33da44d9659924f9eb7f77272ca5a77bf`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: READY FOR INDEPENDENT REVIEW.** Not merged, not deployed. Scripted model and fictional projects only. No live model, private
+- **Status: NOT READY: two tests of `browser_release` do not pass.** A corrected version follows. Not merged, not deployed. Scripted model and fictional projects only. No live model, private
   runner or notebook host.
 
 ## Since the previous candidate (`606cbbe`)
@@ -150,7 +150,7 @@ The part notes keep the results of their own versions. For this version only the
 | --- | --- | ---: | ---: | ---: |
 | every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2131 | 0 | 1 |
 | same | Python 3.13.18, Git 2.43.0, no Streamlit | 1925 | 0 | 207 |
-| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
+| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 13 | 2 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 18 | 0 | 1 |
 
