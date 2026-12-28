@@ -143,6 +143,15 @@ class AddedFiles(_Base):
         self.add_tracked({"notes.txt": "old\n"})
         self.refused(self.change([GUARD, NEW_TEST, replacement("old", "new", "notes.txt")]), TEST, "write scope")
 
+    def test_a_refused_batch_leaves_no_file_behind_that_the_next_one_must_have(self):
+        other = dict(NEW_TEST, path="test_other_name.py")
+        for second in ([GUARD, other], [GUARD, NEW_TEST]):
+            with self.subTest(second[1]["path"]):
+                run = self.change([dict(GUARD, old="no such text"), NEW_TEST], second)
+                self.assertEqual(run["status"], "ready", run.get("error"))
+                self.assertEqual(sorted(run["plan"]["paths"]), sorted(["records.py", second[1]["path"]]))
+                self.assertEqual((run["plan_additions"], len(run["plan_history"])), ([second[1]["path"]], 1))
+
     def test_a_reproduction_never_grows_past_its_own_plan(self):
         engine = Engine(self.config, Model(lambda role, context: None))
         engine.reproduction_base = {"records.py": "100644"}

@@ -1050,7 +1050,7 @@ def compare_tests(engine, repo, record, tree, paths, checks, cases, diff="", *, 
 
 TEST_FORM = ("The program change is not in question. Change only the new test, so that it calls code both versions have, "
              "reaches its own assertion on the original and fails there, and passes on the candidate. Compare what the request "
-             "is about directly: a returned value, a saved record, a file. Do not catch, hide or replace an error of the original, "
+             "is about directly: a returned value, a saved record, a file. Keep its file and its name. Do not catch, hide or replace an error of the original, "
              "do not weaken the assertion, and leave the existing tests alone. If no test can show this, return the summary with "
              "no edits.")
 
@@ -1064,7 +1064,8 @@ def test_form(report):
     if report["fail_to_pass"] or report.get("incomplete") or report.get("not_discovered"):
         return ""
     if report.get("reason_code") == "baseline_import_failure":
-        modules = sorted({row["module"] for row in report["comparisons"] if row.get("module")})
+        modules = sorted({row["module"] for row in report["comparisons"]
+                          if "Failed to import test module" in row["baseline_with_tests"].get("output", "")})
         return "The new test could not be imported on the original: " + ", ".join(modules[:8]) + "."
     named = {}
     for row in report["comparisons"]:

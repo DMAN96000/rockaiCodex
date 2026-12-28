@@ -72,6 +72,15 @@ class Corrected(own.Shop):
                 self.assertEqual((len(asked), len(set(asked))), (2, 2))  # Each candidate has its own approval.
                 self.assertEqual(self.repo.head("main"), self.base)
 
+    def test_only_the_test_that_could_not_be_imported_is_named(self):
+        beside = tested("other", "orders", "self.assertEqual(orders.shipping(80), 0)")
+        run, _ = self.work([FIX, NAMED, MISSING, beside], [self.replaced(MISSING)])
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        told = self.model.told[1]["test_form"]
+        self.assertIn(TEST, told["problem"])
+        self.assertNotIn(beside["path"], told["problem"].partition("could not be imported")[2].partition(". ")[0])
+        self.assertIn("Keep its file and its name", told["instruction"])
+
     def test_a_test_that_stays_as_it_is_ends_as_before(self):
         run, asked = self.work([FIX, SAME], [])
         self.assertEqual((run["status"], len(asked)), ("blocked", 1))
@@ -111,6 +120,7 @@ class Continued(Corrected):
     test_a_test_that_does_not_show_the_change_is_corrected_once = None
     test_a_test_that_stays_as_it_is_ends_as_before = None
     test_it_is_asked_for_once = None
+    test_only_the_test_that_could_not_be_imported_is_named = None
 
     def test_continue_keeps_the_candidate_and_says_what_the_test_lacks(self):
         run, _ = self.work([FIX, ERRS], [self.replaced(ERRS)])

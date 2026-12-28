@@ -797,11 +797,11 @@ class Workspace:
         checkouts and branches stay as they are, so restore() brings it back where it was. Nothing is sent, continued or
         accepted in it meanwhile. Its own task is stopped first, or taken back when it still waits for its turn.
 
-        "stopping" when its task is still ending, otherwise "trashed".
+        "stopping" when its task is still ending, "taken back" when its message had not started, otherwise "trashed".
         """
         self._mark(conversation_id, lambda entry: entry.setdefault("trashed", now()))
         if runner.cancel(conversation_id):
-            return "trashed"
+            return "taken back"
         return "stopping" if runner.stop(conversation_id) else "trashed"
 
     def restore(self, conversation_id):

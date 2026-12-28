@@ -73,6 +73,8 @@ class PilotModel:
                 test = test.replace("rejected(0), False", "rejected(0), True")
             if self.mode == "import_error":
                 test = test.replace("from rules import rejected", "from rules import fixed as rejected")
+            if "test_form" in (ctx.get("feedback") or {}):
+                return dict(summary="No other test shows this.", edits=[])  # Asked once; it must stay unproven.
             if "continue_edits" in (ctx.get("feedback") or {}):
                 return dict(summary="Correct the boundary", edits=[dict(path="rules.py", old="rejected(value)" if self.mode == "import_error" else "< 1",
                                    new="fixed(value)" if self.mode == "import_error" else "< 0")]

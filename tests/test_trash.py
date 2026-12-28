@@ -1,6 +1,7 @@
 """Moving a chat to the trash and bringing it back: what leaves the lists, what is kept, and what cannot happen meanwhile.
 Scripted models; Git, checks and records are real."""
 import hashlib
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -103,7 +104,7 @@ class Trash(Kept):
             self.runner.start(self.ws, self.chat(project), "Look?")
         waiting = self.chat("herb-garden")
         self.runner.start(self.ws, waiting, "Look?")
-        self.assertEqual(self.ws.trash(waiting, runner=self.runner), "trashed")
+        self.assertEqual(self.ws.trash(waiting, runner=self.runner), "taken back")
         self.assertNotIn(waiting, [job["conversation"] for job in self.runner.jobs()])
 
     def test_a_project_still_counts_trashed_chats_when_its_settings_are_changed(self):
@@ -115,6 +116,9 @@ class Trash(Kept):
 
 
 class Pages(_Page):
+    def turn(self, chat):
+        return self.ws.view(chat)["turns"][-1]["id"]
+
     def waiting(self):
         """An older chat that waits for an answer, behind a newer one."""
         old = self.chat()
@@ -130,12 +134,57 @@ class Pages(_Page):
         self.press("open-pantry-planner")
         self.press(f"conv-{newer}")
         self.assertIn("Also waiting for you", self.written())
-        self.press(f"trash-waiting-{old}")
+        self.press(f"trash-waiting-{self.turn(old)}")
         self.assertNotIn("Also waiting for you", self.written())
         self.assertNotIn(f"conv-{old}", self.keys())
         self.assertEqual(self.at.session_state["conversation"], newer)
         self.press(f"restore-{old}")
         self.assertIn("Also waiting for you", self.written())
+
+    def test_two_rows_of_one_chat_are_both_drawn(self):
+        key, _ = self.change()
+        asks = staticmethod(lambda ctx: {"question": "Which dinner list do you mean?"})
+        with patch.object(scripted.PantryModel, "_intake", asks):
+            self.ws.send(key, "Please make the weekly list nicer")
+        time.sleep(1.1)  # Chats are ordered by the second they were used in.
+        newer = self.chat()
+        self.ws.send(newer, scripted.ASK)
+        self.show()
+        self.press("open-pantry-planner")
+        self.press(f"conv-{newer}")
+        self.assertEqual((len(self.keys("waiting-")), len(self.keys("trash-waiting-"))), (2, 2))
+        self.press(self.keys("trash-waiting-")[0])
+        self.assertEqual(self.keys("waiting-"), [])
+
+    def test_every_chat_in_a_long_trash_can_be_reached(self):
+        chats = [self.chat() for _ in range(33)]
+        for key in chats:
+            self.ws.trash(key)
+        self.show()
+        self.assertEqual(len(self.keys("restore-")), 30)
+        self.press("trash-more")
+        self.assertEqual(sorted(self.keys("restore-")), sorted(f"restore-{key}" for key in chats))
+
+    def test_the_open_chat_that_works_is_left_for_another_one(self):
+        other = self.chat()
+        self.ws.send(other, scripted.ASK)
+        arrived, key = self.held(), self.chat()
+        RUNNER.start(self.ws, key, "Look?")
+        while not arrived:
+            pass
+        self.show()
+        self.press("open-pantry-planner")
+        self.press("panel-trash")
+        self.assertEqual(self.at.session_state["conversation"], other)
+
+    def test_the_page_says_that_a_waiting_message_was_taken_back(self):
+        with patch.object(RUNNER, "cancel", return_value=True):
+            key = self.chat()
+            self.assertEqual(self.ws.trash(key), "taken back")
+            self.ws.restore(key)
+            self.show()
+            self.press(f"trash-{key}")
+        self.assertIn("message had not started", " ".join(item.value for item in self.at.toast))
 
     def test_a_chat_is_trashed_while_another_task_of_the_project_works(self):
         old, newer = self.waiting()
@@ -146,7 +195,7 @@ class Pages(_Page):
         self.show()
         self.press("open-pantry-planner")
         self.press(f"conv-{newer}")
-        self.press(f"trash-waiting-{old}")
+        self.press(f"trash-waiting-{self.turn(old)}")
         self.assertTrue(self.ws.conversation(old)["trashed"])
         self.assertEqual([job["conversation"] for job in RUNNER.jobs()], [newer])
 

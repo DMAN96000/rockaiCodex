@@ -273,7 +273,7 @@ class OrchardProject(unittest.TestCase):
         check = regression_check(sys.executable, "unittest", sorted(files), [p for p in files if p.startswith("tests/test_")])
         self.config = root / "orchard.json"
         save(self.config, {"repo": "orchard", "storage": "runs", "base": "main", "read": ["*"],
-                           "write": [SOURCE, "tests/*.py", "tests/fixtures/*.json", "data/*.json"], "corrections": 0,
+                           "write": [SOURCE, "tests/*.py", "tests/fixtures/*.json", "tests/fixtures/*.ini", "data/*.json"], "corrections": 0,
                            "adapter": "workflow_apps:AppModel", "checks": [check]})
         self.ws = Workspace(root / "home")
         save(self.ws.home / "projects.json", {"projects": [dict(id="orchard", name="orchard", config=str(self.config))]})
@@ -679,7 +679,8 @@ class MissingControl(OrchardProject):
                          ("missing_control", {"status": "FAIL", "reported": "missing_control"}, EXPECTED))
 
 
-NOTES = added('{"note": "orchard team"}\n', "tests/fixtures/notes.json")
+NOTES = added("[note]\nby = orchard team\n", "tests/fixtures/notes.ini")  # Not a kind both versions are given: no paired run.
+DATA = added('{"note": "orchard team"}\n', "tests/fixtures/notes.json")
 
 
 class ManualPreview(OrchardProject):
@@ -688,6 +689,12 @@ class ManualPreview(OrchardProject):
 
     def test_skipped_check_without_a_paired_run(self):
         self.assert_required_ui(added(SKIPPED_TEST), NOTES, origin="project")
+
+    def test_a_data_file_beside_a_skipped_check_proves_nothing(self):
+        run = self.checked(FIX, added(SKIPPED_TEST), DATA, request=FEATURE)
+        self.assertEqual(run["proof_of_fix"]["ui_behavior"]["observations"][LABEL]["outcome"], "skipped")
+        self.assertEqual(run["proof_of_fix"]["fail_to_pass"], [])
+        self.assert_accept_blocked(run)
 
     def test_an_unreported_display_still_needs_evidence_when_the_suite_passes(self):
         run = self.checked(FIX, added(UNREPORTED_TEST), request=FEATURE)
@@ -1269,3 +1276,21 @@ class Outcomes(unittest.TestCase):
         for broken in ("unobserved", "wrong_result", "missing_control", "setup_failure"):
             taken = proof("unchanged", broken)
             self.assertEqual((taken["status"], taken["reason_code"]), ("not_demonstrated", "ui_" + broken))
+
+
+class BlockedBeside(OrchardProject):
+    def test_a_review_that_blocks_beside_an_unobserved_check_is_corrected(self):
+        save(self.config, dict(load(self.config), corrections=2))
+        real, blocked = Model.complete, []
+
+        def complete(model, role, system, ctx):
+            if role == "review" and not blocked:
+                blocked.append(ctx)
+                return {"verdict": "block", "summary": "Not yet.", "findings": [{"path": SOURCE, "issue": "The label is missing."}]}
+            return real(model, role, system, ctx)
+
+        with patch.object(Model, "complete", complete):
+            run = self.checked(FIX, added(SKIPPED_TEST))
+        self.assertEqual(len(blocked), 1)
+        self.assertNotEqual(run["status"], "running")
+        self.assertGreater(len(run["attempts"]), 1)  # The correction the review asked for was made.

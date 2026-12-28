@@ -568,7 +568,7 @@ class Engine:
         verify = bool(by_hand or state["status"] == "ready" or (state.get("verify_checkpoint") and not open_question)
                       or not (blocked or owed))
         recovery = {field: json.loads(json.dumps(state[field])) for field in (
-            "plan_history", "plan_revised", "plan_additions", "blocking_findings", "required_literal_cases", "required_tests") if field in state}
+            "plan_history", "plan_revised", "plan_additions", "unapplied_plan", "blocking_findings", "required_literal_cases", "required_tests") if field in state}
         recovery["plan"] = plan
         if owed and not verify:
             recovery["feedback"] = owed
@@ -1297,6 +1297,17 @@ class Engine:
         except Stop as exc:
             return [], str(exc)
         return found, ""
+
+    @staticmethod
+    def _withdraw_files(state):
+        """The plan without files that were added for edits which were never applied. A planned test must exist, so one
+        that nothing wrote would otherwise be demanded of a candidate that needs no such file."""
+        previous = state.pop("unapplied_plan", None)
+        if previous:
+            state["plan_additions"] = [path for path in state.get("plan_additions", ()) if path in previous["paths"]]
+            state["plan_history"] = state.get("plan_history", [])[:-1]
+            state["plan"] = previous
+        return state["plan"]
 
     def _planned_assets(self, paths):
         return sorted(self.verification_assets.intersection(set(paths) - self.expectation_paths - self.project_tests))
@@ -3531,7 +3542,7 @@ class Engine:
                                             origin=state.get("origin"), review=state.get("review_preset"),
                                             reads={key: state[key] for key in self.READS if key in state})
             recovery = {field: state[field] for field in (
-                "plan", "plan_history", "plan_revised", "plan_additions", "clarified_plan", "feedback", "blocking_findings",
+                "plan", "plan_history", "plan_revised", "plan_additions", "unapplied_plan", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests", "required_literal_cases", "required_tests",
                 "retired_tests", "tests_set_aside",
                 "deadline_recovery", "staged_edits",  # Each names the exact tree it is for and is dropped on another.
@@ -4001,9 +4012,11 @@ class Engine:
                        "the complete intended calls, inputs and expected returns.", category="verification")
         self._ensure_unprotected(plan["paths"])
 
-        held = None  # Edits already returned that wait for the plan to be extended by the files they need.
+        returned = None  # Edits already returned that wait for the plan to be extended by the files they need.
         while (self._may_correct(state) or state.get("verify_checkpoint")
                or state.get("clarified_correction")):
+            if not returned:
+                plan = self._withdraw_files(state)
             selected = [c for c in self.checks.values()
                         if c.always or c.name in plan["checks"] or c.name in state["forced_checks"] or c.name == compared_by]
             state["selected_checks"] = [c.contract(state["forced_checks"]) for c in selected]
@@ -4040,14 +4053,14 @@ class Engine:
             explorer = self._explorer(repo, record, request, cwd=checkout)
             shared["blocking_findings"] = state.get("blocking_findings", [])
             allow_replan = not state.get("plan_revised")
-            held, refused_files = held if held and held[0] == staged_tree else None, ""
+            returned, refused_files = returned if returned and returned[0] == staged_tree else None, ""
             partial = bool((state.get("feedback") or {}).get("continue_edits"))
             implemented = not state.get("verify_checkpoint")
             if not implemented:
                 reply = {"summary": state.pop("test_review_summary", "Repeat verification of the recorded candidate."),
                          "edits": []}
-            elif held:
-                reply, held = held[1], None
+            elif returned:
+                reply, returned = returned[1], None
             else:
                 carried, recovery = self._recover_reads(record, explorer, plan, staged_tree)
                 given = {}
@@ -4083,10 +4096,11 @@ class Engine:
                 extended = dict(plan, paths=type(plan["paths"])((*plan["paths"], *added)))
                 reason = "The implementation needs files the plan did not name: " + ", ".join(added)
                 state.setdefault("plan_history", []).append({"previous": plan, "reason": reason, "replacement": extended})
-                state["plan"] = plan = extended
+                state["unapplied_plan"], state["plan"] = plan, extended
+                plan = extended
                 state["plan_additions"] = [*state.get("plan_additions", ()), *added]
                 record.note("plan_extended", paths=added, reason=reason)
-                held = (staged_tree, reply)
+                returned = (staged_tree, reply)
                 continue
             if not reply.get("more_edits"):
                 state.pop("clarified_correction", None)
@@ -4102,6 +4116,7 @@ class Engine:
                 self._refuse_asset_edits(reply["edits"])
                 attempt["edited"] = edit(repo, checkout, reply["edits"], plan["paths"], self.cfg.write)
                 state.pop("mid_write", None)
+                state.pop("unapplied_plan", None)
             except (Stop, OSError) as exc:
                 if getattr(exc, "mid_write", False):
                     # The batch stopped while it was being written: files can be in place that were never staged.
@@ -4109,6 +4124,7 @@ class Engine:
                     state["mid_write"] = True
                 if not isinstance(exc, Stop) or exc.category in ("git_tool", "temporary_failure"):
                     raise
+                plan = self._withdraw_files(state)
                 if refused_files and refused_files not in str(exc):
                     exc = Stop(str(exc) + ". " + refused_files, category=exc.category)
                 attempt["edits_rejected"] = str(exc)

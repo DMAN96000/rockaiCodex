@@ -185,7 +185,8 @@ def trash_chat(ws, conversation):
         close_accept()
         S.pop("conversation", None)  # The chat the project's card shows opens.
         S.update(sheet=None, detail=None)
-    flash("Moved to the trash. " + ("Its task is being stopped. " if moved == "stopping" else "")
+    flash("Moved to the trash. " + ("Its task is being stopped. " if moved == "stopping" else
+                                     "Its message had not started and was taken back. " if moved == "taken back" else "")
           + "Restore it under Chats, Trash.")
 
 
@@ -520,7 +521,8 @@ def main():
     if project and S.get("conversation") not in known and S.get("conversation") not in in_trash and S.get("conversation") is not None:
         S["conversation"] = None
     if project and "conversation" not in S:
-        S["conversation"] = card["conversation"] or (known[0] if known else None)  # The task the board shows for it.
+        opens = card["conversation"] if card["conversation"] not in in_trash else None  # A trashed one can still be ending.
+        S["conversation"] = opens or (known[0] if known else None)  # The task the board shows for it.
     trashed = bool(project) and S.get("conversation") in in_trash  # It can be read, and nothing can be done in it.
     if not S.get("attach_open"):
         release_uploads()  # Closed: nothing uploaded is kept, even a file that arrived after it was removed.
@@ -545,12 +547,15 @@ def main():
     def trash_menu():
         if not in_trash:
             return
+        shown = S.get("trash_shown", 30)
         with st.expander(f"Trash ({len(in_trash)})", icon=":material/delete:"):
-            for key, entry in sorted(in_trash.items(), key=lambda pair: pair[1]["trashed"], reverse=True)[:30]:
+            for key, entry in sorted(in_trash.items(), key=lambda pair: pair[1]["trashed"], reverse=True)[:shown]:
                 with st.container(horizontal=True, key=f"bin-row-{key}", vertical_alignment="center", gap=None):
                     st.button(nav_title(entry["title"]), key=f"trashed-{key}", width="stretch", type="tertiary",
                               on_click=open_task, args=(entry["project"], key))
                     st.button("Restore", key=f"restore-{key}", type="tertiary", on_click=restore_chat, args=(ws, key))
+            if len(in_trash) > shown:
+                st.button("Show more", key="trash-more", type="tertiary", on_click=lambda: S.update(trash_shown=shown + 30))
 
     def chats_menu():
         if project:
@@ -2105,7 +2110,7 @@ def main():
                               key=f"waiting-{item['turn']}", width="stretch", on_click=open_waiting,
                               args=(project["id"], item["conversation"], item["turn"] if item["earlier"] else None))
                     if item["conversation"] != S.get("conversation"):  # The open chat has its own button.
-                        trash_button(f"trash-waiting-{item['conversation']}", item["conversation"])
+                        trash_button(f"trash-waiting-{item['turn']}", item["conversation"])
 
     def checks_panel(view):
         turn = view["turns"][-1] if view and view["turns"] else None
