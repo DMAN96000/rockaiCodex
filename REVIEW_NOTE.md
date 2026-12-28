@@ -1,14 +1,14 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `be528ed25d780f539c6687f41ae36826f0c54199`, tree `9761cc17e20b81358433a20bc5e640914e660667`. The code is `7b2ccd4ab87fe5c0a1b91f2fb5a59cf2473febdd`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `271cc1ded45d6922fb38aaaa4ec2efb2fce4b4d2`, tree `2c1da587da4b5d91a198197dceb341bbe6449487`. The code is `20792279b23c489bb8a40b5c327d12ac7d39de38`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: READY FOR INDEPENDENT REVIEW.** Not merged, not deployed. Scripted model and fictional projects only. No live model, private
   runner or notebook host.
 
 ## Since the previous candidate (`606cbbe`)
 
-`git diff ef69c91..7b2ccd4` is the whole change. It was built on the owner's word; the owner decided the points marked *owner*.
+`git diff ef69c91..2079227` is the whole change. It was built on the owner's word; the owner decided the points marked *owner*.
 
 **Your no-go on `606cbbe` (comment 8139367402), point by point:**
 
@@ -39,8 +39,10 @@ any check that reports its tests one by one is not held; its result says that th
 
 **Please look at these. They change a safeguard, or stand close to one.**
 
-1. *Owner.* **A yes to the behavior question replaces the approval before checks run**, for that run, and only while the test still asserts what was
-   confirmed. It is bound to project, base and checks, and Details shows the exact tree. Checks run with the account's own access.
+1. **A yes to the behavior question runs nothing** (your NO-GO on `be528ed`, comment 8143916680). The change is made, its complete diff is shown, and
+   the exact candidate is approved before any of it runs. A corrected candidate is shown and approved again.
+   *Owner, open:* the owner had chosen that this yes also runs the checks. It is kept as the project setting `run_checks_after_yes`, off by default, until the
+   owner decides again. With it, code nobody has read yet runs with the account's own access, bound as described in INTEGRATION.md.
 2. *Owner.* **A yes opens one expectation of an existing test**, for that request, without listing the file in `project_tests`. Hidden checks, fixtures,
    helpers and probes stay closed. No test is dropped or weakened without that yes.
 3. *Owner.* **A yes can add one named app file that a selected option did not list**, for that run. A no keeps the limits and the work. A test file
@@ -49,7 +51,8 @@ any check that reports its tests one by one is not held; its result says that th
    settings did not change under a run; it is not extended to budgets or any other limit.
 5. **The offered check does not close other tests.** With an answer of the owner, a visible discovery that neither runs nor protects a file, and only
    stands for tests of the same folder, no longer keeps that file closed. Without an answer the rule is as before.
-6. The setting `ask_about_tests` (on unless a project turns it off) brings back the earlier approval for a project.
+6. The setting `ask_about_tests` (on unless a project turns it off) leaves out the question only. With it off, the exact candidate is still shown and approved
+   before its checks run, and no existing test opens by an answer.
 7. What the engine cannot compare with a confirmed behavior by itself is left to the reviewer, who must answer for each behavior.
 
 Independent review, protected files, exact-tree checks and the final Accept are as before.
@@ -70,7 +73,7 @@ No settings panel was added for the minute limits: they are in `capacity.json`, 
 **Not built, from your configuration audit:** one shared pace for two projects on the same connection under different names, a clear stop for an oversized
 request with an image, a check that a stream ending in an error is never an answer, and tests of image or structured output support.
 
-A reviewer without part in the code looked at this version in nine rounds, all before the last fix below. Each finding of high or medium weight has a fix, with a test that failed before it, or
+A reviewer without part in the code looked at this version in ten rounds. The last one read the change of point 1 and the check for nested projects, and found one gap: a run that an earlier version had stopped between a yes and its checks went on without showing its candidate. That is fixed, with a test; the reviewer has not read that last fix. Each finding of high or medium weight has a fix, with a test that failed before it, or
 is a limit named above.
 
 **`019406d` was posted by mistake as passing all browser tests. Two of `browser_release` did not pass.** The rehearsal of a RockFlow self-update was held by
@@ -156,8 +159,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2133 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1927 | 0 | 207 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2136 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1930 | 0 | 207 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -172,7 +175,7 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 76
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 124
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
    purpose. Rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
    exactly the tested tree. Only the two locally edited files then differ from this branch.
