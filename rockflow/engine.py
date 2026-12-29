@@ -14,7 +14,7 @@ import shutil
 import threading
 import time
 
-from . import actions, behaviors, candidates, check_setup, continuity, evolution, protected_expectations, requested_checks, retirement, reviews, suites, ui_observations, ui_requests
+from . import actions, behaviors, candidates, check_setup, continuity, evolution, first_run, looking, protected_expectations, requested_checks, retirement, reviews, suites, ui_observations, ui_requests
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -252,7 +252,7 @@ RELEASE = """
 Every call carries all the evidence inspected so far, so ask in one inspection for everything you already know you
 need. When a file you read turns out not to bear on the request, name it in a later inspection, as
 {"inspect":{"reads":[...],"release":["repo/relative"]}}: its text is no longer sent. You cannot rely on a released
-file or cite it unless you read it again. Release nothing you may still need, and nothing you are unsure about."""
+file or cite it unless you read it again. Release nothing you may still need, and nothing you are unsure about.""" + looking.INSTRUCTION
 
 
 def _release(observations, paths):
@@ -337,8 +337,9 @@ class Engine:
         # Bind resumable state to the checked-out project and its configured policy.
         policy = asdict(settings)
         policy.pop("ask_about_tests")  # Whether RockFlow asks changes no permission, so it strands no recorded work.
-        if not settings.run_checks_after_yes:  # This one is a permission: a yes given without it never counts with it.
-            policy.pop("run_checks_after_yes")
+        for permission in ("run_checks_after_yes", "review_before_first_run"):  # What was let run without one never counts with it.
+            if not policy[permission]:
+                policy.pop(permission)
         if not settings.local_read:
             policy.pop("local_read")
         if settings.budgets == Budgets():
@@ -518,7 +519,9 @@ class Engine:
         held = (("verification", "Check results", "passed" if passed else "did not pass" if rows else ""),
                 ("review", "Independent review", {"pass": "passed", "block": "blocked"}.get(
                     review.get("verdict"), "")),
-                ("approval", "Your approvals", "given" if approved else ""),
+                ("approval", "Your approvals", "not asked: a separate review cleared the first run" if approved and any(
+                    row.get("tree") == tree and row.get("verdict") == "clear" for row in state.get("first_run_reviews") or ()) else
+                 "given" if approved else ""),
                 ("acceptance", "Permission to accept", "accepted" if state.get("acceptance") else
                  "ready" if state["status"] == "ready" else ""))
         found = []
@@ -759,7 +762,7 @@ class Engine:
                         "Provider rate limit") + f": resume after {retry_at}", category="rate_limit")
 
     def _ask(self, role, context, explorer, record, validate, *, inspect=False, suffix="", attempts=None, prompt=None,
-             review_tree=None, correction_base=None, evidence_read=None, attachments=None, repair=None, carried=()):
+             review_tree=None, correction_base=None, evidence_read=None, attachments=None, repair=None, carried=(), look=None):
         """suffix is engine-owned guidance appended to the role's system prompt. The context is never changed by it.
         prompt replaces the role's own instructions: a contract analysis is asked for the contract's reply.
 
@@ -1117,6 +1120,13 @@ class Engine:
                         raise
                     if repairing:
                         record.state["field_repair"]["outcome"] = "repaired"
+                    # Valid, but it asks for what could still be looked up. It goes back once, as no invalid reply, and only when an
+                    # inspection, its call and one for the answer are left. Otherwise it is asked as it is.
+                    if (look and not record.state.get("sent_to_look") and progress["calls_remaining"] >= (1 if explorer is None else 2)
+                            and (explorer is None or progress["inspections_remaining"]) and (again := look(validated))):
+                        record.state["sent_to_look"], error = True, again
+                        record.note("sent_to_look", role=role)
+                        continue
                     if evidence_read:
                         missing = evidence_read(validated, observations)
                         if missing:
@@ -1451,7 +1461,7 @@ class Engine:
                     files=sorted(extra))
         return record.finish("needs_input", question=behaviors.question(
             open_, self.confirmed, extra, begun=bool(state.get("checkpoint")), again=state["behavior_rounds"] > 1,
-            runs=self.cfg.run_checks_after_yes))
+            runs=self.cfg.run_checks_after_yes, reviewed=self.cfg.review_before_first_run))
 
     @staticmethod
     def _ask_owner_first(state):
@@ -3015,7 +3025,7 @@ class Engine:
                     "analysis",
                     {"request": state["request"], "answers": state["answers"], "repository": explorer.overview(),
                      "source_commit": state["base"], "previous_candidate": prior, **evidence},
-                    explorer, record, validate, inspect=not visual,
+                    explorer, record, validate, look=None if visual else self._looked(explorer), inspect=not visual,
                     suffix=instruction + self._guidance_suffix(record) + structure + follow_up_focus
                     + ("\n\n" + screenshots.INSTRUCTION if visual else "") + review_instruction,
                     prompt=contract.PROMPT if version is not None else None,
@@ -3040,7 +3050,7 @@ class Engine:
             if required & explorer.refused_paths:
                 link["unreadable"] = sorted(required & explorer.refused_paths)
         if "question" in result:
-            return self._question(record, result["question"])
+            return self._question(record, result["question"], None if visual else explorer)
         if prior:
             state["inspected_candidate_patch"] = evidence["candidate_patch_paths"]
         if moved:  # Recorded, so what the reply listed and what is shown can be compared.
@@ -3513,12 +3523,17 @@ class Engine:
         return record.finish(status, error=str(exc)[:4000], failure_category=getattr(exc, "category", "tool"))
 
     @staticmethod
-    def _question(record, question):
+    def _question(record, question, explorer=None):
         # The reply to the conversation's reproduction offer is no clarification of the change.
         answers = [answer for answer in record.state["answers"] if answer.get("about") not in ("reproduction", "tests")]
-        if len(answers) >= 3 or any(answer["question"] == question for answer in answers):
+        if len(answers) >= 3 or any(answer["question"].split("\n\nWhere I looked: ")[0] == question for answer in answers):
             raise Stop("The model could not resolve the product decision within the clarification budget")
-        return record.finish("needs_input", question=question)
+        return record.finish("needs_input", question=question + (looking.where(question, explorer) if explorer is not None else ""))
+
+    @staticmethod
+    def _looked(explorer):
+        """For _ask: a question that asks for data goes back once per run while something that may hold it is unread."""
+        return lambda result: looking.problem(result.get("question"), explorer) if isinstance(result, dict) else ""
 
     def resume(self, key, answer=None):
         directory = self._run_directory(key)
@@ -3592,6 +3607,42 @@ class Engine:
         if grant and grant.get("tree") == tree:
             state["approved_call_observation"] = grant
         state.pop("test_review_digest", None)
+
+    def _review_before_first_run(self, repo, record, tree, paths, diff, shared, evolved):
+        """Whether the checks of this exact candidate may run without the person (rockflow.first_run). Never a reason to stop the run:
+        whatever is not clear, a reply that cannot be used included, is the person's to approve as always."""
+        state = record.state
+        bound = first_run.binding(state, self.identity, self.context["checks"], tree, diff)
+        kept = state.setdefault("first_run_reviews", [])
+        for row in kept:
+            if all(row.get(key) == value for key, value in bound.items()):
+                return row  # Asked once for each exact candidate. One that was not clear stays the person's.
+        reasons = ["nobody typed this request"] if state["forced_checks"] else []
+        if evolved and evolved.rows:
+            reasons.append("it changes existing tests: " + ", ".join(evolved.paths))
+        reasons += first_run.screen(repo, state["base"], tree, paths, [p for c in self.cfg.checks for p in c.protected_paths])
+        result = dict(bound, screen=list(reasons), reviewer="", summary="")
+        if not reasons:
+            try:
+                explorer = self._explorer(repo, record, state["request"], tree=tree)
+                value = self._ask("review", {
+                    "request": state["request"], "answers": state["answers"], "diff": diff, "changed_files": paths,
+                    "check_contracts": [self.checks[name].contract(state["forced_checks"]) for name in bound["names"]],
+                    "repository": explorer.overview()}, explorer, record, lambda reply: first_run.verdict(reply, paths),
+                    prompt=first_run.PROMPT, review_tree=tree)
+                state["review_calls"][-1]["stage"] = "before_first_run"
+                reasons, unread = list(value["reasons"]), sorted(set(paths) - set(explorer.read_paths))
+                if not reasons and unread:
+                    reasons = ["the review did not open " + ", ".join(unread)]
+                model = self.reviewer if self.reviewer is not None else self.model
+                result.update(reviewer=model.label, summary=value["summary"], files=value["files"])
+            except Stop as exc:
+                reasons = ["the review could not be made: " + str(exc)[:400]]
+                state.pop("retry_at", None)  # Its wait is not one of the checks that the person may now approve.
+        result.update(verdict="stop" if reasons else "clear", reasons=reasons, time=now())
+        kept.append(result)
+        record.note("first_run_review", tree=tree, verdict=result["verdict"], reasons=reasons, screened=not result["screen"])
+        return result
 
     def _touched_project_tests(self, state):
         """Asked of Git, not of the record: the existing tests the owner declared that this candidate changes."""
@@ -3933,7 +3984,7 @@ class Engine:
     READS = ("read_windows", "searches_made")
 
     # What an approval, or a review waiting for one, names: one exact candidate. A changed candidate keeps none.
-    CANDIDATE_GRANTS = ("behavior_consent", "approved_test_tree", "approved_check_names", "approved_call_observation", "approved_expectation",
+    CANDIDATE_GRANTS = ("behavior_consent", "first_run_reviews", "approved_test_tree", "approved_check_names", "approved_call_observation", "approved_expectation",
                         "test_review_tree", "test_review_digest", "test_review_summary", "test_review_supersedes",
                         "protected_expectation_review", "retirement_review", "approved_retirement", "evidence_plan")
 
@@ -4170,7 +4221,11 @@ class Engine:
         Edits RockFlow refused changed nothing, so they do not use up a correction. They have the same limit of their own."""
         counted = state["attempts"][(state.get("resume") or {}).get("attempts", 0):]
         refused = sum("edits_rejected" in attempt for attempt in counted)
-        return len(counted) - refused <= self.cfg.corrections and refused <= self.cfg.corrections
+        if len(counted) - refused <= self.cfg.corrections and refused <= self.cfg.corrections:
+            return True
+        # Failed tests may have used the corrections up. The first finding about a change whose checks passed gets one of its own.
+        found = [(attempt.get("review") or {}).get("verdict") == "block" for attempt in counted]
+        return bool(self.cfg.corrections and found and found[-1] and sum(found) == 1)
 
     def _kept_failing(self, state):
         """What stopped each try since the person last asked, in plain words, with how often."""
@@ -4429,10 +4484,10 @@ class Engine:
                     **shared, **self._behavior_context(), "repository": explorer.overview(), "write_scope": self.cfg.write,
                     "checks": check_catalog, "required_checks": state["forced_checks"], **given,
                     **({"searches_already_made": state["searches_made"]} if given and state.get("searches_made") else {}),
-                }, explorer, record, lambda v: self._plan(v, state["forced_checks"]), inspect=True, carried=carried)
+                }, explorer, record, lambda v: self._plan(v, state["forced_checks"]), look=self._looked(explorer), inspect=True, carried=carried)
             state.pop("searches_made", None)
             if "question" in plan:
-                return self._question(record, plan["question"])
+                return self._question(record, plan["question"], explorer)
             if "no_change" in plan:
                 if state["forced_checks"]:
                     raise Stop("The proposed no-op does not address the observed weekly failure")
@@ -4521,13 +4576,14 @@ class Engine:
                 }
                 try:
                     reply = self._ask("implement", implement, explorer, record, lambda value: self._implementation(
-                        value, allow_replan=allow_replan, staged=_already_staged(state, staged_tree, checkout)), inspect=True, carried=carried)
+                        value, allow_replan=allow_replan, staged=_already_staged(state, staged_tree, checkout)),
+                        look=self._looked(explorer), inspect=True, carried=carried)
                 except LocalDeadline as exc:
                     self._remember_reads(state, plan, staged_tree, exc.inspections)
                     raise
                 (state.get("deadline_recovery") or {}).pop("reads", None)  # Used. The bounded-batch request stays.
             if "question" in reply:
-                return self._question(record, reply["question"])
+                return self._question(record, reply["question"], explorer)
             if "replan" in reply:
                 plan = self._revise_plan(repo, checkout, previous_paths, record, shared, check_catalog, reply["replan"])
                 if "question" in plan:
@@ -5077,8 +5133,15 @@ class Engine:
                     record.note("test_execution_confirmed", tree=tree, consent=_digest(state["behavior_consent"]),
                                 checks=state["approved_check_names"])
                     continue
+                held = ""
+                if self.cfg.review_before_first_run and state.get("approved_test_tree") != tree:
+                    result = self._review_before_first_run(repo, record, tree, paths, diff, shared, evolved)
+                    if result["verdict"] == "clear":
+                        self._approve_candidate(state)
+                        continue
+                    held = first_run.said(result)
                 return record.finish("needs_input", question=(
-                    "Candidate checks have not run. " + " ".join(evidence_statement(state["evidence_plan"]))
+                    held + "Candidate checks have not run. " + " ".join(evidence_statement(state["evidence_plan"]))
                     + "".join(f" {name} runs only the tests of {', '.join(found['areas'])}, as the project owner's "
                               "settings allow for these files, not the whole suite."
                               for name, found in coverage.items() if found["level"] == "focused")
@@ -6282,7 +6345,7 @@ class Engine:
             "checks": catalog, "required_checks": state["forced_checks"],
             "previous_plan": previous, "revision_reason": reason, "staged_paths": staged,
             "feedback": state.get("feedback"),
-        }, explorer, record, validate, inspect=True)
+        }, explorer, record, validate, look=self._looked(explorer), inspect=True)
         if "question" not in plan:
             state["plan"] = plan
             self._keep_windows(state, explorer)

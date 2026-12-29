@@ -17,6 +17,7 @@ from rockflow.engine import Engine, _digest
 from rockflow.git import GitRepo
 from rockflow.workspace import RUNNER
 import test_everyday_tasks as everyday
+from clean_chats import without_offers
 from test_everyday_tasks import TESTS, Engineer, edit, tested
 from test_verification_workflow import approval
 
@@ -361,6 +362,10 @@ class ExistingTests(Asked):
 
 class Reviewed(Asked):
     """What an independent review of the first version found."""
+
+    def setUp(self):
+        super().setUp()
+        without_offers(self)
 
     def declare(self, **replaced):
         for name, text in replaced.items():

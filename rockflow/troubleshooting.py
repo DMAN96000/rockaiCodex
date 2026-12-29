@@ -565,14 +565,14 @@ def bundle(run, *, turn_directory=None, run_directory=None):
     for call in review_calls or ():
         outcome = _fixed(call.get("result"), ("prepared", "temporary failure", "adapter error", "invalid reply",
                                               "inspection", "verdict"))
-        verdict = _fixed(call.get("verdict"), ("pass", "block"))
+        verdict = _fixed(call.get("verdict"), ("clear", "stop") if call.get("stage") == "before_first_run" else ("pass", "block"))
         if outcome in ("inspection", "invalid reply", "temporary failure", "adapter error"):
             verdict = NA
         previous_commit = call.get("prior_candidate", ABSENT)
         lines.append(f"- Call {_integer(call.get('call'), 1)} | {outcome} | verdict: {verdict} | "
                      f"base: {_id(call.get('effective_base'))} | "
                      f"prior: {NA if previous_commit is None else _id(previous_commit)} | "
-                     f"reviewed tree: {_id(call.get('reviewed_tree'))}")
+                     f"reviewed tree: {_id(call.get('reviewed_tree'))}" + (" | before the first run" if call.get("stage") == "before_first_run" else ""))
         lines.append(f"  Review RockFlow source SHA-256: {_safe(call.get('source_sha256', ABSENT), '[0-9a-f]{64}')}")
         if call.get("adapter_verdict") in ("pass", "block"):
             lines.append(f"  Adapter reply verdict: {call['adapter_verdict']}")

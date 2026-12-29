@@ -14,8 +14,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
-from .core import Stop, TemporaryFailure, matches, number, object_keys, portable_path, scoped, text
+from .core import Stop, TemporaryFailure, matches, number, object_keys, portable_path, scoped, strings, text
 
 
 def stream_digest(stream):
@@ -570,6 +571,18 @@ SCRIPTS = (".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx")
 TEST_FILE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*$|[._]test\.[^/]+$|\.spec\.[^/]+$")
 
 
+SQLITE = b"SQLite format 3\0"
+DATABASES = (".db", ".sqlite", ".sqlite3", ".db3")
+BINARY_DATA = (".parquet", ".xlsx", ".xls", ".feather", ".duckdb", ".pkl", ".mdb", ".accdb", *DATABASES)
+DATABASE_BYTES = 64 * 1024 * 1024
+DATABASE_SECONDS = 5  # For one statement: a small damaged file can describe an endless table.
+COUNTED_ROWS = 1000000
+
+
+class _Selection(Stop):
+    """A table or column that is not there. It says nothing against the file."""
+
+
 class Explorer:
     MAP_CHARS, MAP_FILES = 700, 8
     GREP_BYTES = 512 * 1024
@@ -588,6 +601,9 @@ class Explorer:
         self.full_search_scope = len(self.files) == len(tracked)
         self.local_files = {name for name in local_read if name not in tracked and scoped(name, scope)
                             and not matches(name, excluded)}
+        self.approved = self.files.intersection(local_read)  # Committed, and named there too: a database among them may be opened.
+        self.journaled = {name for name in self.approved if {name + "-wal", name + "-journal"}.intersection(tracked)}
+        self.unopened = {}  # {path: why} of data that is there and could not be read.
         words = re.findall(r"[a-z0-9_]{3,}", request.lower())
 
         def rank(path):
@@ -608,6 +624,8 @@ class Explorer:
         overview = {"count": len(self.collection), "paths": self.collection[:160]}
         if self.local_files:
             overview["local_read_only"] = sorted(self.local_files)
+        if self.approved:
+            overview["committed_local_read"] = sorted(self.approved)
         return overview
 
     @staticmethod
@@ -618,7 +636,7 @@ class Explorer:
         def read(item):
             if isinstance(item, str):
                 item = {"path": item}
-            object_keys(item, ("path",), ("start", "lines", "column", "table"))
+            object_keys(item, ("path",), ("start", "lines", "column", "table", "columns"))
             name = text(item["path"], "Read path", 402).removeprefix("./")
             start = Explorer._integer(item.get("start", 1), 1, 1000000, "First line")
             column = Explorer._integer(item.get("column", 1), 1, 500001, "First column")
@@ -626,6 +644,10 @@ class Explorer:
             if lines == 240 and item.get("lines") not in (None, 240, "240"):
                 notices.append(f"{name}: reads return at most 240 lines per excerpt. Use the returned cursor.")
             table = {"table": text(item["table"], "SQLite table name", 255)} if "table" in item else {}
+            if item.get("columns"):
+                if not table:
+                    raise Stop("Name the table whose columns you want")
+                table["columns"] = tuple(strings([*item["columns"]] if isinstance(item["columns"], tuple) else item["columns"], "Column name", 40))
             return {"path": name, "start": start, "lines": lines, "column": column, **table}
 
         def literal(item):
@@ -710,12 +732,12 @@ class Explorer:
             value = high
         return number(value, low, high, label)
 
-    def _local_text(self, name, table):
+    def _local_text(self, name, table, columns=()):
         path = safe_file(self.repo.root, name)
         if not path.is_file() or path.stat().st_nlink != 1:
             raise Stop("Local input must be an existing regular file with no links")
         with path.open("rb") as stream:
-            if stream.read(16) != b"SQLite format 3\0":
+            if stream.read(16) != SQLITE:
                 if table:
                     raise Stop("Table reads require a local SQLite database")
                 stream.seek(0)
@@ -726,40 +748,80 @@ class Explorer:
         # Immutable mode reads a stationary main database without creating journal/SHM files.
         if any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-journal")):
             raise Stop("Use a closed SQLite snapshot without a WAL or rollback journal")
+        return self._database(path, table, columns)
+
+    @staticmethod
+    def _database(path, table, wanted=()):
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+            started = [time.monotonic()]
+            db.set_progress_handler(lambda: time.monotonic() - started[0] > DATABASE_SECONDS, 10000)
             db.execute("PRAGMA trusted_schema=OFF")
             if table:
                 # Only ordinary tables and stored columns; never accept SQL from the model.
                 entry = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
-                if not entry or not re.match(r"CREATE\s+TABLE\s", entry[0] or "", re.I):
-                    raise Stop("Select an ordinary table from the database schema")
+                if not entry or not isinstance(entry[0], str) or not re.match(r"CREATE\s+TABLE\s", entry[0], re.I):
+                    raise _Selection("Select an ordinary table from the database schema")
                 quoted = '"' + table.replace('"', '""') + '"'
-                columns = [row[1] for row in db.execute(f"PRAGMA table_info({quoted})").fetchmany(12)]
+                # table_xinfo also lists generated columns. A SQLite that does not know it returns nothing.
+                every = [row[1] for row in db.execute(f"PRAGMA table_xinfo({quoted})").fetchmany(2000) if row[6] != 1] or [
+                    row[1] for row in db.execute(f"PRAGMA table_info({quoted})").fetchmany(2000)]
+                unknown = [column for column in wanted if column not in every]
+                if unknown:
+                    raise _Selection("The table has no column " + ", ".join(unknown)[:200])
+                columns = list(dict.fromkeys(wanted) if wanted else every)[:12]
+                left = [column for column in every if column not in columns]
                 expressions = []
                 for column in columns:
                     field = '"' + column.replace('"', '""') + '"'
                     expressions.append(f"CASE WHEN typeof({field})='blob' THEN '[blob]' "
                                        f"ELSE substr({field},1,200) END")
-                rows = db.execute(f"SELECT {', '.join(expressions)} FROM {quoted} LIMIT 25")
-                return "\n".join(["Sample: up to 25 rows, 12 columns, 200 characters per value",
+                rows = db.execute(f"SELECT {', '.join(expressions)} FROM {quoted} LIMIT 25").fetchall()
+                started[0] = time.monotonic()
+                try:
+                    count = db.execute(f"SELECT count(*) FROM (SELECT 1 FROM {quoted} LIMIT {COUNTED_ROWS + 1})").fetchone()[0]
+                    count = f"{count} rows" if count <= COUNTED_ROWS else f"more than {COUNTED_ROWS} rows"
+                except sqlite3.OperationalError:
+                    count = "an unknown number of rows"
+                return "\n".join([f"Sample: up to 25 rows, 12 columns, 200 characters per value. The table has {count} and {len(every)} columns",
+                                  *(["Columns not shown, ask for them with \"columns\": " + json.dumps(left)[:4000]] if left else []),
                                   json.dumps(columns), *(json.dumps(row) for row in rows)])
             rows = db.execute("SELECT substr(sql,1,2000) FROM sqlite_master "
-                              "WHERE sql IS NOT NULL ORDER BY name LIMIT 101").fetchall()
+                              "WHERE typeof(sql)='text' ORDER BY name LIMIT 101").fetchall()
         lines = [str(row[0]) for row in rows[:100]]
         if len(rows) > 100:
             lines.append("[remaining schema entries omitted]")
         return "SQLite schema (first 100 objects, up to 2000 characters each)\n" + "\n".join(lines)
 
+    def _committed_database(self, name, raw, item):
+        """The schema or a table of a committed SQLite file, at the revision this request reads. None when it is no such file.
+
+        Only a file that the project also names in local_read is opened. It is copied out of Git and read there, never in the checkout."""
+        if raw is None:
+            if name.lower().endswith(DATABASES):
+                raise Stop(f"it is there, but larger than the {DATABASE_BYTES // 1024 // 1024} MB that RockFlow opens")
+            return None
+        if not raw.startswith(SQLITE):
+            if item.get("table"):
+                raise Stop("Table reads require an approved SQLite database")
+            return None
+        if name not in self.approved:
+            raise Stop('it is there, a SQLite database that the project has not approved for reading. Its owner approves it by naming '
+                       'it in "local_read" in the project\'s settings')
+        if name in self.journaled:
+            raise Stop("Use a closed SQLite snapshot without a WAL or rollback journal: one is committed beside it")
+        with tempfile.TemporaryDirectory(prefix="rockflow-data-") as folder:
+            copy = Path(folder) / "data"
+            copy.write_bytes(raw)
+            return self._database(copy, item.get("table"), item.get("columns", ()))
+
     def _read(self, item, char_limit):
         name, start, column = item["path"], item["start"], item["column"]
         if name in self.local_files:
             try:
-                contents = self._local_text(name, item.get("table"))
-            except (Stop, OSError, UnicodeError, sqlite3.Error) as exc:
+                contents = self._local_text(name, item.get("table"), item.get("columns", ()))
+            except (Stop, OSError, ValueError, TypeError, sqlite3.Error) as exc:
                 return {"path": name, "error": str(exc)}
         else:
-            if item.get("table"):
-                return {"path": name, "error": "Table reads require an approved local SQLite database"}
             if name not in self.files:
                 return {"path": name, "error": "Outside the approved tracked text scope", "category": "policy"}
             ref = (self.tree or "") + ":" + name
@@ -767,12 +829,25 @@ class Explorer:
                 size = int(self.repo.output("cat-file", "-s", ref, cwd=self.cwd))
             except ValueError as exc:
                 raise Stop("Git cat-file returned an invalid blob size") from exc
-            if size > 500000:
+            # Outside the handlers below: a failure of Git says nothing about the file and ends or repeats the inspection.
+            raw = self.repo.git("cat-file", "blob", ref, cwd=self.cwd) if size <= DATABASE_BYTES else None
+            contents = None
+            if name in self.approved or size > 500000 or item.get("table") or name.lower().endswith(DATABASES):
+                try:
+                    contents = self._committed_database(name, raw, item)
+                except (Stop, OSError, ValueError, TypeError, sqlite3.Error) as exc:
+                    if not isinstance(exc, _Selection):
+                        self.unopened[name] = str(exc)
+                    return {"path": name, "error": str(exc)}
+            if contents is None and size > 500000:
                 return {"path": name, "error": "File exceeds the source read limit. Search for a narrower literal."}
-            raw = self.repo.git("cat-file", "blob", ref, cwd=self.cwd)
             try:
-                contents = decode(raw)
+                if contents is None:
+                    contents = decode(raw)
             except (UnicodeError, Stop) as exc:
+                if name.lower().endswith(BINARY_DATA):
+                    self.unopened[name] = "it is there, but RockFlow cannot open this kind of file"
+                    return {"path": name, "error": f"{exc}. The file is in the repository, but RockFlow cannot open this kind. Do not call its data missing"}
                 return {"path": name, "error": str(exc)}
         # Git and model cursors count only LF as a line break.
         parts = contents.split("\n")
@@ -783,9 +858,12 @@ class Explorer:
         if start > max(1, total) or (total and column > len(all_lines[start - 1])) or (not total and column != 1):
             return {"path": name, "start": start, "total_lines": total, "error": "Read cursor is beyond the file"}
         self.seen.add(name)
+        self.unopened.pop(name, None)
         view = {"path": name, "start": start, "total_lines": total}
         if name in self.local_files:
             view["origin"] = "local read-only input (outside pinned Git tree)"
+        elif name in self.approved and contents.startswith(("SQLite schema (", "Sample: up to 25 rows")):
+            view["origin"] = "committed database, read at the pinned revision"
         if column > 1:
             view["column"] = column
         pieces = []

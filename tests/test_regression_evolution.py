@@ -22,6 +22,7 @@ from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.onboarding import regression_check
 from rockflow.workspace import Workspace
+from clean_chats import without_offers
 from test_verification_workflow import approval
 
 
@@ -119,6 +120,7 @@ class Garden(unittest.TestCase):
     extra_files = {}
 
     def setUp(self):
+        without_offers(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
@@ -1045,7 +1047,7 @@ class Compatibility(Garden):
         settings = Settings.parse(raw, self.config.parent)
         policy = asdict(settings)
         policy.pop("local_read"), policy.pop("budgets"), policy.pop("ask_about_tests")
-        self.assertFalse(policy.pop("run_checks_after_yes"))  # Off changes nothing. On is another policy.
+        self.assertFalse(policy.pop("run_checks_after_yes") or policy.pop("review_before_first_run"))  # Off changes nothing. On is another policy.
         for check in policy["checks"]:  # The schema before project_tests, by the names it hashed.
             for field in ("applies_when", "purpose", "failure_report", "exclusive_group", "regression_cases", "case_test_class",
                           "literal_choices", "ui_probe", "project_tests"):

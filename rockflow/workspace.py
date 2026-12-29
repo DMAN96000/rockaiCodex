@@ -1022,8 +1022,11 @@ class Workspace:
                     if item["id"] == conversation_id and item["title"] == NEW_TITLE:
                         item["title"] = short_title(message)
             self._update_index(name)  # The first message names the conversation while it runs.
+        def chats():
+            return {run: {"title": item["title"], "trashed": bool(item.get("trashed"))} for item in self.conversations(conversation["project"])
+                    for run in item.get("runs", ())}
         try:
-            _, state = Conversation(self.session(conversation)).send(message, entry["config"], fresh=fresh, model=choice,
+            _, state = Conversation(self.session(conversation), chats).send(message, entry["config"], fresh=fresh, model=choice,
                                                                      selection=selection, attachment=attachment,
                                                                      scope_confirmation=scope_confirmation)
         finally:

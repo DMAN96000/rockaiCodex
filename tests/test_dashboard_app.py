@@ -1081,17 +1081,13 @@ class DashboardAppTests(unittest.TestCase):
         self.assertFalse((directory / "candidate.diff").exists())
         self.assertEqual((directory / "run.json").read_bytes(), before)
 
-    def test_review_blocked_then_continue_recovers(self):
+    def test_a_review_finding_is_corrected_without_continue(self):
+        """The one correction was used on the test before. The finding gets its own, and its outcome is what is shown."""
         self.say(scripted.CRASH)
-        self.assertIn("**Review blocked**", self.header())
-        self.assertIn("returning an empty list would pass", self.page())
-        self.click("Continue")
-        self.wait()
+        self.assertEqual([(attempt.get("review") or {}).get("verdict") for attempt in self.latest_turn()["run"]["attempts"]], [None, "block", None])
         self.assertIn("**Stopped**", self.header())
         self.assertIn("Required tests did not produce passing evidence", self.page())
-        self.click(key="toggle-details")
-        self.click(key="tab-process")
-        self.assertIn("**Continued**", self.page())
+        self.assertIn("returning an empty list would pass", str(self.latest_turn()["run"]["attempts"][1]["review"]["findings"]))
         self.assertNotIn("commit", self.latest_turn()["run"])
 
     def test_continue_shows_the_interrupted_analysis_in_details(self):

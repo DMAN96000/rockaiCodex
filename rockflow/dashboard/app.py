@@ -20,7 +20,7 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import behaviors, candidates, outcomes, protected_expectations, release, requested_checks, retirement, reviews
+from rockflow import behaviors, candidates, first_run, outcomes, protected_expectations, release, requested_checks, retirement, reviews
 from rockflow.configure import accepts_screenshot, add_missing_check, appearance, missing_check, screenshot_limit
 from rockflow.core import Stop
 from rockflow.dashboard import board, drafts, run_details, settings_page, theme
@@ -961,6 +961,13 @@ def main():
                               on_click=start, args=(behaviors.button("Yes", code),))
                     st.button("No", key=f"scope-no-{turn['id']}-{code}", disabled=bool(taken()), on_click=start,
                               args=(behaviors.button("No", code),))
+            elif turn["turn"].get("unfinished") and not turn.get("settings_changed"):
+                rows = turn["turn"]["unfinished"]
+                with st.container(horizontal=True, key="unfinished-answers", gap="small"):
+                    for number, row in enumerate(rows, 1):
+                        st.button("Continue that change" if len(rows) == 1 else f"Continue {number}", key=f"unfinished-{turn['id']}-{row['run']}",
+                                  type="primary" if number == 1 else "secondary", disabled=bool(taken()), on_click=start, args=(f"continue {number}",))
+                    st.button("Start new", key=f"unfinished-new-{turn['id']}", disabled=bool(taken()), on_click=start, args=("new",))
             elif choice and not turn.get("settings_changed"):
                 st.caption(f"If this only asks which project to use, confirm these exact examples for {md(project['name'])}. "
                            "For a change or another answer, use the message box.")
@@ -1028,6 +1035,9 @@ def main():
         """The approval that runs the checks on one exact candidate."""
         tree = run["test_review_tree"]
         st.markdown("**Candidate checks await approval**")
+        for row in run.get("first_run_reviews") or ():
+            if row["tree"] == tree and row["verdict"] == "stop":
+                st.markdown(":orange[●] " + md(first_run.said(row)))
         # Before the button: why this is asked again, and that an approved run cannot show something it should.
         replaced, shows, assembled = V.approval_notes(run)
         limits = "**What these checks can show**  \n" + "  \n".join(map(md, shows))

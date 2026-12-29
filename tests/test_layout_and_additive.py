@@ -36,6 +36,7 @@ from rockflow.git import GitRepo
 from rockflow.onboarding import regression_check
 from rockflow.verification import about_display
 from rockflow.workspace import Workspace, task_status
+from clean_chats import without_offers
 from test_verification_workflow import approval
 
 SOURCE = "board.py"
@@ -414,6 +415,7 @@ class Board(unittest.TestCase):
     files = {}  # Project files that replace or add to the board's own; None leaves one out.
 
     def setUp(self):
+        without_offers(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)

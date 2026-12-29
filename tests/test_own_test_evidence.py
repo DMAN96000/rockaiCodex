@@ -13,6 +13,7 @@ from unittest.mock import patch
 from rockflow import behavior_examples
 from rockflow.core import load, save
 from rockflow.dashboard import view
+from clean_chats import without_offers
 import test_everyday_tasks as everyday  # Not its test class by name: the class would be found here a second time.
 from test_everyday_tasks import ORDERS, TESTS, Engineer, edit, tested
 from test_verification_workflow import approval
@@ -45,6 +46,10 @@ class Reviewer(Engineer):
 
 
 class Shop(everyday.EverydayTasks):
+    def setUp(self):
+        super().setUp()
+        without_offers(self)
+
     test_every_task_finishes_in_either_wording = None
 
     def run_fix(self, *edits, judge=confirmed, request=REQUEST):

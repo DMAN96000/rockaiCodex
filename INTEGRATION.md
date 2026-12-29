@@ -593,7 +593,8 @@ Schedule the weekly entry point with the existing job infrastructure, including
 the host's model and Git auth, the intended local base ref, and trusted
 project-specific configuration. It can run manually first to confirm the wiring.
 Configured `corrections` (default 4) permits zero to five corrections after the first
-candidate. A ref/config pair deduplicates recurring invocations. When a run
+candidate. Failed checks and review findings share them. When they are used up, the first review finding of the round, about a
+candidate whose checks passed, still gets one correction, except with 0. A ref/config pair deduplicates recurring invocations. When a run
 needs clarification, surface its question, pass the answer through `resume`,
 and keep the associated run ID.
 
@@ -770,6 +771,31 @@ diff is in the question; a plan whose words contain one is refused. A change wit
 Not asked: weekly repairs, reproductions, regression setups, and runs planned by an earlier version. `"ask_about_tests": false` in the
 project configuration leaves the question out, for work nobody is there to answer; then no existing test opens by an answer either.
 The plan reply has the additional field `behaviors` and the review reply `behavior_findings`; both are described to the model in the request.
+
+### A separate review before the first run (off by default)
+
+**Keep it off until the project's owner decides otherwise.** Without it, nobody's new code runs before the owner approved that exact candidate.
+With `"review_before_first_run": true`, a candidate whose diff nobody has read may run its checks when two things are both clear
+(`rockflow.first_run`):
+
+1. **A fixed screen**, read as text by the engine. It stops for the owner at a changed existing test or protected file, a removed file, a file it does
+   not judge (anything but plain UTF-8 Python, Markdown, reStructuredText and CSV; `conftest.py` and the like), and at anything in the changed code that is not on
+   a short list: harmless parts of some standard modules, plain values and their methods, unittest assertions, and functions the project itself defines. A file with
+   another import, such as `os`, `pathlib` or an installed package, stops even where that line is old, and so does one that needs such a project file. Many ordinary changes
+   therefore still ask.
+2. **One review by the review model**, in a call of its own that does not see the implementer's reasoning. It must open every changed file, say what running it does
+   and return `clear`. An unusable reply, a failed call or an unopened file is not clear.
+
+If either is not clear, the usual approval of the exact candidate is asked for, with the reason. The result is bound to the run, project, base, exact
+tree, difference and checks (`first_run_reviews`), so a corrected candidate is reviewed on its own. Weekly repairs, removed or changed existing tests and
+protected expectations stay the owner's. Where `run_checks_after_yes` is on too, a behavior the owner confirmed counts first, and that candidate has neither the
+screen nor this review. Changing the setting makes open conversations read-only. The tests, the independent review after them and Accept are the
+same either way, and the result says that the owner was not asked first.
+
+**What it cannot do.** It is no sandbox, and reading code does not prove what it does. In each of four review rounds a reviewer found ways past the screen. The
+ones reported are closed and tested. Expect more. The checks run with the account's access. Code written to deceive can pass both. An installed package with the name of a
+project file, and what fixtures, `conftest.py` or plugins already do, are not seen. A project whose tests can reach live data, credentials or a network should keep the
+approval.
 
 ### Removing a feature that existing tests describe
 
@@ -964,6 +990,37 @@ written, the checks of the original are chosen again for the new list, and the i
 (`added_files`) and blocks one the request does not need. One file outside those limits refuses the whole batch, with the
 reason. A test the project may revise (`project_tests`) is asked for as a plan revision first, while one is left. A
 reproduction never grows.
+
+### Unfinished work and a new chat
+
+The first message of a new chat can be answered with an offer (`rockflow.unfinished`): a `route_question` whose `unfinished` lists at most three
+runs, each with `run`, `tree`, `request`, `created`, `why` and `chat`. The engine finds them itself, from the newest 200 runs of the same
+project: stopped or waiting, with a staged change that `Engine.candidate_can_be_revalidated` accepts, not being worked on, not taken up
+or finished since, and not in a trashed chat. A change request must share at least two words, and half of the words of the shorter text, with the
+earlier request; a message that starts with `continue` or `finish` needs two or all of its own, one that says `unfinished` needs one, and none when it names nothing. This
+decides only what is offered.
+
+- `continue` (with its number when several are shown) starts `Engine.revalidate` in the new chat: the same change under the earlier request, with
+  every check, review and approval made again. The earlier run and chat are not changed. A change that went on in its own chat since is refused.
+- `new` starts the message as its own request, from the target. Any other reply starts nothing and is asked for again.
+- Not offered: later messages of a chat, `--new`, a screenshot, an option or a review, and callers of `Conversation` that do not pass `chats`, such as
+  the command line.
+
+### Data and examples: look first
+
+A model question that calls data missing or asks for a file or an example (`rockflow.looking`) goes back once per run while a data file or a
+`local_read` input in its read scope is unread, or when nothing was read. The correction names those files and does not count as an unusable
+reply. Without an inspection and two calls left for it, the question is asked as it is. If it is asked after all, the
+engine adds what was read and searched, and which of those files were not opened. Routing, which sees no files, is told once to leave
+such a question to the later steps. Scopes, hidden checks and local inputs are as configured.
+
+**Database files.** RockFlow opens a SQLite file only when `local_read` names it, committed or not. A committed one is copied out of Git at the revision the
+request works on and read from the copy, up to 64 MB; an untracked one is read as it is on disk. A model gets the schema and, for a table it names, 25 rows of up to 12 columns with the number
+of rows and the columns left out, which it can ask for by name. It cannot send SQL, so it sees samples and cannot run a query of its own. A database that is not approved, or a data file of a kind
+RockFlow cannot open (such as `.xlsx` or `.parquet`), is said to be there, with the setting that would open it. No server or live database is ever contacted.
+Naming a file in `local_read` also means that no change may edit it, so do not name a test database that requests should be able to update.
+
+The question is recognized by its words, so another wording can pass as before.
 
 ### A chat in the trash
 

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from rockflow.core import Stop, load, save
 from rockflow.verification import change_intent
 from rockflow.dashboard.view import proof_copy
+from clean_chats import without_offers
 from test_regression_setup import CASES, Fixture, Model, SOURCE
 from test_verification_workflow import HAS_STREAMLIT, ROOT, approval
 from rockflow.workspace import RUNNER
@@ -61,6 +62,10 @@ class NamedModel(Model):
 
 
 class NamedRegistrationTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        without_offers(self)
+
     def setup_registration(self, *, owner="", second=False, legacy=False, existing=""):
         ready = self.approved()
         self.service.act(ready["id"], "accept", self.service.preview(ready)[1]["preview_id"])

@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 import uuid
 
-from . import actions, behaviors, continuity, requested_checks, reviews
+from . import actions, behaviors, candidates, continuity, looking, requested_checks, reviews, unfinished
 from . import attachments as screenshots
 from . import guidance as specialist
 from . import items as contract
@@ -354,12 +354,16 @@ def route(engine, record, assessment):
             reply["guidance"] = specialist.decide(state["message"], nominated=named)
         return reply
 
-    return engine._ask("intake", context, None, record, validate, suffix=specialist.intake_suffix())
+    return engine._ask("intake", context, None, record, validate, suffix=specialist.intake_suffix(),
+                       # Routing cannot see the files that later steps can.
+                       look=lambda decided: looking.ROUTING if looking.asks_for_data(decided.get("question")) else "")
 
 
 class Conversation:
-    def __init__(self, directory):
-        self.directory = directory.resolve()
+    def __init__(self, directory, chats=None):
+        """chats: a function giving {run: {"title", "trashed"}} of the project's chats. Without it there is one conversation, as on
+        the command line, and unfinished work of another is never offered."""
+        self.directory, self.chats = directory.resolve(), chats
         self.pointer = self.directory / "current.json"
 
     def identity(self):
@@ -613,6 +617,8 @@ class Conversation:
             record.state["attachment"] = screenshots.marker()
         if confirm_example:
             record.state["confirm_example"] = True
+        if self.chats is not None and not self.pointer.exists() and not (source or attachment or selection or confirm_example or review or analysis):
+            record.state["first_in_chat"] = True  # Only here may unfinished work of another chat be offered.
         if review is not None:
             record.state["review_preset"] = review
             record.state["decision"] = {"action": "analysis"}
@@ -694,12 +700,47 @@ class Conversation:
         except (Stop, OSError):
             if not engine.status_path(state["run"]).exists():
                 before = state.pop("revalidates")
-                for field in ("retry_of", "retry_rebase"):
+                # An offer that was answered had no decision and no run yet: back at the question, none of this one's stays.
+                for field in ("retry_of", "retry_rebase", *(("decision", "continues", "run") if "unfinished" in before else ())):
                     state.pop(field, None)
                 state.update(before)
-                record.finish("dispatched")
+                record.finish(state.pop("status_before", "dispatched"))
             raise
         return result
+
+    def _offer_unfinished(self, engine, record):
+        """The question about unfinished work of another chat that this first message may be about, or None.
+
+        Looked for once per chat, by the engine and without a model call. Nothing goes on by itself."""
+        state = record.state
+        if not state.pop("first_in_chat", False):
+            return None
+        rows = unfinished.find(engine, state["message"], self.chats() if self.chats else {})
+        if not rows:
+            return None
+        record.note("unfinished_offered", runs=[row["run"] for row in rows])
+        return record.finish("route_question", question=unfinished.question(rows), unfinished=rows, error="")
+
+    def _answer_unfinished(self, record, engine, message):
+        """Go on with exactly the change that was shown, as a new run, or start the request from scratch."""
+        state = record.state
+        row = unfinished.answer(message, state["unfinished"])
+        if row is None:
+            state.pop("question")
+            record.note("unfinished_declined", runs=[item["run"] for item in state.pop("unfinished")])
+            record.finish("routing")
+            return self._dispatch(engine, record)
+        if candidates.recorded_tree(engine.recorded_run(row["run"])) != row["tree"]:
+            raise Stop("That change went on in its own chat since this question was asked. Nothing was started. Open that chat, or reply new.")
+        engine.candidate_can_be_revalidated(row["run"])
+        fields = ("question", "unfinished", "pending_decision", "run", "decision")
+        before = {field: state.pop(field) for field in fields if field in state}
+        # Journaled first, as a revalidation is, so an interrupted answer goes on with this run and starts no other.
+        state.update(retry_of=row["run"], run=run_id(), decision={"action": "change", "target": engine.cfg.repo.name}, continues=row["run"],
+                     revalidates=dict(before, status_before="route_question"))
+        record.note("unfinished_continued", run=row["run"], tree=row["tree"])
+        record.finish("dispatched", error="")
+        return self._start_revalidation(engine, record)
 
     def _stopped_candidate(self, previous):
         """(engine, run) when the previous turn is a candidate that stopped or waits for an approval. Else None."""
@@ -728,6 +769,8 @@ class Conversation:
             record.finish("dispatched", error="")
         elif str(config) != state["config"]:
             raise Stop("Finish the pending turn or use talk --new to start a separate request.")
+        elif status == "route_question" and state.get("unfinished"):
+            return self._answer_unfinished(record, engine, message)
         elif status == "route_question":
             if len(clarifications(state["answers"])) >= 3:
                 raise Stop("Clarification limit reached. Use talk --new with a revised objective.")
@@ -939,6 +982,10 @@ class Conversation:
                 raise Stop(screenshots.READ_ONLY, category="unsupported")
             # Routing is decided once. A question the engine asks about a reference keeps that decision.
             decision = state.get("pending_decision")
+            if state.get("first_in_chat") and unfinished.asked(state["message"]):
+                offered = self._offer_unfinished(engine, record)
+                if offered:
+                    return offered
             try:
                 recent = []
                 if decision is None or decision.get("action") == "analysis":
@@ -978,6 +1025,11 @@ class Conversation:
                                      **({"question_about": decision["about"]} if decision.get("about") else {}))
             if question:  # No analysis call is made until the operator says which earlier item is meant.
                 return record.finish("route_question", question=question, pending_decision=decision, error="")
+            if decision.get("action") == "change" and not decision.get("reproduction"):
+                state["pending_decision"] = decision  # Kept, so a new start repeats no routing call.
+                offered = self._offer_unfinished(engine, record)
+                if offered:
+                    return offered
             state.pop("pending_decision", None)
             state["decision"] = decision
             record.finish("dispatched", error="")

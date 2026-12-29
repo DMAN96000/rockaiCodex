@@ -12,6 +12,7 @@ from rockflow.git import GitRepo
 from rockflow.onboarding import regression_check
 from rockflow import requested_checks
 from rockflow.workspace import Workspace, RUNNER
+from clean_chats import without_offers
 from test_verification_workflow import HAS_STREAMLIT, ROOT, approval
 
 
@@ -73,6 +74,7 @@ class Model:
 
 class ParserTests(unittest.TestCase):
     def setUp(self):
+        without_offers(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)

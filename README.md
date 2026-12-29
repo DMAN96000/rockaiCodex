@@ -263,7 +263,15 @@ until you send it or reload the browser.
 
 **When a change does not come out right**, RockFlow corrects it up to four times by itself (`corrections` in the project's settings, 0 to 5),
 then says what kept failing and offers **Continue**. Edits it refused do not count. Raising the number keeps open conversations open;
-lowering it makes them read-only, like any other settings change.
+lowering it makes them read-only, like any other settings change. When failed tests used the corrections up, the first thing the
+independent review finds after the tests pass is still corrected once by itself, unless the number is 0.
+
+**A new chat knows about unfinished work.** When its first message is about a change that stopped in another chat, or asks what is
+unfinished, RockFlow shows that change, where it is and why it stopped. Reply **continue** to go on with it as a new run that is checked
+and reviewed from the beginning, or **new** to start from scratch. It never goes on by itself, and the earlier chat stays as it is.
+
+**It looks before it asks for data.** A question that calls data missing or asks for a file or an example goes back once while files in the
+project that may hold it are unread. If it still has to ask, it says where it looked.
 
 **What waits for you is at the top of the project's page**, under the message box: a question, an approval with the whole change it covers,
 Continue after a stop, or the final Accept. The conversation below only points there.

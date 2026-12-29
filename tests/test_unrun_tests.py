@@ -14,6 +14,7 @@ from rockflow import check_setup, configure, evolution
 from rockflow.core import Check, Result, Stop, check_evidence, pytest_showing_files
 from rockflow.onboarding import regression_check
 from rockflow.workspace import RUNNER
+from clean_chats import without_offers
 from test_behavior_questions import REQUEST, SHOWN, Asked, Asker
 from test_everyday_tasks import edit
 from test_verification_workflow import approval
@@ -29,6 +30,7 @@ class Unrun(Asked):
     def setUp(self):
         super().setUp()
         self.configure(ask_about_tests=False)
+        without_offers(self)
 
     def file(self, path, text):
         target = self.repo.root / path

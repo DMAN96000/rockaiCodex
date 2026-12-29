@@ -203,7 +203,9 @@ def confirmed(run):
     return [f"{row['situation']}: {row['expected']}" + (" (confirmed before)" if row.get("earlier") else "")
             for row in (run or {}).get("confirmed_behaviors") or ()] + [
                 f"{path} may change as well" for path in (run or {}).get("option_files") or ()] + [
-                f"Checks ran after your yes, without another approval, on candidate {tree[:12]}" for tree in (run or {}).get("consented_trees") or ()]
+                f"Checks ran after your yes, without another approval, on candidate {tree[:12]}" for tree in (run or {}).get("consented_trees") or ()] + [
+                "A separate review read candidate " + row["tree"][:12] + " before its checks ran. You were not asked first: " + row["summary"]
+                for row in (run or {}).get("first_run_reviews") or () if row["verdict"] == "clear"]
 
 
 def caveats(run):

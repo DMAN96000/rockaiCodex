@@ -227,13 +227,14 @@ class WorkspaceTests(unittest.TestCase):
         crash = self.new()
         self.ws.send(crash, scripted.CRASH, "Birch Large")
         blocked = self.latest(crash)
-        self.assertEqual(blocked["status"]["key"], "review_blocked")
+        self.assertEqual([(a.get("review") or {}).get("verdict") for a in blocked["run"]["attempts"]], [None, "block", None])
+        self.assertIn("Required tests did not produce passing evidence", blocked["run"]["error"])
         self.assertTrue(blocked["status"]["continuable"])
         self.ws.send(crash, "continue")
         recovered = self.latest(crash)
         self.assertEqual(recovered["status"]["key"], "stopped")
         self.assertEqual((recovered["earlier"], recovered["run"]["id"]), ([], blocked["run"]["id"]))  # The same run went on.
-        self.assertIn("Required tests did not produce passing evidence", recovered["run"]["error"])
+        self.assertGreater(recovered["run"]["model_calls"], blocked["run"]["model_calls"])
         self.assertEqual({name for _, name in scripted.LOG}, {"Birch Large"})
         self.assertIn(("review", "Birch Large"), scripted.LOG)
 

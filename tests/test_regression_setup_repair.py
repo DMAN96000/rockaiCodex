@@ -11,6 +11,7 @@ from rockflow.core import LocalRunner, Stop, load, save
 from rockflow.git import GitRepo
 from rockflow.regression_setup import RegressionSetup
 from rockflow.workspace import RUNNER, Workspace
+from clean_chats import without_offers
 from test_verification_workflow import HAS_STREAMLIT, ROOT
 from workflow_apps import AppModel, INITIATIVES as APP, create
 
@@ -225,6 +226,7 @@ class RepairDashboardTests(RepairFixture):
         self.assertEqual(list(self.ws.engine(APP["id"]).cfg.read), ["*"])
 
     def test_analysis_then_repair_then_proven_fix(self):
+        without_offers(self)
         from streamlit.testing.v1 import AppTest
         with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
             at = self.make_app(AppTest).run()
