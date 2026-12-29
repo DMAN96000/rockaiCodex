@@ -1,11 +1,55 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `4ae8cdba52f7ed90a472839d744461e77b6323a8`, tree `e8e99bdb80531d4d1782770162b05ccabe244629`. The code is `9d526c7065e6594751204a82bc191ab10f956415`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `c586642ede527fe59c25bd362620b9b01882a585`, tree `d9ca6a88fc548b832172575d5cbc5d9886016cff`. The code is `41f566cdff9c28a2adedf178680d2e07568f127d`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: waiting for review.** The version before it, `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
+- **Status: waiting for review**, together with `4ae8cdb`, which has no answer yet. The version before both, `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `4ae8cdb`: a finished candidate with fewer stops
+
+The owner met this at work: the tests passed, the review found two things that could be corrected, the run stood still, and a new chat could not take the
+work up. It is reproduced here with a fictional shop, scripted model replies and real Git, test runs, approvals and Accept.
+
+| Journey | `3d45147` (the code of `4ae8cdb`) | This version |
+| --- | --- | --- |
+| One failed test, then two findings, `corrections: 1` | stops, blocked, both findings open | corrects both by itself, tested and reviewed again, Ready |
+| A stalled run, then a new chat about it | plans from the beginning, the stalled candidate is not mentioned | offers it with both findings; on `continue` the same candidate goes to Ready without a new plan |
+| One failed test and one finding, `corrections: 4`: stops for the person | 4: one about behavior, three approvals before a test run | 4, or **1** with `review_before_first_run` on |
+
+The first two rows are `tests/test_stalled_review.py`, which runs unchanged on both versions: both tests fail there and pass here. With corrections left, a finding was already
+corrected by itself before. That part is not new.
+
+- **A, B. Corrections** (`_may_correct`): when failed tests used the corrections up, the first finding about a candidate whose checks passed gets one of its own. A second one does not,
+  and `corrections: 0` stays none.
+- **C. A new chat** (`rockflow/unfinished.py`): only its first message, only the same project, at most three changes, never silently. `continue` is a revalidation: a new run under the earlier
+  request, with every check, review and approval made again. The earlier run and chat stay as they are.
+- **D. Look first** (`rockflow/looking.py`): a question that calls data missing goes back once while files that may hold it are unread, and otherwise says where was looked.
+  **A committed SQLite file could not be read at all**, even when `local_read` named it: it was "Binary file" to RockFlow. Now it is read at the pinned revision from a temporary copy, only when
+  `local_read` names it. A model gets the schema, 25 rows, the number of rows and columns it can choose by name. It cannot send SQL, so it still runs no query of its own. A database that is not
+  approved, or an `.xlsx`, is said to be there, with what would open it. Tests: `tests/test_explorer.py`.
+- **E. `review_before_first_run`** (`rockflow/first_run.py`): **off by default and on nowhere.** Off, the settings a run records are the same as before.
+
+**Question for Dot, about E.** May a project's owner turn this on? Comment 8143916680 refused automatic approval of new code. This is meant as something else, and it does not go on
+before you clear it and the owner agrees. A candidate runs without the person only when both are clear:
+
+1. A fixed screen by the engine: an allow list for changed code, the imports of the whole file and of every project file it needs, UTF-8 only, no existing or protected test. It stops often:
+   any file that needs `os`, `pathlib` or an installed package still asks.
+2. One call of the review model on exactly that tree, apart from the implementer. It opens every changed file. An unusable or failed review is not clear.
+
+The result is bound to run, project, base, tree, difference and checks. Tests, the independent review after them and Accept are unchanged. **Its limit: it is no sandbox.** The tests run with the
+account's access, and code written to deceive can pass both. In each of four rounds our own reviewer found ways past the screen. Those reported are closed and tested, the last ones without another review. Expect more. Options: (a) clear it for disposable copies first, (b) clear it as it is, (c) keep it off until there is a real sandbox.
+My pick is (a), only for copies without credentials or live data, and (c) for everything else.
+
+**Also please look at:** wrong offers in a new chat, and business questions that are taken for a request for data. Both are recognized by words.
+
+A reviewer without part in the change read it in three rounds. Outside E: no fault of high weight, four of medium weight in the code and one in a test, all fixed. A failed `continue` could turn a question into a
+change, the look-first correction could end a run, a damaged record broke new chats, and the last call was not kept for the question. For E: the ways past the screen above. A fourth reading, of the database part, found two
+faults of high weight (one crafted file could crash a run, another could keep it counting rows without end), two of medium and four of low weight, and one more way past E's screen. All are fixed with
+tests that failed before; those fixes had no further review. The reviewer did
+not run the full suite, a real model, weekly runs or stacked candidates with E.
+
 
 ## Since `ea0fb3f`: rethink a workflow, rethink a report
 
@@ -214,8 +258,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2183 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 1977 | 0 | 207 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2240 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2032 | 0 | 209 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -230,7 +274,7 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 128
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 138
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
    purpose. For `ea0fb3f` it was rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
    exactly the tested tree. For this version only its own tests ran. Only the two locally edited files then differ from this branch.
