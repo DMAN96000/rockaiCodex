@@ -1,11 +1,60 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `c586642ede527fe59c25bd362620b9b01882a585`, tree `d9ca6a88fc548b832172575d5cbc5d9886016cff`. The code is `41f566cdff9c28a2adedf178680d2e07568f127d`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `4dfc78eef1c1b9cc01d3cea9b56a50dc10fd57b7`, tree `16dcaf98114ae9ed3af10bb17b3eef92bdb13c7b`. The code is `6c8b32bb05923ef7e35a0a8d53d8c034efeea642`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: waiting for review**, together with `4ae8cdb`, which has no answer yet. The version before both, `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
+- **Status: waiting for review.** `c586642`, the version before, was answered with "Partial, no new GO" (comments 8185716349 and 8185830860). `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `c586642`: kept work, what a plan cannot run, and a next step at every stop
+
+This answers your comments 8185716349 and 8185830860 and three gaps the owner named after reading `c586642`. `c586642` itself is unchanged. Regression rules, approvals and the
+independent review are as strict as before. `run_checks_after_yes` and `review_before_first_run` stay **off** (your answer (c)).
+
+| Before, on `c586642` | Now | Tests |
+| --- | --- | --- |
+| `continue <run ID>` in a chat found nothing or offered others; nothing listed the kept work | takes up exactly that run or says why not; the list also has the runs that cannot be checked again, with the reason and the patch export | `tests/test_kept_work.py` |
+| A plan could promise a run nothing configured can do, and nobody noticed | said before any edit, with two choices; the reviewer is told what was agreed. A missing declared input or program stops before edits too | `tests/test_plan_runs.py` |
+| Nothing could run a program of the project on its real input | one named command, on the exact approved change, shown in the approval, with a time limit and bounded output for the reviewer | `tests/test_plan_runs.py`, `OneCommand` |
+| An option whose target moved could only be asked for again | carried over when neither its files nor its evidence changed; checks, approval and review are made again | `tests/test_next_step.py` |
+| A conflicting line on the target led straight to a new implementation | stops first and names the files; nothing is made again without **rebuild it** | `AConflictIsDecidedFirst` |
+| The repeat stop did not name the finding | names it and the one step: `continue: <decision>`, which approves nothing | `TheRepeatStop` |
+| "An evaluation to prepare" was a dead end | has the message ready to send | `AnEvaluation` |
+| Correcting one of several scenarios asked about meant writing the answer to all again | `2: it should be 10` or **Correct 2** changes that one; the others stay as they were, and all are asked about again. Nothing kept counts as confirmed | `CorrectOne` in `tests/test_behavior_questions.py` |
+| A stop did not say whether the application, the setup, this host or a model reply is the cause | says so where the record shows it, and nothing where it does not | `WhereTheCauseIs` |
+| The output of a run was not there when the review's findings were corrected | the implementer gets it with the findings, bounded as for the reviewer | `test_a_correction_after_the_review_gets_the_output_too` |
+| "What it took" said that tokens were not recorded although some calls reported them | shows at least what was reported, and by how many calls | `tests/test_outcomes.py` |
+| The page had a button to all projects beside the project's name | the copy button is there now; the title RockFlow goes to all projects, by keyboard too, and says so when read out | `tests/browser_dashboard.py` |
+| "Don't rethink the report" got rethink guidance, a quoted phrase too | neither does; a direct wish still does | `WhichGuidance` |
+
+**Please also check realistic sessions of several steps**, not only the unit tests: a run that was interrupted, a review that failed, a correction that follows, a host that cannot run
+something, and a context that grows over many turns. The candidate and its evidence should survive each of them, with no safeguard looser than before.
+
+**Context and tokens are the next version, not this one.** It will be measured before and after with the seven scenarios of `example/performance/`.
+
+The known-input test uses an invented ledger of over 14,000 rows. Its total cannot be guessed from an excerpt, and the reviewer gets it from the command's own output.
+
+**Limits.**
+
+- **The command is not contained.** It has the account's access, as the project's tests do. "Read only" in a plan is no boundary. The approval says so.
+- Only the built-in local runner runs a command, only a Python file of the project, one per plan. With another runner the step counts as not covered, and the person is asked.
+- Steps are recognized by wording. One can be missed, and one can be asked about without need.
+- Missing inputs are found when a plan names them, or a check has them after an option such as `--input` or among its protected files, not when a program opens them by itself.
+- To add a check, settings are edited and the request is sent again: a run belongs to the settings it started with.
+- Whether an option still holds on a moved target is judged by the files its findings cite. A change elsewhere can still matter, so the reviewer is told the change was carried over.
+- A program that gives no result is started again only by the owner's Continue, under the same approval of the same change.
+- Scripted model and fictional projects only.
+
+A reviewer without part in the change read it twice, on fictional projects. The first reading found two faults of high weight (a plan with a run could take no further file; a decision after a stop
+ended a request with stated examples), seven of medium and seven of low weight. The second read the fixes and the later additions and found one more of high weight: free words after a stop could leave
+a proof credited for examples they had changed. Such words are now refused for a request with stated examples. Three of medium and six of low weight came with it. They are fixed with tests that failed before, except these:
+
+- A program without a result can be started again by Continue, as said above.
+- A correction sent from a field of the page is checked against its question on the page only. If the question changes in that moment, the words answer the new one, which is then shown again before anything counts.
+- "Which tasks are unfinished?" lists the kept work.
+
+The fixes after the second reading had no further review. The reviewer found no way that runs a command or a test without the approval of exactly that tree and command.
 
 ## Since `4ae8cdb`: a finished candidate with fewer stops
 
@@ -31,7 +80,7 @@ corrected by itself before. That part is not new.
   approved, or an `.xlsx`, is said to be there, with what would open it. Tests: `tests/test_explorer.py`.
 - **E. `review_before_first_run`** (`rockflow/first_run.py`): **off by default and on nowhere.** Off, the settings a run records are the same as before.
 
-**Question for Dot, about E.** May a project's owner turn this on? Comment 8143916680 refused automatic approval of new code. This is meant as something else, and it does not go on
+**Question for Dot, about E, answered in comment 8185716349: (c), it stays off.** The question was: may a project's owner turn this on? Comment 8143916680 refused automatic approval of new code. This is meant as something else, and it does not go on
 before you clear it and the owner agrees. A candidate runs without the person only when both are clear:
 
 1. A fixed screen by the engine: an allow list for changed code, the imports of the whole file and of every project file it needs, UTF-8 only, no existing or protected test. It stops often:
@@ -258,8 +307,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2240 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2032 | 0 | 209 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2316 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2104 | 0 | 213 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -274,7 +323,7 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 138
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 143
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
    purpose. For `ea0fb3f` it was rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
    exactly the tested tree. For this version only its own tests ran. Only the two locally edited files then differ from this branch.
