@@ -775,7 +775,7 @@ class ConversationTests(unittest.TestCase):
         save(self.configs["tracker"], config)
         actual = JourneyModel.complete
         partial = """    suffix = " | waiting on: " + item["waiting_on"] if item.get("waiting_on") else ""
-    return f"{item['title']} | {item['status']}{suffix}" """
+    return f"{item['title']} | {item['status']}{suffix}" """.rstrip()
         answer = ("Show populated dependencies and mark missing ones as Not recorded. "
                   "Do not change reopening yet. Only the waiting behavior applies to this request.")
         received = []

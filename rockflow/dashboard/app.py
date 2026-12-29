@@ -933,7 +933,9 @@ def main():
             st.warning("The recorded review diff is unavailable. Start a fresh request.")
             return
         command = (run.get("evidence_plan") or {}).get("command")
+        message = plan_runs.bound(message, run)
         if command:
+            key += "-" + command["digest"][:16]
             st.warning(md(plan_runs.statement(command)))
         st.button(name, key=key, type="primary", disabled=bool(taken()), on_click=start, args=(message,))
         st.caption("This is the whole change. The button covers exactly this.")

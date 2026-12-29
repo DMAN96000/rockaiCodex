@@ -9,9 +9,10 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from rockflow import plan_runs
-from rockflow.core import Stop, load
+from rockflow.core import Stop, load, save
 from rockflow.dashboard import view
 from test_behavior_questions import Asker
 from test_everyday_tasks import edit, tested
@@ -370,7 +371,6 @@ class OneCommand(Shop):
     def test_an_approval_holds_for_this_command_only(self):
         run = self.planned()
         path = self.ws.engine("shop").status_path(run["id"])
-        from rockflow.core import save
         state = load(path)
         state["plan"]["runs"][0]["command"]["args"] = ["other.txt"]
         state["plan"]["runs"][0]["inputs"] = []
@@ -379,6 +379,55 @@ class OneCommand(Shop):
         self.assertIn("test_review_tree", again, again.get("error"))
         self.assertIn("other.txt", again["question"])
         self.assertNotIn("command_run", str(again["attempts"]))
+
+    def changed(self, run):
+        """The same change with another command: the recorded plan names other.txt by now, and the first reply was sent."""
+        path = self.ws.engine("shop").status_path(run["id"])
+        state = load(path)
+        state["plan"]["runs"][0]["command"]["args"] = ["other.txt"]
+        state["plan"]["runs"][0]["inputs"] = ["other.txt"]
+        save(path, state)
+        return self.say(approval(run))
+
+    def test_a_saved_reply_cannot_approve_the_command_that_replaced_the_one_it_was_shown_with(self):
+        (self.repo.root / "other.txt").write_text("128\n")
+        self.commit("Another fictional ledger")
+        run = self.planned()
+        first = approval(run)
+        again = self.changed(run)
+        self.assertEqual(again["test_review_tree"], run["test_review_tree"])  # The change itself is the same one.
+        self.assertIn("other.txt", again["question"])
+        self.assertNotEqual(approval(again), first)
+        for stale in (first, f"Run reviewed tests {run['id']} {run['test_review_tree']}"):
+            with self.assertRaises(Stop) as refused:
+                self.say(stale)
+            self.assertIn("other.txt", str(refused.exception))
+            self.assertIn(approval(again), str(refused.exception))
+        waiting = self.ws.view(self.chat)["turns"][-1]["run"]
+        self.assertEqual((waiting["status"], waiting["test_review_tree"]), ("needs_input", run["test_review_tree"]))
+        self.assertNotIn("command_run", str(waiting["attempts"]))
+        done = self.say(approval(again))
+        self.assertEqual(done["status"], "ready", done.get("error"))
+        self.assertIn("rows added: 128", str(self.model.told("review")[-1]["planned_command"]))
+
+    def test_the_question_and_the_button_name_the_command_they_were_drawn_with(self):
+        try:
+            from streamlit.testing.v1 import AppTest
+        except ImportError:
+            self.skipTest("Streamlit is not installed")
+        (self.repo.root / "other.txt").write_text("128\n")
+        self.commit("Another fictional ledger")
+        keys = []
+        for change in (lambda: self.planned(), lambda: self.changed(run)):
+            run = change()
+            self.assertIn(approval(run), run["question"])
+            with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)}):
+                page = AppTest.from_file(str(Path(plan_runs.__file__).parent / "dashboard/app.py"), default_timeout=60)
+                page.run()
+                page.button(key="open-shop").click().run()
+            button, = [b for b in page.button if b.label == "Approve this candidate to run checks"]
+            keys.append(button.key)
+        self.assertNotEqual(*keys)
 
 
 if __name__ == "__main__":

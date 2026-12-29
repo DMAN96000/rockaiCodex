@@ -181,7 +181,7 @@ _DECLINED = re.compile(r"\b(?:no|not|never|without|skip(?:ping)?|rather\s+than|i
 # A negation that is about something else: a suggestion ("why not ...") or a fact ("there is no ... section").
 _ASIDE = re.compile(r"\b(?:why\s+not|why\s+don['’]?t\s+(?:we|you)|should\s+(?:we|I)\s+not|there\s+(?:is|are|was|were)\s+no|has\s+no|have\s+no)\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
 _NOT_ONLY = re.compile(r"\b(?:not|don['’]?t|without)\s+(?:just|only|merely|simply|(?:forget|hesitate|fail|be\s+afraid|be\s+shy)\s+to)\s+(?:\w+\s+){0,2}$", re.IGNORECASE)
-_QUOTES = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|‘[^’\n]*’|`[^`\n]*`|(?<!\w)'[^'\n]*'(?!\w)")
+QUOTES = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|‘[^’\n]*’|`[^`\n]*`|(?<!\w)'[^'\n]*'(?!\w)")
 _SOURCE_WORDS = {"automatic": "selected automatically", "keyword": "selected by keyword",
                  "explicit_user": "requested in the message", "trusted_host": "set by the host application"}
 
@@ -251,7 +251,7 @@ def arrange(names):
 def _quoted(request):
     """Whether a match lies in words the request quotes: they are what it is about, not what it asks for."""
     text = request.strip().rstrip(".!?")
-    spans = [match.span() for match in _QUOTES.finditer(request) if match[0] != text]  # Quoted as a whole, it is the request.
+    spans = [match.span() for match in QUOTES.finditer(request) if match[0] != text]  # Quoted as a whole, it is the request.
     return lambda match: any(start < match.start() and match.end() < end for start, end in spans)
 
 

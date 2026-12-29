@@ -170,6 +170,23 @@ class GitRepo:
             raise Stop("Candidate diff exceeds review budget. Split the request.", category="diff_size")
         return diff
 
+    WINDOWS = " (only its Windows line ending)"
+
+    def whitespace(self, cwd):
+        """What Git finds wrong with the staged lines themselves, "path:line: reason" each: trailing blanks, a leftover conflict marker.
+        A line whose only fault is its Windows ending says so: no edit can correct that one."""
+        found = self.git("diff", "--cached", "--check", cwd=cwd, ok=(0, 2)).decode("utf-8", "replace").split("\n")
+        found = found[:-1] if found[-1] == "" else found
+        named = re.compile(r"(.+):\d+: (?:trailing whitespace|space before tab in indent|indent with spaces|tab in indent|new blank line at EOF|leftover conflict marker).*")
+        rows = []
+        for index, line in enumerate(found):
+            if named.fullmatch(line):
+                own = found[index + 1] if index + 1 < len(found) else ""
+                if line.endswith(": trailing whitespace.") and own.startswith("+") and own.endswith("\r") and own[1:-1] == own[1:-1].rstrip():
+                    line = line[:-1] + self.WINDOWS
+                rows.append(line)
+        return rows or found
+
     def names(self, *args, **kwargs):
         return [name for name in self.output(*args, **kwargs).split("\0") if name]
 

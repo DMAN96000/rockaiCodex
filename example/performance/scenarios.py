@@ -7,6 +7,7 @@ front of it. It is the same for every engine, so two engines differ only in what
 """
 from hashlib import sha256
 import json
+import re
 import os
 from pathlib import Path
 import sys
@@ -242,6 +243,40 @@ class Corrector(Engineer):
         if role == "implement" and "edits" in reply:
             self.done = getattr(self, "done", 0) + 1
             reply["edits"] = [dict(row) for row in self.ROUNDS[min(self.done, 3) - 1]]
+        return reply
+
+
+REPORT_STEPS = 150
+REPORT_REQUEST = f"Add shop/report.py with step_0 to step_{REPORT_STEPS - 1}. Each returns its argument plus its own number."
+
+
+def report_module(wrong=()):
+    return '"""Steps of a fictional member report."""\n' + "".join(
+        f'\n\ndef step_{n}(value):\n    """Step {n} of the member report."""\n    return value + {n + (n in wrong)}\n' for n in range(REPORT_STEPS))
+
+
+REPORT_TEST = ("import unittest\n\nfrom shop import report\n\n\nclass Report(unittest.TestCase):\n" + "\n".join(
+    f"    def test_step_{n}(self):\n        self.assertEqual(report.step_{n}(1), {n + 1})\n" for n in range(REPORT_STEPS)))
+
+
+class Reporter(Engineer):
+    """Writes two long new files with three wrong steps, then corrects one step for each failed run. It goes only by what the request
+    shows: the failure names the step, and the file's own text the line. Without either it has nothing to correct."""
+
+    def reply(self, role, system, context):
+        reply = super().reply(role, system, context)
+        if role == "implement" and "edits" in reply:
+            self.done = getattr(self, "done", 0) + 1
+            if self.done == 1:
+                reply["edits"] = [edit("shop/report.py", "", report_module((7, 77, 147))), edit("tests/test_report.py", "", REPORT_TEST)]
+                return reply
+            failed = re.findall(r"FAIL: test_step_(\d+)", json.dumps(context.get("feedback")))
+            shown = "\n".join([re.sub(r"(?m)^\+", "", context.get("candidate_diff") or ""), *(
+                read.get("text", "") for page in context["observations"] for read in page["reads"] if read["path"] == "shop/report.py")])
+            line = failed and re.search(rf'"""Step {failed[0]} of the member report\."""\n    return value \+ (\d+)', shown)
+            if not line:
+                return {"question": "Which step is wrong? Neither the failure nor its line was shown."}
+            reply["edits"] = [edit("shop/report.py", line[0], line[0][:-len(line[1])] + failed[0])]
         return reply
 
 

@@ -768,6 +768,10 @@ diff is in the question; a plan whose words contain one is refused. A change wit
   asks, in the same stop, naming the exact file and why it is needed (`extra_files` in the plan reply). A yes opens those files for that run
   only; a no keeps the option's own files. Files outside the write scope and protected, hidden and probe files stay closed whatever the answer is.
 
+A request, or an answer to it, that asks in words to see the expected behavior before coding (`behaviors.previewed`) is held to it: a plan without `behaviors`
+is refused, a behavior confirmed in another request is shown again, and no implementation call is made before the yes. Without a planned test the question says
+so, and the confirmed row then requires none. The usual proof of a fix, the approval of the exact change and the independent review stay as they are.
+
 Not asked: weekly repairs, reproductions, regression setups, and runs planned by an earlier version. `"ask_about_tests": false` in the
 project configuration leaves the question out, for work nobody is there to answer; then no existing test opens by an answer either.
 The plan reply has the additional field `behaviors` and the review reply `behavior_findings`; both are described to the model in the request.
@@ -1198,7 +1202,8 @@ an empty candidate stops without a correction. A project without such a check
 stops before planning (`reproduction_unsupported`). Before anything runs
 on the candidate, the engine checks that its tree is the original plus the new
 test blobs (`GitRepo.overlay_tests`) and asks for the usual approval of that
-exact tree (`Run reviewed tests <run> <tree>`); the question says it is a
+exact tree (`Run reviewed tests <run> <tree>`, and the command's digest after it
+when the approval also covers a command of the plan); the question says it is a
 reproduction run, names the new modules and says nothing is offered for
 Accept. An approval of an earlier tree runs nothing.
 

@@ -218,6 +218,126 @@ class BeforeAnyEdit(Asked):
         self.assertIn("test_review_tree", self.say(REQUEST, Asker([FIX, SHOWN], rows=())))
 
 
+class AskedToSee(Asked):
+    """The request itself asks to see the expected behavior before any code: also when the plan adds no test."""
+    WANTED = REQUEST + " Show expected behavior before coding."
+
+    def plans(self):
+        return self.model.calls.count("plan")
+
+    def test_a_plan_without_a_behavior_is_refused_and_nothing_is_written(self):
+        run = self.say(self.WANTED, Asker([FIX], rows=[], paths=["orders.py"]))
+        self.assertNotIn("implement", self.model.calls)
+        self.assertEqual((run["status"], run.get("attempts")), ("blocked", []))
+        self.assertIn("asked to see the expected behavior", run["error"])
+
+    def test_the_corrected_plan_is_shown_and_only_a_yes_starts_the_change(self):
+        run = self.say(self.WANTED, Asker([FIX, SHOWN], rows=[[], [FREE]]))
+        self.assertEqual(run["status"], "needs_input", run.get("error"))
+        self.assertIn("Shipping is free", run["question"])
+        self.assertNotIn("implement", self.model.calls)
+        run = self.say("yes")
+        self.assertIn("test_review_tree", run, run.get("error"))  # The exact change keeps its own approval.
+        self.assertEqual(self.model.calls.count("implement"), 1)
+
+    def test_a_behavior_confirmed_in_another_request_is_shown_again(self):
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        self.yes()
+        known, = behaviors.known(self.ws.engine("shop"))
+        self.chat = self.ws.create_conversation("shop")["id"]
+        run = self.say(self.WANTED, Asker([FIX, SHOWN], rows=[{"confirmed": known["id"]}]))
+        self.assertIn("behavior_review", run, run.get("error"))
+        self.assertIn("Shipping is free", run["question"])
+        self.assertNotIn("implement", self.model.calls)
+        self.assertIn("test_review_tree", self.say("yes"))
+
+    RENAMED = edit("orders.py", "def total(lines):\n    return sum(price * count for price, count in lines)",
+                   "def total(rows):\n    return sum(price * count for price, count in rows)")
+    SAME = dict(situation="A program adds up an order", expected="The total is the same as today", example="two items of 3", value=6)
+
+    def interrupted(self, asker, replies):
+        """The implementer's first replies, by number. After those it answers as scripted."""
+        usual, left = asker.complete, list(replies)
+
+        def complete(role, system, ctx):
+            if role == "implement" and ctx["observations"] and left:
+                asker.calls.append(role)
+                return left.pop(0)
+            return usual(role, system, ctx)
+
+        asker.complete = complete
+        return asker
+
+    def test_a_change_without_a_test_is_shown_and_finishes_after_the_yes(self):
+        self.configure(corrections=2)
+        run = self.say("Rename the total's argument. Show expected behavior before coding.", Asker([self.RENAMED], rows=[self.SAME]))
+        self.assertIn("The total is the same as today", run["question"])
+        self.assertIn("No test is planned for this", run["question"])
+        self.assertNotIn("implement", self.model.calls)
+        run = self.yes()
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(self.model.calls.count("implement"), 1)
+
+    def test_a_test_that_was_planned_is_still_required(self):
+        self.configure(corrections=0)
+        run = self.say(self.WANTED, Asker([FIX], rows=[FREE], paths=["orders.py", "tests/test_limit.py"]))
+        self.assertNotIn("No test is planned", run["question"])
+        run = self.yes()
+        self.assertEqual((run["status"], run["blocker"]["code"]), ("blocked", "not_the_confirmed_behavior"), run.get("error"))
+
+    def test_words_in_an_answer_count_also_for_a_behavior_known_from_before(self):
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        self.yes()
+        known, = behaviors.known(self.ws.engine("shop"))
+        self.chat = self.ws.create_conversation("shop")["id"]
+        self.say(REQUEST, self.interrupted(Asker([FIX, SHOWN], rows=[{"confirmed": known["id"]}]), [{"question": "Should it be 50 or more?"}]))
+        before = self.model.calls.count("implement")
+        run = self.say("50 or more. Show me the expected behavior before coding.")
+        self.assertIn("behavior_review", run, run.get("error"))
+        self.assertEqual(self.model.calls.count("implement"), before)
+
+    def test_words_in_an_answer_count_when_a_part_is_already_staged(self):
+        part = dict(summary="Part", edits=[self.RENAMED], more_edits=True)
+        self.say("Rename the total's argument.", self.interrupted(Asker([self.RENAMED], rows=[[], [self.SAME]], paths=["orders.py", "page.py"]), [
+            part, {"question": "And the page?"}]))
+        before = self.model.calls.count("implement")
+        run = self.say("Only the total. Show me the expected behavior before coding.")
+        self.assertIn("behavior_review", run, run.get("error"))
+        self.assertEqual(self.model.calls.count("implement"), before)
+        self.assertIn("+def total(rows)", self.ws.diff("shop", run["id"]))  # What was staged is kept.
+
+    def test_a_confirmed_behavior_that_is_shown_again_stays_in_the_project(self):
+        self.say(REQUEST, Asker([FIX, SHOWN]))
+        self.accept(self.yes())
+        known, = behaviors.known(self.ws.engine("shop"))
+        self.chat = self.ws.create_conversation("shop")["id"]
+        run = self.say("Test it once more for the page. Show expected behavior before coding.", Asker([self.RENAMED, tested("again", "orders", "self.assertEqual(orders.shipping(50), 0)")], rows=[{"confirmed": known["id"]}]))
+        self.assertIn("behavior_review", run, run.get("error"))
+        self.say("yes")
+        self.say("abandon")
+        self.assertEqual([row["in_project"] for row in behaviors.known(self.ws.engine("shop"))], [known["in_project"]])
+        self.assertTrue(known["in_project"])
+
+    def test_which_words_ask_for_it(self):
+        for words in ("Show expected behavior before coding.", "Before you change anything, tell me what should happen.",
+                      "First show me the expected results.", "Please list the scenarios before you implement it.",
+                      "Let me confirm the expected behaviour before any edits.", "I want to see what will happen before you start.",
+                      "I'd like to see the expected behavior before you code.", "Do not code until I have confirmed the expected behavior.",
+                      "Do not code yet please show me the expected behavior first.", "Show the expected behavior prior to coding.",
+                      "Before coding, show me how it should behave.", "Show me the expected behavior, e.g. for 50, before coding.",
+                      "Show me the expected\nbehavior before coding.", "Show expected behavior. Then code."):
+            self.assertTrue(behaviors.previewed(REQUEST + " " + words), words)
+        for words in ("", "Do not show the expected behavior before coding.", "Don't show me what will happen first, just do it.",
+                      "Before you change anything, do not show me the expected behavior.",
+                      "The button text is “Show expected behavior before coding”.", "Show the total before the tax.",
+                      "Show the expected delivery date first.", "On the search page, show new results first.",
+                      "Give the expected result first in the error message.", "Confirm the new results before writing them to the file.",
+                      "In the diff table, show the expected results before the change column.",
+                      "The confirm dialog must explain what will happen before changing the plan.",
+                      "Before the change is saved, show the new results in the preview."):
+            self.assertFalse(behaviors.previewed(REQUEST + " " + words), words)
+
+
 class ChecksAfterAYes(Asked):
     """With the project's own setting. BeforeAnyEdit shows what happens without it."""
 

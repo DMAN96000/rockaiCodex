@@ -186,6 +186,29 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(self.repo.head("main"), ready["commit"])
         self.assertIn("Already accepted", self.cli("accept", "--commit", ready["commit"]))
 
+    def test_a_part_supplied_for_an_earlier_answer_is_no_reading_of_the_change(self):
+        """The change is on the last of 2,502 lines. What RockFlow supplies of the file for the earlier answer ends long before."""
+        self.register_boundary_check()
+        rules = self.repo.root / "rules.py"
+        rules.write_text("def rejected(value):\n" + "    # long unchanged implementation detail\n" * 2500 + "    return value < 1\n")
+        self.repo.git("commit", "-am", "A long function")
+        self.cli("talk", "Analysis only. Investigate the boundary.")
+        self.cli("talk", "Implement recommendation 2")
+        usual, calls = self.model.complete, []
+
+        def explain(role, system, ctx):
+            if role == "analysis":
+                calls.append(ctx)
+                if "Inspect relevant" in ctx.get("response_error", ""):
+                    return {"inspect": {"reads": [{"path": "rules.py", "start": 2500, "lines": 4}]}}
+            return usual(role, system, ctx)
+
+        with patch.object(self.model, "complete", explain):
+            self.cli("talk", "Explain what changed and whether the tests prove the fix")
+        self.assertTrue(calls[0]["patch_requires_read"])
+        self.assertIn("Inspect relevant source", calls[1]["response_error"])
+        self.assertIn("return value < 0", str(calls[-1]["observations"]))
+
     def test_large_function_context_requires_a_changed_file_read(self):
         self.register_boundary_check()
         rules = self.repo.root / "rules.py"

@@ -8,11 +8,12 @@ import json
 import sys
 import unittest
 
-from rockflow.core import LocalRunner, Settings, Stop
-from rockflow.engine import Engine
+from rockflow.core import LocalRunner, Record, Settings, Stop
+from rockflow.engine import Engine, _failing
 from rockflow.subprocess_adapter import SubprocessModel
 from rockflow.troubleshooting import bundle
-from test_deadline_recovery import BIG, CSS, FONT, PLANNED, Recovery, Steps, delivered, edits, reads
+from rockflow.ui_observations import for_model
+from test_deadline_recovery import BIG, CSS, FONT, PASS, PLANNED, Recovery, Steps, delivered, edits, reads
 from test_transient_recovery import ADAPTER
 
 A, B = "web/background_a.txt", "web/background_b.txt"
@@ -278,6 +279,178 @@ class KnownEvidence(Recovery):
         self.assertLess(len(json.dumps(first["observations"])), 13000)
         self.assertIn("web/site.css", delivered(first))
         self.assertTrue(first["supplied_reads_left_out"])
+
+
+class NewFiles(Recovery):
+    """A file the change adds is sent once to the implementer who corrects it: as itself, or in the diff when it is long."""
+    NOTES, LONG = "web/added.css", "web/long.css"
+
+    class Asking(Steps):
+        def complete(self, role, system, context):
+            if role == "plan" and context["observations"]:
+                super().complete(role, system, context)
+                return dict(PLANNED, paths=["web/site.css", NewFiles.NOTES, NewFiles.LONG])
+            step = super().complete(role, system, context)
+            return step(context) if callable(step) else step
+
+    def corrected(self, *added):
+        def approve(context):
+            return {"verdict": "pass", "summary": "Right now.", "findings": [], "assessments": [
+                {"id": item["id"], "resolved": True, "evidence": "It reads 17px."} for item in context["blocking_findings"]]}
+
+        self.scripted = self.Asking
+        blocked = {"verdict": "block", "summary": "One value is wrong.", "findings": [{"path": "web/site.css", "issue": "Use 17px."}]}
+        state = self.start([edits(FONT, *({"path": path, "old": "", "new": text} for path, text in added)),
+                            edits(dict(FONT, old="font-size: 16px", new="font-size: 17px"))], review=[blocked, approve], corrections=1)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        return self.model.contexts("implement")[1], self.model.contexts("review")
+
+    def test_a_short_new_file_is_sent_as_itself_and_not_in_the_diff(self):
+        context, reviews = self.corrected((self.NOTES, ".added { margin: 3px; }\n"))
+        self.assertEqual(json.dumps(context).count(".added { margin: 3px; }"), 1)
+        self.assertIn(self.NOTES, delivered(context))
+        self.assertEqual(context["candidate_diff_leaves_out"]["files"], [self.NOTES])
+        self.assertIn("+.summary { font-size: 16px; }", context["candidate_diff"])  # A changed file keeps its diff.
+        for review in reviews:  # The reviewer still sees the whole change.
+            self.assertIn("+.added { margin: 3px; }", review["diff"])
+            self.assertNotIn("candidate_diff_leaves_out", review)
+
+    def test_a_long_new_file_is_sent_whole_in_the_diff_and_not_in_part_beside_it(self):
+        context, _ = self.corrected((self.LONG, "".join(f".row-{n} {{ margin: 0; }}\n" for n in range(300))))
+        self.assertNotIn(self.LONG, delivered(context))
+        self.assertNotIn("candidate_diff_leaves_out", context)
+        self.assertIn("+.row-299 { margin: 0; }", context["candidate_diff"])
+        self.assertEqual(json.dumps(context).count(".row-7 {"), 1)
+
+
+    def test_a_long_new_file_in_the_diff_counts_as_read(self):
+        """The plan rests on a search alone and names only the new file, so nothing else is supplied."""
+        class Searching(self.Asking):
+            def complete(self, role, system, context):
+                reply = super().complete(role, system, context)
+                if role == "plan":
+                    return dict(PLANNED, paths=[NewFiles.LONG]) if context["observations"] else {"inspect": {"queries": ["font-size"]}}
+                return reply
+
+        self.scripted = Searching
+        new = {"path": self.LONG, "old": "", "new": "".join(f".row-{n} {{ margin: 0; }}\n" for n in range(300))}
+        blocked = {"verdict": "block", "summary": "Row 7.", "findings": [{"path": self.LONG, "issue": "Row 7 needs 1px."}]}
+        passed = dict(PASS, assessments=[{"id": "F1", "resolved": True, "evidence": "It is 1px."}])
+        state = self.start([reads("web/site.css"), edits(new), edits({"path": self.LONG, "old": ".row-7 { margin: 0; }", "new": ".row-7 { margin: 1px; }"})],
+                           review=[blocked, passed], corrections=1)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual(self.model.contexts("implement")[-1]["candidate_diff_holds"]["files"], [self.LONG])
+
+
+class UntidyLines(Recovery):
+    """Git refuses a stray blank at the end of a line or file. That slip was found last, after checks and review, and lost the change."""
+
+    def test_the_implementer_corrects_the_named_lines_before_anything_runs_and_it_takes_no_correction(self):
+        stray = {"path": "web/site.css", "old": ".total { margin: 0; }\n", "new": ".total { margin: 1px; }  \n"}
+        tidy = {"path": "web/site.css", "old": ".total { margin: 1px; }  \n", "new": ".total { margin: 1px; }\n"}
+        state = self.start([edits(stray), edits(tidy)], corrections=1)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        self.assertEqual((len(state["attempts"]), len(self.model.contexts("review"))), (1, 1))
+        told = self.model.contexts("implement")[1]["feedback"]["edit_error"]
+        self.assertIn("web/site.css:2: trailing whitespace", told)
+
+    def test_the_same_lines_again_stop_the_run_unreviewed_with_the_work_kept(self):
+        stray = {"path": "web/site.css", "old": ".total { margin: 0; }\n", "new": ".total { margin: 1px; }  \n"}
+        other = {"path": "web/site.css", "old": "font-size: 14px", "new": "font-size: 15px"}
+        tidy = {"path": "web/site.css", "old": ".total { margin: 1px; }  \n", "new": ".total { margin: 1px; }\n"}
+        state = self.start([edits(stray), edits(other), edits(tidy)], corrections=1)
+        self.assertEqual((state["status"], state["blocker"]["code"]), ("blocked", "untidy_lines"), state.get("error"))
+        self.assertIn("web/site.css:2: trailing whitespace", state["error"])
+        self.assertEqual(self.model.contexts("review"), [])
+        done = self.engine.resume_blocked(state["id"])
+        self.assertEqual(done["status"], "ready", done.get("error"))
+        self.assertEqual(len(self.model.contexts("review")), 1)
+
+
+    def test_without_a_correction_left_the_finished_change_stops_with_the_lines_named(self):
+        stray = {"path": "web/site.css", "old": ".total { margin: 0; }\n", "new": ".total { margin: 1px; }  \n"}
+        tidy = {"path": "web/site.css", "old": ".total { margin: 1px; }  \n", "new": ".total { margin: 1px; }\n"}
+        state = self.start([edits(stray), edits(tidy)], review=[PASS, PASS], corrections=0)
+        self.assertEqual((state["status"], state["blocker"]["code"]), ("blocked", "untidy_lines"), state.get("error"))
+        self.assertIn("web/site.css:2: trailing whitespace", state["error"])
+        self.assertNotIn("nothing was run on it", state["error"])
+        done = self.engine.resume_blocked(state["id"])
+        self.assertEqual(done["status"], "ready", done.get("error"))
+        self.assertEqual(len(self.model.contexts("review")), 2)  # What was corrected is reviewed again.
+
+
+    def test_the_lines_are_still_named_when_the_correction_could_not_be_applied(self):
+        stray = {"path": "web/site.css", "old": ".total { margin: 0; }\n", "new": ".total { margin: 1px; }  \n"}
+        unmatched = {"path": "web/site.css", "old": ".total { margin: 1px; }\nnope", "new": "x"}
+        tidy = {"path": "web/site.css", "old": ".total { margin: 1px; }  \n", "new": ".total { margin: 1px; }\n"}
+        state = self.start([edits(stray), edits(unmatched), edits(tidy)], corrections=2)
+        self.assertEqual(state["status"], "ready", state.get("error"))
+        told = self.model.contexts("implement")[2]["feedback"]
+        self.assertIn("one unique match", told["edit_error"])
+        self.assertIn("web/site.css:2: trailing whitespace", told["still_to_correct"])
+
+    def test_the_pass_opened_by_the_owners_answer_is_not_used_up(self):
+        def block(issue, *resolved):
+            return {"verdict": "block", "summary": "Not yet.", "findings": [{"path": "web/site.css", "issue": issue}], **(
+                {"assessments": [{"id": item, "resolved": True, "evidence": "It is fixed."} for item in resolved]} if resolved else {})}
+
+        stray = {"path": "web/site.css", "old": ".total { margin: 0; }\n", "new": ".total { margin: 1px; }  \n"}
+        tidy = {"path": "web/site.css", "old": ".total { margin: 1px; }  \n", "new": ".total { margin: 1px; }\n"}
+        passed = dict(PASS, assessments=[{"id": item, "resolved": True, "evidence": "It is fixed."} for item in ("F1", "F2")])
+        state = self.start([edits(FONT), edits(dict(FONT, old="16px", new="17px")), edits(stray), edits(tidy)],
+                           review=[block("One."), block("Two.", "F1"), passed], corrections=1)
+        self.assertEqual(state["status"], "blocked")
+        record = Record(self.engine.status_path(state["id"]).parent, state)
+        state.update(clarified_correction=True, verify_checkpoint=False, status="running")  # As after an answered test conflict.
+        done = self.engine._advance(record, self.engine.repository(self.engine.cfg.repo, record))
+        self.assertEqual(done["status"], "ready", done.get("error"))
+
+    def test_windows_line_endings_are_named_as_the_cause_and_not_asked_of_the_implementer(self):
+        (self.root / "app/web/site.css").write_bytes(CSS.replace("\n", "\r\n").encode())
+        self.repo.git("commit", "-am", "Windows line endings")
+        state = self.start([edits(FONT)], corrections=1)
+        self.assertEqual((state["status"], state["blocker"]["code"]), ("blocked", "untidy_lines"))
+        self.assertIn("core.whitespace cr-at-eol", state["error"])
+        self.assertEqual(len(self.model.contexts("implement")), 1)
+        self.repo.git("config", "core.whitespace", "cr-at-eol")
+        done = self.engine.resume_blocked(state["id"])
+        self.assertEqual(done["status"], "ready", done.get("error"))
+        self.assertEqual(len(self.model.contexts("implement")), 1)
+
+    def test_lines_are_found_in_a_file_whose_name_starts_like_a_diff_line(self):
+        for name in ("+page.css", "-page.css", " page.css"):
+            (self.root / "app" / name).write_text("a  \n")
+        self.repo.git("add", "-A")
+        self.assertEqual(self.repo.whitespace(self.root / "app"), [f"{name}:1: trailing whitespace." for name in (" page.css", "+page.css", "-page.css")])
+
+
+class FailedRuns(unittest.TestCase):
+    def test_a_failed_run_is_given_without_the_list_of_tests_that_passed(self):
+        listed = "".join(f"test_{n} (test_a.T.test_{n}) ... ok\n" for n in range(90))
+        documented = "test_doc (test_a.T.test_doc)\nSays what it does. ... ok\n"
+        failing = ("test_bad (test_a.T.test_bad) ... FAIL\ntest_err (test_a.T.test_err)\nIt has a text. ... ERROR\n"
+                   "test_not (test_a.T.test_not) ... skipped 'later'\nprinted by the project ... ok\n\nFAIL: test_bad\nAssertionError: 9 != 8\n")
+        self.assertEqual(_failing(listed + documented + failing), "[90 passing tests are not listed]\n" + documented + failing)
+        # A test that prints such words and then fails keeps its own lines, and is not counted as passed.
+        printed = "test_disk (test_a.T.test_disk)\nIt saves. ... checking disk ... ok\nFAIL\n"
+        self.assertEqual(_failing(listed + printed), "[90 passing tests are not listed]\n" + printed)
+        pytest = "".join(f"tests/test_a.py::test_{n} PASSED   [ 1%]\n" for n in range(9)) + "tests/test_a.py::test_x FAILED [ 9%]\n"
+        self.assertEqual(_failing(pytest), "[9 passing tests are not listed]\ntests/test_a.py::test_x FAILED [ 9%]\n")
+        self.assertEqual(_failing(failing), failing)
+
+    def test_cases_with_one_outcome_are_listed_under_it_once_and_none_is_lost(self):
+        alike = {f"tests/test_a.py::T.test_{n}": {"baseline": "not_reported", "candidate": "ok"} for n in range(12)}
+        odd = {"tests/test_a.py::T.test_new": {"baseline": "ERROR", "candidate": "ok", "candidate_only": ["total"]},
+               "tests/test_a.py::T.test_red": {"baseline": "FAIL", "candidate": "ok"}}
+        proof = {"status": "demonstrated", "runs": [{"check": "c", "module": "tests/test_a.py", "cases": {**alike, **odd}}]}
+        (run,) = for_model(proof)["runs"]
+        self.assertEqual(run["cases"], {"tests/test_a.py::T.test_new": odd["tests/test_a.py::T.test_new"]})
+        self.assertEqual([(row["baseline"], row["candidate"], row["count"], len(row["tests"])) for row in run["cases_with_one_outcome"]],
+                         [("not_reported", "ok", 12, 12), ("FAIL", "ok", 1, 1)])
+        self.assertEqual(run["cases_with_one_outcome"][1]["tests"], ["T.test_red"])
+        self.assertEqual(len(proof["runs"][0]["cases"]), 14)  # The record is not touched.
+        few = {"runs": [{"module": "m", "cases": dict(list(alike.items())[:3])}]}
+        self.assertEqual(for_model(few), few)
 
 
 class Measured(Recovery):

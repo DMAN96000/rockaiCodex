@@ -559,10 +559,28 @@ def checklist(rows):
 MODEL_VIEW = 600
 
 
+def _grouped(run):
+    alike, rest = {}, {}
+    for label, case in (run.get("cases") or {}).items():
+        if set(case) == {"baseline", "candidate"}:
+            alike.setdefault((case["baseline"], case["candidate"]), []).append(label)
+        else:
+            rest[label] = case
+    if max(map(len, alike.values()), default=0) < 8:
+        return run
+    prefix = f"{run.get('module')}::"
+    return dict(run, cases=rest, cases_with_one_outcome=[
+        dict(baseline=before, candidate=after, count=len(names),
+             tests=[name[len(prefix):] if name.startswith(prefix) else name for name in names])
+        for (before, after), names in alike.items()])
+
+
 def for_model(proof):
     """The proof as a model is given it: a displayed or expected value longer than a short view is cut to that view
     and its length. The complete values stay in the run record, where the engine compared them, and whether each
-    displayed value equals the expected one is said beside it."""
+    displayed value equals the expected one is said beside it. Many cases with one and the same outcome are listed under it once."""
+    if isinstance(proof, dict) and isinstance(proof.get("runs"), list):
+        proof = dict(proof, runs=[_grouped(run) for run in proof["runs"]])
     seen = proof.get("ui_behavior") if isinstance(proof, dict) else None
     if not isinstance(seen, dict) or not isinstance(seen.get("observations"), dict):
         return proof

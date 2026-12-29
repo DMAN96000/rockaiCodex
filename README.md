@@ -274,10 +274,13 @@ Ask **what is unfinished?** for the list of kept changes with their run numbers,
 what still works, such as exporting the patch. **continue <run number>** takes up exactly that run in any chat of the project, or says why it
 cannot. It never falls back to another one.
 
+**Ask to see it first.** With a sentence such as "Show me the expected behavior before coding", RockFlow shows what should happen, with an example, and
+starts only after your yes, also when the change needs no test. The question says when no test is planned.
+
 **A step nothing can run is said before any edit.** When the plan needs something run that no configured check covers, RockFlow asks whether you want to
 add a check or go on without it, and tells the reviewer what you agreed. A plan may also ask for **one command** on a Python file of the project. You see it with the
 exact change, and it runs once, only after you approve both, with a time limit. **It runs with your account's access**: RockFlow does not
-contain it, so read it as you would before running it yourself. Its output stays in the run's own folder, and the reviewer gets a bounded part.
+contain it, so read it as you would before running it yourself. The approval names that exact command: a saved reply or an old button for another one is refused. Its output stays in the run's own folder, and the reviewer gets a bounded part.
 
 **A stop names the next step.** When the same failure would only repeat, it names the finding and takes your decision: **continue: <what should
 happen>**. The implementer and the reviewer both get your words. They approve nothing. A request that states exact calls and results takes **revise:** and

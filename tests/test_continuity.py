@@ -681,6 +681,35 @@ class EngineFollowUpTests(unittest.TestCase):
                 self.assertIn("read just now", only["supplied_reads"])
                 self.assertNotIn("read_before_answering", only)
 
+    def test_a_request_that_goes_on_with_a_whole_answer_starts_with_all_its_findings_rest_on(self):
+        """Asked again without naming an item: the files are given at once instead of being searched for once more."""
+        self.model.reads = ["tally.py"]
+        self.advance("tally.py")
+        before = len(self.model.analyses())
+        state = self.follow("Say the same once more in plain words.")
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        first = self.model.analyses()[before]
+        cited = {path for finding in self.review["analysis"]["findings"] for path in finding["evidence"]}
+        given = [read for page in first["observations"] for read in page["reads"]]
+        self.assertEqual({read["path"] for read in given}, cited)
+        self.assertEqual(len(given), len(cited))
+        self.assertTrue(any("# A later edit." in read["text"] for read in given))  # Read now, not remembered.
+
+    def test_a_request_tried_again_is_not_supplied_twice_with_the_same_part(self):
+        words = "Say the same once more in plain words."
+
+        def down(context):
+            raise Stop("The fictional provider is down", category="model")
+
+        self.model.replies[words] = down
+        state, before = self.follow(words), len(self.model.analyses())
+        for _ in range(3):
+            state = self.engine.retry(state["id"])
+        for context in self.model.analyses()[before:]:
+            given = [(read["path"], read["start"]) for page in context["observations"] for read in page["reads"]]
+            self.assertEqual(sorted(given), sorted(set(given)))
+            self.assertEqual({path for path, _ in given}, {path for finding in self.review["analysis"]["findings"] for path in finding["evidence"]})
+
     def test_a_long_file_supplied_in_part_supports_a_change_as_if_the_model_had_read_it(self):
         """The model is told not to ask again, so what it was given has to count."""
         with (self.settings.repo / "tally.py").open("a") as out:

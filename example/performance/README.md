@@ -1,6 +1,6 @@
 # Development performance
 
-One command measures how much work RockFlow does to finish eleven fixed development tasks:
+One command measures how much work RockFlow does to finish thirteen fixed development tasks:
 
 ```
 python example/performance/benchmark.py --json after.json
@@ -21,6 +21,8 @@ python example/performance/benchmark.py --compare before.json after.json
 | B09 | The same with a suite twice as long as its time limit, on one worker | As B01, after eight Continues at most |
 | B10 | Two wrong attempts, then the right one, with a 40-second suite, on one worker | As B01 |
 | B11 | A second change after the first was accepted, with a 40-second suite | Both as B01, and the second ran the whole suite on its own files |
+| B12 | A chat that comes back to the question of its first answer after a follow-up | Every answer has its findings and their stated limits |
+| B13 | Two long new files with three wrong places, corrected one failed run at a time | The commit's functions are called; the tests pass |
 
 The engineer is a script, the same for both versions (`scenarios.py`). Like a model it remembers nothing between calls:
 it asks for what the request in front of it lacks. So a difference between two versions comes from what they send and
@@ -50,6 +52,6 @@ python example/performance/benchmark.py --live my-model.json --only B01,B03 --js
 
 `my-model.json` stays outside the repository and names your own adapter, as a project's settings do:
 `{"adapter": "module:factory", "model_options": {...}}`. Put its folder on `PYTHONPATH`. This sends the fictional projects
-to that model and may cost money, so it happens only with this option. B05, B07 and B10 stage their failures and stay scripted.
+to that model and may cost money, so it happens only with this option. B05, B07, B10 and B13 stage their failures and stay scripted.
 In B03 a real model may word its findings freely; it must cite both places the problem is in. Results of a real model
 vary: repeat them, and compare versions with the same model only.

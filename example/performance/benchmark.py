@@ -18,17 +18,24 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-NAMES = ("B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11")
-SCRIPTED = ("B05", "B07", "B10")  # An interruption, a provider's limits and wrong attempts are staged: no real model.
+NAMES = ("B01", "B02", "B03", "B04", "B05", "B06", "B07", "B08", "B09", "B10", "B11", "B12", "B13")
+SCRIPTED = ("B05", "B07", "B10", "B13")  # An interruption, a provider's limits and wrong attempts are staged: no real model.
 TITLES = {"B01": "Small change in one file", "B02": "Small change in a large repository",
           "B03": "Investigation of several steps, and a follow-up", "B04": "Two projects at the same time",
           "B05": "Candidate kept through an interrupted check", "B06": "Rendered page changed and measured",
           "B07": "Context, output, rate and time limits", "B08": "Small change in a project with a long suite",
           "B09": "A suite longer than its time limit", "B10": "Two wrong attempts before the right one, long suite",
-          "B11": "A second change after the first was accepted, long suite"}
+          "B11": "A second change after the first was accepted, long suite",
+          "B12": "A chat that comes back to its earlier answers", "B13": "Three corrections of a large new file"}
 
 
 # ------------------------------------------------------------------ running one scenario (in the engine under test)
+def approval(state):
+    """The exact reply its question shows: the change, and a command of the plan when one is shown with it."""
+    command = (state.get("evidence_plan") or {}).get("command") or {}
+    return " ".join(filter(None, ("Run reviewed tests", state.get("id"), state.get("test_review_tree"), command.get("digest"))))
+
+
 class Bench:
     def __init__(self, root):
         import scenarios
@@ -50,7 +57,7 @@ class Bench:
             if not state.get("test_review_tree") or state["status"] in ("ready", "blocked"):
                 break
             _, state = self.talk(self.root / "chats" / chat).send(
-                f"Run reviewed tests {state['id']} {state['test_review_tree']}", config)
+                approval(state), config)
         return state
 
     def judge(self, name, passed, note=""):
@@ -164,7 +171,7 @@ def b04(b):
             view = ws.view(chats[name])
             state = (view["turns"][-1]["run"] if view["turns"] else None) or {}
             last[name] = state
-            review = f"Run reviewed tests {state.get('id')} {state.get('test_review_tree')}"
+            review = approval(state)
             if not view["live"] and state.get("test_review_tree") and state["status"] not in ("ready", "blocked", "running") and (
                     name, review) not in asked and (name, review) not in waiting:
                 waiting.append((name, review))
@@ -320,6 +327,32 @@ def b11(b):
                 len(second["attempts"][-1]["checks"][0]["unittest_outcomes"]) == 11, second["attempts"][-1]["checks"][0])
 
 
+def b12(b):
+    """The question, a follow-up on one finding, then the question again: what was found is not to be searched for anew."""
+    files, trail = b.s.ledger()
+    config = b.project("again", files, b.s.Engineer(b.meter, action="analysis", trail=trail, answer=b.s.ledger_answer("")))
+    for number, message in enumerate((b.s.LEDGER_QUESTION, b.s.LEDGER_FOLLOW, b.s.LEDGER_QUESTION), 1):
+        state = b.send("again", message, config)
+        found = (state.get("analysis") or {}).get("findings") or []
+        cited = {path for finding in found for path in finding["evidence"]}
+        b.judge(f"answer {number} cites both places the rate is applied", {"ledger/part_0.py", "ledger/part_4.py"} <= cited, state.get("error"))
+        if b.s.LIVE not in os.environ:  # A real model words and splits its findings as it likes.
+            b.judge(f"answer {number} complete", len(found) == (1 if number == 2 else 2), state.get("error"))
+        b.judge(f"answer {number} keeps its limits", bool(found) and all(finding["qualification"] for finding in found))
+
+
+def b13(b):
+    from rockflow.git import GitRepo
+    config = b.project("report", b.s.DISCOUNT_FILES, b.s.Reporter(
+        b.meter, trail=[({"path": "shop/prices.py"}, "def discount", True)],
+        plan=b.s.plan("Add the member report", "shop/report.py", "tests/test_report.py")), corrections=4)
+    state = b.send("report", b.s.REPORT_REQUEST, config)
+    b.judge("the report is ready", state["status"] == "ready", state.get("error"))
+    if state.get("commit"):
+        b.judge("every step adds its number", b.s.evaluates(GitRepo(b.root / "report"), state["commit"], "shop/report.py",
+                                                            "[step_0(1), step_7(1), step_77(1), step_147(1)]", [1, 8, 78, 148]))
+
+
 class Unavailable(Exception):
     pass
 
@@ -438,7 +471,7 @@ def main(argv=None):
     parser.add_argument("--fixed-tests", action="store_true", help="Also run the agreed tests by name.")
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     parser.add_argument("--live", type=Path, metavar="FILE", help="Use the real model this JSON file names, as {adapter, "
-                        "model_options}. It sends the fictional projects to that model and may cost money. Not for B05, B07 and B10.")
+                        "model_options}. It sends the fictional projects to that model and may cost money. Not for B05, B07, B10 and B13.")
     parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.worker:

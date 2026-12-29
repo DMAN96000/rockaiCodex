@@ -32,7 +32,8 @@ HAS_STREAMLIT = importlib.util.find_spec("streamlit") is not None
 
 
 def approval(run):
-    return f"Run reviewed tests {run['id']} {run['test_review_tree']}"
+    command = (run.get("evidence_plan") or {}).get("command")  # Named in the approval when one was shown with it.
+    return f"Run reviewed tests {run['id']} {run['test_review_tree']}" + (f" {command['digest']}" if command else "")
 
 
 class Project:

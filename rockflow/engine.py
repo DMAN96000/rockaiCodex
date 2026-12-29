@@ -126,6 +126,18 @@ def _definition(check):
     return found
 
 
+_PASSING = re.compile(r"^(?:\w+ \([\w.]+\) \.\.\. ok|\S+::\S+ PASSED\b[^\n]*)\n", re.M)
+
+
+UNTIDY, TIDY = "Git refuses these lines of the change: ", "Continue asks the implementer to correct these lines."
+
+
+def _failing(output):
+    """A failed run's output for a model, without the list of tests that passed: it would push the failures out of a bounded part."""
+    rest, passed = _PASSING.subn("", output)
+    return f"[{passed} passing tests are not listed]\n" + rest if passed > 3 else output
+
+
 def _tail(output):
     return output if len(output) <= 14000 else "[earlier output omitted]\n" + output[-14000:].partition("\n")[2]
 
@@ -319,6 +331,7 @@ class Engine:
         self.retirable = self.retired = frozenset()  # Existing tests RockFlow may, and did, retire with removed code.
         self.expectation_paths = set()  # Protected tests whose one pinned expectation a request contradicts, per run advanced.
         self.asking = False  # Whether this run asks what its tests should check (rockflow.behaviors), per run advanced.
+        self.preview = False  # Whether the owner asked to see the expected behavior before any code, and did not yet.
         self.looking = None  # Files staged by hand that a pass only asks about: could a plan name them?
         self.unopenable = None  # A row of rockflow.behaviors -> why no answer opens the test it names, or "".
         self.confirmed = ()  # The behaviors confirmed for this project, as given to its planner.
@@ -849,6 +862,8 @@ class Engine:
             for read in page["reads"]:
                 if read["path"] in context.get("read_before_answering", ()) and "text" in read and (read["excerpt_truncated"] or read["start"] > 1 or "column" in read):
                     supplied.setdefault(id(page), set()).add(read["path"])
+                if context.get("patch_requires_read") and "text" in read and (read["excerpt_truncated"] or read["start"] > 1 or "column" in read):
+                    supplied.setdefault(id(page), set()).add(read["path"])  # The change can lie outside that part.
         replaced = []  # (observation, page, place, excerpt): the page's excerpt is not sent while the observation is.
         sent = {}  # Excerpts an earlier call of this request carried.
         dropped = {}  # Excerpts left out for space, until they are delivered again.
@@ -860,7 +875,7 @@ class Engine:
         advertised = set()
         continuation = {}
         omitted = 0
-        delivered_paths = set(context.get("candidate_patch_paths", ()))
+        delivered_paths = {*context.get("candidate_patch_paths", ()), *(context.get("candidate_diff_holds") or {}).get("files", ())}
         reads = set()  # Files read in this role, as opposed to files a search only matched.
         refused = set()  # Files a read was asked for and the engine could not deliver at all (too large, not text).
         patch_requires_read = context.get("patch_requires_read", False)
@@ -970,7 +985,8 @@ class Engine:
                 released -= read_paths
                 refused.update(item["path"] for item in page["reads"] if "error" in item and "total_lines" not in item)
                 if context.get("candidate_patch_paths"):
-                    if read_paths.intersection(context["candidate_patch_paths"]):
+                    own = read_paths - supplied.get(id(page), set()) if patch_requires_read else read_paths
+                    if own.intersection(context["candidate_patch_paths"]):
                         delivered_source = True
                 else:
                     for matches in page["matches"].values():
@@ -1430,6 +1446,9 @@ class Engine:
             closed = self.unopenable(row)
             if closed:
                 raise Stop(closed, category="policy")
+        if self.preview and not rows:
+            raise Stop("The project owner asked to see the expected behavior before any code. Return behaviors, one row per behavior this "
+                       "change gives the program, also when no test is planned, or a question about what should happen")
         tests = self._states_tests(paths)
         if tests and not rows and not self.project_tests.issuperset(tests):
             raise Stop("The plan adds or changes tests (" + ", ".join(tests[:8]) + ") without saying what they will check. "
@@ -1438,7 +1457,8 @@ class Engine:
     def _behavior_context(self):
         if not self.asking:
             return {"planned_runs": {"instructions": plan_runs.INSTRUCTIONS}}
-        return {"planned_runs": {"instructions": plan_runs.INSTRUCTIONS}, "test_questions": {"instructions": behaviors.INSTRUCTIONS, "confirmed_behaviors": behaviors.given(self)},
+        return {"planned_runs": {"instructions": plan_runs.INSTRUCTIONS}, "test_questions": {"instructions": behaviors.INSTRUCTIONS, "confirmed_behaviors": behaviors.given(self),
+                                   **({"asked_to_see": "The owner asked to see the expected behavior before any code: return behaviors also when no test is planned."} if self.preview else {})},
                 **({"left_as_they_are": {"behaviors": [row for _, row in self.kept_behaviors], "instructions": behaviors.KEPT_ROWS}} if self.kept_behaviors else {}),
                 **({"option_files": {"instructions": behaviors.FILES, "listed": sorted(self.selected_targets),
                                      "added": sorted(self.option_files), "refused": sorted(self.refused_files)}}
@@ -1485,7 +1505,10 @@ class Engine:
                            "files. Send the request again within the option", category="policy")
         if not rows and not extra:
             return None
-        settled = {(row["id"], row.get("changes_test")) for row in state.get("confirmed_behaviors") or ()}
+        if self.preview:  # Asked for in so many words, so what they confirmed in another request is shown again too.
+            untested = not self._states_tests(plan["paths"])
+            rows = [dict({key: value for key, value in row.items() if key != "earlier"}, **({"no_test": True} if untested else {})) for row in rows]
+        settled = {(row["id"], row.get("changes_test")) for row in state.get("confirmed_behaviors") or () if not (self.preview and row.get("earlier"))}
         earlier = [row for row in rows if row.get("earlier") and row["id"] not in {name for name, _ in settled}]
         if earlier:
             state["confirmed_behaviors"] = [*state.get("confirmed_behaviors", ()), *earlier]
@@ -1502,7 +1525,8 @@ class Engine:
                     files=sorted(extra))
         return record.finish("needs_input", question=behaviors.question(
             open_, self.confirmed, extra, begun=bool(state.get("checkpoint")), again=state["behavior_rounds"] > 1,
-            runs=self.cfg.run_checks_after_yes, reviewed=self.cfg.review_before_first_run, kept={row["id"] for _, row in self.kept_behaviors}))
+            runs=self.cfg.run_checks_after_yes, reviewed=self.cfg.review_before_first_run, untested=bool(open_) and all(
+                row.get("no_test") for row in open_), kept={row["id"] for _, row in self.kept_behaviors}))
 
     def _confirm_runs(self, record, repo, plan):
         """Tell the owner, before any edit, about a step that needs something run and that nothing here can run. The finished state while
@@ -1646,7 +1670,9 @@ class Engine:
             state["behavior_rounds"] = 0
             if asked["rows"]:
                 replaced = {row.get("supersedes") for row in asked["rows"]}
-                state["confirmed_behaviors"] = [*(row for row in state.get("confirmed_behaviors", ()) if row["id"] not in replaced),
+                again = {row["id"] for row in asked["rows"]}  # Shown again because the owner asked to see it: now it is this request's.
+                state["confirmed_behaviors"] = [*(row for row in state.get("confirmed_behaviors", ()) if row["id"] not in replaced
+                                                  and not (row.get("earlier") and row["id"] in again)),
                                                 *asked["rows"]]
                 if self.cfg.run_checks_after_yes:
                     state["behavior_consent"] = dict(self._consent(state), time=now())
@@ -2753,7 +2779,7 @@ class Engine:
                 item.update(output="", error="Check execution or evidence error" if row["error"] else "")
             else:
                 # A passing run's list of tests tells nobody anything that its counts do not.
-                item.update(output=row["output"][-2500 if row["code"] != 0 or row["error"] else -300:], error=row["error"])
+                item.update(output=_failing(row["output"])[-2500:] if row["code"] != 0 or row["error"] else row["output"][-300:], error=row["error"])
             evidence.append(item)
         return evidence
 
@@ -3115,8 +3141,13 @@ class Engine:
             required = continuity.reread(earlier, link, changed) & (explorer.files | explorer.local_files)
             if not visual:
                 source, paths = continuity.pointed(earlier, link)
+                sources = [source] if source else earlier
+                if source is None:  # It goes on with these answers as a whole: with all that their findings rest on.
+                    paths = {path for state_ in earlier for finding in state_["analysis"]["findings"] for path in finding["evidence"]}
+                    paths -= set() if evidence.get("patch_requires_read") else set(evidence.get("candidate_patch_paths", ()))  # Shown already.
+                windows = [row for state_ in sources for row in state_.get("read_windows") or () if row["path"] in paths]
                 carried, given = self._supply(record, "analysis", explorer, paths, [
-                    *(row for row in (source or {}).get("read_windows") or () if row["path"] in paths), *stopped])
+                    *(row for index, row in enumerate(windows) if row not in windows[:index]), *stopped])
                 evidence.update(given)
                 whole = {read["path"] for page in carried for read in page["reads"]
                          if "text" in read and read["start"] == 1 and not read["excerpt_truncated"]}
@@ -3945,19 +3976,27 @@ class Engine:
                 reply = pressed["said"].lower()
             pending = state.get("test_review_tree")
             if pending:
+                approval = f"Run reviewed tests {state['id']} {pending}"
+                exact = plan_runs.bound("", state)  # Which command was shown with it, if any.
+                if exact and not reply.endswith(exact) and reply.startswith((approval, retirement.REPLY, protected_expectations.REPLY)):
+                    raise Stop("Nothing was run: that approval does not name the command that is shown now. " + plan_runs.statement(
+                        state["evidence_plan"]["command"]) + " To approve this candidate together with exactly that command, reply: " + plan_runs.bound(
+                            retirement.reply(state["retirement_review"]) if state.get("retirement_review") else
+                            protected_expectations.reply(state["protected_expectation_review"]) if state.get("protected_expectation_review") else
+                            approval, state))
                 removal = state.get("retirement_review")
-                if removal and reply != retirement.reply(removal):
+                if removal and reply != plan_runs.bound(retirement.reply(removal), state):
                     raise Stop("This candidate removes existing tests together with the behavior they describe, and is "
                                "waiting for your yes to exactly those tests, so nothing else can be added to it. Reply "
                                "with the approval shown in the question, or start a separate request for a different change.")
                 decision = state.get("protected_expectation_review")
-                if decision and reply != protected_expectations.reply(decision):
+                if decision and reply != plan_runs.bound(protected_expectations.reply(decision), state):
                     # An approval to run tests, of another edit or of an earlier candidate is not this decision.
                     raise Stop("This candidate changes a protected test expectation and is waiting for approval of "
                                "that exact edit, so nothing else can be added to it. Review the edit and the candidate "
                                "diff and reply with the approval shown in the question, or start a separate request "
                                "for a different change.")
-                if not decision and not removal and reply != f"Run reviewed tests {state['id']} {pending}":
+                if not decision and not removal and reply != approval + exact:
                     raise Stop("This candidate is waiting for approval to run its checks, so nothing else can be added "
                                "to it. Review the candidate diff and approve the exact tree shown in the question, or "
                                "start a separate request for a different change.")
@@ -4607,6 +4646,9 @@ class Engine:
         self.asking = self.cfg.ask_about_tests and not (reproducing or state["forced_checks"] or trigger.get("setup") or (
             state.get("plan") and "behaviors" not in state["plan"]))
         self.confirmed = behaviors.known(self) if self.asking else ()
+        # Words in the request, or in an answer since, that ask to see what should happen before any code: until the owner said yes to it here.
+        self.preview = self.asking and not any(not row.get("earlier") for row in state.get("confirmed_behaviors") or ()) and any(
+            behaviors.previewed(said) for said in (request, str((trigger.get("prior_analysis") or {}).get("request", "")), *(str(answer.get("answer", "")) for answer in state.get("answers") or ())))
         self.kept_behaviors = [(row["place"], row["row"]) for row in state.get("kept_behaviors") or ()] if self.asking else []
         if state.get("behavior_consent") and not self.cfg.run_checks_after_yes:
             # An earlier version kept that yes as an approval of the candidate, which nobody was shown.
@@ -4724,6 +4766,14 @@ class Engine:
         # The probe runs on the candidate only when it resolved the request on the original. One that failed there
         # cannot verify anything on the candidate, and its failure there is not the candidate's to correct.
         compared_by = probe_name if requirement and ui_requests.resolved(requirement) else None
+        if self.preview and state.get("plan") and not state["plan"].get("behaviors"):
+            # The words came in an answer, or an earlier version did not hold the plan to them. What is staged stays; it is planned again.
+            record.note("preview_replanned", plan=state["plan"])
+            if state.get("checkpoint"):
+                state.update(clarified_plan=True, verify_checkpoint=False)
+            else:
+                state.pop("clarified_plan", None)
+                del state["plan"]
         if state.get("clarified_plan"):
             _, staged = repo.candidate(checkout, state["branch"], state["base"], state["plan"]["paths"])
             revised = self._revise_plan(repo, checkout, staged, record, shared, check_catalog,
@@ -4821,15 +4871,25 @@ class Engine:
                 reply, returned = returned[1], None
             else:
                 carried, recovery = self._recover_reads(record, explorer, plan, staged_tree)
-                given = {}
-                if not recovery:
-                    carried, given = self._supply(record, "implement", explorer, plan["paths"], state.get("read_windows"))
+                given, there, twice = {}, set(previous_paths), set()
                 # A carried candidate is new to this run: its first requests have seen none of it.
                 shown = recovery or not partial or (state.get("rebased_from") or {}).get("carried")
+                if not recovery:
+                    # The text of a file that this change adds is sent once: as itself where it fits a whole excerpt, else in the diff.
+                    new = there - set(self.originals) if shown else set()
+                    long = {path for path in new if (checkout / path).is_file() and (checkout / path).read_bytes().count(b"\n") >= 240}
+                    carried, given = self._supply(record, "implement", explorer, [p for p in plan["paths"] if p not in long],
+                                                  [row for row in state.get("read_windows") or () if row.get("path") not in long])
+                    twice = {read["path"] for page in carried for read in page["reads"] if read["path"] in new and "text" in read
+                             and read["start"] == 1 and not read["excerpt_truncated"]}
+                    if long:
+                        given["candidate_diff_holds"] = {"files": sorted(long), "reason": "This candidate adds them. candidate_diff has their whole present text: no need to read them."}
+                    if twice:
+                        given["candidate_diff_leaves_out"] = {"files": sorted(twice), "reason": "This candidate adds them. Their whole present text is in observations. Read a file again if it is no longer there."}
                 implement = {
                     **shared, "check_contracts": check_catalog, "plan": plan, "repository": explorer.overview(),
                     "staged_paths": previous_paths, "feedback": state.get("feedback"),
-                    "candidate_diff": repo.diff("--cached", cwd=checkout) if previous_paths and shown else "",
+                    "candidate_diff": repo.diff("--cached", cwd=checkout, paths=sorted(there - twice) if twice else ()) if there - twice and shown else "",
                     "replan_available": allow_replan, **({"implementation_recovery": recovery} if recovery else {}),
                     **given,
                 }
@@ -4878,8 +4938,7 @@ class Engine:
                 record.note("plan_extended", paths=added, reason=reason)
                 returned = (staged_tree, reply)
                 continue
-            if not reply.get("more_edits"):
-                state.pop("clarified_correction", None)
+            clarified = None if reply.get("more_edits") else state.pop("clarified_correction", None)
             attempt = {"number": len(state["attempts"]) + 1, "summary": reply["summary"]}
             state["attempts"].append(attempt)
             record.note("edit_start", attempt=attempt["number"], summary=reply["summary"])
@@ -4925,7 +4984,8 @@ class Engine:
                     # The first refusal was explained and may be fixable. The same edits again will be refused again.
                     raise self._unchanged(state, "the implementer repeated edits that were already refused: " + str(exc)[:600], step="another way to make this edit, or your decision about {}")
                 state["rejected_edits"] = refusal
-                state["feedback"] = {"edit_error": str(exc), "category": exc.category}
+                state["feedback"] = {"edit_error": str(exc), "category": exc.category, **(
+                    {"still_to_correct": state["requested_tidy_lines"]} if state.get("requested_tidy_lines") else {})}
                 record.note("edits_rejected", error=str(exc), category=exc.category)
                 continue
             state.pop("rejected_edits", None)
@@ -4984,6 +5044,24 @@ class Engine:
                 continue
             diff = self._record_diff(record, repo, checkout)
             record.note("candidate", tree=tree, paths=paths)
+            untidy = [] if reproducing else repo.whitespace(checkout)  # A reproduction is never committed.
+            if not untidy:
+                state.pop("requested_tidy_lines", None)
+            elif self.cfg.corrections:  # Without any it stops below, after what else is wrong with it was found.
+                # Git refuses such lines at the end, so nobody is asked to approve them and nothing is run on them. It is a slip of the
+                # reply, so it takes no correction from the change itself. It is asked for once.
+                problem = UNTIDY + "; ".join(untidy[:12])
+                if state.get("requested_tidy_lines") or repo.WINDOWS in problem:
+                    raise self._untidy(state, untidy)
+                state["attempts"].pop()
+                if clarified:  # The pass the owner's answer opened is not used up by this.
+                    state["clarified_correction"] = clarified
+                state.update(verify_checkpoint=False, requested_tidy_lines=problem, feedback={
+                    "edit_error": problem + ". Correct exactly these lines and change nothing else"})
+                if attempt["edited"]:
+                    state.setdefault("staged_summaries", []).append(reply["summary"])
+                record.note("verification_incomplete", reason="untidy_lines", problem=problem[:600])
+                continue
             if self.observing:
                 # The candidate is staged and kept. From here on every step compares it with the original.
                 self._join_original(record, needed)
@@ -5157,8 +5235,10 @@ class Engine:
                     needs_comparison, intent = True, "fix" if intent in (None, "refactor") else intent
             if self.asking and not unconfirmed:
                 meant = {row["id"] for row in plan.get("behaviors") or ()}
+                # Shown without a test because the owner asked to see it, and told so: it asks for none while the plan has none.
+                bare = not cases and not self._states_tests([*plan["paths"], *paths])
                 unconfirmed = behaviors.untested([row for row in state.get("confirmed_behaviors") or () if (
-                    row["id"] in meant or not row.get("earlier"))], repo, state["base"], tree, cases, [
+                    row["id"] in meant or not row.get("earlier")) and not (bare and row.get("no_test"))], repo, state["base"], tree, cases, [
                     path for path in self._states_tests(paths) if not test_module(path)])
             if unconfirmed:
                 correction = {"confirmed_behavior": {"problem": unconfirmed, "instruction": behaviors.HOLD}}
@@ -5382,7 +5462,8 @@ class Engine:
                     state["evidence_plan"]["test_retirement"] = retirement.statement(removal, request)
                     record.note("test_retirement_review", digest=removal["digest"], tree=tree,
                                 tests=[row["test"] for row in removal["tests"]])
-                    return record.finish("needs_input", question=retirement.question(removal, request) + also)
+                    return record.finish("needs_input", question=retirement.question(removal, request).replace(
+                        retirement.reply(removal), plan_runs.bound(retirement.reply(removal), state)) + also)
                 if decision:
                     # The decision is this one edit. Its approval names it and, through the digest, the project, the
                     # base, this exact candidate and the check configuration; an approval to run tests does not.
@@ -5390,7 +5471,8 @@ class Engine:
                     state["evidence_plan"]["protected_expectation"] = decision["edit"]
                     record.note("protected_expectation_review", digest=decision["digest"], tree=tree, **decision["edit"])
                     return record.finish("needs_input", question=protected_expectations.question(
-                        decision, evidence_statement(state["evidence_plan"])) + also)
+                        decision, evidence_statement(state["evidence_plan"])).replace(
+                            protected_expectations.reply(decision), plan_runs.bound(protected_expectations.reply(decision), state)) + also)
                 if state.get("approved_test_tree") != tree and self._consented(state) and not command and not (
                         evolved and behaviors.unshown(state["confirmed_behaviors"], evolved)):
                     # The owner confirmed what these tests check, in this run, and they check exactly that (see above). A test
@@ -5414,7 +5496,8 @@ class Engine:
                               for name, found in coverage.items() if found["level"] == "focused")
                     + " Review the complete diff, including source and any test changes. "
                     "To approve this exact candidate for the configured checks and "
-                    f"baseline comparison{' and that one command' if command else ''}, reply: Run reviewed tests {state['id']} {tree}"))
+                    f"baseline comparison{' and that one command' if command else ''}, reply: "
+                    + plan_runs.bound(f"Run reviewed tests {state['id']} {tree}", state)))
             if expectation and (state.get("approved_expectation") or {}).get("digest") != decision["digest"]:
                 raise Stop("A protected test expectation changed without approval of that exact edit.", category="protected_edit")
             if removal and (state.get("approved_retirement") or {}).get("digest") != removal["digest"]:
@@ -5733,6 +5816,9 @@ class Engine:
                 evolution.seal(proof["test_evolution"], review)
             if repo.candidate(checkout, state["branch"], state["base"], plan["paths"]) != (tree, paths):
                 raise Stop("The task tree changed after verification")
+            untidy = repo.whitespace(checkout)
+            if untidy:
+                raise self._untidy(state, untidy, unrun=False)
             repo.git("diff", "--cached", "--check", cwd=checkout)
             evidence = "behavioral" if any(check.kind == "behavioral" for check in selected) else (
                 "static_only" if selected else "no_checks"
@@ -5842,7 +5928,8 @@ class Engine:
                 (row,) = explorer.validate_request({"reads": [row]})["reads"]
             except (Stop, ValueError):
                 continue
-            known.setdefault(row["path"], []).append(row)
+            if row not in known.setdefault(row["path"], []):  # A stopped request kept the ones it was supplied with, too.
+                known[row["path"]].append(row)
         # The files the request is about have the first claim to the room, then what else the earlier stage still used when
         # it finished. They are given last, where a request that outgrows its context keeps them longest.
         there = explorer.files | explorer.local_files
@@ -6214,6 +6301,15 @@ class Engine:
             state.update(feedback=feedback, verify_checkpoint=False)
         kept = "The candidate is kept as staged" + (" and nothing was run on it. " if unrun else ". ")
         return Stop(reason + ". " + kept + action, category=category)
+
+    def _untidy(self, state, lines, unrun=True):
+        """The stop for lines Git refuses. No edit can take away a Windows line ending: the project's own Git setting decides that."""
+        problem = UNTIDY + "; ".join(lines[:12])
+        windows = [line for line in lines if line.endswith(GitRepo.WINDOWS)]
+        return self._blocked(state, "verification", "untidy_lines", reason=problem, unrun=unrun, action=TIDY if not windows else (
+            "This project's files have Windows line endings, which Git reports as an error on every changed line. RockFlow keeps them as they are. To "
+            "allow them, run: git config core.whitespace cr-at-eol in the project, then Continue."),
+            feedback={"edit_error": problem} if len(windows) < len(lines) else None)
 
     def _never_loaded(self, state):
         """The stop for a check whose tests cannot be loaded on the original either, or None."""

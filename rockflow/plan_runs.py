@@ -21,12 +21,12 @@ SEEN = ("What the plan's command printed on the reviewed change. Use it to corre
         "nothing about another version of the change.")
 NAME = "the command from the plan"
 INSTRUCTIONS = (
-    "Nothing runs only because a step says so. When a step needs something run to be true, such as a total over a whole file, also return "
-    "\"runs\": at most 6 rows, each {\"step\":its number, counted from 1} and one of these. \"check\":\"a configured check\" when one does it. "
-    "\"command\":{\"file\":\"a Python file of this project\",\"args\":[\"...\"],\"timeout\":seconds, at most 600} when a file of this project does "
-    "it, for at most one row, with \"inputs\":[\"every project file it reads\"]. RockFlow runs that command once, on the exact change, if the owner "
-    "approves it, and gives its output to the reviewer. It must only read: no network, no mail, no writes outside its folder. Neither, when nothing can "
-    "do it: RockFlow then asks the owner before any edit. Do not promise a run in a step without its row. Tests that the configured checks run need none.")
+    "Nothing runs only because a step says so. For a step that needs something run to be true, such as a total over a whole file, also return "
+    "\"runs\": at most 6 rows, each {\"step\":its number from 1} and one of: \"check\":\"a configured check\" that does it; "
+    "\"command\":{\"file\":\"a Python file of this project\",\"args\":[\"...\"],\"timeout\":seconds, at most 600}, in one row at most, with "
+    "\"inputs\":[\"every project file it reads\"]. RockFlow runs it once on the exact change if the owner approves, and the reviewer gets its output. "
+    "It must only read: no network, no mail, no writes outside its folder. Neither, when nothing can do it: the owner is then asked before any edit. "
+    "Never promise a run without its row. Tests that the configured checks run need none.")
 AGREED = (
     "The project owner was told before any edit that nothing here can run these steps, and chose to go on without them. Nobody ran them. Never say or "
     "imply that they were run or what they showed. For a review: that they were not run is no finding by itself. Judge the change without assuming "
@@ -227,6 +227,13 @@ def statement(command):
     return (f"This approval also runs one command from the plan, once, on exactly this change: {shown(command)} . It is stopped after {seconds} second"
             + ("" if seconds == 1 else "s") + ". It runs with your account's access: it can read, change or send whatever your account can, and RockFlow does "
             "not contain it. If it gives no result, only your Continue starts it again. What it prints stays in this run's record and part of it goes to the reviewer, and to the implementer when something is to be corrected. Nothing of it is committed.")
+
+
+def bound(reply, run):
+    """The approval of this waiting candidate. With a command shown beside it, it names that command too: a reply or a button
+    made for another command, or before there was one, is then not this approval."""
+    command = (run.get("evidence_plan") or {}).get("command")
+    return f"{reply} {command['digest']}" if command else reply
 
 
 def outcome(run):

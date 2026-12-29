@@ -14,7 +14,7 @@ import json
 from pathlib import PurePosixPath
 import re
 
-from . import evolution
+from . import evolution, guidance
 from .core import Stop, load, lock, now, object_keys, save, text
 from .verification import bounded_parse
 
@@ -206,11 +206,54 @@ def joined(rows, kept):
     return rows
 
 
-def question(rows, known=(), extra=None, *, begun=False, again=False, runs=False, reviewed=False, kept=()):
+# "Show me the expected behavior before coding." Read one sentence at a time. What the program itself is to show, and when, is not that.
+_KIND = r"(?:expected|intended|desired|correct|proposed|planned|user-visible|resulting)"
+_OUTCOME = (rf"(?:{_KIND}\s+(?:behaviou?rs?|outcomes?|results?|scenarios?|examples?|inputs?\s+and\s+outputs?)|(?:behaviou?rs?|scenarios)\b|(?:a\s+few\s+)?examples\b"
+            r"|what\s+(?:should|will|would|is\s+(?:expected|supposed)\s+to)\s+happen|how\s+(?:it|this|that)\s+(?:should|will|would)\s+(?:behave|work)|what\s+you\s+expect)")
+_TO = r"(?:\s+(?:me|us|to\s+me|with\s+me))?"
+_SHOW = (r"(?:show|tell|give|list|describe|present|preview|propose|state|summari[sz]e|explain|confirm|verify|ask|write\s+(?:down|out)|walk"
+         r"|let\s+me\s+(?:see|check|review|confirm|approve)|i(?:['’]d|\s+would)\s+like\s+to\s+(?:see|check|review|confirm|approve)|i\s+(?:want|need)\s+to\s+(?:see|check|review|confirm|approve))")
+_ASKS = re.compile(rf"(?P<verb>\b{_SHOW})(?P<me>{_TO})(?:\s+(?!not\b)[\w-]+,?){{0,4}}?\s+{_OUTCOME}", re.I)
+_CODING = (r"(?:(?:you|we|rockflow)\s+(?:(?:actually|even|start\s+to)\s+)?(?:code|implement|edit|write|build|begin|start|proceed|do|make|touch|change)\b(?!\s+the\s+(?!code\b|files?\b|implementation\b))"
+           r"|(?:the\s+|any\s+|you\s+)?(?:coding|implementation|implementing|code|edits)\b(?!\s+(?:is|are|section|block|column|step)\b)"
+           r"|(?:start(?:ing)?\s+)?(?:writing|touching|changing|editing|making)\s+(?:any\s+|the\s+)?(?:code|files?|anything|edits|changes)\b)")
+_BEFORE = re.compile(rf"\b(?:before|prior\s+to)\s+(?:any\s+|you\s+start\s+|starting\s+)?{_CODING}", re.I)
+_NO_CODE = re.compile(rf"\b(?:do\s+not|don['’]?t|never|no)\s+(?:\w+\s+){{0,2}}?(?:cod(?:e|ing)|implement\w*|edit\w*|writ(?:e|ing)|chang(?:e|ing)|start\w*|begin|touch)\b.*?"
+                      rf"\b(?:until|before|unless|without)\b.*?\b(?:confirm|approv|agree|show|seen?\b|told|tell)\w*.*?{_OUTCOME}", re.I)
+_THEN = re.compile(rf"(?:\b{_SHOW}{_TO}\s+)?(?:the\s+)?{_OUTCOME}(?:\s+first)?[\s,.;:]+(?:and\s+)?(?:only\s+)?then\s+(?:you\s+(?:can\s+|may\s+)?)?(?:start\s+)?(?:code|coding|implement\w*)\b", re.I)
+_REFUSED = re.compile(r"(?:\b(?:do\s+not|don['’]?t|never|not|without|no\s+need\s+to|need\s+not|needn['’]?t|skip|instead\s+of|rather\s+than)\s+(?:(?:have|need|bother|want)\s+(?:you\s+)?(?:to\s+)?|to\s+|just\s+|even\s+)?)$", re.I)
+
+
+def previewed(request):
+    """Whether these words ask to see the expected behavior before any code. Quoted or refused words do not."""
+    if not isinstance(request, str):
+        return False
+    whole = request.strip().rstrip(".!?")  # Quoted as a whole, it is the request.
+    plain = guidance.QUOTES.sub(lambda match: match[0] if match[0] == whole else "“”", request)
+    then = _THEN.search(plain)
+    if then and not _REFUSED.search(plain[:then.start()]):
+        return True
+    for sentence in re.split(r"(?<=[.?!])[\"”'’)]*\s+(?=[\"“'‘(]?[A-Z])|\n\s*(?:\n|[-*•]|\d+[.)])\s*", plain):
+        sentence = " ".join(sentence.split())
+        if _NO_CODE.search(sentence):
+            return True
+        early = _BEFORE.search(sentence)
+        for asks in _ASKS.finditer(sentence):
+            if _REFUSED.search(sentence[:asks.start()]):
+                continue
+            personal = asks["me"].strip() or re.match(r"(?:let|i)\b", asks["verb"], re.I) or re.search(r"\b(?:please|you)\s+(?:first\s+)?$|^first,?\s+(?:please\s+)?$", sentence[:asks.start()], re.I) and re.search(
+                rf"\b(?:{_KIND}|what|how)\b", asks[0], re.I)
+            if early or personal and re.search(r"\bfirst\b", sentence, re.I):
+                return True
+    return False
+
+
+def question(rows, known=(), extra=None, *, begun=False, again=False, runs=False, reviewed=False, kept=(), untested=False):
     """The one question before any edit. A yes covers all that it shows, and nothing else.
 
     begun: a change is staged already, so the question comes later. again: it follows an answer that was not a yes.
     kept: ids of the rows that are as they were in the question before.
+    untested: the plan adds no test for them, and they are shown because the owner asked to see them.
     runs: this project lets the yes run the checks too, before the change was shown. reviewed: a separate review may let them run."""
     earlier = {row["id"]: row for row in known}
     lines = [("Before I go on" if begun else "Before I change anything") + ": is this what should happen?"] if rows else []
@@ -226,6 +269,8 @@ def question(rows, known=(), extra=None, *, begun=False, again=False, runs=False
         if row.get("supersedes") in earlier:
             before = earlier[row["supersedes"]]
             lines.append(f"- This replaces what you confirmed before: {before['expected']}")
+    if untested:
+        lines += ["", "No test is planned for this: it would be checked by the project's own checks and the review of the change."]
     if extra:
         lines += [""] * bool(lines) + ["The option you picked did not list " + ("this file. Should I change it too?" if len(extra) == 1 else
                                                                                "these files. Should I change them too?"), ""]
@@ -535,13 +580,14 @@ def keep(engine, run, rows):
         kept = known(engine, everything=True)
         if path.exists() and not kept:
             return False  # Not readable: what is there stays for the owner to look at.
+        there = {old["id"] for old in kept if old.get("in_project")}  # Confirmed again, it is in the project all the same.
         for row in rows:
             for old in kept:
                 if old["id"] == row.get("supersedes"):
                     old["superseded_by"] = row["id"]
             kept = [old for old in kept if old["id"] != row["id"]]
             kept.append({**{key: row[key] for key in ("id", *WORDS, "value", "supersedes") if key in row},
-                         "confirmed": now(), "run": run, "in_project": False})
+                         "confirmed": now(), "run": run, "in_project": row["id"] in there})
         save(path, {"behaviors": kept[-KEPT:]})
     return True
 
