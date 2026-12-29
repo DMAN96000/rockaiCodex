@@ -254,6 +254,39 @@ def subprocess_failure(call):
     return f"{message} ({', '.join(fields)})." + advice
 
 
+_MODEL_STOPS = {"model", "invalid_response", "malformed_json", "likely_truncation", "output_limit", "response_size", "temporary_failure", "local_deadline",
+                "rate_limit", "quota_exhausted", *RUNNER_FAILURES}
+_SETUP_STOPS = {"mandatory_pytest", "check_input_missing", "check_to_add", "no_tests_collected", "original_suite_unresolved", "unrun_tests", "ui_probe_missing"}
+_PLACE_STOPS = {"check_program_missing", "ui_probe_unavailable", "missing_module"}
+
+
+def stop_kind(run):
+    """Where the cause of a stop lies, from the recorded category and code alone. "" when those do not say: nothing is guessed from words."""
+    if run.get("status") != "blocked":
+        return ""
+    category, code = run.get("failure_category"), (run.get("blocker") or {}).get("code")
+    last = (run.get("attempts") or [{}])[-1]
+    if code in _SETUP_STOPS:
+        return "The project's test setup, not the change."
+    if code in _PLACE_STOPS or category in ("environment", "git_tool"):
+        return "This computer or its environment, not the change."
+    if category in _MODEL_STOPS:
+        return "The model or its connection, not the change."
+    if category == "target_moved":
+        return "The target branch moved. The change itself was not found wrong."
+    if category in ("budget", "unchanged_failure", "review", "verification"):
+        rows = last.get("checks") or ()
+        if (last.get("review") or {}).get("verdict") == "block":
+            return "The change itself: the independent review found something. Its tests passed."
+        if any(type(row.get("code")) is int and row["code"] != 0 and not row.get("error") for row in rows):
+            return "The change itself: a check failed on it."
+        if category == "unchanged_failure" and run.get("blocking_findings"):
+            return "The change itself: the correction did not settle what the independent review found."
+        if code == "repeated":
+            return "The change itself: the correction did not change what failed."
+    return ""
+
+
 def recorded_runner_failure(run):
     call = run.get("model_diagnostic")
     if (run.get("runtime_identity") or {}).get("adapter") != "subprocess" or not isinstance(call, dict):

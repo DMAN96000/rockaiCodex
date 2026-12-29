@@ -20,7 +20,7 @@ from uuid import uuid4
 import streamlit as st
 from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-from rockflow import behaviors, candidates, first_run, outcomes, protected_expectations, release, requested_checks, retirement, reviews
+from rockflow import behaviors, candidates, first_run, outcomes, plan_runs, protected_expectations, release, requested_checks, retirement, reviews
 from rockflow.configure import accepts_screenshot, add_missing_check, appearance, missing_check, screenshot_limit
 from rockflow.core import Stop
 from rockflow.dashboard import board, drafts, run_details, settings_page, theme
@@ -28,7 +28,7 @@ from rockflow.dashboard.copy_button import HEIGHT as COPY_HEIGHT, SHORT as COPY_
 from rockflow.dashboard.setup_panel import setup_button, setup_panel
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
-from rockflow.troubleshooting import COMPLETED, bundle, time_spent
+from rockflow.troubleshooting import COMPLETED, bundle, stop_kind, time_spent
 from rockflow.workspace import AUTOMATIC, NEW_TITLE, RUNNER, Workspace, acceptance_detail, chat_state, has_candidate, task_status
 
 S = st.session_state  # A proxy: each browser session reads its own state.
@@ -600,8 +600,8 @@ def main():
         """The card's task when its records are complete enough to copy, or None."""
         return shown["task"] if shown["task"] and not shown["job"] and not shown["task"]["status"].get("live") else None
 
-    def copy_top():
-        """Copy all for Copilot: the task on the project's page, or each project's present task on the board."""
+    def copy_top(turns=()):
+        """Copy all for Copilot: the task on the project's page, beside its name, or each project's present task in the board's top bar."""
         if project:
             turn = turns[-1] if turns and not turns[-1]["status"].get("live") else None
             text = run_text(project, turn) if turn else ""
@@ -619,7 +619,7 @@ def main():
 
     def top_bar():
         with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
-            st.button("RockFlow", key="home", type="tertiary", on_click=open_board)
+            st.button("RockFlow", key="home", type="tertiary", on_click=open_board, help="Go to the main page with all projects")
             with st.container(key="project-picker", gap=None):
                 with st.popover(md(nav_title(project["name"], 32)) if project else "All projects", icon=":material/folder:"):
                     st.button("All projects", key="all-projects", width="stretch",
@@ -642,8 +642,9 @@ def main():
                     for item in projects:
                         st.button(md(item["name"]), key=f"new-chat-in-{item['id']}", width="stretch", type="tertiary",
                                   on_click=new_chat_in, args=(item["id"],), disabled=bool(item["error"]))
-            with st.container(key="copy-top", gap=None):
-                copy_top()
+            if not project:
+                with st.container(key="copy-top", gap=None):
+                    copy_top()
             gear()
 
     # --------------------------------------------------------------------- conversation
@@ -931,10 +932,25 @@ def main():
         if not diff or sha256(diff.encode("utf-8")).hexdigest() != run.get("test_review_digest"):
             st.warning("The recorded review diff is unavailable. Start a fresh request.")
             return
+        command = (run.get("evidence_plan") or {}).get("command")
+        if command:
+            st.warning(md(plan_runs.statement(command)))
         st.button(name, key=key, type="primary", disabled=bool(taken()), on_click=start, args=(message,))
         st.caption("This is the whole change. The button covers exactly this.")
         with st.container(key="decision-diff", height=320):
             st.code(diff, language="diff")
+
+    def correct(number, field, code):
+        """Send the correction of one scenario, only to the question it was drawn for."""
+        words = " ".join((S.get(field) or "").split())
+        turns_now = ws.view(S["conversation"])["turns"] if S.get("conversation") else []
+        asked = ((turns_now[-1].get("run") or {}).get("behavior_review") or {}) if turns_now else {}
+        if asked.get("digest", "")[:12] != code:
+            flash(behaviors.OTHER_QUESTION)
+        elif not words:
+            flash("Write what should happen instead, then send it.")
+        else:
+            start(f"{number}: {words}")
 
     def decision(turn, status):
         """What waits for the person, always in the panel at the top. The conversation below only points here."""
@@ -950,23 +966,52 @@ def main():
                 return
             response_text(status.get("question") or "", question=True, whole=True)
             choice = requested_checks.scope_choice(turn["turn"])
-            code = (run.get("behavior_review") or run.get("scope_review") or {}).get("digest", "")[:12]
+            code = (run.get("behavior_review") or run.get("scope_review") or run.get("run_review") or run.get("rebuild_review") or {}).get("digest", "")[:12]
             if status.get("behavior"):
                 st.button("Yes, that's right", key=f"behavior-yes-{turn['id']}-{code}", type="primary", disabled=bool(taken()),
                           on_click=start, args=(behaviors.button("Yes", code),))
-                st.caption("If something is different, write what should happen in the message box above.")
+                rows = run["behavior_review"].get("rows") or ()
+                if len(rows) > 1 and not (run["behavior_review"].get("files") or run.get("attempts") or run.get("checkpoint")):
+                    with st.container(horizontal=True, key="correct-one", gap="small"):
+                        for number in range(1, len(rows) + 1):
+                            with st.popover(f"Correct {number}", disabled=bool(taken())):
+                                field = f"correct-{turn['id']}-{code}-{number}"
+                                st.text_input(f"What should happen in {number} instead?", key=field)
+                                st.button(f"Send this for {number}", key=f"send-{field}", on_click=correct, args=(number, field, code))
+                    st.caption("The others stay as they are. Anything else goes in the message box above.")
+                else:
+                    st.caption("If something is different, write what should happen in the message box above.")
             elif status.get("scope"):
                 with st.container(horizontal=True, key="scope-answers", gap="small"):
                     st.button("Yes, add them", key=f"scope-yes-{turn['id']}-{code}", type="primary", disabled=bool(taken()),
                               on_click=start, args=(behaviors.button("Yes", code),))
                     st.button("No", key=f"scope-no-{turn['id']}-{code}", disabled=bool(taken()), on_click=start,
                               args=(behaviors.button("No", code),))
+            elif status.get("rebuild"):
+                with st.container(horizontal=True, key="rebuild-answers", gap="small"):
+                    st.button("Rebuild it on the current version", key=f"rebuild-yes-{turn['id']}-{code}", type="primary", disabled=bool(taken()),
+                              on_click=start, args=(behaviors.button("Yes", code),))
+                    st.button("Leave it", key=f"rebuild-no-{turn['id']}-{code}", disabled=bool(taken()), on_click=start,
+                              args=(behaviors.button("No", code),))
+            elif status.get("runs"):
+                with st.container(horizontal=True, key="run-answers", gap="small"):
+                    st.button("Go on without it", key=f"run-yes-{turn['id']}-{code}", type="primary", disabled=bool(taken()),
+                              on_click=start, args=(behaviors.button("Yes", code),))
+                    st.button("Add a check first", key=f"run-no-{turn['id']}-{code}", disabled=bool(taken()), on_click=start,
+                              args=(behaviors.button("No", code),))
+            elif "listing" in turn["turn"] and not turn.get("settings_changed"):
+                for row in turn["turn"]["unfinished"]:
+                    if row.get("stopped"):
+                        kept_patch({"id": row["run"]}, "listing", f"Export patch of {row['run']}")
+                    else:
+                        st.button(f"Continue {row['run']}", key=f"unfinished-{turn['id']}-{row['run']}", disabled=bool(taken()),
+                                  on_click=start, args=(f"continue {row['run']}",))
             elif turn["turn"].get("unfinished") and not turn.get("settings_changed"):
                 rows = turn["turn"]["unfinished"]
                 with st.container(horizontal=True, key="unfinished-answers", gap="small"):
                     for number, row in enumerate(rows, 1):
                         st.button("Continue that change" if len(rows) == 1 else f"Continue {number}", key=f"unfinished-{turn['id']}-{row['run']}",
-                                  type="primary" if number == 1 else "secondary", disabled=bool(taken()), on_click=start, args=(f"continue {number}",))
+                                  type="primary" if number == 1 else "secondary", disabled=bool(taken()), on_click=start, args=(f"continue {row['run']}",))
                     st.button("Start new", key=f"unfinished-new-{turn['id']}", disabled=bool(taken()), on_click=start, args=("new",))
             elif choice and not turn.get("settings_changed"):
                 st.caption(f"If this only asks which project to use, confirm these exact examples for {md(project['name'])}. "
@@ -1020,6 +1065,9 @@ def main():
         if blocker.get("code") == "unrun_tests" and run.get("status") == "blocked" and not turn.get("settings_changed"):
             unrun_tests(turn, blocker["files"], run["id"])
         with st.container(horizontal=True, key="going-on", gap="small"):
+            if blocker.get("carry") and not turn.get("settings_changed"):
+                st.button("Carry it over", key=f"carry-{turn['id']}", type="primary", disabled=bool(taken()), on_click=start, args=("revalidate",),
+                          help="Starts a new run with this change on the current version. Every check, approval and review is made again.")
             if reviewed or status.get("continuable"):
                 st.button("Continue", key=f"continue-{turn['id']}", type="primary", disabled=bool(taken()), on_click=start,
                           args=("continue",), help="Restores this candidate, corrects the open findings and has it reviewed again."
@@ -1068,13 +1116,13 @@ def main():
         if not possible and turn["status"]["key"] != "stopped":  # A stopped turn's status already says it.
             st.caption(md(report["revalidation"]["reason"]))
 
-    def kept_patch(run, where):
+    def kept_patch(run, where, name="Export patch"):
         try:
             content = ws.export_candidate(project["id"], run["id"])
         except (Stop, OSError, ValueError) as exc:
             st.caption(md(str(exc)))
             return
-        st.download_button("Export patch", content, mime="text/x-diff", file_name=f"{run['id']}.patch",
+        st.download_button(name, content, mime="text/x-diff", file_name=f"{run['id']}.patch",
                            key=f"export-patch-{where}-{run['id']}", on_click="ignore",
                            help="The complete change of this candidate, for git apply. It carries no approval.")
 
@@ -1126,9 +1174,15 @@ def main():
                     location, values = V.expectation_edit(blocker["edit"])
                     st.caption(md(location))
                     st.code(values, language=None, wrap_lines=True)
+                kind = stop_kind(run)
+                if kind:
+                    st.markdown("**Where the cause is**  \n" + md(kind))
                 st.markdown("**What you can do**  \n" + md(blocker["action"]))
             else:
                 st.markdown(md(status["detail"]))
+                kind = stop_kind(run)
+                if kind:
+                    st.markdown("**Where the cause is**  \n" + md(kind))
             if latest and not trashed and (status.get("continuable") or blocker or turn.get("recovery")):
                 st.caption("What you can do is at the top of this page.")
         elif key in ("ready", "accepted"):
@@ -2001,7 +2055,7 @@ def main():
             return
         spent, mine = outcomes.cost(turn), recorded.get(turn["id"], {})
         rows = [("RockFlow worked", board.spent(spent["seconds"])), ("Model calls", board.number(spent["calls"])),
-                ("Tokens", board.number(spent["tokens"])),
+                ("Tokens", outcomes.tokens_shown(spent)),
                 ("Stopped for you", board.UNKNOWN if spent["stops"] is None else V.plural(spent["stops"], "time")),
                 ("Your own time", board.minutes(mine.get("active"))),
                 ("Your word on it", outcomes.RESULTS.get(mine.get("result"), board.UNKNOWN))]
@@ -2243,7 +2297,8 @@ def main():
             if view and view["turns"]:
                 view["header_status"] = latest_status(view, eligibility if first and selected is view["turns"][-1] else None)
             with st.container(horizontal=True, key="project-head", vertical_alignment="center", gap="small"):
-                st.button("All projects", key="back-to-board", icon=":material/arrow_back:", on_click=open_board)
+                with st.container(key="copy-top", gap=None):
+                    copy_top(view["turns"] if view else ())  # Read again on each refresh: never an earlier task's text.
                 st.html(f'<div class="rf-project"><h1>{escape(project["name"])}</h1>{state_chip(mine)}</div>')
             raw = project["error"] or mine.get("raw")
             if raw:

@@ -1,15 +1,15 @@
 diff --git a/rockflow/dashboard/app.py b/rockflow/dashboard/app.py
 --- a/rockflow/dashboard/app.py
 +++ b/rockflow/dashboard/app.py
-@@ -553,6 +553,7 @@
+@@ -642,6 +642,7 @@
                      for item in projects:
                          st.button(md(item["name"]), key=f"new-chat-in-{item['id']}", width="stretch", type="tertiary",
                                    on_click=new_chat_in, args=(item["id"],), disabled=bool(item["error"]))
 +            st.button("Reviews", key="open-reviews", on_click=open_reviews, disabled=not target or bool(target["error"]))
-             with st.container(key="copy-top", gap=None):
-                 copy_top()
-             gear()
-@@ -1121,8 +1122,6 @@
+             if not project:
+                 with st.container(key="copy-top", gap=None):
+                     copy_top()
+@@ -1361,8 +1362,6 @@
                      st.button("Attach PNG", key="attach-png", icon=":material/image:",
                                help=V.ATTACH_HELP if target else V.CHOOSE_FIRST,
                                disabled=disabled or not target or bool(busy), on_click=open_attach)

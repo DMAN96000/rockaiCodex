@@ -512,7 +512,10 @@ class ChangedBaseline(Stopped):
         moved = self.advance_target(SOURCE, retitled)
         self.model.rounds.append([dict(path=SOURCE, old=retitled, new=AFTER), EXPECTATION_EDIT])
 
-        pending = self.ws.send(self.chat, "continue")
+        asked = self.ws.send(self.chat, "continue")
+        self.assertEqual((asked["status"], asked["rebuild_review"]["files"]), ("needs_input", [SOURCE]), asked.get("error"))
+        self.assertEqual(self.model.implement_calls, 1)  # Nothing is made again before the person says so.
+        pending = self.ws.send(self.chat, "rebuild it")
 
         self.assertEqual(pending["status"], "needs_input", pending.get("error"))
         self.assertEqual((pending["base"], pending["rebased_from"]["carried"]), (moved, ""))

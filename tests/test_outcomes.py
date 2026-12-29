@@ -158,6 +158,20 @@ class Costs(pages.Cards):
                 self.log(folder, *pair, *lost)
                 self.assertIsNone(outcomes._tokens(folder))
 
+    def test_a_total_the_provider_left_out_is_added_up_and_a_part_is_called_a_part(self):
+        pair = lambda usage: [("01T10:00:00", "model_call", {}), ("01T10:00:01", "model_transport", {"usage": usage} if usage else {})]
+        with tempfile.TemporaryDirectory() as folder:
+            self.log(folder, *pair({"prompt_tokens": 90, "completion_tokens": 10}))
+            self.assertEqual(outcomes._tokens(folder), 100)
+            self.log(folder, *pair({"prompt_tokens": 90}))
+            self.assertIsNone(outcomes._tokens(folder))
+            self.log(folder, *pair({"total_tokens": 1200}), *pair(None))
+            calls, found = outcomes._reported(folder)
+        said = lambda **spent: outcomes.tokens_shown(dict(dict(tokens=None, token_calls=[0, []]), **spent))
+        self.assertEqual(said(token_calls=[calls, [n for n in found if n]]), "at least 1,200 (1 of 2 calls reported)")
+        self.assertEqual(said(token_calls=[5, []]), "not reported by the model connection")
+        self.assertEqual((said(), said(tokens=1200)), ("not recorded", "1,200"))
+
     def test_a_lost_log_of_one_run_leaves_no_total_that_looks_complete(self):
         key = self.chat()
         self.ws.send(key, scripted.REPEATS)

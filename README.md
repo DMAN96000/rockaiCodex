@@ -256,8 +256,8 @@ way ends first, which can take a few minutes for a model reply. What was done is
 takes it up again.
 
 The bar at the top is the same on every page: RockFlow opens the board, the folder menu switches
-projects and opens the read-only project notes, then **Chats**, **New chat**, **Copy all for Copilot**
-and the Settings gear. The message box below it writes to the open project. On the board, choose the
+projects and opens the read-only project notes, then **Chats**, **New chat**
+and the Settings gear. **Copy all for Copilot** is left of the project's name, and in that bar on the board. The message box below it writes to the open project. On the board, choose the
 project beside it first; without one nothing is sent. Text you have not sent yet stays with its page
 until you send it or reload the browser.
 
@@ -270,6 +270,21 @@ independent review finds after the tests pass is still corrected once by itself,
 unfinished, RockFlow shows that change, where it is and why it stopped. Reply **continue** to go on with it as a new run that is checked
 and reviewed from the beginning, or **new** to start from scratch. It never goes on by itself, and the earlier chat stays as it is.
 
+Ask **what is unfinished?** for the list of kept changes with their run numbers, also those that cannot be checked again, with the reason and
+what still works, such as exporting the patch. **continue <run number>** takes up exactly that run in any chat of the project, or says why it
+cannot. It never falls back to another one.
+
+**A step nothing can run is said before any edit.** When the plan needs something run that no configured check covers, RockFlow asks whether you want to
+add a check or go on without it, and tells the reviewer what you agreed. A plan may also ask for **one command** on a Python file of the project. You see it with the
+exact change, and it runs once, only after you approve both, with a time limit. **It runs with your account's access**: RockFlow does not
+contain it, so read it as you would before running it yourself. Its output stays in the run's own folder, and the reviewer gets a bounded part.
+
+**A stop names the next step.** When the same failure would only repeat, it names the finding and takes your decision: **continue: <what should
+happen>**. The implementer and the reviewer both get your words. They approve nothing. A request that states exact calls and results takes **revise:** and
+the whole request instead, because other words could change what has to be proven. The page also says where the cause
+lies when the record shows it: the change, the project's test setup, this computer, or the model. When somebody else's commit reached the target, a change that
+still fits is carried over, and one that does not fit is made again only after you say **rebuild it**.
+
 **It looks before it asks for data.** A question that calls data missing or asks for a file or an example goes back once while files in the
 project that may hold it are unread. If it still has to ask, it says where it looked.
 
@@ -277,7 +292,8 @@ project that may hold it are unread. If it still has to ask, it says where it lo
 Continue after a stop, or the final Accept. The conversation below only points there.
 
 **Before it writes a test**, or changes what one expects, RockFlow asks you once in plain words whether that is what should happen, with an
-example. Answer **Yes, that's right**, or write what should be different. It remembers what you confirmed for the project
+example. Answer **Yes, that's right**, or write what should be different. With several at once, correct one by its number (**2: it should be 10**) or its own
+field on the page; the others stay word for word as they are and are shown again with it. It remembers what you confirmed for the project
 (under Project notes) and does not ask the same thing twice.
 
 **Copy all for Copilot** copies the whole run in one click, to paste into

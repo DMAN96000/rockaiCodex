@@ -7,7 +7,7 @@ import re
 import textwrap
 import tokenize
 
-from .core import matches, scoped
+from .core import Stop, matches, scoped
 from .verification import bounded_parse, test_module
 
 
@@ -144,6 +144,15 @@ def answers_keep_examples(state):
     return bool(examples and isinstance(answers, list) and answers
                 and all(isinstance(a, dict) and _same(restated_examples(a.get("answer"), examples), examples)
                         for a in answers))
+
+
+def keep_examples(state, words):
+    """Refuse free words about a request that states exact calls and results: they may change what has to be proven, and no wording settles
+    whether they do. The run is untouched. Words that state the same examples again are taken."""
+    added = dict(state, answers=[*(state.get("answers") or ()), {"question": "", "answer": words}])
+    if direct_examples(state) and answers_keep_examples(state) and not answers_keep_examples(added):
+        raise Stop("Nothing was started, and the work so far is kept. Your request states exact calls and results, and a decision in other words may "
+                   "change them. Send revise: and the whole request as it should be now, with every call and its result.", category="selection")
 
 
 def _same(rows, examples):

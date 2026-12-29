@@ -490,6 +490,11 @@ class Conversation:
                 engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
                 return engine, self._continue(previous, engine, config, message, status, explicit_config)
             command = message.strip()
+            decided = re.match(r"continue:\s*(.*)", command, re.I | re.S)
+            if decided and previous and not fresh and attachment is None and selection is None:
+                stopped = self._stopped_candidate(previous)
+                if stopped and stopped[1]["status"] == "blocked":  # Anything else is an ordinary message that begins so.
+                    return self._decide(previous, stopped, decided[1].strip())
             if previous and not fresh and attachment is None and selection is None and command.lower() == REVALIDATE:
                 return engine, self._revalidate(previous, engine, config)
             if previous and not fresh and attachment is None and selection is None and (
@@ -533,6 +538,18 @@ class Conversation:
                 pending = status in ("select_project", "routing", "route_question", "dispatched", "running",
                                      "interrupted", "blocked", "finalizing", "needs_input")
                 refresh = message.strip().lower() == "refresh"
+                listed = status == "route_question" and "listing" in old
+                if listed and not (unfinished.CONTINUE.fullmatch(message) or unfinished.FRESH.fullmatch(message)
+                                   or unfinished.asked(message) and unfinished.named(message)):
+                    pending = False  # A list asks nothing, so any other message is new work.
+                elif pending and not (status == "route_question" and "unfinished" in old) and unfinished.asked(message):
+                    key = unfinished.named(message)
+                    if key == old["run"] and status in ("interrupted", "blocked"):
+                        message = "continue"
+                    elif key:
+                        raise Stop(f"Run {key} is this chat's own, and it waits for the answer asked above. Nothing was started." if key == old["run"]
+                                   else f"This chat has work of its own that is not finished, so run {key} was not started. Open a new chat and "
+                                   f"send continue {key} there.", category="selection")
                 # A pending request that had a screenshot can never go on, so a message that brings one is that
                 # request sent again. Any other pending turn would take the message as its answer.
                 again = attachment is not None and pending and screenshots.attached(old)
@@ -580,7 +597,7 @@ class Conversation:
                     # leaves its assessment there to discuss, with the candidate it assessed, so another of its options
                     # can still be taken up.
                     source = old["source"]
-                    if status == "handoff_stopped":
+                    if status == "handoff_stopped" or listed:
                         candidate = old.get("previous_change")
             elif selection is not None:
                 raise contract.selection_stop("There is no answer in this conversation for that option to select from.")
@@ -697,14 +714,15 @@ class Conversation:
         state = record.state
         try:
             result = engine.revalidate(state["retry_of"], new_key=state["run"])
-        except (Stop, OSError):
+        except (Stop, OSError) as exc:
             if not engine.status_path(state["run"]).exists():
                 before = state.pop("revalidates")
                 # An offer that was answered had no decision and no run yet: back at the question, none of this one's stays.
-                for field in ("retry_of", "retry_rebase", *(("decision", "continues", "run") if "unfinished" in before else ())):
+                for field in ("retry_of", "retry_rebase", *(("decision", "continues", "run") if "status_before" in before else ())):
                     state.pop(field, None)
                 state.update(before)
-                record.finish(state.pop("status_before", "dispatched"))
+                status = state.pop("status_before", "dispatched")
+                record.finish(status, **({"error": str(exc), "failure_category": "selection"} if status == "handoff_stopped" else {}))
             raise
         return result
 
@@ -725,6 +743,10 @@ class Conversation:
         """Go on with exactly the change that was shown, as a new run, or start the request from scratch."""
         state = record.state
         row = unfinished.answer(message, state["unfinished"])
+        if row is None and "listing" in state:
+            raise Stop("Nothing was started. Write what you want to do, or continue and a run number.")
+        if isinstance(row, str):  # Named by its number, and not among those shown.
+            row = unfinished.pick(engine, row, self.chats() if self.chats else {})
         if row is None:
             state.pop("question")
             record.note("unfinished_declined", runs=[item["run"] for item in state.pop("unfinished")])
@@ -732,15 +754,58 @@ class Conversation:
             return self._dispatch(engine, record)
         if candidates.recorded_tree(engine.recorded_run(row["run"])) != row["tree"]:
             raise Stop("That change went on in its own chat since this question was asked. Nothing was started. Open that chat, or reply new.")
+        if "listing" in state:
+            unfinished.pick(engine, row["run"])
         engine.candidate_can_be_revalidated(row["run"])
-        fields = ("question", "unfinished", "pending_decision", "run", "decision")
+        return self._go_on(record, engine, row, "route_question")
+
+    def _go_on(self, record, engine, row, status_before):
+        state = record.state
+        fields = ("question", "unfinished", "listing", "pending_decision", "run", "decision")
         before = {field: state.pop(field) for field in fields if field in state}
         # Journaled first, as a revalidation is, so an interrupted answer goes on with this run and starts no other.
         state.update(retry_of=row["run"], run=run_id(), decision={"action": "change", "target": engine.cfg.repo.name}, continues=row["run"],
-                     revalidates=dict(before, status_before="route_question"))
+                     revalidates=dict(before, status_before=status_before))
         record.note("unfinished_continued", run=row["run"], tree=row["tree"])
         record.finish("dispatched", error="")
         return self._start_revalidation(engine, record)
+
+    def _named_or_listed(self, record, engine):
+        """Go on with the run the message names, or list what is kept. None for any other message. No model decides either."""
+        state = record.state
+        chats = self.chats() if self.chats else {}
+        try:
+            key = unfinished.named(state["message"])
+            if key:
+                row = unfinished.pick(engine, key, chats)
+        except Stop as exc:
+            record.finish("handoff_stopped", error=str(exc), failure_category="selection")
+            raise
+        if key:
+            state.pop("first_in_chat", None)
+            state.update(source=None, previous_change=None)  # The named change came from neither.
+            return self._go_on(record, engine, row, "handoff_stopped")
+        if not unfinished.LIST.fullmatch(state["message"]):
+            return None
+        rows, more = unfinished.kept(engine, chats)
+        return record.finish("route_question", question=unfinished.listing(rows, more), unfinished=rows, listing=True, error="")
+
+    def _decide(self, previous, stopped, said):
+        """Go on with the stopped change of this chat, with what the operator decided about the stop."""
+        if not said or stopped[0].recovery_mode(stopped[1]["id"]) != "resume":
+            raise Stop("Nothing was started. " + ("Write your decision after it, continue: <what should happen>." if not said else
+                       "continue: and a decision goes to a stopped change whose work is still in place."
+                       " Send continue alone, or revise: and "
+                       "the request as it should be now."), category="selection")
+        engine, run = stopped
+        requested_checks.keep_examples(run, said)
+        require_recoverable_evidence(run)
+        engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
+        self._authorize(previous)
+        previous.state["recovery_policy"] = engine.recovery_policy
+        previous.state.update(engine.recorded_context())
+        previous.finish("dispatched")
+        return engine, engine.resume_blocked(run["id"], said)
 
     def _stopped_candidate(self, previous):
         """(engine, run) when the previous turn is a candidate that stopped or waits for an approval. Else None."""
@@ -752,7 +817,8 @@ class Conversation:
             return None
         run = self._result(previous, engine)
         waiting = run["status"] == "needs_input" and (run.get("test_review_tree") or run.get("behavior_review")
-                                                      or run.get("scope_review"))
+                                                      or run.get("scope_review") or run.get("run_review")
+                                                      or run.get("rebuild_review"))
         if "checkout" in run and (run["status"] in ("blocked", "interrupted", "running") or waiting):
             return engine, run
         return None
@@ -769,7 +835,7 @@ class Conversation:
             record.finish("dispatched", error="")
         elif str(config) != state["config"]:
             raise Stop("Finish the pending turn or use talk --new to start a separate request.")
-        elif status == "route_question" and state.get("unfinished"):
+        elif status == "route_question" and "unfinished" in state:
             return self._answer_unfinished(record, engine, message)
         elif status == "route_question":
             if len(clarifications(state["answers"])) >= 3:
@@ -982,6 +1048,10 @@ class Conversation:
                 raise Stop(screenshots.READ_ONLY, category="unsupported")
             # Routing is decided once. A question the engine asks about a reference keeps that decision.
             decision = state.get("pending_decision")
+            if decision is None and not state["answers"] and state.get("selection") is None and attachment is None:
+                known = self._named_or_listed(record, engine)
+                if known:
+                    return known
             if state.get("first_in_chat") and unfinished.asked(state["message"]):
                 offered = self._offer_unfinished(engine, record)
                 if offered:

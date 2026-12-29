@@ -562,7 +562,7 @@ class Pages(Page):
             self.press(key)
             places.append(self.marker()[0])
         self.assertEqual(len(set(places)), 3, places)
-        self.press("back-to-board")
+        self.press("home")
         self.assertEqual(self.marker()[0], places[0])
         self.assertNotIn("<script", drafts.marker('"><script>', 0, 0))
 
@@ -578,7 +578,7 @@ class Pages(Page):
         started = [(job["conversation"], job["started"]) for job in RUNNER.jobs()]
         self.press("home")
         self.assertIn("2 tasks are running", self.written())
-        for key in ("open-pantry-planner", "other-project-reading-room", "back-to-board", "all-project-pantry-planner", "home"):
+        for key in ("open-pantry-planner", "other-project-reading-room", "home", "open-pantry-planner", "all-project-reading-room", "home"):
             self.press(key)
         self.assertEqual([(job["conversation"], job["started"]) for job in RUNNER.jobs()], started)
         self.press("open-reading-room")
@@ -641,8 +641,9 @@ class Pages(Page):
         for said in ("Plan", "Ready", "3 of 3 done", "Original code's tests", "Full test run", "Other projects", "Conversation"):
             self.assertIn(said, text)
         self.assertTrue(any("@@" in code.value or "+" in code.value for code in self.at.code))
-        for key in ("panel-accept", "panel-changes", "toggle-details", "panel-checks", "back-to-board", "other-project-reading-room"):
+        for key in ("panel-accept", "panel-changes", "toggle-details", "panel-checks", "home", "other-project-reading-room"):
             self.assertIn(key, self.keys())
+        self.assertNotIn("back-to-board", self.keys())  # The title goes there.
         self.assertNotIn("panel-stop", self.keys())
         self.press("panel-changes")
         self.assertEqual((self.at.session_state["sheet"], self.at.session_state["detail"]), ("task", "changes"))

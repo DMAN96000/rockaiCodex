@@ -324,6 +324,13 @@ def task_status(view, *, live=False, eligibility=None):
     if status == "needs_input" and state and state.get("behavior_review"):
         return result("needs_answer", "Say whether this is what should happen. RockFlow waits for your answer",
                       question=state.get("question", ""), behavior=True)
+    if status == "needs_input" and state and state.get("rebuild_review"):
+        return result("needs_answer", "The earlier change does not fit the current version. Nothing was changed or run",
+                      question=state.get("question", ""), rebuild=True)
+    if status == "needs_input" and state and state.get("run_review"):
+        return result("needs_answer", "Something this change needs run cannot be run here. Nothing has changed yet" if not state.get("checkpoint") else
+                      "Something this change needs run cannot be run here. The work so far is kept",
+                      question=state.get("question", ""), runs=True)
     if status == "needs_input" and state and state.get("scope_review"):
         return result("needs_answer", "Say whether the added files belong to this change. Nothing has run",
                       question=state.get("question", ""), scope=True)

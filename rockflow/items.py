@@ -880,6 +880,11 @@ def resolve(published, selection):
 _WORDS = {DISCUSS: "a discussion", EVIDENCE: "a request for more evidence", EVALUATE: "an evaluation to prepare"}
 
 
+def evaluation_message(number):
+    """What has an evaluation planned, read-only: the button sends it, and a refusal shows it."""
+    return f"Analysis only. Prepare an evaluation plan for option {number} of your last answer."
+
+
 def refusal(published, item):
     """Why an item cannot start a change in its own project, or "" when it can. Read from the published record only."""
     if (item["effective_action"] == IMPLEMENT and item["validation_status"] == "eligible" and not item["reason_codes"]
@@ -899,6 +904,9 @@ def refusal(published, item):
     if item["validation_status"] == "suppressed":
         return (f"Recommendation {number} was proposed as a change but is held back for discussion: "
                 f"{reasons_text(item)}. Ask about it, or describe the change you want directly.")
+    if item["effective_action"] == EVALUATE:
+        return (f"Recommendation {number} is {_WORDS[EVALUATE]}, not a change RockFlow can implement. "
+                f"Ready to send: {evaluation_message(number)}")
     return (f"Recommendation {number} is {_WORDS.get(item['effective_action'], 'not a change')}, not a change "
             "RockFlow can implement. Ask about it, or describe the change you want directly.")
 

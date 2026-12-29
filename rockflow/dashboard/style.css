@@ -96,6 +96,9 @@
 .st-key-project-picker [data-testid="stPopoverButton"] { max-width: 280px; font-weight: 600; }
 .st-key-project-picker [data-testid="stPopoverButton"] p { overflow: hidden; text-overflow: ellipsis; }
 .st-key-topnav > :has(> .st-key-copy-top) { margin-left: auto; }
+.st-key-topnav:not(:has(.st-key-copy-top)) > :is(.st-key-open-settings, :has(> .st-key-open-settings)) { margin-left: auto; }
+/* Read out with the title, which goes back to the main page from everywhere. */
+.st-key-home button p::after { content: " (go to all projects)"; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .st-key-copy-top { width: 186px; position: relative; }
 .st-key-copy-top button { width: 100%; }
 /* The gear shows its icon only. Its name stays for screen readers. */

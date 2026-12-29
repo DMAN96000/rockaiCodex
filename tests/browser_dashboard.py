@@ -195,14 +195,26 @@ class DashboardLayoutTest(DashboardBrowserTestCase):
         def header():
             boxes = [page.locator(key).first.bounding_box() for key in (
                 ".st-key-home button", ".st-key-project-picker button", ".st-key-topnav [data-testid=stPopover] >> nth=1",
-                ".st-key-new-conversation button", ".st-key-copy-top iframe", ".st-key-open-settings button:visible")]
+                ".st-key-new-conversation button", ".st-key-open-settings button:visible")]
             middles = [box["y"] + box["height"] / 2 for box in boxes]
             rows = sorted({round(middle / 12) for middle in middles})
-            self.assertEqual(len(rows), 1 if width == 1440 else 2, middles)  # A narrow page wraps them once, in order.
+            self.assertEqual(len(rows), 1, middles)
             places = [(round(middle / 12), box["x"]) for middle, box in zip(middles, boxes)]
             self.assertEqual(places, sorted(places))
             self.assertLessEqual(max(box["x"] + box["width"] for box in boxes), width)
+            self.assertGreater(boxes[-1]["x"] + boxes[-1]["width"], width - 40)  # Settings stay at the right edge.
             return page.locator(".st-key-home").screenshot()
+
+        # Copying is left of the project's name. The title goes to the main page, by keyboard too, and says so when read out.
+        copy, name = page.locator(".st-key-project-head .st-key-copy-top iframe").bounding_box(), page.locator(".st-key-project-head h1").bounding_box()
+        self.assertLessEqual(copy["x"] + copy["width"], name["x"])
+        self.assertEqual(page.locator(".st-key-topnav .st-key-copy-top").count(), 0)
+        capture("copy-beside-name")
+        page.get_by_role("button", name="RockFlow (go to all projects)").focus()
+        page.keyboard.press("Enter")
+        expect(page.locator(".st-key-topnav .st-key-copy-top")).to_be_visible()
+        choose_project(page, "pantry-planner")
+        expect(task).to_contain_text("Candidate ready")
 
         self.assertGreater(len(set(Image.open(io.BytesIO(header())).convert("L").getdata())), 20)
         button("open-settings").click()

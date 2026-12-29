@@ -549,7 +549,9 @@ class MovedBase(Recovery):
     def test_a_batch_that_conflicts_is_not_carried_and_may_be_made_again(self):
         stopped = self.start([*self.BEFORE, LOOK, edits(MARGIN, FONT)])
         self.advance("web/site.css", CSS + ".footer { margin: 0; }\n")  # Next to the insertion: the patch does not apply.
-        ready = self.go_on(stopped)
+        asked = self.go_on(stopped)
+        self.assertEqual((asked["status"], asked["rebuild_review"]["files"]), ("needs_input", ["web/site.css"]), asked.get("error"))
+        ready = self.engine.resume(asked["id"], "rebuild it")  # Asked before anything is made again.
         self.assertEqual(len(self.events(ready, "candidate_not_carried")), 1)
         self.assert_once(ready, stopped)
         self.assertIn(".footer { margin: 0; }", self.candidate(ready))
@@ -563,7 +565,9 @@ class MovedBase(Recovery):
                               edits(MARGIN), edits(dict(FONT, old="16px", new="16px; color: black"))])
         self.advance(*self.NOTES)
         self.advance("web/site.css", CSS + ".total { padding: 4px; }\n")  # Another author made the same insertion.
-        ready = self.go_on(stopped)
+        asked = self.go_on(stopped)
+        self.assertEqual((asked["status"], asked["rebuild_review"]["files"]), ("needs_input", ["web/site.css"]), asked.get("error"))
+        ready = self.engine.resume(asked["id"], "rebuild it")  # Asked before anything is made again.
         self.assertEqual(len(self.events(ready, "candidate_not_carried")), 1)
         self.assert_once(ready, stopped)
         errors = [context.get("response_error", "") for context in self.model.contexts("implement")]

@@ -13,6 +13,7 @@ from rockflow.check_setup import check_time
 from rockflow.evolution import describe
 from rockflow import guidance as specialist
 from rockflow import items as contract
+from rockflow import plan_runs
 from rockflow.continuity import EXPERIMENT, describe as describe_follow_up
 from rockflow.conversation import analysis_only
 from rockflow.core import Stop
@@ -205,7 +206,10 @@ def confirmed(run):
                 f"{path} may change as well" for path in (run or {}).get("option_files") or ()] + [
                 f"Checks ran after your yes, without another approval, on candidate {tree[:12]}" for tree in (run or {}).get("consented_trees") or ()] + [
                 "A separate review read candidate " + row["tree"][:12] + " before its checks ran. You were not asked first: " + row["summary"]
-                for row in (run or {}).get("first_run_reviews") or () if row["verdict"] == "clear"]
+                for row in (run or {}).get("first_run_reviews") or () if row["verdict"] == "clear"] + [
+                "Not run, as you agreed before any edit: " + row["what"] for row in (run or {}).get("agreed_runs") or ()] + [
+                f"Run once after your approval, on candidate {row['tree'][:12]}: {row['command']}. {plan_runs.outcome(row)}. All of its output is in "
+                f"{row['output_file']} in this run's record" for row in [(run or {}).get("command_run")] if row]
 
 
 def caveats(run):
@@ -384,7 +388,7 @@ def sent_note(turn):
 
 def _evaluation(item, number):
     item.update(button="Plan this evaluation",
-                message=f"Analysis only. Prepare an evaluation plan for option {number} of your last answer.")
+                message=contract.evaluation_message(number))
 
 
 def _published_option(snapshot, entry, held):

@@ -180,6 +180,8 @@ _DECLINED = re.compile(r"\b(?:no|not|never|without|skip(?:ping)?|rather\s+than|i
                        r"\s+(?:(?:a|an|the|any|another|that|this|about|about\s+the)\s+)?$", re.IGNORECASE)
 # A negation that is about something else: a suggestion ("why not ...") or a fact ("there is no ... section").
 _ASIDE = re.compile(r"\b(?:why\s+not|why\s+don['’]?t\s+(?:we|you)|should\s+(?:we|I)\s+not|there\s+(?:is|are|was|were)\s+no|has\s+no|have\s+no)\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
+_NOT_ONLY = re.compile(r"\b(?:not|don['’]?t|without)\s+(?:just|only|merely|simply|(?:forget|hesitate|fail|be\s+afraid|be\s+shy)\s+to)\s+(?:\w+\s+){0,2}$", re.IGNORECASE)
+_QUOTES = re.compile(r"\"[^\"\n]*\"|“[^”\n]*”|‘[^’\n]*’|`[^`\n]*`|(?<!\w)'[^'\n]*'(?!\w)")
 _SOURCE_WORDS = {"automatic": "selected automatically", "keyword": "selected by keyword",
                  "explicit_user": "requested in the message", "trusted_host": "set by the host application"}
 
@@ -246,12 +248,36 @@ def arrange(names):
     return selected[:MAX_SELECTED]
 
 
+def _quoted(request):
+    """Whether a match lies in words the request quotes: they are what it is about, not what it asks for."""
+    text = request.strip().rstrip(".!?")
+    spans = [match.span() for match in _QUOTES.finditer(request) if match[0] != text]  # Quoted as a whole, it is the request.
+    return lambda match: any(start < match.start() and match.end() < end for start, end in spans)
+
+
+def _negated(before):
+    return bool(_NEGATED.search(before)) and not (_ASIDE.search(before) or _NOT_ONLY.search(before))
+
+
+def refused(request):
+    """Names whose keyword appears in the request, and only where it says not to: "do not rethink this workflow"."""
+    if not isinstance(request, str):
+        return set()
+    quoted, out = _quoted(request), set()
+    for name, entry in GUIDANCE.items():
+        found = [match for match in entry["keyword"].finditer(request) if not quoted(match)] if "named" in entry else []
+        if found and all(_negated(request[:match.start()]) for match in found):
+            out.add(name)
+    return out
+
+
 def matching(request):
     """Names whose narrow keyword appears in the request. "Don't rethink the report" does not count as one."""
     if not isinstance(request, str):
         return []
+    quoted = _quoted(request)
     return [name for name, entry in GUIDANCE.items()
-            if any("named" not in entry or not _NEGATED.search(request[:match.start()]) or _ASIDE.search(request[:match.start()])
+            if any(not quoted(match) and ("named" not in entry or not _negated(request[:match.start()]))
                    for match in entry["keyword"].finditer(request))]
 
 
@@ -266,11 +292,11 @@ def explicit(request):
         return None
     if _ORDINARY.search(request):
         return []
-    declined = False
+    declined, quoted = False, _quoted(request)
     for name, entry in GUIDANCE.items():
         for match in entry["asks"].finditer(request):
             before = request[:match.start()]
-            if _ASIDE.search(before):
+            if _ASIDE.search(before) or quoted(match):
                 continue  # "Why not do a methodology review?" neither asks for the text nor declines it.
             if not _NEGATED.search(before):
                 return [name]
@@ -313,7 +339,7 @@ def decide(request, host=None, nominated=UNASKED):
     if nominated is UNASKED:
         return None
     if isinstance(nominated, list):
-        return {"source": "automatic", "selected": arrange(nominated)}
+        return {"source": "automatic", "selected": arrange([name for name in nominated if name not in refused(request)])}
     return {"source": "keyword", "selected": arrange(matching(request))}
 
 

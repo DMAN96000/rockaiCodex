@@ -677,6 +677,8 @@ class Binding(Removal):
         self.repo.git("commit", "-m", "The fictional author dropped the test")
         self.assertNotEqual(self.agree(run)["status"], "ready")
         again = self.ws.send(self.chat, "continue")
+        self.assertEqual(again["rebuild_review"]["files"], ["tests/test_labels.py"])  # Both changed it: asked before it is made again.
+        again = self.ws.send(self.chat, "rebuild it")
         self.assertNotIn("Git", again.get("error") or "")
         self.assertNotIn("retirement_review", again)
         self.assertEqual(again.get("retired_tests"), [])

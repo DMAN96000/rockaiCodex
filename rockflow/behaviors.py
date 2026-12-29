@@ -44,6 +44,9 @@ FILES = (
     "work without another file, plan that file and add \"extra_files\":[{\"path\":\"the exact path\",\"why\":\"what it is for and "
     "why the change needs it, in plain words\"}]. Name all of them at once. RockFlow asks the owner about exactly these files: do not "
     "return a question for it, and never plan one the owner refused.")
+KEPT_ROWS = (
+    "The project owner corrected only the scenarios their last answer names. These others stay exactly as they were shown: RockFlow adds them "
+    "to your plan itself. Return behaviors rows only for what was corrected, and plan the files that all of them need.")
 HOLD = (
     "The project owner confirmed these behaviors. Write the tests for exactly these, and assert each "
     "given value directly with that literal. Do not assert another result for them. In an existing test named by "
@@ -165,19 +168,58 @@ def files(rows, wanted):
     return found
 
 
-def question(rows, known=(), extra=None, *, begun=False, again=False, runs=False, reviewed=False):
+def _sentence(words):
+    return words if words.rstrip()[-1:] in tuple(".!?") else words.rstrip() + "."
+
+
+_NUMBERED = re.compile(r"(?:(?:scenario|number|case|example)\s+|#)?([1-9])\s*[:.)]\s+(\S.*)", re.I)
+_MORE = re.compile(r"(?<![\w.])[1-9]\s*[:)]\s|\b(?:scenarios?|numbers?|cases?|examples?)\s+[1-9]\b|\b(?:all|both|others?|rest|except)\b", re.I)  # Speaks of another one too.
+
+
+def corrected(reply, count):
+    """The scenarios this answer corrects by their number, or None when it is about anything else. Every line has to start with one
+    and speak of no other: which ones are meant is never guessed."""
+    found = set()
+    for line in filter(str.strip, reply.splitlines()):
+        match = _NUMBERED.fullmatch(line.strip())
+        number = int(match[1]) if match and not _MORE.search(match[2]) else 0
+        if not 1 <= number <= count:
+            return None
+        found.add(number)
+    return found if count > 1 and 0 < len(found) < count else None
+
+
+def joined(rows, kept):
+    """A new plan's rows with the ones the owner left alone, each in its place. Those are the engine's copies: a plan can neither drop nor change one."""
+    held = {row["id"] for _, row in kept}
+    tests = {(row["changes_test"], json.dumps(row["old_value"], sort_keys=True)) for _, row in kept if row.get("changes_test")}
+    rows = [row for row in rows if row["id"] not in held]
+    if any((row.get("changes_test"), json.dumps(row.get("old_value"), sort_keys=True)) in tests for row in rows):
+        raise Stop("A behaviors row changes an expectation of a scenario the project owner left as it is. Return only the corrected ones")
+    same = {(field, " ".join(row[field].casefold().split())) for _, row in kept for field in ("situation", "example")}
+    if any((field, " ".join(row[field].casefold().split())) in same for row in rows for field in ("situation", "example")):
+        raise Stop("A behaviors row repeats the situation or the example of a scenario the project owner left as it is. Return only the corrected ones")
+    for place, row in kept:
+        rows.insert(place, row)
+    if len(rows) > MOST:
+        raise Stop(f"With the scenarios the project owner left as they are, that is more than {MOST}. Return only the corrected ones")
+    return rows
+
+
+def question(rows, known=(), extra=None, *, begun=False, again=False, runs=False, reviewed=False, kept=()):
     """The one question before any edit. A yes covers all that it shows, and nothing else.
 
     begun: a change is staged already, so the question comes later. again: it follows an answer that was not a yes.
+    kept: ids of the rows that are as they were in the question before.
     runs: this project lets the yes run the checks too, before the change was shown. reviewed: a separate review may let them run."""
     earlier = {row["id"]: row for row in known}
     lines = [("Before I go on" if begun else "Before I change anything") + ": is this what should happen?"] if rows else []
     for number, row in enumerate(rows, 1):
-        lines += ["", f"{number}. **{row['situation']}**" if len(rows) > 1 else f"**{row['situation']}**",
+        lines += ["", f"{number}. **{row['situation']}**" + " (as before)" * (row["id"] in kept) if len(rows) > 1 else f"**{row['situation']}**",
                   f"- Expected: {row['expected']}",
                   f"- Example: {row['example']}" + (f" → {shown(row['value'])}" if "value" in row else "")]
         if "old_value" in row:
-            lines.append(f"- Today: {row['today'] + ' ' if row.get('today') else ''}A current test expects "
+            lines.append(f"- Today: {_sentence(row['today']) + ' ' if row.get('today') else ''}A current test expects "
                          f"{shown(row['old_value'])}. Your yes changes that one expectation.")
         elif row.get("today"):
             lines.append(f"- Today: {row['today']} (read from the code, not confirmed)")
@@ -190,6 +232,8 @@ def question(rows, known=(), extra=None, *, begun=False, again=False, runs=False
         lines += [f"- **{path}**: {why}" for path, why in sorted(extra.items())]
     lines += ["", "If this is right as it stands, reply with just yes. Otherwise say what should be different." if again else
               "Reply yes, or say what should be different."]
+    if len(rows) > 1 and not begun and not extra:  # Else an answer plans all of them again.
+        lines.append("To correct one, start with its number, for example “2: it should be 10”. The others then stay as they are.")
     if rows:
         lines.append("After a yes RockFlow makes the change and runs the project's checks on it, with this account's own "
                      "access. You still see the whole change before you accept it." if runs else
@@ -218,7 +262,7 @@ def said(message):
 def awaited(message, run):
     """Refuse a button when no such question waits: its text would otherwise start a new request."""
     if BUTTON.fullmatch(message.strip()) and not (
-            run.get("status") == "needs_input" and (run.get("behavior_review") or run.get("scope_review"))):
+            run.get("status") == "needs_input" and (run.get("behavior_review") or run.get("scope_review") or run.get("run_review") or run.get("rebuild_review"))):
         raise Stop(OTHER_QUESTION)
 
 

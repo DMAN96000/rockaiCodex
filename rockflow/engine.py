@@ -14,7 +14,7 @@ import shutil
 import threading
 import time
 
-from . import actions, behaviors, candidates, check_setup, continuity, evolution, first_run, looking, protected_expectations, requested_checks, retirement, reviews, suites, ui_observations, ui_requests
+from . import actions, behaviors, candidates, check_setup, continuity, evolution, first_run, looking, plan_runs, protected_expectations, requested_checks, retirement, reviews, suites, ui_observations, ui_requests
 from . import attachments as screenshots
 from . import items as contract
 from . import guidance as specialist
@@ -580,8 +580,10 @@ class Engine:
             tree, paths = found["tree"], found["paths"]
         target = repo.resolve(self.cfg.base)
         if target != state["base"] and not self._typed(state):
-            raise Stop("The target moved since the answer this option came from was given. Refresh that answer and "
-                       "choose the option again; this candidate's patch can still be exported.", category="target_moved")
+            apart = self._option_apart(repo, state, target, paths)
+            if apart:
+                raise Stop("The target moved since the answer this option came from was given, and " + apart + ". Refresh that answer and "
+                           "choose the option again; this candidate's patch can still be exported.", category="target_moved")
         outside = [p for p in paths if not scoped(p, self.cfg.write) or not scoped(p, self.cfg.read)
                    or p in self.cfg.local_read]
         if outside:
@@ -599,6 +601,10 @@ class Engine:
         recovery = {field: json.loads(json.dumps(state[field])) for field in (
             "plan_history", "plan_revised", "plan_additions", "unapplied_plan", "blocking_findings", "required_literal_cases", "required_tests",
             "confirmed_behaviors", "refused_files") if field in state}
+        # What was agreed to go without is asked again: it may be possible now. A command the settings no longer allow is no command.
+        if plan.get("runs"):
+            files = repo.entries(target)
+            plan["runs"] = [plan_runs.permitted(row, self.cfg, files) for row in plan["runs"]]
         recovery["plan"] = self._with_reasons(plan, state)
         if owed and not verify:
             recovery["feedback"] = owed
@@ -618,6 +624,36 @@ class Engine:
                                             settings_changed=self.changed_settings(state),
                                             changed_checks=self.changed_checks(state))
         return target, recovery
+
+    def _option_apart(self, repo, state, target, paths):
+        """Why a change that came from a chosen option does not hold on target, "" when it does: neither a file of the change or of the
+        option nor a file its findings rest on differs there, and the answer it was chosen from is still the published one.
+
+        Only what was asked and proposed is then carried over. Every check, approval and review is made again."""
+        prior = (state.get("trigger") or {}).get("prior_analysis") or {}
+        contract.check_selected(prior)
+        chosen = prior.get("selected_item")
+        if not chosen:
+            return "it was made from an answer without one chosen option of this project"
+        try:
+            published = contract.checked(self.recorded_run(chosen["run"]))
+            item = contract.resolve(published, chosen["binding"])
+            findings = contract.linked(published, item)
+            same = published["source_commit"] == chosen["source_commit"] and findings == chosen["linked_findings"]
+        except (Stop, OSError, ValueError, LookupError, TypeError) as exc:
+            return "that answer can no longer be read as it was: " + str(exc)[:300].rstrip(". ")
+        if not same:
+            return "that answer is no longer the one the option was chosen from"
+        moved = {path for commit in {chosen["source_commit"], state["base"]}
+                 for path in repo.names("diff", "--name-only", "--no-renames", "-z", commit, target)}
+        rests = {path for finding in findings for path in finding["evidence"]}
+        if not rests or not rests <= set(repo.entries(chosen["source_commit"])):
+            return "its findings rest on something outside the project's commits, which cannot be compared"
+        own = sorted(moved & {*paths, *(row["path"] for row in chosen["item"]["targets"])})
+        if own:
+            return "it changed files of this change there: " + ", ".join(own[:8])
+        changed = sorted(moved & rests)
+        return "this option rests on " + ", ".join(changed[:8]) + ", which changed there" if changed else ""
 
     def _require_readable_sources(self, state):
         """Refuse when the plan or the chosen option was made from a file the current settings no longer let a model read.
@@ -694,7 +730,7 @@ class Engine:
         return rows
 
     # Feedback that only repeats what a check run showed. Under other settings it is not known to be true.
-    CHECK_FEEDBACK = ("failed_checks", "missing_required_tests", "regression_evidence")
+    CHECK_FEEDBACK = ("failed_checks", "missing_required_tests", "regression_evidence", "failed_command", "command_output")
 
     def revalidate(self, key, *, new_key=None):
         """Check a kept candidate again, from the beginning, under the project's current settings and target.
@@ -1322,7 +1358,7 @@ class Engine:
             key = "question" if "question" in value else "no_change"
             object_keys(value, (key,))
             return {key: text(value[key], key)}
-        object_keys(value, ("summary", "steps", "paths", "checks"), ("behaviors", "extra_files"))
+        object_keys(value, ("summary", "steps", "paths", "checks"), ("behaviors", "extra_files", "runs"))
         summary = text(value["summary"], "Plan summary")
         steps = strings(value["steps"], "Plan step", 12)
         paths = strings(value["paths"], "Plan path", 40)
@@ -1341,7 +1377,8 @@ class Engine:
                        + ". The configured checks are " + ", ".join(sorted(self.checks)[:20]), category="policy")
         rows = None
         if self.asking:
-            rows = settled if settled is not None else behaviors.read(value.get("behaviors", []), self.confirmed, self.originals.union(paths))
+            rows = settled if settled is not None else behaviors.joined(
+                behaviors.read(value.get("behaviors", []), self.confirmed, self.originals.union(paths)), self.kept_behaviors)
             self._require_behaviors(paths, rows)
         targets = self.selected_targets
         beyond = set() if targets is None else set(paths) - targets - self._test_files(paths, rows) - self.option_files
@@ -1359,6 +1396,9 @@ class Engine:
         if aside and not aside.issuperset(paths):
             # RockFlow writes these itself, from what the candidate really removes (see _retire). Never the implementer.
             paths = [path for path in paths if path not in aside]
+        # A step that needs something run is bound to what can run it. What nothing can is asked about before any edit (_confirm_runs).
+        runs = [] if self.reproduction_base is not None else plan_runs.read(value.get("runs", []), steps, self.checks, self.cfg, self.originals)
+        checks = tuple(dict.fromkeys((*checks, *(row["check"] for row in runs if "check" in row))))
         groups = {}
         for name in dict.fromkeys((*forced, *checks)):
             group = self.checks[name].exclusive_group
@@ -1368,7 +1408,7 @@ class Engine:
             groups[group] = name
         self._ensure_unprotected(paths, behaviors.opened(rows))
         return {"summary": summary, "steps": steps, "paths": paths, "checks": checks, **({"behaviors": rows} if rows is not None else {}),
-                **({"extra_files": [dict(path=path, why=why) for path, why in extra.items()]} if extra else {})}
+                **({"extra_files": [dict(path=path, why=why) for path, why in extra.items()]} if extra else {}), **({"runs": runs} if runs else {})}
 
     def _states_tests(self, paths):
         """The planned files that say what the program should do: test modules, and the example files of a check."""
@@ -1397,8 +1437,9 @@ class Engine:
 
     def _behavior_context(self):
         if not self.asking:
-            return {}
-        return {"test_questions": {"instructions": behaviors.INSTRUCTIONS, "confirmed_behaviors": behaviors.given(self)},
+            return {"planned_runs": {"instructions": plan_runs.INSTRUCTIONS}}
+        return {"planned_runs": {"instructions": plan_runs.INSTRUCTIONS}, "test_questions": {"instructions": behaviors.INSTRUCTIONS, "confirmed_behaviors": behaviors.given(self)},
+                **({"left_as_they_are": {"behaviors": [row for _, row in self.kept_behaviors], "instructions": behaviors.KEPT_ROWS}} if self.kept_behaviors else {}),
                 **({"option_files": {"instructions": behaviors.FILES, "listed": sorted(self.selected_targets),
                                      "added": sorted(self.option_files), "refused": sorted(self.refused_files)}}
                    if self.selected_targets is not None else {})}
@@ -1461,7 +1502,122 @@ class Engine:
                     files=sorted(extra))
         return record.finish("needs_input", question=behaviors.question(
             open_, self.confirmed, extra, begun=bool(state.get("checkpoint")), again=state["behavior_rounds"] > 1,
-            runs=self.cfg.run_checks_after_yes, reviewed=self.cfg.review_before_first_run))
+            runs=self.cfg.run_checks_after_yes, reviewed=self.cfg.review_before_first_run, kept={row["id"] for _, row in self.kept_behaviors}))
+
+    def _confirm_runs(self, record, repo, plan):
+        """Tell the owner, before any edit, about a step that needs something run and that nothing here can run. The finished state while
+        waiting, else None. Read again on every pass: a check or a file the plan counted on may be gone."""
+        state = record.state
+        agreed = {row["what"] for row in state.get("agreed_runs") or ()}
+        files = {*self.originals, *plan["paths"]}
+        rows = [dict(row, why=why) for row in plan.get("runs") or () if row["what"] not in agreed
+                for why in [plan_runs.unmet(row, self.checks, self.runner, files)] if why]
+        if not rows:
+            return None
+        state["run_rounds"] = state.get("run_rounds", 0) + 1
+        if state["run_rounds"] > plan_runs.ROUNDS:
+            raise Stop("Each new plan still needs something run that nothing here can do: " + rows[0]["what"][:300] + ". " + plan_runs.how_to_add(state["request"]),
+                       category="verification")
+        state["run_review"] = {"digest": _digest(rows), "rows": rows}
+        record.note("run_question", digest=state["run_review"]["digest"], steps=[row["what"] for row in rows])
+        return record.finish("needs_input", question=plan_runs.question(rows, state["run_rounds"] > 1))
+
+    def _answer_runs(self, record, reply):
+        """Go on without those runs, plan again with what the owner said, or stop for a check to be added: then the finished state."""
+        state, said = record.state, plan_runs.answer(reply)
+        if not said:
+            requested_checks.keep_examples(state, reply)
+        asked, question = state.pop("run_review"), state.pop("question")
+        if _digest(asked["rows"]) != asked["digest"]:
+            raise Stop("The recorded question about what cannot be run is damaged. Start a fresh request.", category="integrity")
+        if said == "without":
+            state["run_rounds"] = 0
+            state["agreed_runs"] = [*state.get("agreed_runs", ()), *(dict(what=row["what"], why=row["why"], time=now()) for row in asked["rows"])]
+            record.note("run_waived", steps=[row["what"] for row in asked["rows"]], digest=asked["digest"])
+        elif said == "add":
+            steps, begun = "; ".join(row["what"].rstrip(". ") for row in asked["rows"]), bool(state.get("checkpoint"))
+            reason, action = "You chose to add a check for what nothing here can run: " + steps, plan_runs.how_to_add(state["request"])
+            state["blocker"] = dict(kind="verification", code="check_to_add", reason=reason, action=action, continuable=False)
+            record.note("run_check_wanted", steps=[row["what"] for row in asked["rows"]])
+            return record.finish("blocked", failure_category="verification", error=(
+                reason + (". The work so far is kept. " if begun else ". Nothing was changed. ") + action))
+        else:
+            state["answers"].append({"question": question, "answer": reply, "about": "run"})
+            if state.get("attempts") or state.get("checkpoint"):
+                state.update(clarified_plan=True, verify_checkpoint=False)
+            else:
+                record.note("run_corrected", plan=state.pop("plan"))
+        return None
+
+    def _command(self, state, tree):
+        """The one command this plan asks for, bound to the candidate it would run on. None without one, or when the owner went on without it."""
+        agreed = {row["what"] for row in state.get("agreed_runs") or ()}
+        row = next((row for row in state["plan"].get("runs") or () if "command" in row and row["what"] not in agreed), None)
+        ready = row and plan_runs.check(row["command"], self.checks)
+        if not ready:
+            return None
+        command = dict(row["command"], program=ready.argv[0], step=row["what"], inputs=list(row["inputs"]))
+        return dict(command, digest=_digest([command, state["id"], self.identity, state["base"], tree]))
+
+    def _run_command(self, repo, record, tree, command):
+        """Run it once on exactly this approved candidate, from a throwaway copy. What it printed stays in the run's own folder."""
+        state = record.state
+        if (state.get("approved_command") != command["digest"] or state.get("approved_test_tree") != tree
+                or self._command(state, tree) != command or type(self.runner) is not LocalRunner):
+            raise Stop("The command from the plan is not the one that was approved for this candidate.", category="policy")
+        ready, known = plan_runs.check(command, self.checks), state.get("command_run") or {}
+        if known.get("digest") == command["digest"] and known.get("code") == 0:
+            return known  # The same command on the same candidate under the same approval: it already ran, and once was approved.
+        shown = plan_runs.shown(command)
+        record.note("command_start", tree=tree, command=shown, timeout=command["timeout"])
+        entries, started = repo.entries(tree), time.monotonic()
+        lost = [path for path in (command["file"], *command["inputs"]) if path not in entries]
+        if lost:
+            result = Result(1, "This change has no " + ", ".join(lost) + ".")
+        else:
+            result = Result(None, "")
+            try:
+                with SHARED.check(self._waiting(record), record.ended), repo.snapshot(tree, record.directory) as snapshot:
+                    started = time.monotonic()
+                    result = self.runner.run(ready, snapshot)
+            except Stop as exc:  # Such as a command that changed the project's own files in its copy: nothing it printed counts.
+                result = replace(result, code=None, error=str(exc))
+        row = dict(command=shown, step=command["step"], tree=tree, digest=command["digest"], timeout=command["timeout"], code=result.code,
+                   error=result.error[:600], seconds=round(time.monotonic() - started, 1), output_file=f"command-{tree[:12]}.txt",
+                   output_digest=sha256(result.output.encode("utf-8")).hexdigest(), inputs=[
+                       plan_runs.provenance(repo.git("cat-file", "blob", f"{tree}:{path}"), path) for path in command["inputs"] if path in entries])
+        with (record.directory / row["output_file"]).open("w", encoding="utf-8", newline="") as stream:
+            stream.write(result.output)
+        state["command_run"] = row
+        record.note("command_result", **row)
+        return row
+
+    def _command_output(self, record, row):
+        """What the reviewer, or a correction, is given of it. Read from the run's folder and held to the recorded digest."""
+        output = (record.directory / row["output_file"]).read_bytes()
+        if sha256(output).hexdigest() != row["output_digest"]:
+            raise Stop("The recorded output of the plan's command changed since it ran.", category="integrity")
+        output, cut = plan_runs.bounded(output.decode("utf-8"))
+        return dict(command=row["command"], step=row["step"], exit_code=row["code"], seconds=row["seconds"], inputs=row["inputs"], output=output, cut=cut,
+                    **({"error": row["error"]} if row["error"] else {}))
+
+    def _require_prerequisites(self, state, selected, plan):
+        """Stop before an edit when a selected check could not run on any candidate: its program or a file it names is missing."""
+        if type(self.runner) is not LocalRunner:
+            return
+        files, begun = {*self.originals, *plan["paths"]}, bool(state.get("checkpoint"))
+        for check in selected:
+            hidden = check.visibility == "hidden"
+            gone, lost = plan_runs.missing_program(check), plan_runs.missing_inputs(check, files)
+            if not gone and not lost:
+                continue
+            reason = f"{check.name} is needed for this change and cannot run: " + (gone or ("a file it names is missing" if hidden else (
+                "the project has no " + ", ".join(lost))))
+            action = ("Install that program at the configured path, or correct the check in the project's settings" if gone else
+                      "Add the file to the project, or correct the check in the project's settings") + ", then continue."
+            state["blocker"] = dict(kind="verification", code="check_program_missing" if gone else "check_input_missing", check=check.name,
+                                    reason=reason, action=action, continuable=True)
+            raise Stop(reason + (". The work so far is kept and nothing more was run on it. " if begun else ". Nothing was edited. ") + action, category="verification")
 
     @staticmethod
     def _ask_owner_first(state):
@@ -1482,6 +1638,7 @@ class Engine:
         """The owner's answer. A yes confirms exactly the shown behaviors; anything else is planned again."""
         state = record.state
         asked, question = state.pop("behavior_review"), state.pop("question")
+        state.pop("kept_behaviors", None)
         if behaviors.yes(reply):
             if _digest([asked["rows"], asked["files"]]) != asked["digest"]:
                 raise Stop("The recorded question about the tests is damaged. Start a fresh request.", category="integrity")
@@ -1506,6 +1663,11 @@ class Engine:
             state.update(clarified_plan=True, verify_checkpoint=False)
         else:
             record.note("behavior_corrected", plan=state.pop("plan"))
+            named = behaviors.corrected(reply, len(asked["rows"])) if not asked["files"] else None
+            if named:  # The others are not settled by this. They are asked about again, word for word, beside the corrected ones.
+                if _digest([asked["rows"], asked["files"]]) != asked["digest"]:
+                    raise Stop("The recorded question about the tests is damaged. Start a fresh request.", category="integrity")
+                state["kept_behaviors"] = [dict(place=place, row=row) for place, row in enumerate(asked["rows"]) if place + 1 not in named]
 
     def _ensure_unprotected(self, paths, asked=frozenset()):
         """asked: existing tests this plan asks the owner about. Nothing is written before the yes."""
@@ -1555,7 +1717,8 @@ class Engine:
             return [], ""  # Asked for as a plan revision first: whether that test's assertion changes is a decision.
         try:
             plan = state["plan"]
-            self._plan({**plan, "steps": list(plan["steps"]), "checks": list(plan["checks"]), "paths": [*planned, *found]},
+            self._plan({**{field: value for field, value in plan.items() if field != "runs"}, "steps": list(plan["steps"]),
+                        "checks": list(plan["checks"]), "paths": [*planned, *found]},
                        state["forced_checks"], settled=plan.get("behaviors"))
         except Stop as exc:
             return [], str(exc)
@@ -3439,6 +3602,9 @@ class Engine:
                 repo.worktree(checkout, record.state["branch"], base)
                 if recovery and recovery.get("rebased_from"):
                     self._carry(record, repo, checkout)
+                    waiting = self._ask_rebuild(record, repo)
+                    if waiting:
+                        return waiting
                 if recovery and recovery.get("checkpoint"):
                     tree = recovery["checkpoint"]
                     repo.candidate(checkout, record.state["branch"], base, ())
@@ -3512,6 +3678,43 @@ class Engine:
                                  **({"earlier": owed} if owed else {})}
             record.note("candidate_not_carried")
 
+    def _ask_rebuild(self, record, repo):
+        """The question before a change that no longer fits the target is made again there. None when it was carried, or was never staged."""
+        state = record.state
+        earlier = state["rebased_from"]
+        changed = repo.names("diff", "--name-only", "--no-renames", "-z", earlier["base"], earlier["tree"])
+        if earlier.get("carried") or not changed:
+            return None
+        both = sorted(set(changed).intersection(repo.names("diff", "--name-only", "--no-renames", "-z", earlier["base"], state["base"])))
+        asked = dict(run=earlier["run"], tree=earlier["tree"], base=state["base"], files=both)
+        state["rebuild_review"] = dict(asked, digest=_digest(asked))
+        state.pop("restoring", None)
+        record.note("rebuild_question", files=both, run=earlier["run"])
+        return record.finish("needs_input", question=(
+            "The target moved, and the earlier change does not fit it any more: both changed " + ", ".join(both[:8]) + " in the same place. "
+            "Nothing was changed or run.\n\nShould RockFlow make the change again on the current version? Reply rebuild it: the request, your answers and what "
+            "the review still asked for are kept, and the new change is shown, checked and reviewed as a new one. Reply no to leave it.\n\n"
+            f"The earlier change stays as it is either way: candidate export {earlier['run']} --output FILE saves its patch."))
+
+    def _answer_rebuild(self, record, reply):
+        """The finished state when the owner leaves it, None when the change is to be made again. Anything else is no answer."""
+        state = record.state
+        asked = state["rebuild_review"]
+        again = behaviors.yes(reply) or re.fullmatch(r"\W*(?:(?:yes|please)\W+)*(?:rebuild|make)(?: it)?(?: again)?\W*(?:please)?\W*", reply, re.I)
+        if not again and not behaviors.no(reply):
+            raise Stop("Nothing was started. Reply rebuild it to have the change made again on the current version, or no to leave it.")
+        if _digest({key: value for key, value in asked.items() if key != "digest"}) != asked["digest"] or asked["base"] != state["base"]:
+            raise Stop("The recorded question about the rebuild is damaged. Start a fresh request.", category="integrity")
+        state.pop("rebuild_review"), state.pop("question")
+        record.note("rebuild_answered", again=bool(again))
+        if again:
+            return None
+        reason = "You left this change as it was: it does not fit the current version of " + ", ".join(asked["files"][:8])
+        action = (f"To take it up by hand, save its patch: candidate export {asked['run']} --output FILE. To have it made again after all, send continue "
+                  + asked["run"] + " in a new chat.")
+        state["blocker"] = dict(kind="target_moved", code="not_rebuilt", reason=reason, action=action, continuable=False)
+        return record.finish("blocked", failure_category="target_moved", error=reason + ". Nothing was changed or run. " + action)
+
     @staticmethod
     def _interrupt(record):
         status = "finalizing" if record.state.get("pending_commit") else "interrupted"
@@ -3525,7 +3728,7 @@ class Engine:
     @staticmethod
     def _question(record, question, explorer=None):
         # The reply to the conversation's reproduction offer is no clarification of the change.
-        answers = [answer for answer in record.state["answers"] if answer.get("about") not in ("reproduction", "tests")]
+        answers = [answer for answer in record.state["answers"] if answer.get("about") not in ("reproduction", "tests", "run", "stop")]
         if len(answers) >= 3 or any(answer["question"].split("\n\nWhere I looked: ")[0] == question for answer in answers):
             raise Stop("The model could not resolve the product decision within the clarification budget")
         return record.finish("needs_input", question=question + (looking.where(question, explorer) if explorer is not None else ""))
@@ -3596,8 +3799,7 @@ class Engine:
         return evolution.binding_matches(state, record, self.identity, self.context["checks"], found.inventory(),
                                          self._evolution_wording(state))
 
-    @staticmethod
-    def _approve_candidate(state):
+    def _approve_candidate(self, state):
         """Permit the checks of the exact candidate under review, and of no other tree."""
         tree = state.pop("test_review_tree")
         state["approved_test_tree"] = tree
@@ -3606,6 +3808,10 @@ class Engine:
         grant = (state.get("evidence_plan") or {}).get("call_observation")
         if grant and grant.get("tree") == tree:
             state["approved_call_observation"] = grant
+        state.pop("approved_command", None)
+        command = (state.get("evidence_plan") or {}).get("command")
+        if command and command == self._command(state, tree):  # The one shown with this approval, on this candidate.
+            state["approved_command"] = command["digest"]
         state.pop("test_review_digest", None)
 
     def _review_before_first_run(self, repo, record, tree, paths, diff, shared, evolved):
@@ -3733,7 +3939,7 @@ class Engine:
             reply = text(answer, "Product answer")
             scoped, pressed = False, behaviors.BUTTON.fullmatch(reply.strip())
             if pressed:  # A button answers the question it was drawn for, and no other that waits by now.
-                waiting = state.get("behavior_review") or state.get("scope_review") or {}
+                waiting = state.get("behavior_review") or state.get("scope_review") or state.get("run_review") or state.get("rebuild_review") or {}
                 if not waiting.get("digest", "").startswith(pressed["digest"]):
                     raise Stop(behaviors.OTHER_QUESTION)
                 reply = pressed["said"].lower()
@@ -3791,6 +3997,12 @@ class Engine:
                 record.note("test_execution_approved", tree=pending)
             elif state.get("behavior_review"):
                 self._answer_behaviors(record, reply)
+            elif state.get("rebuild_review"):
+                if self._answer_rebuild(record, reply):
+                    return state
+            elif state.get("run_review"):
+                if self._answer_runs(record, reply):
+                    return state
             elif state.get("scope_review"):
                 if not self._answer_unplanned(record, repo, reply):
                     return state
@@ -3830,6 +4042,9 @@ class Engine:
         directory = self._run_directory(key)
         if not directory.is_dir():
             raise Stop(f"Unknown run {key}")
+        left = self.status(key)
+        if (left.get("blocker") or {}).get("code") == "not_rebuilt":  # It only asked, and the answer was no. The earlier change is asked about again.
+            return self.revalidate(left["rebased_from"]["run"], new_key=new_key)
         with lock(directory / "run.lock"):
             state = self.status(key)
             if screenshots.attached(state):  # A retry is a new run of the same request, and its screenshot is gone.
@@ -3884,7 +4099,7 @@ class Engine:
             recovery = {field: state[field] for field in (
                 "plan", "plan_history", "plan_revised", "plan_additions", "unapplied_plan", "clarified_plan", "feedback", "blocking_findings",
                 "checkpoint", "verify_checkpoint", "blocked_trees", "intentional_tests", "required_literal_cases", "required_tests",
-                "retired_tests", "tests_set_aside", "confirmed_behaviors", "refused_files",
+                "retired_tests", "tests_set_aside", "confirmed_behaviors", "kept_behaviors", "refused_files", "agreed_runs",
                 "deadline_recovery", "staged_edits",  # Each names the exact tree it is for and is dropped on another.
                 *self.READS,
             ) if field in state}
@@ -3937,6 +4152,9 @@ class Engine:
                         # the new candidate it is: no correction or block of the recorded one describes it.
                         carried.update(tree=staged, verify=True, blocked=False, changed_from=recorded)
                     recovery["rebased_from"] = carried
+                    # What a command printed is about the earlier source, and what could not run there may run on this one.
+                    recovery.pop("agreed_runs", None)
+                    recovery["feedback"] = {name: value for name, value in (recovery.get("feedback") or {}).items() if name != "command_output"}
                     base = target
             if base == state["base"]:
                 moved = self._moved_target(state)
@@ -3985,7 +4203,7 @@ class Engine:
 
     # What an approval, or a review waiting for one, names: one exact candidate. A changed candidate keeps none.
     CANDIDATE_GRANTS = ("behavior_consent", "first_run_reviews", "approved_test_tree", "approved_check_names", "approved_call_observation", "approved_expectation",
-                        "test_review_tree", "test_review_digest", "test_review_summary", "test_review_supersedes",
+                        "test_review_tree", "test_review_digest", "test_review_summary", "test_review_supersedes", "approved_command", "command_run",
                         "protected_expectation_review", "retirement_review", "approved_retirement", "evidence_plan")
 
     def recovery_mode(self, key):
@@ -4023,7 +4241,7 @@ class Engine:
                 return "retry"
         return "resume"
 
-    def resume_blocked(self, key):
+    def resume_blocked(self, key, said=""):
         """Continue a stopped candidate where it stopped: the same run, checkout, staged tree, diff and records.
 
         Nothing is rebuilt. An approval and the passing results recorded for a tree stay valid for that tree,
@@ -4031,7 +4249,11 @@ class Engine:
         refuses any other configuration). A candidate that changed in its checkout keeps none of them: it is
         verified as the new candidate it is, from the approval on. A correction, when one is needed, gets its own
         bounded budget, and every earlier attempt stays in the record.
+
+        said: what the operator decided about the stop (continue: ...). It is an answer to it, for the implementer and the reviewer. It approves
+        nothing, and a candidate that was blocked or failed stays so: only another one is checked.
         """
+        said = said and text(said, "Your decision")
         directory = self._run_directory(key)
         if not directory.is_dir():
             raise Stop(f"Unknown run {key}")
@@ -4041,6 +4263,8 @@ class Engine:
             state = self.status(key)
             if state.get("reproduction"):
                 raise Stop(REPRODUCTION_DONE, category="evidence")
+            if said:
+                requested_checks.keep_examples(state, said)
             require_recoverable_evidence(state)
             self.check_retry_time(state)
             record = Record(directory, state)
@@ -4053,8 +4277,10 @@ class Engine:
             tree, paths = repo.candidate(checkout, state["branch"], state["base"], [*state["plan"]["paths"], *unplanned])
             if unplanned:
                 with self.using_model(state.get("model_selection")):
-                    return self._ask_unplanned(record, repo, checkout, tree, unplanned)
+                    return self._ask_unplanned(record, repo, checkout, tree, unplanned, said)
+            decided = self._decided(state, said)
             self._take_up(record, repo, checkout, tree, paths)
+            self._keep_decision(record, decided)
             with self.using_model(state.get("model_selection")):
                 record.finish("running", error="")
                 try:
@@ -4065,7 +4291,20 @@ class Engine:
                 except (Stop, OSError, UnicodeError) as exc:
                     return self._failure(record, exc)
 
-    def _ask_unplanned(self, record, repo, checkout, tree, unplanned):
+    @staticmethod
+    def _decided(state, said):
+        """What the operator said about this stop, beside why it stopped. None without words."""
+        why = (state.get("blocker") or {}).get("reason") or state.get("error") or "It stopped"
+        return dict(question="RockFlow stopped: " + why[:1500], answer=said, about="stop") if said else None
+
+    @staticmethod
+    def _keep_decision(record, decided):
+        if decided:
+            record.state["answers"].append(decided)
+            record.state.update(verify_checkpoint=False, feedback=dict(record.state.get("feedback") or {}, owner_says=decided["answer"]))
+            record.note("owner_decided", about=decided["question"][:300])
+
+    def _ask_unplanned(self, record, repo, checkout, tree, unplanned, said=""):
         """Ask whether files staged by hand that the plan does not name belong to this change. Nothing else changes.
 
         Only files a plan could have named are asked about, by the same rules. A yes is bound to this run, project,
@@ -4092,7 +4331,8 @@ class Engine:
         if problem:
             raise Stop("Staged changes extend outside the plan: " + ", ".join(unplanned[:8]) + ". " + problem, category="policy")
         entries, now_, kept = repo.entries(state["base"]), repo.entries(tree), ("status", "error", "blocker", "failure_category")
-        review = dict(self._unplanned_binding(state, tree, unplanned), before={key: state[key] for key in kept if key in state})
+        review = dict(self._unplanned_binding(state, tree, unplanned), before={key: state[key] for key in kept if key in state},
+                      **({"decided": self._decided(state, said)} if said else {}))
         state["scope_review"] = dict(review, digest=_digest(review))
         state.pop("blocker", None)
         record.note("scope_question", tree=tree, paths=unplanned)
@@ -4115,7 +4355,7 @@ class Engine:
         state.pop("question")
         shown = {key: value for key, value in asked.items() if key != "digest"}
         checkout, problem = Path(state["checkout"]), ""
-        if _digest(shown) != asked["digest"] or {k: v for k, v in shown.items() if k != "before"} != self._unplanned_binding(
+        if _digest(shown) != asked["digest"] or {k: v for k, v in shown.items() if k not in ("before", "decided")} != self._unplanned_binding(
                 state, asked["tree"], asked["paths"]):
             problem = "The question about the added files no longer matches this run. Continue asks again"
         elif not behaviors.yes(reply):
@@ -4141,6 +4381,7 @@ class Engine:
         state.update({key: value for key, value in asked["before"].items() if key != "blocker"})
         record.note("scope_approved", tree=tree, paths=asked["paths"], digest=asked["digest"])
         self._take_up(record, repo, checkout, tree, paths)
+        self._keep_decision(record, asked.get("decided"))
         return True
 
     def _take_up(self, record, repo, checkout, tree, paths):
@@ -4235,6 +4476,7 @@ class Engine:
             review = attempt.get("review") or {}
             said = ("the edits could not be applied: " + attempt["edits_rejected"][:300] if attempt.get("edits_rejected") else
                     "these checks did not pass: " + failed if failed else
+                    self._failed_command(attempt["command_run"]) if (attempt.get("command_run") or {}).get("code") else
                     "the review objected: " + "; ".join(row["issue"][:300] for row in review.get("findings", [])[:3])
                     if review.get("verdict") == "block" else "")
             if said:
@@ -4272,14 +4514,22 @@ class Engine:
         """
         head = None if state.get("preserved_base") else self._moved_target(state)
         if head:
-            typed = self._typed(state)
+            typed, carry = self._typed(state), False
+            if not typed and has_candidate(state) and state.get("plan"):
+                try:
+                    self.candidate_can_be_revalidated(state["id"])
+                    carry = True
+                except (Stop, OSError):
+                    pass  # The refusal below says what to do instead.
             raise self._early(state, "target_moved", "target_moved", reason=(
                 f"The target branch {self.cfg.base} moved to {head[:12]} since this run started on "
                 f"{state['base'][:12]}, so a candidate built here could not be accepted"), action=(
                 "Continue rebuilds it on the current target. Your answers are kept; the plan, checks and approvals "
                 "made for the earlier commit are not reused." if typed else
+                "Neither its files nor the files its option rests on changed there. Send revalidate to carry this change over: every check, "
+                "approval and review is made again." if carry else
                 "Send the request again so it starts on the current target. For a selected option, refresh the "
-                "answer first."), continuable=typed, head=head)
+                "answer first."), continuable=typed, head=head, **({"carry": True} if carry else {}))
 
     def _preflight(self, state):
         """Stop before planning when no candidate of this pass could be checked.
@@ -4357,6 +4607,7 @@ class Engine:
         self.asking = self.cfg.ask_about_tests and not (reproducing or state["forced_checks"] or trigger.get("setup") or (
             state.get("plan") and "behaviors" not in state["plan"]))
         self.confirmed = behaviors.known(self) if self.asking else ()
+        self.kept_behaviors = [(row["place"], row["row"]) for row in state.get("kept_behaviors") or ()] if self.asking else []
         if state.get("behavior_consent") and not self.cfg.run_checks_after_yes:
             # An earlier version kept that yes as an approval of the candidate, which nobody was shown.
             del state["behavior_consent"]
@@ -4419,7 +4670,7 @@ class Engine:
                                          or self.selected_targets is not None or not retirement.asked(request)) else (
             retirement.closed(repo, state["base"], self.cfg, self.hidden_paths) - self.project_tests)
         if self.looking:  # Only whether a plan could name these files. Nothing runs and nobody is asked.
-            plan = state["plan"]
+            plan = {field: value for field, value in state["plan"].items() if field != "runs"}
             try:
                 self._plan({**plan, "steps": list(plan["steps"]), "checks": list(plan["checks"]), "paths": [
                     *plan["paths"], *self.looking]}, state["forced_checks"], settled=plan.get("behaviors"))
@@ -4435,6 +4686,13 @@ class Engine:
         if declared:
             shared["test_evolution"] = {"paths": sorted(declared)[:200],
                                         "instructions": evolution.PLAN_INSTRUCTIONS + " " + evolution.EDIT_INSTRUCTIONS}
+        if (state.get("rebased_from") or {}).get("carried") and self.selected_targets is not None:
+            shared["carried_over"] = {"option_read_at": trigger["prior_analysis"]["selected_item"]["source_commit"], "note": (
+                "The target moved after this option was chosen, and its change was carried over exactly. No file of the change and none its findings cite "
+                "changed in between, but others did. Judge it on the source as it is now.")}
+        if state.get("agreed_runs"):
+            shared["agreed_without_running"] = {"steps": [dict(step=row["what"], why=row["why"]) for row in state["agreed_runs"]],
+                                                "instructions": plan_runs.AGREED}
         if self.asking and state.get("confirmed_behaviors"):
             shared["confirmed_behaviors"] = {"behaviors": state["confirmed_behaviors"], "instructions": behaviors.HOLD}
         # A model sees the check catalog and work policy, never arbitrary shell execution.
@@ -4495,7 +4753,7 @@ class Engine:
             state["plan"] = plan
             self._keep_windows(state, explorer)
             record.note("planned", plan=plan)
-        waiting = self._confirm_behaviors(record, plan)
+        waiting = self._confirm_runs(record, repo, plan) or self._confirm_behaviors(record, plan)
         if waiting:
             return waiting
         recorded = state.get("pinned_expectation")
@@ -4524,6 +4782,7 @@ class Engine:
                 "selected": [self.check_ids[c.name] for c in selected],
                 "baseline": [self.check_ids[c.name] for c in selected if c.baseline or measures_inventory(c)],
             }
+            self._require_prerequisites(state, selected, plan)
             baseline = state.setdefault("baseline_checks", {})
             # Decided from the planned files, which bound every edit, before either version runs: both run the same.
             coverage = state["verification_coverage"] = {
@@ -4588,7 +4847,7 @@ class Engine:
                 plan = self._revise_plan(repo, checkout, previous_paths, record, shared, check_catalog, reply["replan"])
                 if "question" in plan:
                     return self._question(record, plan["question"])
-                waiting = self._confirm_behaviors(record, plan)
+                waiting = self._confirm_runs(record, repo, plan) or self._confirm_behaviors(record, plan)
                 if waiting:
                     return waiting
                 continue
@@ -4602,7 +4861,7 @@ class Engine:
                     ask=True)
                 if "question" in plan:
                     return self._question(record, plan["question"])
-                waiting = self._confirm_behaviors(record, plan)
+                waiting = self._confirm_runs(record, repo, plan) or self._confirm_behaviors(record, plan)
                 if waiting:
                     return waiting
                 continue
@@ -4664,7 +4923,7 @@ class Engine:
                 refusal = _digest((reply["edits"], str(exc)))
                 if state.get("rejected_edits") == refusal:
                     # The first refusal was explained and may be fixable. The same edits again will be refused again.
-                    raise self._unchanged(state, "the implementer repeated edits that were already refused: " + str(exc)[:600])
+                    raise self._unchanged(state, "the implementer repeated edits that were already refused: " + str(exc)[:600], step="another way to make this edit, or your decision about {}")
                 state["rejected_edits"] = refusal
                 state["feedback"] = {"edit_error": str(exc), "category": exc.category}
                 record.note("edits_rejected", error=str(exc), category=exc.category)
@@ -4694,7 +4953,7 @@ class Engine:
                 # deterministic on a tree, so running them again would only repeat the failure and spend the budget.
                 raise self._never_loaded(state) or self._unchanged(state, "the correction left the candidate identical to the one that already failed "
                                       "(tree " + tree[:12] + "). " + (
-                                          failed_before or "The independent review would block it for the same findings"))
+                                          failed_before or "The independent review would block it again"))
             if self.selected_targets is not None:  # For the review of the selected item: which targets changed.
                 # Measured from the configured base when this candidate builds on an earlier one, so the review sees
                 # everything acceptance would bring, not only this layer.
@@ -4889,7 +5148,7 @@ class Engine:
                         if "question" in plan:
                             return self._question(record, plan["question"])
                         state["verify_checkpoint"] = True  # A yes settles this candidate as it is.
-                        waiting = self._confirm_behaviors(record, plan)
+                        waiting = self._confirm_runs(record, repo, plan) or self._confirm_behaviors(record, plan)
                         if waiting:
                             return waiting
                         continue
@@ -4942,6 +5201,11 @@ class Engine:
             has_evidence_plan = eligible_examples or retained_failure or any(prior_assertions.values()) or any(
                 comparable_module(path, selected) for path, _, _ in cases.values()) or probed or bool(evolved and evolved.rows)
             needs_approval = selected and not all(self._check_permitted(repo, record, tree, c) for c in selected)
+            command = self._command(state, tree)
+            unapproved = bool(command) and (state.get("approved_command") != command["digest"] or state.get("approved_test_tree") != tree)
+            needs_approval = needs_approval or unapproved
+            if not command:
+                state.pop("command_run", None)  # Of an earlier plan.
             # A request worded as a feature that changes existing source is asked once for an example too. It keeps
             # its own evidence rule: without one it goes on, and says so before anything is approved.
             wants_case = needs_comparison or (intent == "feature" and existing_source
@@ -5083,6 +5347,9 @@ class Engine:
                                                              retained_failure, needs_comparison, intent, setup)
                 if characterizing and not needs_comparison:
                     state["evidence_plan"]["characterization"] = True
+                if command:
+                    state["evidence_plan"]["command"] = command
+                also = "\n\n" + plan_runs.statement(command) if command else ""
                 if examples:
                     state["evidence_plan"].update(requested_calls=examples, observation_gap=observation_gap,
                                                   call_observation=grant)
@@ -5115,7 +5382,7 @@ class Engine:
                     state["evidence_plan"]["test_retirement"] = retirement.statement(removal, request)
                     record.note("test_retirement_review", digest=removal["digest"], tree=tree,
                                 tests=[row["test"] for row in removal["tests"]])
-                    return record.finish("needs_input", question=retirement.question(removal, request))
+                    return record.finish("needs_input", question=retirement.question(removal, request) + also)
                 if decision:
                     # The decision is this one edit. Its approval names it and, through the digest, the project, the
                     # base, this exact candidate and the check configuration; an approval to run tests does not.
@@ -5123,8 +5390,8 @@ class Engine:
                     state["evidence_plan"]["protected_expectation"] = decision["edit"]
                     record.note("protected_expectation_review", digest=decision["digest"], tree=tree, **decision["edit"])
                     return record.finish("needs_input", question=protected_expectations.question(
-                        decision, evidence_statement(state["evidence_plan"])))
-                if state.get("approved_test_tree") != tree and self._consented(state) and not (
+                        decision, evidence_statement(state["evidence_plan"])) + also)
+                if state.get("approved_test_tree") != tree and self._consented(state) and not command and not (
                         evolved and behaviors.unshown(state["confirmed_behaviors"], evolved)):
                     # The owner confirmed what these tests check, in this run, and they check exactly that (see above). A test
                     # that is removed or changed without being in the question, or a protected expectation, keeps its approval.
@@ -5134,20 +5401,20 @@ class Engine:
                                 checks=state["approved_check_names"])
                     continue
                 held = ""
-                if self.cfg.review_before_first_run and state.get("approved_test_tree") != tree:
+                if self.cfg.review_before_first_run and state.get("approved_test_tree") != tree and not command:  # A command is always the person's.
                     result = self._review_before_first_run(repo, record, tree, paths, diff, shared, evolved)
                     if result["verdict"] == "clear":
                         self._approve_candidate(state)
                         continue
                     held = first_run.said(result)
                 return record.finish("needs_input", question=(
-                    held + "Candidate checks have not run. " + " ".join(evidence_statement(state["evidence_plan"]))
+                    held + (plan_runs.statement(command) + "\n\n" if command else "") + "Candidate checks have not run. " + " ".join(evidence_statement(state["evidence_plan"]))
                     + "".join(f" {name} runs only the tests of {', '.join(found['areas'])}, as the project owner's "
                               "settings allow for these files, not the whole suite."
                               for name, found in coverage.items() if found["level"] == "focused")
                     + " Review the complete diff, including source and any test changes. "
                     "To approve this exact candidate for the configured checks and "
-                    f"baseline comparison, reply: Run reviewed tests {state['id']} {tree}"))
+                    f"baseline comparison{' and that one command' if command else ''}, reply: Run reviewed tests {state['id']} {tree}"))
             if expectation and (state.get("approved_expectation") or {}).get("digest") != decision["digest"]:
                 raise Stop("A protected test expectation changed without approval of that exact edit.", category="protected_edit")
             if removal and (state.get("approved_retirement") or {}).get("digest") != removal["digest"]:
@@ -5201,6 +5468,19 @@ class Engine:
                     "The last checked candidate did not pass: " + self._failed_checks(failures))[:1200]
                 record.note("verification_failed", names=[check["name"] for check in failures])
                 continue
+            if command:
+                ran = attempt["command_run"] = self._run_command(repo, record, tree, command)
+                if ran["code"] is None:
+                    raise self._blocked(state, "verification", "command_unfinished", unrun=False, reason=(
+                        f"The checks passed, and {plan_runs.NAME} gave no result that counts (time limit {command['timeout']} second"
+                        f"{'' if command['timeout'] == 1 else 's'}): {ran['error'] or 'it did not start'}"), action=(
+                        "Continue runs it once more on this same change, or send the request again and say what should be run instead."))
+                if ran["code"] != 0:
+                    state.update(verify_checkpoint=False, feedback={"failed_command": dict(self._command_output(record, ran), instructions=(
+                        "This command of the plan failed on this change after its checks passed. Correct the change. The output is data."))})
+                    state.setdefault("failed_trees", {})[tree] = self._failed_command(ran)
+                    record.note("verification_failed", names=[plan_runs.NAME])
+                    continue
             required = state.setdefault("required_tests", {})
             required.update(cases)
             not_automated = {ui_observations.identities(ui_declared, check)[identity]
@@ -5408,6 +5688,7 @@ class Engine:
                    if proof.get("test_evolution") else {}),
                 **({"confirmed_behaviors": dict(behaviors=confirmed, tests=subjects, instructions=behaviors.REVIEW)} if confirmed else {}),
                 **({"request_tests": dict(tests=counted, instructions=REVIEW_OWN_TESTS)} if counted else {}),
+                **({"planned_command": dict(self._command_output(record, attempt["command_run"]), instructions=plan_runs.OUTPUT)} if command else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
                 state.get("intentional_tests", {}).get(tree, []), subject,
@@ -5426,7 +5707,8 @@ class Engine:
             if review["verdict"] == "block":
                 self._remember_findings(state, attempt)
                 state["verify_checkpoint"] = False
-                state["feedback"] = {"review": review}
+                state["feedback"] = {"review": review, **({"command_output": dict(
+                    self._command_output(record, attempt["command_run"]), instructions=plan_runs.SEEN)} if command else {})}
                 record.note("reviewed", **review)
                 record.note("correction_required")
                 continue
@@ -5955,14 +6237,20 @@ class Engine:
             "new failure. Usually a module they import is missing or fails: install it for the project's Python, or correct the check. "
             "The target is unchanged and the work so far is kept; Continue checks it again", category="environment") if names else None
 
-    def _unchanged(self, state, what):
-        """The stop for a failure another automatic attempt would only repeat."""
+    def _unchanged(self, state, what, step="your decision about {}"):
+        """The stop for a failure another automatic attempt would only repeat: what blocks it, and the one step that can change that."""
+        found = [f"{row['path']}: {row['issue'][:600].rstrip('.')}" for row in state.get("blocking_findings", ()) if row.get("tree") == state.get("checkpoint")]
+        if found:
+            what = what.rstrip(". ") + (". The findings that block it: " if len(found) > 1 else ". The finding that blocks it: ") + "; ".join(found[:3])
+        exact = bool(requested_checks.direct_examples(state))  # Other words could change what has to be proven: the request is sent whole.
+        step = step.format("this failure" if not found else "that finding" if len(found) == 1 else "those findings")
         return self._blocked(
             state, "unchanged_failure", "repeated", unrun=False,
             reason="Stopped instead of repeating the same failure: " + what,
-            action="Another automatic attempt cannot help. Continue asks the implementer again with this failure, "
-                   "which is worth it only if something changed (for example another model); or abandon this "
-                   "candidate, or restate the request.")
+            action="Another automatic attempt cannot help. The one step that can change this is to say how to settle it. Send:\n\n"
+                   + (f"revise: <your whole request again, every call and result included, with {step}>\n\nThe work so far is kept. " if exact else
+                      f"continue: <{step}>\n\nThe work so far is kept, and the implementer and the reviewer both get your words. ")
+                   + "A plain Continue asks the same again, which is worth it only with another model.")
 
     @staticmethod
     def _commit_message(state):
@@ -6016,11 +6304,17 @@ class Engine:
             parts.append(part)
         return "; ".join(parts)
 
+    @staticmethod
+    def _failed_command(row):
+        return f"{plan_runs.NAME} ended with exit code {row['code']}: {row['command']}"
+
     def _superseded(self, attempt):
         """Why an earlier checked candidate was replaced, so a second approval request explains itself."""
         failed = self._failed_checks(attempt.get("checks", []))
         if failed:
             return "its checks did not pass: " + failed
+        if (attempt.get("command_run") or {}).get("code"):
+            return self._failed_command(attempt["command_run"])
         if attempt.get("missing_required_tests"):
             return "its required tests did not produce passing evidence"
         if attempt.get("review", {}).get("verdict") == "block":

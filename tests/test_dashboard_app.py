@@ -162,7 +162,9 @@ class DashboardAppTests(unittest.TestCase):
                         b in self.blocks(menu) for menu in self.at.get("popover")))]
         # Reviews is beside the message box here. The sample header change moves it into this row, and may.
         controls = [key for key in controls if key != "open-reviews"]
-        self.assertEqual(controls, ["home", "pantry-planner", "Chats", "new-conversation", "copy-off", "open-settings"])
+        self.assertEqual(controls, ["home", "pantry-planner", "Chats", "new-conversation", "open-settings"])
+        head, = self.keyed("project-head")  # Copying is beside the project's name, where the way back was.
+        self.assertEqual([b.key for b in self.blocks(head) if b.type == "button"], ["copy-off"])
         self.assertEqual(self.keyed("conversation-bar") + self.keyed("project-tabs"), [])
         self.assertTrue(self.in_popover("pantry-planner", "open-notes"))
         self.click(key="all-project-reading-room")  # The menu is named after the project that is open.
@@ -1242,9 +1244,8 @@ class DashboardAppTests(unittest.TestCase):
         self.click(prefix="review-")
         self.assertIn("RockFlow only fast-forwards", "\n".join(w.value for w in self.at.warning))
         self.assertFalse([b for b in self.at.button if (b.key or "").startswith("accept-open")])
-        # A chosen option is bound to the answer it came from, so it is exported or asked for again, never re-used here.
-        self.assertFalse(self.buttons("revalidate-"))
-        self.assertIn("Refresh that answer", "\n".join(c.value for c in self.at.caption))
+        # What moved the target touched neither this option's files nor its evidence, so it can be carried over and checked again.
+        self.assertTrue(self.buttons("revalidate-"))
         self.assertTrue(any(item.proto.label == "Export patch" for item in self.at.get("download_button")))
 
     def test_a_mistake_in_the_project_list_is_explained(self):

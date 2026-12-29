@@ -165,15 +165,32 @@ def _spent(directory):
     return None if first is None else (seconds + unsure, stops)
 
 
-def _tokens(directory):
-    """The tokens of every model call in a log, or None when one call did not report them: a lower total would mislead."""
+def _reported(directory):
+    """(model calls in a log, the tokens each reported call took, None for one whose reply said nothing about it)."""
     calls, reported = 0, []
     for _, stage, event in _events(directory):
         if stage == "model_call":
             calls += 1
         elif stage == "model_transport":
-            reported.append(usage_counts(event.get("usage"))[0].get("total_tokens"))
+            counts = usage_counts(event.get("usage"))[0]
+            both = [counts.get(name) for name in ("input_tokens", "output_tokens")]  # A provider may leave out the total.
+            reported.append(counts.get("total_tokens", None if None in both else sum(both)))
+    return calls, reported
+
+
+def _tokens(directory):
+    """The tokens of every model call in a log, or None when one call did not report them: a lower total would mislead."""
+    calls, reported = _reported(directory)
     return sum(reported) if len(reported) >= calls and None not in reported else None
+
+
+def tokens_shown(spent):
+    """The tokens of a task in words. A part that is known is called a part, and a connection that reports none is named as the reason."""
+    if spent["tokens"] is not None:
+        return f"{spent['tokens']:,}"
+    calls, known = spent.get("token_calls") or (0, [])
+    return (f"at least {sum(known):,} ({len(known)} of {max(calls, len(known))} calls reported)" if known else
+            "not reported by the model connection" if calls else "not recorded")
 
 
 def _sum(values):
@@ -190,10 +207,12 @@ def cost(turn):
         folders += [Path(turn["run_directory"]).parent / run["id"] for run in runs]
     spent = [_spent(folder) for folder in folders]
     calls = [record.get("model_calls") for record in [turn["turn"], *runs]]
+    told = [_reported(folder) for folder in folders]
     worked = spent[1:] or spent  # Reading the request is short, and the page's time leaves it out too.
     calls = _sum(count if type(count) is int else None for count in calls)
     return {"seconds": _sum(item and item[0] for item in worked), "stops": _sum(item and item[1] for item in spent), "calls": calls,
-            "tokens": _sum(_tokens(folder) for folder in folders) if calls else None}
+            "tokens": _sum(_tokens(folder) for folder in folders) if calls else None,
+            "token_calls": [sum(count for count, _ in told), [value for _, found in told for value in found if value is not None]]}
 
 
 def outcome(turn):

@@ -679,6 +679,102 @@ class OnScreen(Asked):
                     self.assertEqual(diff.strip(), self.ws.diff("shop", run["id"]).strip())
 
 
+OTHER = dict(situation="A customer orders for 60", expected="Shipping is free", example="an order of 60", value=0)
+THIRD = dict(situation="A customer orders for 10", expected="Shipping costs 5", example="an order of 10", value=5)
+
+
+class CorrectOne(Asked):
+    def asked(self, *answers):
+        return self.say(REQUEST, Asker([FIX, SHOWN], rows=([FREE, OTHER, THIRD], *answers)))
+
+    def test_only_the_named_scenario_changes(self):
+        run = self.asked([dict(OTHER, expected="Shipping costs 1", value=1)])
+        before = run["behavior_review"]["rows"]
+        self.assertIn("start with its number", run["question"])
+        run = self.say("2: shipping should cost 1")
+        after = run["behavior_review"]["rows"]
+        self.assertEqual([after[0], after[2]], [before[0], before[2]])  # The plan returned neither.
+        self.assertEqual(after[1]["value"], 1)
+        self.assertEqual(run["question"].count("(as before)"), 2)
+        told = self.model.last("plan")["left_as_they_are"]
+        self.assertEqual([row["id"] for row in told["behaviors"]], [before[0]["id"], before[2]["id"]])
+        self.assertFalse(run.get("confirmed_behaviors"))  # A correction of one is no yes to the others.
+        self.assertNotIn("implement", self.model.calls)
+
+    def test_a_plan_that_repeats_or_retells_them_cannot_change_them(self):
+        run = self.asked([FREE, dict(OTHER, value=1), THIRD])
+        before = run["behavior_review"]["rows"]
+        after = self.say("Scenario 2: it should cost 1")["behavior_review"]["rows"]
+        self.assertEqual((len(after), after[0], after[2]), (3, before[0], before[2]))
+        self.assertEqual(self.say("yes")["confirmed_behaviors"], after)
+
+    def test_an_expectation_left_alone_cannot_be_replaced(self):
+        kept = [(0, dict(SMALL, id="b1"))]
+        with self.assertRaisesRegex(Stop, "left as it is"):
+            behaviors.joined([dict(SMALL, id="b2", value=3)], kept)
+
+    def test_other_answers_are_about_everything(self):
+        self.assertEqual(behaviors.corrected("2: ten\n3. eleven", 4), {2, 3})
+        for reply in ("Change it to 10", "2 should be 10", "7: ten", "1: a\nand the rest too", "10: ten", "1: a\n2: b", "case 1 is fine but 2 should be 7", "1: right, the others are wrong",
+                      "1: 80, 2: 90", "scenario 1 and 2 should both be 10", "1: as in case 2"):
+            self.assertIsNone(behaviors.corrected(reply, 2), reply)
+        self.asked([OTHER])
+        self.assertEqual(len(self.say("Only the order of 60 matters")["behavior_review"]["rows"]), 1)
+
+    def test_a_row_that_repeats_a_scenario_left_alone_is_refused(self):
+        kept = [(0, dict(OTHER, id="b1"))]
+        for row in (dict(OTHER, id="b2", value=9, example="another"), dict(OTHER, id="b2", value=9, situation="Another one")):
+            with self.assertRaisesRegex(Stop, "repeats the situation or the example"):
+                behaviors.joined([row], kept)
+
+    def test_they_are_still_there_after_a_model_failure(self):
+        run = self.asked([dict(OTHER, value=1)])
+        before, scripted = run["behavior_review"]["rows"], self.model.complete
+
+        def away(role, system, ctx):
+            raise Stop("The model is away", category="model")
+
+        self.model.complete = away
+        self.assertEqual(self.say("2: it should cost 1")["status"], "blocked")
+        self.model.complete = scripted
+        after = self.say("continue")["behavior_review"]["rows"]
+        self.assertEqual([after[0], after[2]], [before[0], before[2]])
+        self.assertEqual(after[1]["value"], 1)
+
+    def test_the_hint_is_there_only_when_it_is_true(self):
+        rows = [dict(OTHER, id="b1"), dict(THIRD, id="b2")]
+        self.assertIn("The others then stay", behaviors.question(rows))
+        self.assertNotIn("The others", behaviors.question(rows, begun=True))
+        self.assertNotIn("The others", behaviors.question(rows, extra={"a.py": "needed"}))
+
+    def test_two_facts_are_two_sentences(self):
+        self.assertIn("Shipping costs 5. A current test expects 5.", behaviors.question([dict(SMALL, today="Shipping costs 5")]))
+        self.assertIn("Really? A current", behaviors.question([dict(SMALL, today="Really?")]))
+
+    def test_the_page_corrects_one_by_its_own_field(self):
+        try:
+            from streamlit.testing.v1 import AppTest
+        except ImportError:
+            self.skipTest("needs Streamlit")
+        environment = patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(self.ws.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.asked([dict(OTHER, value=1)])
+        loaded = patch("rockflow.conversation.load_model", return_value=self.model)
+        loaded.start()
+        self.addCleanup(loaded.stop)
+        page = AppTest.from_file(str(Path(behaviors.__file__).parent / "dashboard/app.py"), default_timeout=60).run()
+        page.button(key="open-shop").click().run()
+        next(b for b in page.button if b.label == "Send this for 2").click().run()
+        self.assertEqual(self.ws.view(self.chat)["turns"][-1]["run"]["behavior_review"]["rows"][1]["value"], 0)  # Nothing was written.
+        next(t for t in page.text_input if "in 2 instead" in t.label).set_value("it costs 1").run()
+        next(b for b in page.button if b.label == "Send this for 2").click().run()
+        self.assertTrue(RUNNER.wait(60))
+        self.assertEqual([e.value for e in page.exception], [])
+        run = self.ws.view(self.chat)["turns"][-1]["run"]
+        self.assertEqual((run["behavior_review"]["rows"][1]["value"], run["answers"][-1]["answer"]), (1, "2: it costs 1"))
+
+
 class Asserted(unittest.TestCase):
     def test_what_a_test_compares_with(self):
         import ast

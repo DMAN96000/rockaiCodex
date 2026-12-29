@@ -1003,8 +1003,33 @@ decides only what is offered.
 - `continue` (with its number when several are shown) starts `Engine.revalidate` in the new chat: the same change under the earlier request, with
   every check, review and approval made again. The earlier run and chat are not changed. A change that went on in its own chat since is refused.
 - `new` starts the message as its own request, from the target. Any other reply starts nothing and is asked for again.
-- Not offered: later messages of a chat, `--new`, a screenshot, an option or a review, and callers of `Conversation` that do not pass `chats`, such as
+- `continue <run ID>` (also `resume`, `finish`, `pick up`) is read before routing, in any message of a chat, without a model call. `unfinished.pick` resolves exactly that run or stops
+  with the reason and `candidate export`. A question for unfinished work gets `unfinished.kept`: also the runs that cannot be revalidated, each with its
+  reason. A list asks nothing, so any other message starts new work.
+- Not offered by itself: later messages of a chat, `--new`, a screenshot, an option or a review, and callers of `Conversation` that do not pass `chats`, such as
   the command line.
+
+### Steps that need something run
+
+A plan may list `runs` (`rockflow.plan_runs`): rows with `step` and either `check` (a configured check, which is then selected) or, in one row, `command`
+(`file`, `args`, `timeout`) with its `inputs`. The engine adds steps that say to run something and have no row. It goes by their wording and may miss one or ask once too often.
+
+- A row that nothing covers ends in `needs_input` with `run_review` before any edit. The answer is to go on without it (`agreed_runs`, given to the reviewer as
+  `agreed_without_running`) or to add a check, which ends the run (`check_to_add`): checks are settings, and changed settings start a new request.
+- The command is a `.py` file of the project, at most 12 arguments, no path or address outside it, none that names a file the models may not read, at most 600 seconds. It runs in a
+  throwaway copy of the approved change with the interpreter of the checks, after the required tests, only when `approved_command` holds its digest and `approved_test_tree` the exact tree. The
+  approval shows it. A plan with a command is never approved by `run_checks_after_yes` or `review_before_first_run`.
+- **It is not contained.** It has the account's access, like the tests. A private runner is not given commands: only the built-in local runner runs one, and with another
+  runner the step counts as not covered.
+- The whole output is `command-<tree>.txt` in the run's folder. The reviewer gets exit status, digests of file and inputs and at most 6000 characters, marked when cut (`planned_command`). A
+  command that fails goes to the implementer like a failed check, and its output goes along when the review asks for a correction; one without a result ends the run (`command_unfinished`).
+- After `revalidate` a command that the current settings no longer allow counts as not covered, and what was agreed to go without is asked again.
+- A check whose script, or whose file after an option such as `--input` or among its `protected_paths`, is missing (`check_input_missing`; other arguments may be its output) or a program that is not installed (`check_program_missing`) stops the run before edits.
+
+An answer whose every line starts with a number, such as `2: it should be 10`, and speaks of no other scenario, given to the question about several behaviors keeps the others (`kept_behaviors`): the engine puts them into the new plan
+unchanged and asks about all again. It confirms none of them.
+
+`troubleshooting.stop_kind(run)` says where the cause of a stop lies, from its recorded category and code. It says nothing when those do not show it.
 
 ### Data and examples: look first
 
@@ -1099,10 +1124,15 @@ objects until an operator deletes them.
   `revalidation_started` with everything it dropped). It keeps the request, the
   answers, the plan, the exact source and the reviewer's open findings. It keeps
   no check result, passed review, approval or proof. The implementer is called
-  only when work was still open or the changes no longer apply to the target.
+  only when work was still open. When the changes no longer apply to the target, the run first ends in `needs_input` with `rebuild_review`:
+  `rebuild it` has them made again there, `no` leaves them (`not_rebuilt`). The same holds for `retry` on a moved target.
 - It refuses another project's run, an accepted or abandoned one, a path outside
   the current scopes, a candidate built on another unaccepted candidate, a weekly
-  repair, and a chosen option whose target moved. Those can be exported.
+  repair, and a chosen option whose target moved when a file of the change, a file its findings cite or the answer itself is no longer as it was. When none
+  of them changed, the option is carried over (blocker field `carry`), and the reviewer is told. The refused ones can be exported.
+- `Engine.resume_blocked(run, said)` is `continue: <decision>` in a chat. The words are recorded as an answer to the stop for the implementer and the
+  reviewer. A candidate that was blocked or failed stays so. A request with stated examples refuses them (`requested_checks.keep_examples`): its proof
+  would be about examples the words may have changed.
 
 ### Explicit test-only characterization
 
