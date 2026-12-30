@@ -444,12 +444,26 @@ class EngineRepairTests(unittest.TestCase):
         near = {"replacements": {"items[1].description": "D" * 3050}}
         cases = [(f"first: {bad!r}", [{"replacements": {"items[1].description": bad}}]) for bad in ("", None, 7, "a\ud800")]
         cases += [(f"second: {bad!r}", [near, {"replacements": {"items[1].description": bad}}]) for bad in ("", None)]
-        cases += [("no answer", [TemporaryFailure("busy")] * 6), ("no second answer", [near] + [TemporaryFailure("busy")] * 6)]
+        cases += [("no answer", [TemporaryFailure("busy")] * 6), ("no second answer", [near] + [TemporaryFailure("busy")] * 6),
+                  ("rate limited", [Stop("limit", category="rate_limit")]), ("no model", [Stop("down", category="model")])]
         for name, repairs in cases:
             with self.subTest(name):
                 engine, script, state = self.analyze(answer, repairs=repairs)
                 self.assertEqual((state["status"], state["field_repair"]["outcome"]), ("analyzed", "kept_in_full"), state.get("error"))
                 self.assertEqual(items.checked(state)["items"][0]["description"], self.over())
+
+    def test_a_finished_answer_waits_for_no_rate_limit(self):
+        script = Scripted(report(dict(change(), description=self.over()), discuss()), repairs=[Stop("limit", category="rate_limit")])
+        complete = script.model.complete
+
+        def limited(role, system, context):
+            script.model.last_call = {"category": "rate_limit", "retry_at": "2099-01-01T00:00:00+00:00"} if "field_repair" in context else None
+            return complete(role, system, context)
+
+        script.model.complete = limited
+        state = Engine(Settings.parse(self.raw, self.root), script.model).analyze("Assess the save flow.")
+        self.assertEqual((state["status"], items.checked(state)["items"][0]["description"]), ("analyzed", self.over()))
+        self.assertFalse({"retry_at", "model_diagnostic"} & state.keys())
 
     def test_each_text_is_the_first_wording_whenever_that_can_be_shown(self):
         answer = report(dict(change(), title="T" * 230, description="D" * 12600), discuss())

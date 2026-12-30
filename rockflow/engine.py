@@ -1063,7 +1063,7 @@ class Engine:
             source = self._model_source(model, role, sending)
             if review_call is not None and "reviewer" in chosen:
                 review_call["model"] = chosen["reviewer"]["name"]
-            started = time.monotonic()
+            started, unanswered = time.monotonic(), False
             try:
                 with SHARED.model(len(system.encode("utf-8")) + sent_bytes, self._waiting(record, role),
                                   source, sending.get("name")) as place:
@@ -1090,16 +1090,20 @@ class Engine:
                 # A rate limit is sat out only when the provider said for how long, that is short, and a retry is left.
                 limited = (exc.category == reported.get("category") == "rate_limit" and asked is not None and asked <= longest
                            and temporary_left and progress["calls_remaining"])
-                if not (isinstance(exc, TemporaryFailure) or limited):
+                passing = isinstance(exc, TemporaryFailure) or limited
+                # A repair that asked only for a shorter wording: the finished answer is shown as it is, not lost with this call.
+                shown = bool(field_repair and (passing or exc.category in ("rate_limit", "model"))
+                             and contract.in_full(field_repair[0], unrepaired, field_repair[1]))
+                if not (passing or shown):
                     if review_call is not None:
                         review_call["result"] = "adapter error"
                     record.note("model_failed", role=role, category=exc.category, error=str(exc))
                     raise
                 if review_call is not None:
                     review_call["result"] = "temporary failure"
-                cause = "rate_limit" if limited else reported.get("category") if reported.get("category") in TEMPORARY_STATES else "temporary_failure"
+                cause = "rate_limit" if limited or exc.category == "rate_limit" else reported.get("category") if reported.get("category") in TEMPORARY_STATES else "temporary_failure"
                 local_deadline = cause == "timeout"
-                will_retry = bool(temporary_left and progress["calls_remaining"]) and not local_deadline
+                will_retry = bool(passing and temporary_left and progress["calls_remaining"]) and not local_deadline
                 temporary_tries += 1
                 asked = asked if cause in ("provider_unavailable", "rate_limit") and asked else 0
                 later = asked > longest
@@ -1134,10 +1138,8 @@ class Engine:
                 record.note("temporary_failure", role=role, operation="model", error=str(exc), will_retry=will_retry,
                             attempt=temporary_tries, cause=cause, **({"wait_seconds": retry_wait} if retry_wait else {}),
                             **timing)
-                if not will_retry and field_repair and contract.in_full(field_repair[0], unrepaired, field_repair[1]):
-                    # Only a shorter wording is missing: the finished answer is shown as it is, not lost with this call.
-                    reply, temporary_tries, planned = "", 0, None
-                    record.state.pop("retry_at", None)
+                if not will_retry and shown:
+                    reply, temporary_tries, planned, unanswered = "", 0, None, True
                 elif local_deadline:
                     stopped = LocalDeadline(str(exc))
                     stopped.inspections = dict(completed, **{key: timing[key] for key in ("deadline_seconds",) if key in timing})
@@ -1168,6 +1170,9 @@ class Engine:
                     record.note("model_transport", **metadata)
                     if metadata.get("category") and metadata["category"] != "ok":
                         record.state["model_diagnostic"] = {**metadata, "role": role}
+            if unanswered:  # The answer is there: nothing of it waits for this call.
+                record.state.pop("retry_at", None)
+                record.state.pop("model_diagnostic", None)
             if temporary_tries:
                 # The retried call came back. Recorded so the diagnostics show how the earlier failures ended.
                 record.state["model_retries"] = (record.state.get("model_retries") or [])[-23:] + [dict(

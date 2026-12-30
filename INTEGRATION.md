@@ -141,7 +141,8 @@ The same call shortens a report's other prose that is merely too long: its summa
 check, an item's title, description and tradeoffs, an open question. For text that is too long it gives the
 current length and a target of 80% of the limit. When the text comes back changed but still too long, it is asked
 once more with a target of 60%. That is one call beyond `invalid_responses`, within the per-role and per-run call
-budgets. After that, or when a repair is unusable, unanswered or has no call left, the whole text as the model first
+budgets. After that, or when a repair is unusable, has no call left or gets no answer (a temporary failure, a rate limit
+or an unavailable model), the whole text as the model first
 wrote it is published, up to four times the limit (or its shorter wording, when only that fits). The outcome is
 `kept_in_full`, `presentation.long_fields` names the fields, and the answer says that it is longer than usual.
 Nothing is cut, so no requirement, limitation or uncertainty is missing from a later change.
