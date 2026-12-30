@@ -24,6 +24,7 @@
         "tests/test_kept_work.py",
         "tests/test_named_registration.py",
         "tests/test_next_step.py",
+        "tests/test_offline_integration.py",
         "tests/test_outcomes.py",
         "tests/test_plan_runs.py",
         "tests/test_project_board.py",
