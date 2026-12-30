@@ -359,7 +359,7 @@ def main():
     # st.html sanitizes away <style> and <iframe>; markdown with unsafe_allow_html is Streamlit's way to add CSS.
     # The saved appearance is read on every run, so a change in Settings applies on the next rerun.
     look = appearance(ws.home)
-    sheets = [theme.css_variables(look["preset"], look["accent"]),
+    sheets = [theme.css_variables(look["preset"], look["accent"], look.get("text")),
               *(Path(__file__).with_name(name).read_text(encoding="utf-8") for name in ("appearance.css", "style.css"))]
     if S.get("view") == "settings":
         sheets.append(theme.swatch_css())

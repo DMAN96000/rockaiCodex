@@ -91,14 +91,14 @@ def appearance_section(ws):
     if current["error"]:
         st.warning(md(current["error"]))
 
-    def choose(preset=None, accent=None):
+    def choose(preset=None, accent=None, text=current.get("text")):
         try:
-            C.save_appearance(ws.home, preset or current["preset"], accent or current["accent"])
+            C.save_appearance(ws.home, preset or current["preset"], accent or current["accent"], text)
         except (Stop, OSError) as exc:
             notice(str(exc), "error")
 
     # A color of one's own applies as soon as it is picked. It shows the current color, so picking starts from there.
-    shown = theme.palette(current["preset"], current["accent"])
+    shown = theme.palette(current["preset"], current["accent"], current.get("text"))
 
     def pick(kind, color, name):
         st.color_picker(name, color, key=f"own-{kind}-{color}", on_change=lambda: choose(**{kind: S[f"own-{kind}-{color}"]}))
@@ -119,6 +119,9 @@ def appearance_section(ws):
     with st.container(horizontal=True, key="own-colors"):
         pick("preset", shown["paper"], "Background")
         pick("accent", shown["accent"], "Accent")
+        pick("text", shown["ink"], "Text")
+        if current.get("text"):
+            st.button("Theme's own text color", key="text-theme", on_click=choose, kwargs={"text": None})
     st.caption("A color that would make text hard to read is made a little lighter or darker.")
     st.caption(f"Changes apply right away and are kept in {C.APPEARANCE} in the dashboard home. Streamlit's own "
                "configuration is not changed.", help=md(ws.home / C.APPEARANCE))

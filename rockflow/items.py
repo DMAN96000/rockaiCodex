@@ -122,10 +122,12 @@ REASONS = {
 _HOLD_END = r"\s*(?:[.!?;:]|$|,\s*(?:just|only|please|first|instead)\b)"
 _NOW = r"(?: (?:yet|for now|right now|now))?"
 HELD = re.compile(r"(?:^|[.!?;]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
-                  r"|\b(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?changes|modify|change|touch)"
+                  r"|\b(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?(?:code )?changes|modify|change|touch)"
                   r"(?: (?:it|this|that|them|these|anything|any of (?:it|them|these)|any files|any code|the code))?"
                   + _NOW + _HOLD_END +
-                  r"|\bno implementation" + _NOW + r"(?:,?\s*please)?" + _HOLD_END, re.I)
+                  r"|\bno implementation" + _NOW + r"(?:,?\s*please)?" + _HOLD_END +
+                  # "No changes, please." is a sentence of its own: "with no changes" and "no other changes" describe the change.
+                  r"|(?:^|[.!?;,\n]\s*)(?:please,?\s+)?(?:make\s+)?no (?:code )?(?:changes|edits)" + _NOW + r"(?:,?\s*please)?" + _HOLD_END, re.I)
 # Wording that asks only for an explanation. "Make the export read-only." is a change request; "Read-only." and
 # "Just investigate the crash and fix it." are not holds of the same kind, so neither matches.
 _THEN_CHANGE = r"(?![^.!?]*\b(?:and|then)\s+(?:fix|change|implement|update|edit|modify|patch|add|remove|make)\b)"
@@ -663,9 +665,10 @@ def _digest(value):
     return sha256(canonical(value).encode("ascii")).hexdigest()
 
 
-def publish(reply, scope, *, run, project, source_commit, origin=None, request="", screenshot=False, review=None):
+def publish(reply, scope, *, run, project, source_commit, origin=None, request="", screenshot=False, review=None, answers=()):
     """The immutable published snapshot of a validated reply, with identities, effective actions and a digest.
 
+    answers: what the operator replied to its questions, where a hold counts as it does in the request.
     screenshot: the request came with a screenshot. Its answer holds implementation and says why, for good."""
     origin = origin or {}
     findings = []
@@ -696,7 +699,7 @@ def publish(reply, scope, *, run, project, source_commit, origin=None, request="
         "turn": origin.get("turn"), "run": run, "source_commit": source_commit,
         "summary": reply["summary"], "verification": reply.get("verification", ""),
         "findings": findings, "items": items, "display": display, "open_questions": questions,
-        "presentation": {"recommended": items[0]["id"], "implementation_held": held(request) or bool(screenshot) or review is not None,
+        "presentation": {"recommended": items[0]["id"], "implementation_held": any(map(held, (request, *answers))) or bool(screenshot) or review is not None,
                          **({"screenshot": True} if screenshot else {}),
                          **({"review_preset": review} if review is not None else {})},
     }

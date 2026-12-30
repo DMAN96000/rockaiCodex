@@ -192,9 +192,19 @@ def derived(page, label="Own color"):
 PRESETS.update({key: derived(page, label) for key, (label, page) in _PAGES.items()})
 
 
-def palette(preset=DEFAULT["preset"], accent=DEFAULT["accent"]):
-    """Every color for a preset and accent, including the derived accent shades. Either can be a color of one's own."""
+def inks(base, text):
+    """The three shades of text from a color of one's own: used as picked where it can be read, and else moved only as far as it takes."""
+    end, backs = "#ffffff" if base["dark"] else "#000000", [base[name] for name in ("paper", "paper2", "surface", "topbar")]
+    ink = readable(readable(text, backs, 5.4, end), [base["add"], base["del"]], 4.5, end)
+    return {"ink": ink, "ink2": readable(mix(ink, base["paper"], 0.2), backs, 5, end), "ink3": readable(mix(ink, base["paper"], 0.35), backs, 4.6, end)}
+
+
+def palette(preset=DEFAULT["preset"], accent=DEFAULT["accent"], text=None):
+    """Every color for a preset and accent, including the derived accent shades. Either can be a color of one's own, and so can the text."""
     base = dict(derived(own_color(preset)) if own_color(preset) else PRESETS[preset])
+    base.setdefault("topbar", mix(base["paper"], "#000000", 0.3) if base["dark"] else base["paper2"])
+    if text:
+        base.update(inks(base, text))
     color = own_color(accent) or ACCENTS[accent]["dark" if base["dark"] else "light"]
     color = readable(color, [base["paper"], base["surface"]])
     # As much of the accent behind an answer as its quieter text stays readable on.
@@ -202,14 +212,13 @@ def palette(preset=DEFAULT["preset"], accent=DEFAULT["accent"]):
                 if not step or contrast(base["ink2"], tone) >= 4.5)
     base.update(accent=color, accent_hover=mix(color, "#ffffff", 0.14) if base["dark"] else mix(color, "#000000", 0.16),
                 on_accent=next(text for text in ("#ffffff", "#1b1713", "#000000") if contrast(text, color) >= 4.5),
-                topbar=base.get("topbar") or (mix(base["paper"], "#000000", 0.3) if base["dark"] else base["paper2"]),
                 shade=mix(base["paper"], "#000000", 0.75), accent_wash=wash, scheme="dark" if base["dark"] else "light")
     return base
 
 
-def css_variables(preset=DEFAULT["preset"], accent=DEFAULT["accent"]):
+def css_variables(preset=DEFAULT["preset"], accent=DEFAULT["accent"], text=None):
     """A :root block of --rf-* variables for the stylesheets. Unknown names raise KeyError."""
-    values = palette(preset, accent)
+    values = palette(preset, accent, text)
     lines = [f"  --rf-{key.replace('_', '-')}: {value};" for key, value in values.items()
              if key not in ("label", "dark", "scheme")]
     lines.append(f"  --rf-scheme: {values['scheme']};")

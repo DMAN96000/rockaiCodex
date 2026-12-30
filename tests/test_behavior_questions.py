@@ -328,6 +328,56 @@ class AskedToSee(Asked):
         self.say("The order total.")
         self.assertIn("analysis", [role for role, _ in self.model.asked])
 
+    def test_a_reply_that_asks_for_no_change_is_kept_whatever_routing_says(self):
+        """The router answers with a change after it. No model decides about a hold."""
+        ask, change = {"question": "Which total?"}, {"action": "change", "target": "shop"}
+        for request in ("Rename the total argument.", "Rename the total argument. Show expected behavior first."):
+            for reply in ("Analysis only.", "Do not change anything.", "No changes, please.", "The order total. No changes, please."):
+                with self.subTest(request=request, reply=reply):
+                    self.routed(request, ask, change)
+                    run = self.say(reply)
+                    asked = [role for role, _ in self.model.asked]
+                    self.assertIn("analysis", asked)
+                    self.assertFalse({"plan", "implement"} & set(asked))
+                    self.assertNotIn("checkout", run)
+                    if run.get("published"):
+                        self.assertTrue(run["published"]["presentation"]["implementation_held"])  # And no button offers it.
+                    self.assertEqual(len([ctx for ctx in self.routing if "action" not in ctx]), 1)  # Then only about guidance.
+        self.routed("Rename the total argument.", ask, change)
+        self.say("The order total.")
+        self.assertIn("plan", [role for role, _ in self.model.asked])
+
+    def test_no_changes_please_in_the_request_itself_starts_none(self):
+        for words in ("Rename the total argument. No changes, please.", "No changes, please. How is the total computed?",
+                      "Rename the total argument\nMake no changes yet."):
+            with self.subTest(words):
+                self.routed(words, {"action": "change", "target": "shop"})
+                self.assertFalse({"plan", "implement"} & {role for role, _ in self.model.asked})
+        for words in ("Rename the total argument. No other changes, please.", "Rename the total argument. No changes to page.py.",
+                      "Rename the total argument with no changes in what it returns."):
+            with self.subTest(words):
+                self.routed(words, {"action": "change", "target": "shop"})
+                self.assertIn("plan", [role for role, _ in self.model.asked])
+
+    def test_a_hold_in_reply_to_a_question_during_the_change_writes_nothing(self):
+        without_offers(self)
+        for part in ([], [dict(summary="Part", edits=[self.RENAMED], more_edits=True)]):
+            with self.subTest(staged=bool(part)):
+                self.chat = self.ws.create_conversation("shop")["id"]
+                run = self.say("Rename the total's argument.", self.interrupted(Asker([self.RENAMED], rows=[self.SAME] if part else [], paths=["orders.py", "page.py"]),
+                                                                                [*part, {"question": "And the page?"}]))
+                if run.get("behavior_review"):
+                    run = self.say("yes")
+                before = len(self.model.asked)
+                self.assertEqual(run["question"], "And the page?")
+                with self.assertRaisesRegex(Stop, "asks for no changes, so nothing was written"):
+                    self.say("Do not change anything.")
+                self.assertEqual(len(self.model.asked), before)
+                after = self.ws.engine("shop").status(run["id"])
+                self.assertEqual((after["status"], after["question"], after["answers"]), ("needs_input", "And the page?", run["answers"]))
+                self.say("Only the total.")  # The question still takes an answer.
+                self.assertGreater(len(self.model.asked), before)
+
     def test_without_such_questions_in_the_project_an_answer_stays_an_answer(self):
         self.configure(ask_about_tests=False)
         self.routed("Rename the total's argument. Show me the expected behavior before coding.", {"action": "analysis"}, {"action": "change", "target": "shop"})

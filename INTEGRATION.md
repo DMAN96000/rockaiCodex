@@ -654,7 +654,7 @@ page. It never imports Streamlit.
 
 | Call | Result |
 | --- | --- |
-| `appearance(home)`, `save_appearance(home, preset, accent)` | The saved appearance, or the default with the reason a file could not be used |
+| `appearance(home)`, `save_appearance(home, preset, accent, text=None)` | The saved appearance, with `text` only where a text color was picked, or the default with the reason a file could not be used |
 | `check_project(ws, form)`, `register_project(ws, form)` | Every problem, or a preview of exactly what registering saves; then the registration, through `onboarding`'s validation and never-replace file creation |
 | `check_edit(ws, id, form)`, `save_edit(ws, id, form)` | The changes and their effect on existing conversations; then the edit, with the project's notes carried to its identity first |
 | `unregister_summary`, `unregister_project`, `restore_project` | What unregistering keeps; removal from the list only; registering it again with its history |

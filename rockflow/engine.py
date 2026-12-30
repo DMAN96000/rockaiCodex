@@ -3256,7 +3256,8 @@ class Engine:
             # Identities, effective actions and the digest are assigned here, once. Everything later reads this.
             published = contract.publish(result, self._target_scope(repo, state["base"], explorer, evidence),
                                          run=state["id"], project=self.identity, source_commit=state["base"],
-                                         origin=state.get("origin"), request=state["request"], screenshot=visual, review=review)
+                                         origin=state.get("origin"), request=state["request"], screenshot=visual, review=review,
+                                         answers=[row["answer"] for row in state["answers"]])
             state["contract_validation"] = {"contract_version": version, "status": "valid"}
             rested_on = ("source_inspection" if not visual else "screenshot_and_source_inspection"
                          if explorer.delivered_paths else "screenshot_inspection")
@@ -4047,6 +4048,10 @@ class Engine:
                     return state
                 scoped = True  # Nothing was clarified: the added files are checked as they are, by the same plan.
             else:
+                if state.get("kind") != "analysis" and contract.held(reply):
+                    raise Stop("Your reply asks for no changes, so nothing was written and no model was asked. This change waits "
+                               "at its question. Answer it in other words to go on, or start your next message with --new to "
+                               "leave it and ask something else.")
                 state["answers"].append({"question": state.pop("question"), "answer": reply})
             if state.get("pending_test_conflicts"):
                 conflicts = state.pop("pending_test_conflicts")

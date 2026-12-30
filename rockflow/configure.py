@@ -166,37 +166,41 @@ def _plural(count, one, many=None):
 
 
 # ----------------------------------------------------------------------------- appearance
-def _known(choice, named):
+def _known(choice, named=()):
     """A named color set, or a color of one's own (#rrggbb)."""
     return isinstance(choice, str) and (choice in named or theme.own_color(choice) == choice)
 
 
 def appearance(home):
-    """The saved preset and accent, or the default with the reason a saved file could not be used."""
+    """The saved preset, accent and, where one was picked, text color, or the default with the reason a saved file could not be used."""
     path = Path(home) / APPEARANCE
     result = dict(theme.DEFAULT, error=None)
     if not path.exists():
         return result
     try:
         data = load(path)
-        object_keys(data, ("preset", "accent"))
+        object_keys(data, ("preset", "accent"), ("text",))
         if not _known(data["preset"], theme.PRESETS) or not _known(data["accent"], theme.ACCENTS):
             raise Stop("unknown preset or accent")
+        if "text" in data and not _known(data["text"]):
+            raise Stop("unknown text color")
     except (Stop, OSError, ValueError) as exc:
         return dict(result, error=f"{path} could not be used ({exc}), so the default appearance is shown.")
-    return {"preset": data["preset"], "accent": data["accent"], "error": None}
+    return dict(data, error=None)
 
 
-def save_appearance(home, preset, accent):
-    """Save the appearance. It changes only how the dashboard looks, never what a task does."""
+def save_appearance(home, preset, accent, text=None):
+    """Save the appearance. text: a text color of one's own, or None for the theme's. It changes only how the dashboard looks, never what a task does."""
     preset, accent, problems = theme.own_color(preset) or preset, theme.own_color(accent) or accent, []
     if not _known(preset, theme.PRESETS):
         problems.append(f"Unknown preset {preset}.")
     if not _known(accent, theme.ACCENTS):
         problems.append(f"Unknown accent {accent}.")
+    if text is not None and not theme.own_color(text):
+        problems.append(f"Unknown text color {text}.")
     if problems:
         raise Invalid(problems)
-    write_json(home, Path(home) / APPEARANCE, {"preset": preset, "accent": accent})
+    write_json(home, Path(home) / APPEARANCE, dict({"preset": preset, "accent": accent}, **({"text": theme.own_color(text)} if text else {})))
 
 
 # ----------------------------------------------------------------------------- projects

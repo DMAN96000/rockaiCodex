@@ -133,6 +133,41 @@ class AppearanceTests(Base):
                     configure.save_appearance(self.home, *choice)
         self.assertEqual(configure.appearance(self.home)["preset"], "#123456")
 
+    def test_a_text_color_of_ones_own_reaches_every_shade_of_text_and_stays_readable(self):
+        soft = "#b4bec8"
+        self.assertEqual(theme.palette("rockflow", "apricot", soft)["ink"], soft)  # A soft gray is used as picked.
+        self.assertLess(theme.contrast(soft, theme.PRESETS["rockflow"]["paper"]),
+                        theme.contrast(theme.PRESETS["rockflow"]["ink"], theme.PRESETS["rockflow"]["paper"]))
+        for preset in list(theme.PRESETS) + ["#000000", "#ffffff", "#808080", "#ff0000", "#3a7d44"]:
+            plain = theme.palette(preset, "teal")
+            self.assertEqual(theme.palette(preset, "teal", None), plain)
+            for picked in (soft, "#000000", "#ffffff", "#808080", "#ff0000", "#0000ff", "#ffff00", plain["paper"], plain["surface"]):
+                with self.subTest(preset=preset, text=picked):
+                    colors = theme.palette(preset, "teal", picked)
+                    for name in ("ink", "ink2", "ink3"):
+                        for background in ("paper", "paper2", "surface", "topbar"):
+                            self.assertGreaterEqual(theme.contrast(colors[name], colors[background]), 4.5, (name, background))
+                    for background in ("add", "del"):
+                        self.assertGreaterEqual(theme.contrast(colors["ink"], colors[background]), 4.5, background)
+                    self.assertGreaterEqual(theme.contrast(colors["ink2"], colors["accent_wash"]), 4.5)
+                    loud, middle, quiet = (theme.contrast(colors[name], colors["paper"]) for name in ("ink", "ink2", "ink3"))
+                    self.assertGreaterEqual(loud, middle)
+                    self.assertGreaterEqual(middle, quiet)
+                    # Pages, lines and what a color means stay as they are.
+                    self.assertEqual({key for key in plain if colors[key] != plain[key]} - {"ink", "ink2", "ink3", "accent_wash"}, set())
+
+    def test_a_text_color_is_kept_until_it_is_taken_back(self):
+        configure.save_appearance(self.home, "dark", "teal", "#B4BEC8")
+        self.assertEqual(configure.appearance(Workspace(self.home).home), {"preset": "dark", "accent": "teal", "text": "#b4bec8", "error": None})
+        for wrong in ("#12345", "123456", "#123456; }", "", 3, "teal"):
+            with self.subTest(wrong), self.assertRaises(configure.Invalid):
+                configure.save_appearance(self.home, "dark", "teal", wrong)
+            (self.home / "wrong").mkdir(exist_ok=True)
+            save(self.home / "wrong/appearance.json", {"preset": "dark", "accent": "teal", "text": wrong})
+            self.assertIn("could not be used", configure.appearance(self.home / "wrong")["error"])
+        configure.save_appearance(self.home, "dark", "teal")
+        self.assertEqual(load(self.home / "appearance.json"), {"preset": "dark", "accent": "teal"})
+
     def test_choice_persists_across_restarts_and_never_touches_streamlit_config(self):
         self.assertEqual(configure.appearance(self.home), {"preset": "rockflow", "accent": "apricot", "error": None})
         user_home = self.root / "user-home"

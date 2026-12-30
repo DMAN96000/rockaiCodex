@@ -243,15 +243,15 @@ def smaller_step(state):
 
 def route(engine, record, assessment):
     state = record.state
-    if analysis_only(state["message"]) or screenshots.attached(state):
-        return {"action": "analysis"}  # A request with a screenshot is read-only feedback, like an explicit hold.
+    # A hold counts in the request and in every reply to a question about it, before any model decides anything.
+    # A request with a screenshot is read-only feedback, like an explicit hold.
+    if any(map(analysis_only, (state["message"], *(answer["answer"] for answer in state["answers"])))) or screenshots.attached(state):
+        return {"action": "analysis"}
     if state.get("confirm_example"):
         # The operator asked for this question and typed a change made only of exact calls: there is nothing for a
         # model to route. The reply is an ordinary clarification, held to the same rules as any other.
         if not any(answer.get("about") == "example" for answer in state["answers"]):
             return {"question": confirm_question(requested_checks.requested_examples(state["message"])), "about": "example"}
-        if any(contract.held(answer["answer"]) for answer in state["answers"] if answer.get("about") == "example"):
-            return {"action": "analysis"}  # A reply that holds the work is honored like a request that does.
         return {"action": "change", "target": engine.cfg.repo.name}
     if assessment and contract.is_contract(assessment):
         engine.completed_analysis(assessment)  # Its summary is read below only once its snapshot is checked.
@@ -265,8 +265,8 @@ def route(engine, record, assessment):
         "assessment_request": assessment["request"] if same_project else None,
     }
     words = [state["message"], *(answer["answer"] for answer in state["answers"])]
-    # Only where the project has such questions asked: elsewhere a change would start without one. A hold is never talked out of.
-    preview = engine.cfg.ask_about_tests and any(map(behaviors.previewed, words)) and not any(map(contract.held, words))
+    # Only where the project has such questions asked: elsewhere a change would start without one.
+    preview = engine.cfg.ask_about_tests and any(map(behaviors.previewed, words))
     if preview:
         context["preview_requested"] = PREVIEW
     if same_project and specialist.recorded(assessment):  # So a follow-up can be chosen for in the light of it.

@@ -310,7 +310,8 @@ paste it only where the project's code is allowed. Very long parts are cut and
 say so. Where the page may not copy, the text is shown selected for Ctrl+C.
 
 **Settings > Appearance** has the RockFlow colors, light and dark themes, accents and a color picker
-for a background and an accent of your own. Text stays readable: a picked color
+for a background, an accent and a text color of your own. The text color sets headings, body text and the quieter
+shades; **Theme's own text color** goes back. Text stays readable: a picked color
 that would prevent it is made a little lighter or darker. Settings puts **Add project** and
 **Add model** before their respective lists. The composer shows the recorded
 model and step while work is running, once that information is available.

@@ -16,8 +16,8 @@ from rockflow.core import save
 from rockflow.dashboard import theme
 from rockflow.workspace import Workspace
 
-# One light, one dark and two colored choices, with accents that differ from the default.
-COLORS = (("rockflow", "apricot"), ("light", "teal"), ("red", "amber"), ("sky", "navy"))
+# One light, one dark and two colored choices, with accents that differ from the default, and a softer text color.
+COLORS = (("rockflow", "apricot"), ("light", "teal"), ("red", "amber"), ("sky", "navy"), ("rockflow", "apricot", "#b4bec8"))
 
 
 def hex_of(color):
@@ -145,20 +145,20 @@ class BoardBrowserTest(DashboardBrowserTestCase):
         url = self.start_dashboard(self.ws.home)
         with sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
-            for preset, accent in COLORS:
-                with self.subTest(preset=preset):
-                    save(self.ws.home / "appearance.json", {"preset": preset, "accent": accent})
+            for preset, accent, *text in COLORS:
+                with self.subTest(preset=preset, text=text):
+                    save(self.ws.home / "appearance.json", dict(preset=preset, accent=accent, **({"text": text[0]} if text else {})))
                     page = browser.new_page(viewport={"width": 1440, "height": 900})
                     page.goto(url)
                     page.locator(".st-key-cards").wait_for()
                     self.idle(page)
-                    self.capture(page, f"board-{preset}")
+                    self.capture(page, f"board-{preset}{'-text' * bool(text)}")
                     page.locator(".st-key-open-settings [data-testid=stTooltipHoverTarget]").first.hover()
                     self.readable(page, page.locator('[data-testid="stTooltipContent"] p').first, "Settings")
                     page.locator(".st-key-open-pantry-planner button:visible").click()
                     expect(page.locator(".st-key-task-panel")).to_contain_text("Candidate ready")
                     self.idle(page)
-                    self.capture(page, f"project-{preset}")
+                    self.capture(page, f"project-{preset}{'-text' * bool(text)}")
                     for place in (".st-key-task-head p", ".st-key-task-panel h2", ".st-key-task-panel [data-testid=stCaptionContainer] p",
                                   ".st-key-panel-accept button p", ".st-key-task-panel .token.unchanged.line", ".rf-state",
                                   ".rf-checks strong", ".st-key-other-project-reading-room button p"):
@@ -168,14 +168,14 @@ class BoardBrowserTest(DashboardBrowserTestCase):
                     page.locator(".st-key-record-open button").click()
                     form = page.get_by_role("dialog")
                     self.idle(page)
-                    self.capture(page, f"record-{preset}")
+                    self.capture(page, f"record-{preset}{'-text' * bool(text)}")
                     for node in (form.locator("[data-testid=stRadio] > label p").first, form.locator("[data-baseweb=radio] p").first, form.locator("[data-testid=stNumberInputContainer] input").first,
                                  form.locator("[data-testid=stNumberInputContainer] button svg").nth(1), form.locator("button", has_text="Save").locator("p")):
                         self.readable(page, node)
                     # An unfilled choice is drawn on the form's own color, and the filled one in the accent.
                     form.locator("[data-baseweb=radio]").nth(1).click()
                     page.wait_for_timeout(500)  # The choice fades over.
-                    shown = theme.palette(preset, accent)
+                    shown = theme.palette(preset, accent, *text)
                     dots = form.locator("[data-baseweb=radio] > div:first-child")
                     self.assertEqual([hex_of(dots.nth(at).evaluate("node => getComputedStyle(node).backgroundColor")) for at in (0, 1)],
                                      [shown[name].lower() for name in ("rule2", "accent")])
