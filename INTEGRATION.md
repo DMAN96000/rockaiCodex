@@ -144,8 +144,10 @@ once more with a target of 60%. That is one call beyond `invalid_responses`, wit
 budgets. After that, or when a repair is unusable, has no call left or gets no answer (a temporary failure, a rate limit
 or an unavailable model), the whole text as the model first
 wrote it is published, up to four times the limit (or its shorter wording, when only that fits). The outcome is
-`kept_in_full`, `presentation.long_fields` names the fields, and the answer says that it is longer than usual.
-Nothing is cut, so no requirement, limitation or uncertainty is missing from a later change.
+`kept_in_full`, `presentation.long_fields` names the fields, and `contract_validation.status` is `over_length`. The limits, and the four times, are RockFlow's own.
+Such an answer is there to be read: nothing of it is cut, its changes are `suppressed` (`text_too_long`), and no option, typed message,
+button, hand-off to another project, retry or resume starts a change from it. The length is measured on the published text, so an answer that an earlier version
+recorded as eligible is held too. The answer says so and what comes next: `refresh` asks again for one within the limits.
 No claim, citation, target, blocker, required result or
 support is ever repaired or kept this way, and every other check stays the same. A field that is empty or not text,
 or that is longer still, stops the analysis with the precise diagnostic when its repair fails: nothing is
@@ -1506,18 +1508,14 @@ that uses Streamlit directly, and every step of its program must be the same, in
 
 The only new files may be test modules, under `tests/` or beside the project's other tests, with their made-up data written in them. Both
 versions are given the same new files, so no check would show what else a new data file changes in a program that reads it. A new test
-module is held too when the program names it or `tests/`, or goes through folders where it could find it. The same holds at acceptance.
-A path put together only while the program runs, or a program that is not Python, is not seen.
+module is held too when the program names it or `tests/`, or goes through folders where it could find it, imports from a tests package, or loads or starts
+code that cannot be told from its source. A module among the tests that the program loads is read as part of the program, and so is what that
+one loads. The same holds at acceptance. A path put together only while the program runs, or a program that is not Python, is not seen.
+
+A table, or a caption with a value, that stands elsewhere is logic in this version, whatever a check reports about it.
 
 Everything else is logic, and so is whatever RockFlow cannot read: any value, message or words, where they stand and when they show.
 That a check opened the page does not widen the list. It shows that the requested part changed, not that nothing else did.
-
-One move counts only when RockFlow saw it: a table (`st.table`, `st.dataframe`) or a caption with a value stands elsewhere, alone or with
-the heading right above it. The source must show that it is the same value, in the same case, with no step of the program, no computed value and
-no unit passed on the way, that it stands under its own heading or none, and that nothing else changed its heading. The declared check must report
-`{"location": ..., "shown": ...}` on both versions, with another `location` and the same `shown`, and the review must confirm it. The steps to try
-then start with looking at the heading and the numbers. When the page cannot be opened, such a move is kept and cannot be accepted.
-That the check read `shown` from what moved, and not from something else on the page, is for the review and the person to see.
 
 - **The page was opened**: `ui_check_reviewed`.
 - **The page could not be opened** (the check is skipped on both versions, or none could be written): the change

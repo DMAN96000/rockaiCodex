@@ -70,7 +70,7 @@ PAGE_CHECK = (
     "This request is about what a page shows, and the project has no registered UI check, so this change brings its own. "
     "In a new test module, declare a check of the requested part, with \"control\" in the request's own words. "
     + ui_observations.HOW_TO_DECLARE + ' For a control that moves, declare "original": "moved"; for one that is new, '
-    '"original": "absent". For a table, or a text that shows a value, that only moves, declare no "original" and report "location" and "shown", the place and what it displays: the place must differ between the versions and what it displays must not. For a Streamlit page, render it with streamlit.testing.v1.AppTest, or call its page function '
+    '"original": "absent". For a Streamlit page, render it with streamlit.testing.v1.AppTest, or call its page function '
     "under a stand-in the project's tests already use. Write small made-up data in that module itself, give the module's own path as \"fixture\", add no other new file, and replace whatever loads, saves "
     "or sends real data, so that the check reads and changes nothing real. Skip the test, with the reason, where the page "
     "cannot be rendered. Also add an ordinary test of anything this change alters that is not visible on the page. Existing tests "
@@ -3336,7 +3336,7 @@ class Engine:
                                          run=state["id"], project=self.identity, source_commit=state["base"],
                                          origin=state.get("origin"), request=state["request"], screenshot=visual, review=review,
                                          answers=[row["answer"] for row in state["answers"]])
-            state["contract_validation"] = {"contract_version": version, "status": "valid"}
+            state["contract_validation"] = {"contract_version": version, "status": "over_length" if contract.overlength(published) else "valid"}
             rested_on = ("source_inspection" if not visual else "screenshot_and_source_inspection"
                          if explorer.delivered_paths else "screenshot_inspection")
             return record.finish("analyzed", published=published, analysis=contract.project(published),
@@ -3576,6 +3576,8 @@ class Engine:
                 # Screenshot feedback is read-only for good: its image was not kept, so nothing can be checked
                 # against it again. A change is asked for on its own and verified against source.
                 raise Stop(screenshots.READ_ONLY, category="unsupported")
+            if contract.overlength(published):  # It is there to be read. By no route does a change start from it.
+                raise Stop(contract.TOO_LONG, category="unsupported")
             context = {
                 "run_id": analysis["id"], "source_repo": str(source.cfg.repo),
                 "source_commit": analysis["base"], "request": analysis["request"],
@@ -5282,11 +5284,11 @@ class Engine:
                 needs_comparison = True
                 if intent in ("feature", "refactor"):
                     intent = "fix"
-            page_only, page_problem, page_moved = False, "", False
+            page_only, page_problem = False, ""
             # An approval makes the comparison dominate above; what the request itself says does not change with it.
             if ui_required and own_page or not requirement and change_intent(wording, repair=bool(state["forced_checks"])) != "fix" and not page_changes.WORKINGS.search(wording) and not any(check.ui_probe for check in self.checks.values()) and (
                     about_display(wording) or presentation_wording(wording)):
-                page_only, page_problem, page_moved = self._page_only(repo, state, tree, paths, requirement if own_page else None, wording)
+                page_only, page_problem = self._page_only(repo, state, tree, paths, requirement if own_page else None, wording)
             expectation = None
             if self.expectation_paths.intersection(paths):
                 # Held to the one supported edit before any other rule looks at this candidate, and long before a
@@ -5573,12 +5575,12 @@ class Engine:
                     state["evidence_plan"]["assertion_scopes"] = bindings
                 if ui_required:  # As in ui_requests.apply below.
                     state["evidence_plan"]["ui_request"] = self._page_plan(
-                        ui_declared, page_only, page_problem, page_moved) if own_page else ui_requests.describe(requirement)
+                        ui_declared, page_only, page_problem) if own_page else ui_requests.describe(requirement)
                     if probed and ui_requests.resolved(requirement) and state["evidence_plan"]["status"] == "none":
                         state["evidence_plan"].update(status="assembled", ui_probe_compares=True)
                         state["evidence_plan"].pop("setup", None)
                 elif page_only and state["evidence_plan"]["status"] == "none":
-                    state["evidence_plan"]["ui_request"] = self._page_plan(ui_declared, page_only, page_problem, page_moved)
+                    state["evidence_plan"]["ui_request"] = self._page_plan(ui_declared, page_only, page_problem)
                 if page_only and state["evidence_plan"]["status"] == "none":
                     state["evidence_plan"].update(status="page")
                     state["evidence_plan"].pop("setup", None)
@@ -5878,7 +5880,7 @@ class Engine:
             if (ui_required and own_page or page_only) and not (bindings or examples or expectation or evolved and evolved.rows
                                                                or contradicted or untied or astray or proof.get("incomplete")) and (
                     unverified_fix or manual):
-                page, page_wrong = self._page_evidence(proof, requirement if own_page else None, page_only, page_problem, page_moved)
+                page, page_wrong = self._page_evidence(proof, requirement if own_page else None, page_only, page_problem)
                 if page_wrong and not state.get("requested_page_correction") and self._may_correct(state):
                     # What is corrected is another candidate: this approval and these results do not carry over to it.
                     attempt["proof"] = proof
@@ -5924,8 +5926,7 @@ class Engine:
                    if proof.get("test_evolution") else {}),
                 **({"confirmed_behaviors": dict(behaviors=confirmed, tests=subjects, instructions=behaviors.REVIEW)} if confirmed else {}),
                 **({"request_tests": dict(tests=counted, instructions=REVIEW_OWN_TESTS)} if counted else {}),
-                **({"page_change": dict(opened=page["opened"], checks=sorted(ui_declared), instructions=page_changes.REVIEW + (
-                    page_changes.REVIEW_MOVE if page.get("moved") else ""))} if page else {}),
+                **({"page_change": dict(opened=page["opened"], checks=sorted(ui_declared), instructions=page_changes.REVIEW)} if page else {}),
                 **({"planned_command": dict(self._command_output(record, attempt["command_run"]), instructions=plan_runs.OUTPUT)} if command else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
@@ -6067,7 +6068,7 @@ class Engine:
         """What a request that stops here had read and searched, for Continue. Never the text: it is read again then."""
         try:
             yield
-        except Stop:
+        except (Stop, KeyboardInterrupt):
             if explorer.windows:
                 left_out = [row for row in state.get("read_windows") or () if row not in explorer.windows]
                 self._keep_windows(state, explorer)
@@ -6688,26 +6689,22 @@ class Engine:
         """Why the recorded candidate is more than a page change, read again from Git, or ""."""
         repo, base, tree = self.repository(self.cfg.repo), state["base"], state["candidate_tree"]
         names = repo.git("diff", "--name-only", "--no-renames", "-z", base, tree).decode("utf-8", "replace")
-        found = page_changes.sort(repo, base, tree, [name for name in names.split("\0") if name])
-        if not found["logic"] and found["moved"] != bool(state["proof_of_fix"]["page_change"].get("moved")):
-            return page_changes.MOVED
-        return found["logic"]
+        return page_changes.sort(repo, base, tree, [name for name in names.split("\0") if name])["logic"]
 
     def _page_only(self, repo, state, tree, paths, requirement, wording):
-        """(whether this candidate changes only what the page shows, of what the request names; why not; whether that
-        counts only when RockFlow saw it move)."""
+        """(whether this candidate changes only what the page shows, of what the request names; why not)."""
         found = page_changes.sort(repo, state["base"], tree, paths)
         if found["logic"]:
             return False, ("the change is more than what the page shows, or RockFlow could not tell (" + found["logic"] + "). "
-                           "You can ask for the page part on its own, and for the rest as another request"), False
+                           "You can ask for the page part on its own, and for the rest as another request")
         styled = not found["touched"]
         named = ui_requests.subject_words(requirement) if requirement else ui_requests.request_words(wording)
         if named & found["touched"] or styled and not requirement:
-            return True, page_changes.MOVED if found["moved"] else "", found["moved"]
-        return False, "nothing the request names changes on the page", False
+            return True, ""
+        return False, "nothing the request names changes on the page"
 
     @staticmethod
-    def _page_evidence(proof, requirement, page_only, page_problem, moved=False):
+    def _page_evidence(proof, requirement, page_only, page_problem):
         """(what the review is asked to confirm, or None; what to correct first, or "")."""
         rows = (proof.get("ui_behavior") or {}).get("observations") or {}
         outcomes = {row["outcome"] for row in rows.values()}
@@ -6716,16 +6713,14 @@ class Engine:
             # The page was not opened on either version. Opened on one alone, the other may no longer open.
             both = all("skipped" in (str((row.get(side) or {}).get("status")).lower() if isinstance(row.get(side), dict) else "")
                        for row in rows.values() if row["outcome"] == "skipped" for side in ("baseline", "candidate"))
-            return (dict(opened=False), "") if page_only and both and not moved else (None, "")
+            return (dict(opened=False), "") if page_only and both else (None, "")
         shown = [row for row in rows.values() if row["outcome"] in ("demonstrated", "introduced", "moved")]
         if outcomes <= set(page_changes.SEEN) and shown and not blocker:
             if requirement and not any(ui_requests.subject_words(requirement) & ui_requests.subject_words(dict(subject=row["control"]))
                                        for row in shown):
                 return None, "The declared check does not observe what the request names. " + ui_requests.OBSERVE_REQUESTED
-            if page_only and moved and not page_changes.saw_move(rows):
-                return None, page_changes.MOVED_CHECK
             if page_only:
-                return dict(opened=True, **({"moved": True} if moved else {})), ""
+                return dict(opened=True), ""
             return None, f"The declared check shows the page, but {page_problem}. Leave out what is not part of the request."
         wrong = next((row for row in rows.values() if row["outcome"] not in ("demonstrated", "introduced", "moved", "kept", "skipped")), None)
         issue = (wrong or {}).get("issue") or (blocker or {}).get("issue") or "nothing_changed"
@@ -6738,12 +6733,12 @@ class Engine:
                 + ". The change is kept, and your project is unchanged.")
 
     @staticmethod
-    def _page_plan(declared, page_only, why, moved=False):
+    def _page_plan(declared, page_only, why):
         """What a person is told before approving, when the change brings its own check of the page."""
         if declared:
             return ("This change brings its own check of the page. RockFlow opens the page with made-up data before and after the "
                     "change, and a separate review must agree that the check shows your request.")
-        if page_only and not moved:
+        if page_only:
             return ("No check here opens the page. The change alters only what the page shows, so passing tests and a separate "
                     "review are enough, and RockFlow then lists what to click to try it yourself.")
         return ("No check here opens the page" + (", and " + why if why else "") + ". The change is kept, but it cannot be accepted "

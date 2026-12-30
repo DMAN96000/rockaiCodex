@@ -294,22 +294,11 @@ class Sorting(unittest.TestCase):
     READY, REJECTED = 'st.subheader("Ready")\nst.table(ready)\n', 'st.subheader("Rejected")\nst.table(rejected)\n'
 
     def moved(self, before, after):
-        """The reason a move is more than the page, or "seen" when it counts once RockFlow saw it."""
+        """The reason a move is more than the page, or "page"."""
         found = page_changes.compare(HEAD + before, HEAD + after)
-        return found["logic"] or ("seen" if found["moved"] else "page")
+        return found["logic"] or "page"
 
-    def test_a_table_or_a_caption_with_a_number_moves_once_it_is_seen(self):
-        load, ready, rejected = self.LOAD, self.READY, self.REJECTED
-        number = 'st.caption(f"{n} trees")\n'
-        for name, before, after in (
-                ("with its heading", load + ready + rejected, load + rejected + ready),
-                ("without one", load + 'st.metric("All", n)\nst.dataframe(rejected, hide_index=True)\n', load + 'st.dataframe(rejected, hide_index=True)\nst.metric("All", n)\n'),
-                ("a caption", load + 'st.metric("All", n)\n' + number, load + number + 'st.metric("All", n)\n'),
-                ("past an input", load + 'kind = st.selectbox("Kind", ["a"])\nst.table(rejected)\n', load + 'st.table(rejected)\nkind = st.selectbox("Kind", ["a"])\n')):
-            with self.subTest(name):
-                self.assertEqual(self.moved(before, after), "page" if name == "past an input" else "seen")
-
-    def test_a_moved_table_or_caption_that_is_not_the_same_or_in_the_right_place_is_logic(self):
+    def test_a_moved_table_or_caption_with_a_number_is_logic(self):
         load, ready, rejected = self.LOAD, self.READY, self.REJECTED
         step = "rejected.append(store.more())\n"
 
@@ -317,6 +306,9 @@ class Sorting(unittest.TestCase):
             return "".join(f"    {line}\n" for line in lines.splitlines())
 
         for name, before, after in (
+                ("with its heading", load + ready + rejected, load + rejected + ready),
+                ("beside another", load + "st.table(ready)\nst.table(rejected)\n", load + "st.table(rejected)\nst.table(ready)\n"),
+                ("a caption", load + 'st.metric("All", n)\nst.caption(f"{n} trees")\n', load + 'st.caption(f"{n} trees")\nst.metric("All", n)\n'),
                 ("other rows", load + ready + rejected, load + rejected.replace("(rejected)", "(rejected[1:])") + ready),
                 ("another table's data", load + ready + rejected, load + rejected.replace("(rejected)", "(ready)") + ready.replace("(ready)", "(rejected)")),
                 ("another heading", load + ready + rejected, load + rejected.replace('"Rejected"', '"Accepted"') + ready),
@@ -373,34 +365,7 @@ class Sorting(unittest.TestCase):
                   for again in ("x, y = rejected, ready\n", "x: object = rejected\n", "x = rejected if n else ready\n")),
                 ("a value changed beside it", load + 'st.metric("All", 7)\nst.table(rejected)\n', load + 'st.table(rejected)\nst.metric("All", 8)\n')):
             with self.subTest(name):
-                self.assertNotIn(self.moved(before, after), ("seen", "page"))
-
-    def test_a_section_moves_past_one_with_a_button_of_its_own(self):
-        pick = 'st.button("Pick")\n'
-        whole = ["def page():\n" + "".join(f"    {line}\n" for line in part.splitlines()) + "page()\n" for part in (self.READY + self.REJECTED, self.REJECTED + self.READY)]
-        self.assertEqual(self.moved(self.LOAD + whole[0], self.LOAD + whole[1]), "seen")
-        self.assertEqual(self.moved(self.LOAD + self.READY + pick + self.REJECTED, self.LOAD + self.REJECTED + self.READY + pick), "seen")
-
-    def test_only_a_report_that_says_something_shows_a_move(self):
-        def saw(first, second, shown=2, then=None, **sides):
-            row = dict(outcome="demonstrated", baseline=dict(status="FAIL", reported="displayed", displayed=dict(location=first, shown=shown)),
-                       candidate=dict(status="ok", reported="displayed", displayed=dict(location=second, shown=shown if then is None else then)))
-            for side, change in sides.items():
-                row[side].update(change)
-            return page_changes.saw_move({"one": row})
-        self.assertTrue(saw(["title", 2], [2, "title"]))
-        self.assertTrue(saw("Live", "Test", [["Pear", 3]]))
-        for shown in (False, True, None, "", " ", [], {}, [[]], {"rows": []}, [" "]):
-            with self.subTest(shown=shown):
-                self.assertFalse(saw("Live", "Test", shown))
-        for first, second in (("Live", "Live"), ("", "Test"), ([[]], "Test"), (True, "Test")):
-            with self.subTest(first=first):
-                self.assertFalse(saw(first, second))
-        self.assertFalse(saw("Live", "Test", 2, 3))
-        for sides in (dict(baseline=dict(status="skipped 'x'")), dict(candidate=dict(status="skipped 'x'")), dict(baseline=dict(reported="")),
-                      dict(candidate=dict(reported="missing")), dict(baseline=dict(status="ok"))):
-            with self.subTest(sides=sides):
-                self.assertFalse(saw("Live", "Test", **sides))
+                self.assertNotEqual(self.moved(before, after), "page")
 
     def test_source_that_does_not_parse_is_logic(self):
         self.assertTrue(page_changes.compare(PAGE, PAGE + "\n  (")["logic"])

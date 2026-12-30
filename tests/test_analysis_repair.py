@@ -19,7 +19,7 @@ from rockflow.__main__ import inspect_turn, main, show_turn
 from rockflow.conversation import project
 from rockflow.core import Settings, Stop, TemporaryFailure, load
 from rockflow.dashboard import run_details
-from rockflow.dashboard.view import long_note, option_actions
+from rockflow.dashboard.view import long_note, needs_refresh, option_actions, options_hint
 from rockflow.demo import create_demo
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
@@ -84,7 +84,9 @@ class PreciseDiagnosticTests(unittest.TestCase):
                          "not text")
 
     def test_the_prompt_states_the_limits_the_validator_enforces(self):
-        for words in (f"claim is nonempty text of at most {items.CLAIM_CHARS} characters",
+        for words in (f"A summary has at most {items.SUMMARY_CHARS} characters", f"its description {items.DESCRIPTION_CHARS} and each tradeoff {items.TRADEOFF_CHARS}",
+                      f"an open question {items.QUESTION_CHARS} and the report-wide verification {items.REPORT_CHECK_CHARS}",
+                      f"claim is nonempty text of at most {items.CLAIM_CHARS} characters",
                       f"qualification nonempty text of at most {items.QUALIFICATION_CHARS} characters",
                       f"evidence lists 1 to {items.EVIDENCE_PATHS}",
                       f"paths of at most {items.PATH_CHARS} characters each"):
@@ -99,6 +101,10 @@ class PreciseDiagnosticTests(unittest.TestCase):
                       self.refusal(report(findings=[finding(evidence=[f"p{n}.py" for n in range(items.EVIDENCE_PATHS + 1)])])))
         self.assertIn(f"at most {items.PATH_CHARS} characters",
                       self.refusal(report(findings=[finding(evidence=["p" * (items.PATH_CHARS + 1)])])))
+
+
+class Interrupted(KeyboardInterrupt):
+    """Stop, pressed during a call."""
 
 
 class Scripted:
@@ -123,7 +129,7 @@ class Scripted:
             return None
         if "field_repair" in context:
             answer = self.repairs.pop(0)
-            if isinstance(answer, Exception):
+            if isinstance(answer, BaseException):
                 raise answer
             return copy.deepcopy(answer)
         if not context["observations"]:
@@ -379,7 +385,7 @@ class EngineRepairTests(unittest.TestCase):
         end = " Keep the old rows. Not checked: imports."
         return "D" * (3080 - len(end)) + end
 
-    def test_a_description_that_stays_too_long_is_shown_whole_and_the_option_keeps_its_rules(self):
+    def test_a_description_that_stays_too_long_is_shown_whole_and_no_option_can_be_implemented(self):
         """The reported case: 80 characters over the limit, and no repair brings it under."""
         whole = self.over()
         answer = report(dict(change(), description=whole), dict(change(targets=[]), title="Another", description="E" * 3080))
@@ -394,12 +400,45 @@ class EngineRepairTests(unittest.TestCase):
                 published = items.checked(state)
                 self.assertEqual([item["description"] for item in published["items"]], [whole, "E" * 3080])
                 self.assertEqual(published["presentation"]["long_fields"], ["items[1].description", "items[2].description"])
-                self.assertIn("2 texts are over the usual length", long_note(state))
-                # What an option permits is decided as ever, and a change is given the whole text.
-                first, second = option_actions({"run": state, "turn": {}})
-                self.assertEqual((first["button"], second["button"], second["status"]), ("Implement option 1", None, "suppressed"))
+                self.assertIn("2 texts are over the length limit", long_note(state))
+                self.assertEqual(state["contract_validation"]["status"], "over_length")
+                # It is there to be read. Neither the shown options, a selection nor a hand-off starts anything from it.
+                view = {"run": state, "turn": {}}
+                self.assertEqual([(option["button"], option["selection"], option["status"]) for option in option_actions(view)], [(None, None, "suppressed")] * 2)
+                self.assertIn("text over its length limit", option_actions(view)[0]["reason"])
+                self.assertIn("Reply refresh", options_hint(view, option_actions(view)))
+                self.assertTrue(needs_refresh(view))
                 binding = items.binding(published, 1, "api")
-                self.assertEqual(items.selected_context(published, items.resolve(published, binding), binding)["item"]["description"], whole)
+                for given in (dict(recommendation=1), dict(selection=binding), {}):
+                    with patch.object(Engine, "_start", side_effect=AssertionError("a candidate run was started")), self.assertRaises(Stop) as refused:
+                        engine.change("Reject empty usernames.", from_analysis=state["id"], **given)
+                    self.assertEqual((refused.exception.category, str(refused.exception)), ("unsupported", items.TOO_LONG))
+
+    def test_an_answer_an_earlier_version_recorded_as_eligible_is_held_by_its_own_length(self):
+        evaluate, overlength = items.evaluate, items.overlength
+        with patch.object(items, "evaluate", lambda item, findings, scope, long=False: evaluate(item, findings, scope)), patch.object(items, "overlength", lambda published: False):
+            engine, script, state = self.analyze(report(dict(change(), description=self.over()), discuss()), repairs=[{"replacements": {}}])
+        published = items.checked(state)
+        self.assertEqual(published["items"][0]["validation_status"], "eligible")
+        self.assertIsNone(option_actions({"run": state, "turn": {}})[0]["button"])
+        binding = items.binding(published, 1, "button")
+        with self.assertRaisesRegex(Stop, "over the length limit"):
+            engine.change("Reject empty usernames.", from_analysis=state["id"], selection=binding)
+        # A candidate that already carried such an option goes on no further either.
+        with self.assertRaisesRegex(Stop, "over the length limit"):
+            items.check_selected({"selected_item": items.selected_context(published, published["items"][0], binding)})
+        del published["presentation"]["long_fields"]
+        self.assertTrue(overlength(published))
+
+    def test_an_interruption_while_a_text_is_shortened_keeps_what_was_read(self):
+        engine, script, state = self.analyze(report(dict(change(), description=self.over()), discuss()), repairs=[Interrupted()])
+        self.assertEqual(state["status"], "interrupted")
+        self.assertNotIn("published", state)
+        self.assertEqual([row["path"] for row in state["read_windows"]], ["records.py"])
+        script.replies = [two_findings(SHORT)]
+        before = len(script.calls)
+        state = engine.retry(state["id"])
+        self.assertEqual((state["status"], len(script.calls) - before), ("analyzed", 1), state.get("error"))
 
     def test_without_a_call_left_text_that_is_only_too_long_is_shown_whole(self):
         for budgets in ({"calls_per_role": 2}, {"calls_per_run": 2}, {"invalid_responses": 1}):
@@ -479,7 +518,7 @@ class EngineRepairTests(unittest.TestCase):
         with contextlib.redirect_stdout(printed):
             show_turn(engine, state)
             inspect_turn(engine, state)
-        self.assertEqual(printed.getvalue().count("Longer than usual: one text is over the usual length."), 2)
+        self.assertEqual(printed.getvalue().count("Longer than usual: one text is over the length limit."), 2)
         self.assertIn("Longer than usual: one text", run_details._answer({"run": state, "turn": {}}))
 
     def test_text_beside_a_wrong_field_is_never_kept(self):
@@ -524,6 +563,8 @@ class ConversationRepairTests(unittest.TestCase):
                 return {"action": "analysis"}
             if role == "intake" and context.get("message") == "Implement option 1":
                 return {"action": "followup", "target": "tracker", "recommendation": 1}
+            if role == "intake" and context.get("message") == "Go ahead with that.":
+                return {"action": "change", "target": "tracker"}
             if role == "analysis" and "field_repair" in context:
                 return self.repairs.pop(0)
             if role == "analysis" and context.get("request") == REQUEST:
@@ -562,6 +603,31 @@ class ConversationRepairTests(unittest.TestCase):
         self.assertFalse(self.branches())
         with self.assertRaises(Stop):
             project(self.configs["tracker"], model=True).prior_analysis(state["id"])
+
+    def test_an_answer_over_a_limit_is_read_and_refreshed_before_an_option_is_implemented(self):
+        self.repairs.append({"replacements": {"findings[2].qualification": ""}})
+        shown = self.talk(REQUEST, "tracker")
+        self.assertIn(LONG.strip(), shown)
+        self.assertIn("No option of it can be implemented. Reply refresh", shown)
+        with patch.object(Engine, "_start", side_effect=AssertionError("a candidate run was started")):
+            for message in ("Implement option 1", "Go ahead with that."):
+                self.assertIn("over the length limit", self.talk(message, code=1))
+                self.assertFalse(self.branches())
+        self.answer["findings"][1]["qualification"] = "Two sample rows."
+        self.talk("refresh")
+        self.assertEqual(current(self.root)["status"], "analyzed")
+        self.assertNotIn("long_fields", current(self.root)["published"]["presentation"])
+        self.talk("Implement option 1")
+        self.assertEqual(current(self.root)["status"], "ready", current(self.root).get("error"))
+
+    def test_refresh_right_after_an_answer_over_a_limit_asks_again(self):
+        self.repairs.append({"replacements": {}})
+        self.talk(REQUEST, "tracker")
+        first = current(self.root)["id"]
+        self.answer["findings"][1]["qualification"] = "Two sample rows."
+        self.talk("refresh")
+        self.assertNotEqual(current(self.root)["id"], first)
+        self.assertEqual(current(self.root)["contract_validation"]["status"], "valid")
 
     def test_a_repaired_answer_can_be_implemented_as_published(self):
         self.repairs.append({"replacements": {"findings[2].qualification": "Two sample rows."}})

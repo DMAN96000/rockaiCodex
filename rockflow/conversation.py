@@ -587,8 +587,8 @@ class Conversation:
                     original = engine.status(old["source"]["id"])
                     return self._start_turn(config, engine, original["request"], None, analysis=original, model=model)
                 if (status == "analyzed" and message.strip().lower() == "refresh" and selection is None
-                        and not contract.is_contract(result)):
-                    # An answer recorded before published options: none of them can be implemented directly, so
+                        and (not contract.is_contract(result) or contract.overlength(old_engine.completed_analysis(result)))):
+                    # An answer recorded before published options, or over a length limit: none of them can be implemented, so
                     # refresh asks its question again, read-only, and the new answer publishes options to choose from.
                     # The earlier record stays as it was.
                     config = Path(old["config"])
@@ -1164,12 +1164,14 @@ class Conversation:
             try:  # The operator describes this change directly. An assessment of assumptions only is no evidence for it.
                 assessed = source_engine.status(source["id"])
                 if contract.is_contract(assessed):  # Read from its checked snapshot; a damaged one stops here.
-                    same_source = any(finding["counts_as_evidence"]
-                                      for finding in source_engine.completed_analysis(assessed)["findings"])
+                    published = source_engine.completed_analysis(assessed)
+                    if contract.overlength(published):  # "Go ahead with that" would be a change from it.
+                        raise Stop(contract.TOO_LONG, category="unsupported")
+                    same_source = any(finding["counts_as_evidence"] for finding in published["findings"])
                 else:
                     same_source = not actions.assumed_only(assessed.get("analysis") or {})
             except Stop as exc:
-                if exc.category == "integrity":
+                if exc.category in ("integrity", "unsupported"):
                     record.finish("handoff_stopped", error=str(exc), failure_category=exc.category)
                     raise
                 # Otherwise not readable here: the engine refuses it with its own reason, as before.

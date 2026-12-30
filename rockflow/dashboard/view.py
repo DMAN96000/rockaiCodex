@@ -402,12 +402,14 @@ def _published_option(snapshot, entry, held):
     """One published item as both the conversation and Details show it."""
     item = contract.by_id(snapshot, entry["item"])
     number, kind = entry["number"], item["effective_action"]
-    eligible = kind == actions.IMPLEMENT and item["validation_status"] == "eligible"
+    long = contract.overlength(snapshot) and kind == actions.IMPLEMENT  # Recorded as eligible by an earlier version.
+    eligible = kind == actions.IMPLEMENT and item["validation_status"] == "eligible" and not long
     findings = {finding["id"]: index for index, finding in enumerate(snapshot["findings"], 1)}
     shown = {
         "number": number, "item_id": item["id"], "title": item["title"], "description": item["description"],
         "text": contract.option_text(item), "kind": kind, "proposed": item["proposed_intent"],
-        "status": item["validation_status"], "reason": contract.reasons_text(item),
+        "status": "suppressed" if long else item["validation_status"],
+        "reason": contract.REASONS["text_too_long"] if long else contract.reasons_text(item),
         "blockers": [blocker["explanation"] for blocker in item["blockers"]],
         "tradeoffs": list(item["tradeoffs"]), "tradeoff": "; ".join(item["tradeoffs"]) or None,
         "qualifications": [f"Finding {findings[finding['id']]}: {finding['qualification']}"
@@ -417,7 +419,7 @@ def _published_option(snapshot, entry, held):
                          for check in item["verification"]],
         "targets": [target["path"] for target in item["targets"]],
         "button": None, "message": None, "selection": None,
-        "tag": ("held back" if item["validation_status"] == "suppressed"
+        "tag": ("held back" if long or item["validation_status"] == "suppressed"
                 else OPTION_TAGS.get(kind, "code change" if held else "")),
     }
     if eligible and not held:
@@ -486,8 +488,10 @@ def answer_problem(view):
 
 
 def needs_refresh(view):
-    """True for an answer recorded before published options: its options can be discussed, not implemented."""
+    """True for an answer recorded before published options, or over a length limit: its options can be discussed, not implemented."""
     run = (view or {}).get("run") or {}
+    if long_note(run):
+        return True
     return isinstance(run.get("analysis"), dict) and not contract.is_contract(run)
 
 
@@ -569,11 +573,13 @@ def options_hint(view, items):
     problem = answer_problem(view)
     if problem:
         return problem
-    if needs_refresh(view):
-        return REFRESH_HINT
     snapshot, _ = published(view["run"])
+    if snapshot is None and needs_refresh(view):
+        return REFRESH_HINT
     if snapshot["presentation"].get("screenshot"):  # Read-only for good: no option of it is ever offered or taken.
         return SCREENSHOT_HINT
+    if contract.overlength(snapshot):
+        return contract.NEXT_SHORTER
     if not any(finding["counts_as_evidence"] for finding in snapshot["findings"]):
         why = ("Every finding in this answer is an assumption" if snapshot["findings"]
                else "This answer recorded no findings")

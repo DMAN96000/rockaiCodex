@@ -63,8 +63,10 @@ Rules. basis is observed when you read it in a cited file, inferred when it foll
 assumed when it is taken as true without evidence; a label in the claim must agree with it. Use an empty findings
 array when no supported finding is available. A finding's claim is nonempty text of at most %(claim)d characters
 and its qualification nonempty text of at most %(qualification)d characters; its evidence lists 1 to %(paths)d
-inspected paths of at most %(path)d characters each. State a long limitation briefly instead of exceeding a
-limit. items: one entry per distinct option, the recommended one first, at
+inspected paths of at most %(path)d characters each. A summary has at most %(summary)d characters, an
+item's title %(title)d, its description %(description)d and each tradeoff %(tradeoff)d, an open question %(question)d and the
+report-wide verification %(check)d. An answer over a limit cannot be implemented: state a long limitation or requirement
+briefly instead. items: one entry per distinct option, the recommended one first, at
 most nine. intent is one of discuss_or_clarify, collect_evidence (specific evidence still needed), prepare_evaluation (an experiment or a comparison) or implement_change (a concrete repository patch).
 support lists the 1-based numbers of the findings the item rests on. tradeoffs and blockers belong to their item;
 use [] when there are none, and never list a tradeoff as another item. A blocker is {"type","explanation"} with
@@ -87,7 +89,8 @@ diff omits extended function context. Read the changed implementation using the 
 the relevant bodies. Otherwise the patch already includes Git function context. Read additional source if
 boundaries or callers are unclear. Keep explanations concise and identify review and test results as recorded
 evidence.""" % {"v": CONTRACT, "claim": CLAIM_CHARS, "qualification": QUALIFICATION_CHARS, "paths": EVIDENCE_PATHS,
-               "path": PATH_CHARS}
+               "path": PATH_CHARS, "summary": SUMMARY_CHARS, "title": TITLE_CHARS, "description": DESCRIPTION_CHARS,
+               "tradeoff": TRADEOFF_CHARS, "question": QUESTION_CHARS, "check": REPORT_CHECK_CHARS}
 
 # Why a proposed change is held back, by reason code. The code is recorded; these words are what people read.
 REASONS = {
@@ -113,6 +116,7 @@ REASONS = {
     "target_not_inspected": "a file it modifies was not read during the analysis",
     "target_exists": "a file it creates already exists",
     "target_collision": "a file it creates collides with an existing path",
+    "text_too_long": "the answer has text over its length limit",
 }
 
 # Wording that holds implementation for this turn: the answer may describe changes, and nothing starts until a
@@ -457,11 +461,21 @@ def in_full(value, original, fields):
     return copy
 
 
+def overlength(published):
+    """Whether a text of this published answer is over its limit, measured on the text itself and not only on what is recorded."""
+    return bool(published) and bool((published.get("presentation") or {}).get("long_fields") or repairable(published))
+
+
+NEXT_SHORTER = "No option of it can be implemented. Reply refresh to ask again for an answer within the limits, then choose an option from it."
+TOO_LONG = ("That answer has text over the length limit, so it is there to read only. " + NEXT_SHORTER
+            + " For a change of your own, start a new chat and describe it.")
+
+
 def long_note(published):
     """That some text of this answer is longer than usual, and is shown whole. "" otherwise."""
-    fields = ((published or {}).get("presentation") or {}).get("long_fields") or []
+    fields = [field["field"] for field in repairable(published)] if published else []
     return ("Longer than usual: " + ("one text is" if len(fields) == 1 else f"{len(fields)} texts are")
-            + " over the usual length. RockFlow shows this in full and cut nothing.") if fields else ""
+            + " over the length limit. RockFlow shows this in full and cut nothing. " + NEXT_SHORTER) if fields else ""
 
 
 def repair_request(value, fields, again=False):
@@ -551,16 +565,17 @@ def target_problems(target, scope):
     return problems
 
 
-def evaluate(item, findings, scope):
+def evaluate(item, findings, scope, long=False):
     """(effective_action, status, reason_codes) for one proposed item.
 
+    long: a text of the answer is over its limit and is only shown (see in_full), so no change may start from any of it.
     status: "valid" for an item that proposes no change, "eligible" for a change that may be implemented,
     "suppressed" for a proposed change held back. A held-back change never becomes a change: its effective
     action is to collect evidence when evidence is what it lacks, otherwise to discuss it.
     """
     if item["intent"] != IMPLEMENT:
         return item["intent"], "valid", []
-    reasons = []
+    reasons = ["text_too_long"] if long else []
     if not item["targets"]:
         reasons.append("no_target")
     if not any(check["required"] for check in item["verification"]):
@@ -740,11 +755,12 @@ def publish(reply, scope, *, run, project, source_commit, origin=None, request="
         findings.append({"id": identity, "claim": finding["claim"], "basis": finding["basis"],
                          "evidence": list(finding["evidence"]), "qualification": finding["qualification"],
                          "counts_as_evidence": counts_as_evidence(finding)})
+    long = [field["field"] for field in repairable(reply)]
     items, display = [], []
     for number, item in enumerate(reply["items"], 1):
         identity = "it-" + _digest([run, "item", number, item])[:16]
         item = dict(item, targets=item.get("targets", []), verification=item.get("verification", []))
-        action, status, reasons = evaluate(item, reply["findings"], scope)
+        action, status, reasons = evaluate(item, reply["findings"], scope, bool(long))
         items.append({
             "id": identity, "title": item["title"], "description": item["description"],
             "proposed_intent": item["intent"], "effective_action": action, "validation_status": status,
@@ -763,7 +779,7 @@ def publish(reply, scope, *, run, project, source_commit, origin=None, request="
         "summary": reply["summary"], "verification": reply.get("verification", ""),
         "findings": findings, "items": items, "display": display, "open_questions": questions,
         "presentation": {"recommended": items[0]["id"], "implementation_held": (held(request) or any(map(reply_held, answers))) or bool(screenshot) or review is not None,
-                         **({"long_fields": long} if (long := [field["field"] for field in repairable(reply)]) else {}),
+                         **({"long_fields": long} if long else {}),
                          **({"screenshot": True} if screenshot else {}),
                          **({"review_preset": review} if review is not None else {})},
     }
@@ -954,6 +970,8 @@ def evaluation_message(number):
 
 def refusal(published, item):
     """Why an item cannot start a change in its own project, or "" when it can. Read from the published record only."""
+    if overlength(published):
+        return TOO_LONG
     if (item["effective_action"] == IMPLEMENT and item["validation_status"] == "eligible" and not item["reason_codes"]
             and not item["blockers"] and item["targets"]
             and any(check.get("required") is True for check in item["verification"])):
@@ -1020,6 +1038,12 @@ def transfer_context(published, item, selection):
             "binding": dict(selection)}
 
 
+def _short(findings, item=None):
+    """Raises when what a candidate was given from an answer is over a limit: no work goes on from it (see overlength)."""
+    if overlength({"findings": findings or [], "items": [item] if item else []}):
+        raise Stop(TOO_LONG, category="unsupported")
+
+
 def check_selected(prior):
     """The selected item a candidate saved, checked before it is used again (resume, retry, revision).
 
@@ -1030,6 +1054,7 @@ def check_selected(prior):
     if carried is not None:
         if not isinstance(carried, dict) or _digest(carried.get("linked_findings")) != carried.get("findings_digest"):
             raise damaged("the evidence this candidate carried was altered")
+        _short(carried.get("linked_findings"))
         return None
     if chosen is None:
         return None
@@ -1039,6 +1064,7 @@ def check_selected(prior):
             or _digest(chosen.get("unselected")) != chosen.get("unselected_digest")
             or chosen.get("contract_version") not in KNOWN):
         raise damaged("the selected item this candidate saved was altered")
+    _short(chosen.get("linked_findings"), chosen["item"])
     return {target["path"] for target in chosen["item"]["targets"]}
 
 

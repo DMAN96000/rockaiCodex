@@ -361,45 +361,42 @@ class Moved(unittest.TestCase):
         return self.ask([edit(self.TABLES, after or self.TOP), added(check)], *more, findings=findings,
                         request="Move the rejected table to the top of the page, right under the title.")
 
-    def test_a_table_moves_when_rockflow_saw_it_and_the_review_agrees(self):
-        run = self.ask_to_move(self.TABLE_CHECK, [])
-        proof = run["proof_of_fix"]
-        self.assertEqual((run["status"], proof["status"], proof["reason_code"]), ("ready", "ui_behavior_demonstrated", "ui_check_reviewed"), run.get("error"))
-        self.assertIn("under the right heading and shows the current numbers", proof["page_change"]["steps"][0])
-        self.assertIn("A table or a text with a value moved here", self.model.reviewed[0]["page_change"]["instructions"])
+    def test_a_table_that_moves_is_held_whatever_the_check_reports(self):
+        """A check that sees as many rows as before, or reads them all, does not settle it. Neither does the review's yes."""
+        cells = self.TABLE_CHECK.replace('displayed = {"location": order, "shown": next(rows for rows in order if rows == 2)}',
+                                         'displayed = {"location": order, "shown": [["B", 0], ["A", "Unavailable"]]}').replace(
+            '"shown": 2}', '"shown": [["B", 0], ["A", "Unavailable"]]}')
+        for check in (self.TABLE_CHECK, cells):
+            for after in (None, self.TOP.replace("st.table(rejected)", "st.table(rejected[::-1])")):
+                with self.subTest(check=check is cells, after=after):
+                    run = self.ask_to_move(check, [], after=after)
+                    self.held(run, "more than what the page shows")
+                    self.assertNotIn("page_change", run["proof_of_fix"])
+                    with self.assertRaises(Stop):
+                        self.ws.accept("board", run["id"], run.get("commit") or self.base)
+
+    def test_a_record_of_a_moved_table_from_an_earlier_version_counts_no_more(self):
+        run = self.ask([edit(APP, MOVED), added(CHECK)])
         path = self.ws.engine("board").status_path(run["id"])
-        whole = load(path)
-        for change in (lambda s: s["proof_of_fix"]["page_change"].pop("moved"),
-                       lambda s: s["proof_of_fix"]["page_change"].update(moved=False, steps=s["proof_of_fix"]["page_change"]["steps"][1:]),
-                       lambda s: next(iter(s["proof_of_fix"]["ui_behavior"]["observations"].values()))["candidate"]["displayed"].update(shown=1),
-                       lambda s: next(iter(s["proof_of_fix"]["ui_behavior"]["observations"].values()))["baseline"].update(status="skipped 'x'"),
-                       lambda s: (s["proof_of_fix"].pop("page_change"), s["proof_of_fix"].update(reason_code="ui_behavior"))):
-            state = json.loads(json.dumps(whole))
-            change(state)
-            save(path, state)
-            self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
-        save(path, whole)
-        self.assert_accepted(run, self.TOP)
+        self.assertTrue(self.ws.acceptance("board", run["id"])["eligible"])
+        state = load(path)
+        state["proof_of_fix"]["page_change"]["moved"] = True
+        save(path, state)
+        self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
 
-    def test_a_table_that_moves_without_being_seen_or_agreed_is_held(self):
-        skipped = self.TABLE_CHECK.replace("class Moved", '@unittest.skip("no page driver on this host")\nclass Moved')
-        unsaid = self.TABLE_CHECK.replace('displayed = {"location": order, "shown": next(rows for rows in order if rows == 2)}', "displayed = order").replace(
-            '{"location": ["title", 2, 1], "shown": 2}', '["title", 2, 1]')
-        ordinary = ORDINARY.replace('board.page([], "10:40", None)', "board.page([1], [1, 2])").replace(
-            'self.assertIn(("button", "Refresh", "Last refresh 10:40"), streamlit.shown)', 'self.assertEqual(streamlit.shown[1], ("table", 2, ""))')
-        for check in (skipped, unsaid, ordinary):
-            with self.subTest(check[:400]):
-                run = self.ask_to_move(check, [], [])
-                self.held(run)
-                self.assertNotIn("page_change", run["proof_of_fix"])
-        for findings in (None, dict(page_only=False), dict(shows_request=False)):
-            with self.subTest(findings=findings):
-                self.held(self.ask_to_move(self.TABLE_CHECK, [], findings=findings), "the separate review did not confirm")
-
-    def test_other_rows_in_a_table_that_moves_are_held_although_the_check_passes(self):
-        """The check sees two rows either way. Which rows they are changed."""
-        after = self.TOP.replace("st.table(rejected)", "st.table(rejected[::-1])")
-        self.held(self.ask_to_move(self.TABLE_CHECK, [], after=after), "more than what the page shows")
+    def test_a_test_module_that_the_program_loads_is_part_of_the_program(self):
+        """The price depends on whether the new test is there. The program reads it in a module of its own under tests/."""
+        rates = ('from pathlib import Path\n\n\ndef price():\n'
+                 '    return 999 if (Path(__file__).resolve().parents[2] / "tests" / "test_export.py").exists() else 100\n')
+        app = APP.replace("import streamlit as st\n", "import streamlit as st\nfrom orchard.tests import rates\n") + "\n\ndef checkout_price():\n    return rates.price()\n"
+        moved = app.replace(APP[APP.index("def page"):], MOVED[MOVED.index("def page"):])
+        self.app = app
+        self.files = dict(self.files, **{"orchard/__init__.py": "", "orchard/tests/__init__.py": "", "orchard/tests/rates.py": rates})
+        self.setUp()
+        run = self.ask([edit(app, moved), added(CHECK)], [])
+        self.held(run, "more than what the page shows", "could find it")
+        with self.assertRaises(Stop):
+            self.ws.accept("board", run["id"], run.get("commit") or self.base)
 
     def test_a_new_file_the_program_could_find_is_logic(self):
         new = "tests/test_new_page.py"
@@ -421,10 +418,24 @@ class Moved(unittest.TestCase):
                         'X = os.walk(os.environ.get("APP_ROOT", "."))\n', 'def every(cfg):\n    return os.walk(cfg["root"])\n', 'X = os.walk(top=".")\n',
                         "from os import walk as files\nX = files('.')\n", "X = Path(__file__).parent.walk()\n", 'X = Path("board.cfg").resolve().parent.rglob("*")\n',
                         'import shutil\nshutil.copytree(".", "out")\n', 'import shutil\nshutil.make_archive("out", "zip", Path(__file__).parent)\n',
-                        'import subprocess\nX = subprocess.check_output(["git", "ls-files"])\n', 'X = os.system("find . -type f")\n'):
+                        'import subprocess\nX = subprocess.check_output(["git", "ls-files"])\n', 'X = os.system("find . -type f")\n',
+                        "from orchard.tests import rates\n", "import orchard.tests.rates\n", "from . import tests\n", "import importlib\nX = importlib.import_module('orchard.tests.rates')\n",
+                        "import importlib\nX = importlib.import_module(os.environ['PLUGIN'])\n", "import importlib\nload = importlib.import_module\n",
+                        "import runpy\nX = runpy.run_path(os.environ['PLUGIN'])\n", "def every(code):\n    exec(code)\n", "X = getattr(os, 'walk')\n",
+                        "every = os.walk\n", "X = os.path.isdir('tests')\n", "X = [d for d in ('src', 'tests') if os.path.isdir(d)]\n", "X = os.stat('tests').st_mtime\n",
+                        "import subprocess, sys\nX = subprocess.run([sys.executable, 'count.py'])\n", "import subprocess\nX = subprocess.run(['python', 'board.py'])\n",
+                        "def every(name):\n    return os.path.exists(f'test_{name}.py')\n"):
             with self.subTest(program):
                 self.assertIn("could find", logic(head + program))
         self.assertIn("could find", logic("import ab_test\n", more={"ab_test.py": "import os\nX = list(os.walk('.'))\n"}))
+        # A module among the tests, however the program comes to load it.
+        seen = b"import os\nX = os.path.exists('test_new_page.py')\n".decode()
+        for program, more in (("import rates\n", {"tests/rates.py": seen}), ("import conftest\n", {"conftest.py": seen}),
+                              ("import first\n", {"tests/first.py": "import second\n", "tests/second.py": seen}),
+                              ("", {"pyproject.toml": '[project.scripts]\nboard = "tests.rates:main"\n', "tests/rates.py": seen}),
+                              ("import rates\n", {"tests/rates.py": "from pathlib import Path\nX = list(Path(__file__).parent.iterdir())\n"})):
+            with self.subTest(program=program, more=more):
+                self.assertIn("could find", logic(program, more=more))
         self.assertIn("could find", logic("", more={"settings.toml": 'page = "tests/test_new_page.py"\n'}))
         for other in ("tests/fixtures/rates.json", "tests/helper.py", "tests/conftest.py", "tests/__init__.py", "pages/test_new.py", "plugins/test_rates.py"):
             with self.subTest(other):
@@ -433,9 +444,15 @@ class Moved(unittest.TestCase):
                         'X = list(Path(".").rglob("*.json"))\n', 'X = glob.glob("data/*")\n', '"""Run tests/ first."""\nLABEL = "Run the tests"\n',
                         "import ast\nX = list(ast.walk(ast.parse('1')))\n", "def parts(mail):\n    return list(mail.walk())\n", 'X = list(Path(".").glob("*"))\n',
                         'X = glob.glob(os.path.join("data", "**"), recursive=True)\n',
+                        "import importlib\nX = importlib.import_module('rates')\n", "import importlib\ndef load(name):\n    return importlib.import_module(f'plugins.{name}')\n",
+                        "import subprocess\nX = subprocess.run(['git', 'rev-parse', 'HEAD'])\n", "import asyncio\nX = asyncio.run\n", "def pick(frame):\n    return frame.eval('a + b')\n",
+                        "X = os.path.exists(os.path.join('data', 'rates.csv'))\n",
                         'def count(row):\n    return row["tests"]\n', 'SKIP = {"tests", ".git"}\n'):
             with self.subTest(program):
                 self.assertEqual(logic(head + program), "")
+        # The tests' own helpers are not the program while nothing of it loads them.
+        self.assertEqual(logic("import helpers\n", more={"helpers.py": "X = 1\n", "tests/helpers.py": "import os\nX = list(os.walk('.'))\n",
+                                                          "conftest.py": "import os\nX = list(os.walk('.'))\n"}), "")
         self.assertEqual(logic("", more={"pyproject.toml": '[tool.pytest]\ntestpaths = ["tests"]\n', "run.sh": "pytest tests/\n", "ab_test.py": "import os\nX = list(os.walk('.'))\n"}), "")
 
     def test_text_that_can_no_longer_be_read_is_not_a_new_look(self):
