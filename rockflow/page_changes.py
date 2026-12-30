@@ -729,6 +729,7 @@ _STARTS = re.compile(r"run|call|check_call|check_output|Popen|getoutput|getstatu
                      r"create_subprocess_\w+|subprocess_(?:exec|shell)")
 _STARTERS = frozenset("subprocess os pty asyncio pexpect sh".split())
 _LOADS = frozenset("import_module __import__ run_path run_module spec_from_file_location SourceFileLoader find_spec find_module exec eval".split())
+_BY_PATH = {name: at for at, names in enumerate(("run_path execfile", "spec_from_file_location SourceFileLoader")) for name in names.split()}  # Which argument is the path.
 _ASKS = frozenset("exists isdir isfile is_dir is_file lexists stat lstat access getmtime getsize open read_text read_bytes mkdir makedirs".split())
 _JOINS = frozenset("Path PurePath join joinpath str resolve absolute abspath realpath normpath expanduser fspath as_posix".split())
 _UP = frozenset("parent parents dirname".split())
@@ -984,8 +985,7 @@ class _Program:
         if kind in ("exec", "eval"):
             self.reaches = self.reaches or owner is None and not (node.args and _said(node.args[0]) is not None)
             return
-        by_path = kind in ("run_path", "spec_from_file_location", "SourceFileLoader")
-        at = 1 if by_path and kind != "run_path" else 0
+        by_path, at = kind in _BY_PATH, _BY_PATH.get(kind, 0)
         names = {"name", "mod_name", "path_name", "location", "path"}
         given = [*node.args[at:at + 1], *(key.value for key in node.keywords if key.arg in names)][:1]
         if not given:
