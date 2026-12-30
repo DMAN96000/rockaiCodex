@@ -2931,8 +2931,11 @@ class Engine:
             return
         contract.within_limits(prior)
         try:
-            published = self.recorded_run(prior["run_id"]).get("published")
+            answer = self.recorded_run(prior["run_id"])
+            published = answer.get("published")
             known = published is None or isinstance(published, dict)
+            if known and not contract.overlength(published):
+                self.completed_analysis(answer)  # A damaged one does not say how long it was.
         except (Stop, OSError, ValueError, LookupError, TypeError, AttributeError):
             published, known = None, False  # Another project's answer, or one no longer there or damaged.
         if contract.overlength(published):

@@ -187,9 +187,9 @@ class Sorting(unittest.TestCase):
             for shown in ('st.caption(f"Secret key {key}")\n', 'st.subheader("Payment received")\n', "st.table(key)\n"):
                 with self.subTest(guard=guard, shown=shown):
                     self.assertTrue(self.between("key = store.key()\n" + guard + shown, "key = store.key()\n" + shown + guard))
-        pressed = 'key = store.key()\nif st.button("Refresh"{}):\n    store.reload()\n    st.rerun()\n'
-        self.assertFalse(self.between(pressed.format("") + 'st.caption(f"Last refresh {key}")\n',
-                                      pressed.format(', help=f"Last refresh {key}"')))
+        pressed = 'when = store.when()\nif st.button("Refresh"{}):\n    store.reload()\n    st.rerun()\n'
+        self.assertFalse(self.between(pressed.format("") + 'st.caption(f"Last refresh {when}")\n',
+                                      pressed.format(', help=f"Last refresh {when}"')))
 
     def test_a_value_kept_between_visits_passes_only_what_cannot_change_it(self):
         text = 'f"Last refresh {st.session_state.when}"'
@@ -200,7 +200,7 @@ class Sorting(unittest.TestCase):
 
     def test_only_a_text_that_says_when_moves_with_its_value(self):
         """A number may be in any other text, also one that is used only there (Dot's case)."""
-        load = "trees, rejected = store.load()\n"
+        load = "trees, rejected, checked = store.load()\n"
         button = 'if st.button("Refresh"{}):\n    store.reload()\n'
         for text in ("{rejected} rejected trees", "Rejected trees {rejected}", "Last count {rejected}", "Updated trees: {rejected}", "{rejected} trees checked",
                      "Last refresh {trees} of {rejected}", "Last refresh {rejected} trees", "As of today {rejected}", "Last import {rejected}", "Signed in as {rejected}"):
@@ -210,20 +210,31 @@ class Sorting(unittest.TestCase):
                 self.assertTrue(self.between(load + button.format("") + said, load + button.format(f', help=f"{text}"')))
                 self.assertFalse(self.between(load + button.format("") + said, load + button.format(', type="primary"') + said))
         for value in ("{rejected:,}", "{rejected:.2f}", "{rejected:%}", "{rejected:.1%}", "{rejected:d}", "{rejected:{trees}}", "{len(rejected)}", "{rejected * 100}", "{int(rejected)}",
-                      "{round(rejected, 2)}", "{f'{rejected} rejected trees'}", "{str(rejected) + ' rejected trees'}", "{rejected!r}"):
+                      "{round(rejected, 2)}", "{f'{rejected} rejected trees'}", "{str(rejected) + ' rejected trees'}", "{checked!r}", "{checked:,}", "{len(checked)}", "{rejected}"):
             with self.subTest(value):
                 said = f'st.caption(f"Last refresh {value}")\n'
                 self.assertTrue(self.between(load + 'st.metric("All", trees)\n' + said, load + said + 'st.metric("All", trees)\n'))
                 self.assertTrue(self.between(load + button.format("") + said, load + button.format(f', help=f"Last refresh {value}"')))
-        for made in ("n = len(trees)\n", "n = 5\n", "n = trees * 2\n", "n = f'{rejected} rejected trees'\n", "n = sum(trees)\n", "n = (trees, rejected)\n"):
+        for made in ("at = len(trees)\n", "at = 5\n", "at = trees * 2\n", "at = f'{rejected} rejected trees'\n", "at = sum(trees)\n", "a, at = store.a(), len(trees)\n",
+                     "[at] = [len(trees)]\n", "at, *z = 1, 2\n", "at: int = store.count()\n", "at = st.number_input('N', 0, 9)\n", "for at in range(3):\n    pass\n",
+                     "at = [len(trees)][0]\n", "def cnt() -> int:\n    return len(trees)\nat = cnt()\n", "at = trees.count('x')\n", "at = store.df['kg'].sum()\n",
+                     "with store.lock() as at:\n    pass\n", "at = rejected\n"):
             with self.subTest(made):
-                said = 'st.caption(f"Last refresh {n}")\n'
-                self.assertTrue(self.between(load + made + button.format("") + said, load + made + button.format(', help=f"Last refresh {n}"')))
-        for value in ("{rejected:%H:%M}", "{rejected.strftime('%H:%M')}", "{rejected.isoformat()}"):
+                said = 'st.caption(f"Last refresh {at}")\n'
+                self.assertTrue(self.between(load + made + button.format("") + said, load + made + button.format(', help=f"Last refresh {at}"')))
+        for made in ("st.session_state.at = len(trees)\n", "st.session_state['at'] = 5\n", "st.session_state.n, st.session_state.at = 1, 2\n"):
+            with self.subTest(made):
+                said = 'st.caption(f"Last refresh {st.session_state.at}")\n'
+                self.assertTrue(self.between(load + made + button.format("") + said, load + made + said + button.format("")))
+        for made in ("at = store.checked_at()\n", "at = datetime.now()\n", "n, at = store.both()\n", "at = store.row['at']\n"):
+            with self.subTest(made):
+                said = 'st.caption(f"Last refresh {at}")\n'
+                self.assertFalse(self.between(load + made + button.format("") + said, load + made + button.format(', help=f"Last refresh {at}"')))
+        for value in ("{checked:%H:%M}", "{checked.strftime('%H:%M')}", "{checked.isoformat()}"):
             with self.subTest(value):
                 self.assertFalse(self.between(load + button.format("") + f'st.caption(f"Last refresh {value}")\n',
                                               load + f'st.caption(f"Last refresh {value}")\n' + button.format("")))
-        for text in ("Last refresh {rejected}", "Last checked: {rejected}", "Updated at {rejected}", "Last updated on {rejected}.", "Imported on {rejected}"):
+        for text in ("Last refresh {checked}", "Last checked: {checked}", "Updated at {checked}", "Last updated on {checked}.", "Imported on {checked}"):
             with self.subTest(text):
                 said = f'st.caption(f"{text}")\n'
                 self.assertFalse(self.between(load + button.format("") + said, load + button.format(f', help=f"{text}"')))
@@ -238,6 +249,16 @@ class Sorting(unittest.TestCase):
                 self.assertTrue(self.between(page.format("", shown), page.format(shown, "")))
                 self.assertFalse(self.between(page.format(shown, ""), page.format(shown, "").replace("st.divider()\n", "")))
                 self.assertFalse(self.between(page.format(shown, "").replace("st.divider()\n", ""), page.format(shown, "")))
+
+    def test_what_a_step_or_a_part_of_the_page_shows_does_not_cross_a_divider_either(self):
+        load, line, first = "rows, checked = store.load()\n", "st.divider()\n", 'st.metric("All", rows)\n'
+        for shown, rest in (("c = st.container()\n", 'c.caption(f"{rows} rejected")\n'), ("a, b = st.columns(2)\n", 'a.metric("X", rows)\n'), ('st.html(f"{rows} rejected")\n', ""),
+                            ("rows\n", ""), ("st.bar_chart(rows)\n", ""), ("store.show(rows)\n", "")):
+            with self.subTest(shown):
+                self.assertTrue(self.between(load + first + shown + line + rest, load + first + line + shown + rest))
+        for moved in ('if st.button("Refresh"):\n    store.reload()\n', 'st.caption(f"Last refresh {checked}")\n'):  # These two may move.
+            with self.subTest(moved):
+                self.assertFalse(self.between(load + first + moved + line, load + first + line + moved))
 
     def test_words_exchanged_between_cases_are_logic(self):
         said = 'def done():\n    st.caption("Saved")\ndef failed():\n    st.caption("Failed")\nif store.save():\n    done()\nelse:\n    failed()\n'

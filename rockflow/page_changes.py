@@ -40,6 +40,8 @@ _LINK = re.compile(r"\]\s*[\[(:]|://|www\.|<|@|javascript:|&#", re.I)
 # Words that say when something happened. Any other value may be a number, and nothing in the source tells them apart.
 _WHEN = re.compile(r"(?:last|latest) (?:refresh|update|check|load|sync|sav)(?:e?d|e|ing)?(?: (?:at|on))?|(?:last )?(?:refreshed|updated|checked|loaded|synced|"
                    r"saved|imported) (?:at|on)")
+_TIMES = frozenset("time date day when at now stamp timestamp last latest refresh refreshed update updated check checked load loaded sync synced save saved imported modified".split())
+_COUNTS = frozenset("count sum mean median nunique size min max len total".split())
 _LOOKS = frozenset("use_container_width divider gap border vertical_alignment".split())
 _CALLS = frozenset("len str round int float".split())
 _METHODS = frozenset("strftime isoformat upper lower title strip".split())
@@ -234,6 +236,11 @@ class _Page:
         words = {part.value for value in parts for part in ast.walk(value) if _worded(part)}
         self.shown.append((kind, where, ast.dump(node), frozenset({kind, *words})))
 
+    def _passed(self):
+        """How many steps so far may show something themselves. A button and what a press of it does may go to another place."""
+        controls = [control or self._pressed(node) for _, _, control, node in self.steps]
+        return sum(not control and not any(controls[step - 1] for step, _ in path) for control, (path, _) in zip(controls, self.program))
+
     def _saying(self, node, path, line, where=None):
         """Keep a text that says when something happened, with its one value last, when it can be shown elsewhere and still be the same."""
         if not isinstance(node, ast.JoinedStr) or [isinstance(part, ast.FormattedValue) for part in node.values][:3] not in ([False, True], [False, True, False]):
@@ -257,22 +264,50 @@ class _Page:
         return True
 
     def _moment(self, part):
-        """Whether this value may be a time: a name, a value kept between visits, or one written as a time. One that the source
-        shows to be a number, or to have words of its own, is not."""
+        """Whether this value may be a time: its name says so, or that of a value kept between visits, and nothing in the source
+        shows a number or words of its own."""
         value, form = part.value, "".join(str(one.value) if isinstance(one, ast.Constant) else "?" for one in part.format_spec.values) if part.format_spec else ""
         if part.conversion != -1 or form and not re.fullmatch(r"(?=.*%)(?:%[aAbBcdHIjmMpSxXyYzZ]|[-/.:, T])+", form):
             return False
         if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr in ("strftime", "isoformat"):
             value = value.func.value
-        if isinstance(value, ast.Attribute) and self._session(value):
-            return True
-        if not isinstance(value, ast.Name):
+        kept = isinstance(value, ast.Attribute) and self._session(value)
+        name = value.attr if kept else getattr(value, "id", "")
+        if not name or not _TIMES & set(name.lower().split("_")) or not kept and self.bound[name] != 1:
             return False
-        return not any(isinstance(node.value, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.IfExp, ast.Compare, ast.Name, ast.Tuple, ast.List,
-                                               ast.Dict, ast.Set, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp))
-                       or isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and hasattr(builtins, node.value.func.id)
-                       for node in ast.walk(self.module) if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
-                       and any(isinstance(target, ast.Name) and target.id == value.id for target in getattr(node, "targets", None) or [node.target]))
+        return all(self._timed(*given) for node in ast.walk(self.module) for given in self._given(node, name, kept))
+
+    def _given(self, node, name, kept):
+        """[(value or None when it cannot be told, annotation)] of what this node gives the name, or the value kept between visits."""
+        def named(target):
+            if not kept:
+                return isinstance(target, ast.Name) and target.id == name and not isinstance(target.ctx, ast.Load)
+            return isinstance(target, ast.Attribute) and target.attr == name and self._session(target) or isinstance(target, ast.Subscript) and (
+                isinstance(target.value, ast.Attribute) and target.value.attr == "session_state")
+
+        if isinstance(node, ast.arg) and not kept and node.arg == name:
+            return [(ast.Attribute(), node.annotation)]
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            inner = [part for target in targets if isinstance(target, (ast.Tuple, ast.List)) for part in target.elts]
+            return [(node.value, getattr(node, "annotation", None))] * any(map(named, [*targets, *inner]))
+        others = [getattr(node, "target", None), *(item.optional_vars for item in getattr(node, "items", ()) if isinstance(item, ast.withitem))]
+        return [(None, None)] * any(named(part) for other in others if other is not None for part in ast.walk(other))
+
+    def _timed(self, value, annotation):
+        """Whether the source leaves it open that this is a time: read from elsewhere, not counted, chosen or put together here."""
+        def number(note):
+            return note is not None and bool({getattr(part, "id", getattr(part, "attr", "")) for part in ast.walk(note)} & {"int", "float", "Decimal"})
+
+        if number(annotation):
+            return False
+        if isinstance(value, ast.Subscript):
+            return isinstance(value.value, (ast.Name, ast.Attribute, ast.Call))
+        if isinstance(value, ast.Call):
+            called = value.func.attr if isinstance(value.func, ast.Attribute) else getattr(value.func, "id", "")
+            return bool(called) and not (hasattr(builtins, called) and isinstance(value.func, ast.Name) or called in _COUNTS or self._call(value)[0]) and not any(
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == called and number(node.returns) for node in ast.walk(self.module))
+        return isinstance(value, ast.Attribute) or isinstance(value, ast.Constant) and (value.value is None or isinstance(value.value, str) and not value.value)
 
     def _session(self, node):
         return (isinstance(node.value, ast.Attribute) and node.value.attr == "session_state"
@@ -330,7 +365,7 @@ class _Page:
         self._show(kind, node, where, [*node.args, *(key.value for key in node.keywords)])
         looks = all(key.arg in _LOOKS and _constant(key.value) for key in node.keywords)
         if kind == "divider" and not node.args and looks:
-            self.dividers.append(len(self.flow))
+            self.dividers.append((len(self.flow), self._passed()))
             return
         if kind in _WORDS and looks and len(node.args) == 1:
             said = node.args[0]
@@ -551,7 +586,8 @@ def _logic(old, new):
             return other[-1], "a value, a message or words change or move"
     if len(was) != len(now):
         return 0, "a value, a message or words are added or taken away"
-    lines = [Counter(sum(row["kind"] != "part" for row in page.flow[:at]) for at in page.dividers) for page in (old, new)]
+    lines = [Counter((sum(row["kind"] != "part" or row["name"] in old.layouts for row in page.flow[:at]), steps) for at, steps in page.dividers)
+             for page in (old, new)]
     if lines[0] - lines[1] and lines[1] - lines[0]:  # Lines may be added or taken away. Otherwise something went to the other side of one.
         return 0, "a value, a message or words move across a line that divides the page"
 

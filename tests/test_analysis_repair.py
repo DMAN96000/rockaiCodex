@@ -234,7 +234,8 @@ class EngineRepairTests(unittest.TestCase):
             kept = path.read_text()
             state = json.loads(kept)
             self.assertIs(state["trigger"]["prior_analysis"].pop("within_limits"), True)
-            for damage in (b"[]", b"\xff", json.dumps(dict(json.loads(whole), published="x")).encode(), None):
+            for damage in (b"[]", b"\xff", json.dumps(dict(json.loads(whole), published="x")).encode(),
+                           json.dumps(dict(json.loads(whole), published=None)).encode(), json.dumps(dict(json.loads(whole), published={})).encode(), None):
                 with self.subTest(other=place is elsewhere, damage=damage):
                     source.write_bytes(damage) if damage else source.unlink()
                     self.assertTrue(place.acceptance_status(run["id"])["eligible"], place.acceptance_status(run["id"])["reason"])
@@ -779,7 +780,8 @@ class ConversationRepairTests(unittest.TestCase):
         items.within_limits({"run_id": "old", "findings": {"summary": "s", "findings": [], "support": [[1]], "verification": "v" * 3000,
                                                             "open_questions": ["q" * 2500]}})
         prior = {"run_id": "old", "findings": {"summary": "s" * 5000, "findings": [], "support": [[1]]}}
-        with patch.object(Engine, "recorded_run", return_value={"kind": "analysis", "status": "analyzed"}):
+        with patch.object(Engine, "recorded_run", return_value={"kind": "analysis", "status": "analyzed"}), patch.object(
+                Engine, "_analysis"):
             engine._within_limits(prior)
         with self.assertRaisesRegex(Stop, "cannot be read here"):
             engine._within_limits(prior)

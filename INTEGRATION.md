@@ -1500,9 +1500,9 @@ that uses Streamlit directly, and every step of its program must be the same, in
 - a button's name, tooltip, icon or emphasis, unless it takes the name or a word of another control;
 - the place of a button, or of an input whose name tells it apart, under the same words (a button also under none), and not into, out of or
   within a column that shows something of its own;
-- the place of a caption that says when something happened, with its one value last (`f"Last refresh {time}"`, `f"Updated at {time}"`; a plain name, a value kept between visits or one formatted as a time, that the source does not show to be a number), likewise, or into a button's tooltip, but never past
+- the place of a caption that says when something happened, with its one value last (`f"Last refresh {time}"`, `f"Updated at {time}"`; a name, or that of a value kept between visits, that itself says time, such as `checked_at` or `last_refresh`, also formatted as a time, while the source shows no number in it), likewise, or into a button's tooltip, but never past
   a step that ends the page early, calls something that could, or may change a value kept between visits;
-- new columns and containers for these, and lines (`st.divider()`) added or taken away, while nothing with a value or words crosses one;
+- new columns and containers for these, and lines (`st.divider()`) added or taken away, while nothing but a control or such a caption crosses one;
 - in a style sheet, other plain values of `color`, `background-color`, `font-weight`, `font-family`, `padding` and `border`. Colours are
   compared as `#rrggbb` whatever their spelling. Text that had a contrast of 3:1 with its background must keep it, and other text must not
   get worse. The background is that of the rule, of what the selector is a kind of or stands in, or of the page, also under each `@media`
