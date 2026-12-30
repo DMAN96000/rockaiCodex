@@ -8,15 +8,21 @@ keeps every rule of proof it had.
 Every step of the page's program must be the same, in the same order. Only this may differ: a button's name, tooltip and
 look; the place of a button, or of an input whose name tells it apart, under the same words; the place of a caption that
 says itself what its value is, also in a button's tooltip; new columns or containers for these; and in a style sheet the
-values of _STYLES. That a check opened the page does not widen this: it shows that something changed, not all that did.
+values of _STYLES, while the text can still be read. New test files count as nothing only while no part of the program could
+read them. That a check opened the page does not widen this: it shows that something changed, not all that did.
+
+One thing counts only when a check opened both versions and saw it: a table, or a caption with a value, that stands elsewhere and shows
+the same (see _moved and saw_move).
 """
 import ast
 import builtins
+import json
 import re
 from collections import Counter
 from pathlib import PurePosixPath
 
 from .core import Stop, object_keys, text
+from .dashboard.theme import contrast
 from .verification import bounded_parse, test_module
 
 NOT_OPENED = "page_reviewed"  # The owner's rule for page changes: passing tests and the independent review.
@@ -26,6 +32,9 @@ WORKINGS = re.compile(r"\b(?:calculat|comput|formula|wrong|incorrect|bug|broken|
 _HEADINGS = frozenset("title header subheader".split())
 _WORDS = _HEADINGS | frozenset("caption text markdown write".split())
 _OUTPUT = _WORDS | frozenset("divider info success warning error metric table dataframe code latex".split())
+_RANKS = dict(title=0, header=1, subheader=2)
+# What may move when RockFlow saw the move on the page, each with the arguments it may have.
+_MOVES = dict(table=frozenset(), dataframe=frozenset("use_container_width hide_index height width column_order".split()), caption=frozenset())
 _LAYOUT = frozenset("columns container".split())
 _INPUTS = frozenset("checkbox toggle radio selectbox multiselect slider select_slider text_input text_area number_input "
                     "date_input time_input file_uploader".split())
@@ -96,6 +105,8 @@ class _Page:
         self.sayings = []  # Texts that say themselves what their value is.
         self.controls = []  # Buttons and inputs, with their names and places.
         self.shown = []  # What the request's words are compared with.
+        self.skip = frozenset()  # Rows of flow that are left out of a comparison: a table that moved, with the heading over it.
+        self.moved = None
         self.layouts = {}
         self.defined, self.made = {}, Counter()
         if not self.alias:
@@ -294,7 +305,8 @@ class _Page:
         """Something that must be shown the same. A control beside it that it does not read makes no difference to it."""
         plain, used = all(map(_plain, [*node.args, *(key.value for key in node.keywords)])), _names(node)
         moment = sum(1 for _, names, control, _ in self.steps if not control or used & names - {self.alias} or not plain)
-        self.flow.append(dict(dict(kind="value", path=path, dump=dump, where=where, moment=moment, guards=self._guards(path), heading=False, line=line), **more))
+        self.flow.append(dict(dict(kind="value", path=path, dump=dump, where=where, moment=moment, guards=self._guards(path), heading=False, line=line,
+                                   calls=self._guards(path, 1), names=used - {self.alias} - _CALLS, still=plain, rows=True), **more))
 
     def _output(self, node, kind, path, where):
         self._show(kind, node, where, [*node.args, *(key.value for key in node.keywords)])
@@ -304,12 +316,24 @@ class _Page:
         if kind in _WORDS and looks and len(node.args) == 1:
             said = node.args[0]
             if _worded(said) and said.value.strip() and not _LINK.search(said.value):
-                return self._fix(node, kind + ast.dump(said), path, where, node.lineno, kind="words", heading=True, title=kind == "title")
+                return self._fix(node, kind + ast.dump(said), path, where, node.lineno, kind="words", heading=True, title=kind == "title",
+                                 rank=_RANKS.get(kind))
             if kind in ("caption", "text", "write") and self._saying(said, path, node.lineno, where):
                 return
         said = ast.Call(func=ast.Name(id=kind, ctx=ast.Load()), args=node.args, keywords=node.keywords)  # Its place is kept beside it.
         self._fix(node, ast.dump(said), path, where, node.lineno, heading=kind in _HEADINGS or kind in ("markdown", "write") and isinstance(
-            node.args[0] if node.args else None, ast.JoinedStr))
+            node.args[0] if node.args else None, ast.JoinedStr),
+                  # What may be shown elsewhere once RockFlow saw it there: only read, and nothing done with it.
+                  note=kind in ("caption", "text"), rows=kind not in ("caption", "text", "metric"), moves=self._moves(node, kind))
+
+    @staticmethod
+    def _moves(node, kind):
+        if kind not in _MOVES or len(node.args) != 1 or not _plain(node.args[0]) or not _names(node.args[0]):
+            return False
+        words = " ".join(str(part.value) for part in ast.walk(node.args[0]) if isinstance(part, ast.Constant))
+        # A caption without a word of its own is about what stands beside it.
+        return (kind != "caption" or bool(re.search(r"[^\W\d_]{3}", words))) and all(
+            key.arg in _MOVES[kind] and _constant(key.value) for key in node.keywords)
 
     def _bare(self, node, path, where):
         """This step without the names and tooltips of its buttons and the places of its controls, which are kept apart."""
@@ -451,7 +475,7 @@ def _heading(page, entry):
     while True:
         found = next((n for n in range(at - 1, -1, -1) if page.flow[n]["heading"] and page.flow[n]["where"] == where), None)
         if found is not None:
-            return None if title == [found] else (sum(row["kind"] != "part" for row in page.flow[:found]), page.flow[found]["dump"])
+            return None if title == [found] else (sum(row["kind"] != "part" and n not in page.skip for n, row in enumerate(page.flow[:found])), page.flow[found]["dump"])
         if not where or where[-1][0] == "sidebar":
             return None
         at, where = next(n for n, row in enumerate(page.flow) if row.get("name") == where[-1]), where[:-1]
@@ -461,7 +485,7 @@ def _labelled(old, one, new, other):
     """Whether this moves into, out of or within a column or part of the page that shows something of its own, which may
     say what the column is for."""
     def inside(page, row):
-        return [n for n, shown in enumerate(page.flow) if shown["kind"] != "part" and shown["where"] == row["where"] and row["where"]]
+        return [n for n, shown in enumerate(page.flow) if shown["kind"] != "part" and shown["where"] == row["where"] and row["where"] and n not in page.skip]
 
     was, now = inside(old, one), inside(new, other)
     return bool(was or now) and (one["where"] != other["where"] or sum(n < one["at"] for n in was) != sum(n < other["at"] for n in now))
@@ -480,19 +504,125 @@ def _beside(page, entry):
     return any(row["kind"] == "words" and not row["title"] and row["where"] == entry["where"] for row in near)
 
 
+def _over(page, at):
+    """The nearest heading of a higher rank over this row in its part of the page, the page's one title aside, or None."""
+    row = page.flow[at]
+    titles = sum(bool(one.get("title")) for one in page.flow)
+    rank = row.get("rank")
+    for one in reversed(page.flow[:at]):
+        # Of a heading whose rank is not known, such as a bold text, it is assumed that it stands over this.
+        over = rank is None or (one["rank"] < rank if one.get("rank") is not None else not one["dump"].startswith(("caption", "text")))
+        if one["heading"] and one["where"] == row["where"] and over:
+            return None if one.get("title") and titles == 1 else one["dump"]
+    if row["where"] and row["where"][-1][0] != "sidebar":
+        return _over(page, next(n for n, one in enumerate(page.flow) if one.get("name") == row["where"][-1]))
+    return None
+
+
+def _next_to(page, at, step):
+    """What stands right after (1) or before (-1) this row in its part of the page, or None."""
+    rows = page.flow[at + 1:] if step > 0 else reversed(page.flow[:at])
+    return next((row for row in rows if row["kind"] != "part" and row["where"] == page.flow[at]["where"]), None)
+
+
+def _noted(page, at):
+    """Whether a unit or a note stands right after this row, which belongs to it."""
+    row, following = page.flow[at], _next_to(page, at, 1)
+    until = next((n for n, one in enumerate(page.flow) if one is following), len(page.flow))
+    return bool(following and (following["kind"] == "words" and following.get("rank") is None or following.get("note"))) or any(
+        at < said["at"] <= until and said["where"] == row["where"] for said in page.sayings)
+
+
+def _same_data(page, one, other):
+    """Whether these may read the same rows: the same name, or one that the program made of the other without copying it."""
+    alike = {name: {name} for name in one | other}
+    for *_, step in page.steps * 2:
+        value = getattr(step, "value", None)
+        if isinstance(step, ast.Assign) and (isinstance(value, (ast.Name, ast.GeneratorExp)) or isinstance(value, ast.Call)
+                                             and getattr(value.func, "id", "") in ("iter", "map", "filter", "zip", "enumerate", "reversed")):
+            made = {part.id for target in step.targets for part in ast.walk(target) if isinstance(part, ast.Name)}
+            names = made | _names(value)
+            joined = set().union(*(alike.get(name, {name}) for name in names))
+            alike.update({name: joined for name in joined})
+    return any(alike[a] & alike[b] for a in one for b in other)
+
+
+def _moved(old, new, held):
+    """The one table or caption that stands elsewhere now, alone or with the heading right over it, and what it passed, or
+    nothing when anything else about the page differs. It shows the same value, nothing that is
+    computed or could change it lies between, it stands under its own heading or none, and so does all the rest. Yields
+    (what moved and passed, its rows on both versions) for each way to read the change."""
+    def rows(page):
+        return [n for n, row in enumerate(page.flow) if row["kind"] != "part" or held(row["name"])]
+
+    def same(row):
+        return row["kind"], row["path"], row["dump"], row["where"], row["moment"], row["guards"], row.get("calls"), row.get("name")
+
+    sides = rows(old), rows(new)
+    if len(sides[0]) != len(sides[1]):
+        return
+    for here, one in enumerate(old.flow):
+        there = [n for n, row in enumerate(new.flow) if row["dump"] == one["dump"]]
+        if not one.get("moves") or len(there) != 1 or sum(row["dump"] == one["dump"] for row in old.flow) != 1:
+            continue
+        other = new.flow[there[0]]
+        if any(one[name] != other[name] for name in ("path", "moment", "guards", "calls")):
+            continue
+        for block in (False, True):
+            pairs = ([(here - 1, there[0] - 1)] if block else []) + [(here, there[0])]
+            if min(pairs[0]) < 0:
+                continue
+            top = old.flow[pairs[0][0]], new.flow[pairs[0][1]]
+            if block and not (top[0].get("rank") and top[0]["dump"] == top[1]["dump"] and top[0]["where"] == one["where"]
+                              and top[1]["where"] == other["where"] and top[0]["path"] == one["path"] == top[1]["path"]
+                              and all(top[0][name] == top[1][name] for name in ("moment", "guards", "calls"))):
+                continue
+            gone = frozenset(pair[0] for pair in pairs), frozenset(pair[1] for pair in pairs)
+            left = [[n for n in side if n not in skip] for side, skip in zip(sides, gone)]
+            if [same(old.flow[n]) for n in left[0]] != [same(new.flow[n]) for n in left[1]]:
+                continue
+            passed = [old.flow[a] for a, b in zip(*left) if (a < here) != (b < there[0])]
+            if not passed and one["where"] == other["where"]:
+                continue
+            # Showing rows can use them up when they can be read only once. Text and figures put together from them do not.
+            if any(row["kind"] != "part" and (not row["still"] or row["rows"] and one["rows"] and _same_data(old, row["names"], one["names"])) for row in passed):
+                continue
+            if _noted(old, here) or _noted(new, there[0]):
+                continue
+            above = _over(old, pairs[0][0]), _over(new, pairs[0][1])
+            # In a loop or a function what stands before it may be another round's or the caller's.
+            if above[1] not in (None, above[0]) or above[0] != above[1] and one["path"]:
+                continue
+            near = None if block else _next_to(old, here, -1)
+            if near and near["kind"] == "words" and not near["title"] and above[0] != above[1]:
+                continue  # The words over it stay behind and would stand over something else.
+            # A heading brought along must not come to stand over anything else, nor leave anything without its own.
+            if any(_over(old, a) != _over(new, b) for a, b in zip(*left)):
+                continue
+            old.skip, new.skip = gone
+            if _labelled(old, dict(one, at=here), new, dict(other, at=there[0])):
+                old.skip = new.skip = frozenset()
+                continue
+            # Of two that changed places either may be the one the request names.
+            yield [old.flow[here], *(old.flow[n] for n in gone[0]), *passed], gone
+            old.skip = new.skip = frozenset()
+
+
 def compare(before, after):
-    """{"logic": why this change is more than what the page shows, or "", "touched": the words of what it shows differently}."""
+    """{"logic": why this change is more than what the page shows, or "", "touched": the words of what it shows differently,
+    "moved": whether a table or a caption with a value moved, which counts only when RockFlow saw it (see saw_move)}."""
     try:
         old, new = _Page(before), _Page(after)
         logic = _logic(old, new)
     except (_Unclear, SyntaxError, ValueError, RecursionError, MemoryError):
-        return dict(logic="its code could not be read as page code", touched=set())
+        return dict(logic="its code could not be read as page code", touched=set(), moved=False)
     if logic:
         line, what = logic
         lines = after.splitlines()
         found = lines[line - 1].strip()[:80] if 0 < line <= len(lines) else ""
-        return dict(logic=what + (f" at line {line}" + (f" ({found})" if found else "") if line else ""), touched=set())
-    return dict(logic="", touched=_touched(old.shown, new.shown))
+        return dict(logic=what + (f" at line {line}" + (f" ({found})" if found else "") if line else ""), touched=set(), moved=False)
+    moved = {word for row in old.moved or () if row["kind"] != "part" for word in (*row["names"], row["dump"] if row["heading"] else "")}
+    return dict(logic="", touched=_touched(old.shown, new.shown) | _tokens({word.replace("_", " ") for word in moved}), moved=bool(old.moved))
 
 
 def _logic(old, new):
@@ -517,10 +647,22 @@ def _logic(old, new):
     was, now = rows(old), rows(new)
     for one, other in zip(was, now):
         if one[:-1] != other[:-1]:
-            return other[-1], "a value, a message or words change or move"
+            found = None
+            for moved, (old.skip, new.skip) in list(_moved(old, new, lambda name: name in old.layouts)):
+                old.moved = moved
+                problem = _others(old, new)
+                if not problem:
+                    return None
+                found = found or problem
+            old.moved = None
+            return found or (other[-1], "a value, a message or words change or move")
     if len(was) != len(now):
         return 0, "a value, a message or words are added or taken away"
+    return _others(old, new)
 
+
+def _others(old, new):
+    """The same for texts with a value in them and for controls, beside what is known to have moved."""
     # Texts that say themselves what their value is.
     def key(row):
         return row["path"], row["dump"], row["there"], row["moment"], row["calls"]
@@ -541,11 +683,11 @@ def _logic(old, new):
     if len(names[0]) != len(names[1]):
         return 0, "a control is added or taken away"
     for at, (one, other) in enumerate(zip(old.controls, new.controls)):
-        places = [(row["where"], sum(shown["kind"] != "part" or shown["name"] in old.layouts for shown in page.flow[:row["at"]]))
+        places = [(row["where"], sum((shown["kind"] != "part" or shown["name"] in old.layouts) and n not in page.skip for n, shown in enumerate(page.flow[:row["at"]])))
                   for page, row in ((old, one), (new, other))]
         alike = one["name"] is None or not names[0][at] or one["hidden"] or max(names[0].count(names[0][at]), names[1].count(names[1][at])) > 1
-        if places[0] != places[1] and (
-                alike or _labelled(old, one, new, other) or not _kept_heading(old, one, new, other) or one["kind"] == "input" and (
+        if (old.moved or places[0] != places[1]) and not _kept_heading(old, one, new, other) or places[0] != places[1] and (
+                alike or _labelled(old, one, new, other) or one["kind"] == "input" and (
                     _heading(old, one) != _heading(new, other) or _beside(old, one) or _beside(new, other))):
             return other["line"], "a control moves away from the words that say what it is for"
         if one["tip"] and not other["tip"]:
@@ -592,30 +734,240 @@ def _rules(source):
     return found
 
 
-def restyled(before, after):
-    """Whether two versions of a style sheet differ only in a few looks, with values that cannot hide or cover anything."""
+def restyled(before, after, dark=False):
+    """Whether two versions of a style sheet differ only in a few looks, with values that cannot hide or cover anything.
+    dark: whether the project gives its pages a dark theme."""
     old, new = _rules(before), _rules(after)
     if old is None or new is None:
         return False
 
     def free(row):
-        return bool(_STYLES.match(row[1]) and _STYLE_VALUE.match(row[2]) and not re.search(r"transparent|inherit|unset|initial|revert|currentcolor", row[2], re.I))
+        value = re.sub(r"\s*!important\Z", "", row[2])
+        return bool(_STYLES.match(row[1]) and _STYLE_VALUE.match(value) and not re.search(
+            r"transparent|inherit|unset|initial|revert|currentcolor|dings|symbol", value, re.I))
 
     colours = {}
     for rule, name, value in new:
         if name in ("color", "background-color"):
             colours.setdefault(rule, {})[name] = value.lower()
     return (old != new and [row[:2] for row in old] == [row[:2] for row in new]
-            and all(one == other or free(one) and free(other) and "*" not in " ".join(one[0]) for one, other in zip(old, new))
-            and not any(len(pair) == 2 and len(set(pair.values())) == 1 for pair in colours.values()))
+            and all(one == other or free(one) and free(other) and one[2].endswith("!important") == other[2].endswith("!important") and "*" not in " ".join(one[0]) for one, other in zip(old, new))
+            and not any(len(pair) == 2 and len(set(pair.values())) == 1 for pair in colours.values())
+            and _legible(old, new, dark))
+
+
+# The colour names a style sheet may change to. Another name cannot be told.
+_COLOURS = dict(row.split(":") for row in (
+    "black:#000000 white:#ffffff red:#ff0000 green:#008000 blue:#0000ff yellow:#ffff00 orange:#ffa500 purple:#800080 gray:#808080 grey:#808080 "
+    "silver:#c0c0c0 maroon:#800000 olive:#808000 lime:#00ff00 aqua:#00ffff cyan:#00ffff teal:#008080 navy:#000080 fuchsia:#ff00ff magenta:#ff00ff "
+    "brown:#a52a2a pink:#ffc0cb gold:#ffd700 crimson:#dc143c tomato:#ff6347 coral:#ff7f50 salmon:#fa8072 indigo:#4b0082 violet:#ee82ee ivory:#fffff0 "
+    "beige:#f5f5dc khaki:#f0e68c tan:#d2b48c darkred:#8b0000 darkgreen:#006400 darkblue:#00008b darkorange:#ff8c00 darkgray:#a9a9a9 darkgrey:#a9a9a9 "
+    "dimgray:#696969 dimgrey:#696969 lightgray:#d3d3d3 lightgrey:#d3d3d3 whitesmoke:#f5f5f5 lightblue:#add8e6 lightgreen:#90ee90 lightyellow:#ffffe0 "
+    "forestgreen:#228b22 seagreen:#2e8b57 steelblue:#4682b4 royalblue:#4169e1 dodgerblue:#1e90ff slategray:#708090 firebrick:#b22222").split())
+_SEEN_CONTRAST = 3  # What WCAG asks of large text and of controls. Less is hard to see for many people.
+_PAGE = ("body", "html", ":root", ".stApp", "[data-testid=\"stApp\"]")
+
+
+def _colour(value):
+    """#rrggbb of a colour in any spelling read here, "" for none of its own, or None."""
+    value = re.sub(r"\s*!important\Z", "", value.strip().lower())
+    value = _COLOURS.get(value, value)
+    if value in ("none", "transparent"):
+        return ""
+    if re.fullmatch(r"#[0-9a-f]{3}", value):
+        value = "#" + "".join(digit * 2 for digit in value[1:])
+    parts = re.fullmatch(r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", value)
+    if parts and all(int(part) < 256 for part in parts.groups()):
+        value = "#%02x%02x%02x" % tuple(map(int, parts.groups()))
+    return value if re.fullmatch(r"#[0-9a-f]{6}", value) else None
+
+
+def _painted(rows):
+    """{the conditions a rule stands under, such as @media: {selector: {"color" or "background": its colour, or None when it cannot be told}}}."""
+    given = {name: value for _, name, value in rows if name.startswith("--")}
+    found = {(): {}}
+    for rule, name, value in rows:
+        if name not in ("color", "background", "background-color", "background-image") or not rule:
+            continue
+        variable = re.fullmatch(r"var\(\s*(--[\w-]+)\s*\)", value)
+        colour = _colour(given.get(variable.group(1), "") or "?" if variable else value)
+        if colour != "":
+            for selector in rule[-1].split(","):
+                found.setdefault(rule[:-1], {}).setdefault(" ".join(selector.split()), {})["color" if name == "color" else "background"] = colour
+    return found
+
+
+def _drawn(painted, when, selector, name):
+    """This colour of what the selector picks: its own, that of what it is a kind of or stands in, or the page's. "" when none is said."""
+    parts = [part for part in re.split(r"\s*[>+~]\s*|\s+", selector) if part]
+    ways = [selector]
+    for part in reversed(parts):
+        plain = re.sub(r"::?[\w-]+(?:\([^)]*\))?", "", part)
+        ways += [part, plain, *reversed(re.findall(r"[.#]?[\w-]+|\[[^\]]*\]", plain))]
+    for way in [*ways, *_PAGE]:
+        for rules in (painted.get(when, {}), painted[()]):
+            if name in rules.get(way, ()):
+                return rules[way][name]
+    return ""
+
+
+def _legible(old, new, dark):
+    """Whether all text that stood out from its background still does, or does so no less, under every condition of the sheet."""
+    before, after = _painted(old), _painted(new)
+    for when in after:
+        for selector in {selector for rules in (after[when], after[()]) for selector in rules}:
+            pairs = [[_drawn(painted, when, selector, name) for name in ("color", "background")] for painted in (before, after)]
+            if pairs[0] == pairs[1]:
+                continue
+            both = ["#ffffff", "#000000"]
+            seen = []
+            for at in (0, 1):
+                was, now, beside = pairs[0][at], pairs[1][at], pairs[1][1 - at]
+                if was != now and not now:
+                    return False  # Which colour it has now cannot be told.
+                if beside == "":  # Said nowhere: black on white, or the other way round where the page is dark or only that could be seen.
+                    usual = both[::-1] if dark else both
+                    side = usual[0] if at == 0 else usual[1]
+                    other = pairs[0][at]
+                    if other and contrast(other, side) < _SEEN_CONTRAST:
+                        side = usual[1] if at == 0 else usual[0]
+                    seen.append([side])
+                else:
+                    seen.append([beside] if beside else both)  # Not known, such as a gradient: on either.
+            for at in (0, 1):
+                was, now = pairs[0][at], pairs[1][at]
+                if was == now:
+                    continue
+                for side in seen[at]:
+                    was_side = pairs[0][1 - at] or side
+                    if contrast(now, side) < min(_SEEN_CONTRAST, contrast(was, was_side) if was else _SEEN_CONTRAST):
+                        return False
+    return True
+
+
+# ---------------------------------------------------------------------- new files beside the page change
+# What lists files in the folders below one, or runs what it finds there.
+_SCANS = frozenset("walk fwalk rglob glob iglob walk_packages iter_modules discover".split())
+_LISTS = frozenset("iterdir listdir scandir".split())  # One folder alone.
+_TEST_FOLDER = re.compile(r"(?:^|[/\\\\])tests(?:[/\\\\]|\Z)|^tests\.")
+
+
+def _said(node):
+    """The text of a constant or of constants added up, or None."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        parts = _said(node.left), _said(node.right)
+        return None if None in parts else "".join(parts)
+    return None
+
+
+def _leaf(node):
+    return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
+
+
+def _elsewhere(text):
+    """Whether files with this pattern or in this folder are plainly no test module: another suffix, or a named folder."""
+    first, name = text.replace("\\", "/").split("/")[0], text.replace("\\", "/").rsplit("/", 1)[-1]
+    return ".." not in text and (bool(re.search(r"\.(?!py\Z)[A-Za-z]\w*\Z", name)) or bool(re.fullmatch(r"[\w-]+", first)) and first != "tests")
+
+
+def _reaches(source, path, new):
+    """Whether this program names a new test module or its folder, or goes through folders where it could find it."""
+    module, apart = bounded_parse(source), "tests" in PurePosixPath(new).parts[:-1]
+    names, docs, bound = (PurePosixPath(new).name, PurePosixPath(new).stem), set(), {}
+    parts = set(PurePosixPath(new).parts[:-1])
+    for node in ast.walk(module):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            docs.add(node.value)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            bound.setdefault(node.targets[0].id, []).append(node.value)
+
+    def named(value):
+        """Whether this folder is plainly another one: the texts it is put together from name one, and not its."""
+        if isinstance(value, ast.Name) and len(bound.get(value.id, ())) == 1:
+            value = bound[value.id][0]
+        said = [text for text in (_said(part) for part in ast.walk(value)) if text]
+        return any(_elsewhere(text) for text in said) and not any(".." in text or parts & set(re.split(r"[/\\\\]", text)) for text in said)
+
+    for node in ast.walk(module):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for name in [alias.name for alias in node.names] + [getattr(node, "module", None) or ""]:
+                if name.split(".")[0] == "tests" or names[1] in name.split("."):
+                    return True
+        text = None if node in docs else _said(node)
+        if text and (_TEST_FOLDER.search(text) and not re.search(r"\s", text) or re.split(r"[/\\\\]", text)[-1] in names):
+            return True
+        if not isinstance(node, ast.Call) or _leaf(node.func) not in (_SCANS if apart else _SCANS | _LISTS):
+            continue
+        kind, owner = _leaf(node.func), node.func.value if isinstance(node.func, ast.Attribute) else None
+        if kind == "walk" and owner is not None and not node.args:
+            continue  # The parts of a mail, not the files of a folder.
+        if isinstance(owner, ast.Name) and owner.id == "ast":
+            continue
+        pattern = next((_said(arg) for arg in node.args[:1] if kind in ("glob", "iglob", "rglob")), None)
+        if pattern and (_elsewhere(pattern) or kind != "rglob" and apart and not re.search(r"[*?\]][^/]*/|\*\*", pattern)):
+            continue  # Another kind of file, or files right in that folder.
+        if not any(map(named, [*node.args, *([owner] if owner is not None and not (isinstance(owner, ast.Name) and owner.id in ("os", "glob", "pkgutil")) else [])])):
+            return True
+    return False
+
+
+def _within_reach(repo, old, new, tree):
+    """A new file of the candidate that its program could find, as (path, why), or None.
+
+    Both versions are given the same new files, so no check of the page would show what else they change. A page change
+    therefore brings nothing but test modules, with their made-up data written in them, and the program may not know them."""
+    added = sorted(path for path in new if path not in old)
+    for path in added:
+        parts, parent = PurePosixPath(path).parts[:-1], PurePosixPath(path).parent
+        if not (test_module(path) and str(new[path]).startswith("100") and (
+                "tests" in parts or any(test_module(one) and PurePosixPath(one).parent == parent for one in old))):
+            return path, "is new and no test module. Made-up data for a check of the page belongs in the check itself"
+    if not added:
+        return None
+    sources, imported = {}, set()
+    for path in sorted(new):
+        if path in added or not path.endswith(".py") or "tests" in PurePosixPath(path).parts[:-1] or PurePosixPath(path).name in ("setup.py", "conftest.py", "noxfile.py"):
+            continue
+        try:
+            sources[path] = repo.git("cat-file", "blob", tree + ":" + path, max_stdout=300001).decode("utf-8")
+            if not test_module(path):
+                imported |= {part for node in ast.walk(bounded_parse(sources[path])) if isinstance(node, (ast.Import, ast.ImportFrom))
+                             for name in [alias.name for alias in node.names] + [getattr(node, "module", None) or ""] for part in name.split(".")}
+        except (Stop, UnicodeError, SyntaxError, ValueError, RecursionError):
+            return added[0], f"is new, and the program could find it ({path} could not be read)"
+    for path, source in sources.items():
+        # The project's own tests are not its program, unless the program uses a module that is named like one.
+        if (not test_module(path) or PurePosixPath(path).stem in imported) and any(_reaches(source, path, one) for one in added):
+            return added[0], f"is new, and the program could find it ({path})"
+    args = [part for path in added for part in ("-e", PurePosixPath(path).name)]
+    for path in repo.git("grep", "-I", "-l", "-z", "-F", *args, tree, ok=(0, 1)).decode("utf-8", "replace").split("\0"):
+        path = path.partition(":")[2]
+        if path and not path.endswith(".py"):
+            return added[0], f"is new, and the program could find it (named in {path})"
+    return None
+
+
+def _dark(repo, tree):
+    """Whether the project's Streamlit settings give its pages a dark theme."""
+    try:
+        said = repo.git("cat-file", "blob", tree + ":.streamlit/config.toml", max_stdout=100001).decode("utf-8")
+    except (Stop, UnicodeError):
+        return False
+    page = re.search(r"^\s*(?:theme\.)?backgroundColor\s*=\s*[\"'](#[0-9a-fA-F]{6})[\"']", said, re.M)
+    return contrast(page.group(1).lower(), "#ffffff") > contrast(page.group(1).lower(), "#000000") if page else bool(
+        re.search(r"^\s*(?:theme\.)?base\s*=\s*[\"']dark[\"']", said, re.M))
 
 
 def sort(repo, base, tree, paths):
-    """compare() for a whole candidate. Test files are not the program; any other file that is not plainly the page is logic."""
-    touched, files, old, new = set(), [], repo.entries(base), repo.entries(tree)
+    """compare() for a whole candidate. New test files are not the program while nothing in it could read them; any other
+    file that is not plainly the page is logic."""
+    touched, files, old, new, moved = set(), [], repo.entries(base), repo.entries(tree), False
+    dark = None
     for path in sorted(paths):
         if path not in old and (test_module(path) or "tests" in PurePosixPath(path).parts[:-1]):
-            continue  # A new test, or its new data. One that was there is the project's.
+            continue  # A new test, looked at below. One that was there is the project's.
         files.append(path)
         style = path.lower().endswith(STYLE_SHEETS)
         if not (style or path.endswith(".py")) or path not in old or path not in new or not (
@@ -626,14 +978,22 @@ def sort(repo, base, tree, paths):
         except (Stop, UnicodeError):
             return dict(logic=f"{path} could not be read", touched=set())
         if style:
-            if not restyled(before, after):
-                return dict(logic=f"{path} changes more than the values of colours, borders, padding and fonts", touched=set())
+            if dark is None:
+                dark = _dark(repo, tree)
+            if not restyled(before, after, dark):
+                return dict(logic=f"{path} changes more than the values of colours, borders, padding and fonts, or text there could no longer be read", touched=set())
             continue
         found = compare(before, after)
         if found["logic"]:
             return dict(logic=f"{path}: {found['logic']}", touched=set())
+        if found["moved"] and moved:
+            return dict(logic=f"{path}: more than one table or caption moves", touched=set())
         touched |= found["touched"]
-    return dict(logic="" if files else "it changes nothing outside the tests", touched=touched)
+        moved = moved or found["moved"]
+    reached = _within_reach(repo, old, new, tree)
+    if reached:
+        return dict(logic=" ".join(reached), touched=set())
+    return dict(logic="" if files else "it changes nothing outside the tests", touched=touched, moved=moved)
 
 
 # ---------------------------------------------------------------------- the independent review
@@ -647,6 +1007,11 @@ REVIEW = (
     "owner cannot see on the page changed: no calculation, data, mapping, saved value or effect of a click. When unsure, "
     "answer false. steps, one to eight, tell the owner in everyday words how to try the change in the running app, including "
     "the clicks that must still do what they did. A wrong check is a finding: block, and say what it should observe.")
+
+
+REVIEW_MOVE = (" A table or a text with a value moved here. page_only is true only when it shows the same value as before, stands under the "
+               "heading it belongs to, and nothing else came to stand under another heading. It is "
+               "false too when the check does not read \"shown\" from that table or text itself on the opened page.")
 
 
 def read_findings(value):
@@ -663,6 +1028,43 @@ def read_findings(value):
         text(step["do"], "Step", 300)
         text(step["expect"], "Expected result", 300)
     return value
+
+
+MOVED = "a table or a text with a number moves, and that counts only when RockFlow opened the page and saw it move"
+MOVED_STEP = "Look at what moved. Expect: it stands under the right heading and shows the current numbers"
+MOVED_CHECK = (
+    "This change moves a table or a text that shows a value. Observe exactly that: report {\"location\": the parts of the page in "
+    "order, or the heading it stands under, \"shown\": what the moved table or text displays}, name it in \"control\" with the request's "
+    "words, and declare the same two keys as \"expected\", without \"original\". On both versions \"shown\" must be the same, and "
+    "\"location\" must differ.")
+
+
+def _says(value):
+    """Whether this reported value says anything: a text, a number, or a list or mapping that holds one."""
+    if isinstance(value, (list, dict)):
+        return any(map(_says, value.values() if isinstance(value, dict) else value))
+    return bool(value.strip()) if isinstance(value, str) else type(value) in (int, float)
+
+
+def _observed(row):
+    """Whether the record of a declared check still says that it ran on both versions, and the page showed what it expects."""
+    before, after = row["baseline"], row["candidate"]
+    return after["status"] == "ok" and after["reported"] == "displayed" and before["status"] in ("ok", "FAIL", "ERROR") and (
+        row["outcome"] != "demonstrated" or before["status"] == "FAIL" and before["reported"] == "displayed")
+
+
+def saw_move(rows):
+    """Whether a declared check saw something at another place on the two versions, showing the same. That it looked at what
+    moved is for the independent review to say."""
+    for row in rows.values():
+        if row.get("outcome") != "demonstrated" or not _observed(row):
+            continue
+        shown = [row[side]["displayed"] for side in ("baseline", "candidate")]
+        if all(isinstance(one, dict) and sorted(one) == ["location", "shown"] and _says(one["location"]) and _says(one["shown"]) for one in shown):
+            place, value = ([json.dumps(one[name], sort_keys=True) for one in shown] for name in ("location", "shown"))
+            if place[0] != place[1] and value[0] == value[1]:
+                return True
+    return False
 
 
 def steps(value):
@@ -685,6 +1087,8 @@ def confirm(proof, plan, review, base, tree):
     if not found:
         return False
     record = dict(base=base, tree=tree, opened=plan["opened"], steps=steps(found))
+    if plan.get("moved"):
+        record.update(moved=True, steps=[MOVED_STEP, *steps(found)])
     request = (proof.get("ui_behavior") or {}).get("request")
     if request:
         request["status"] = "verified"
@@ -716,12 +1120,12 @@ def settled(state):
         found = _agreed(attempt["review"])
         rows = (proof.get("ui_behavior") or {}).get("observations") or {}
         if record["opened"]:
-            seen = bool(rows) and all(row["outcome"] in SEEN for row in rows.values())
+            seen = bool(rows) and all(row["outcome"] in SEEN and _observed(row) for row in rows.values()) and (not record.get("moved") or saw_move(rows))
         else:
-            seen = all(row["outcome"] in ("skipped", "kept") for row in rows.values())
+            seen = all(row["outcome"] in ("skipped", "kept") for row in rows.values()) and not record.get("moved")
         return (bool(tree) and (record["base"], record["tree"]) == (state["base"], tree) == (state["base"], attempt["tree"])
                 and proof["status"] == ("ui_behavior_demonstrated" if record["opened"] else NOT_OPENED) and seen
-                and found is not None and record["steps"] == steps(found) and not proof.get("incomplete"))
+                and found is not None and record["steps"] == [MOVED_STEP] * bool(record.get("moved")) + steps(found) and not proof.get("incomplete"))
     except (Stop, AttributeError, KeyError, IndexError, TypeError):
         return False
 

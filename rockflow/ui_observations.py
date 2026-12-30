@@ -67,7 +67,7 @@ FIELDS = ("fixture", "control", "action", "expected")
 # displayed, so it cannot stand in for this.
 HOW_TO_DECLARE = (
     "In the test module, assign one literal at module level: " + DECLARATION + ' = {"Class.test_method": {"fixture": '
-    '"path of one data file in the project", "control": "what is looked at or operated, in the words the request uses for it", "action": "what is done", '
+    '"path of one data file in the project, or of this module when the data is written in it", "control": "what is looked at or operated, in the words the request uses for it", "action": "what is done", '
     '"expected": the displayed result as plain data}}. The named test loads that fixture, renders the page with the '
     "project's own code, asserts that what is displayed equals the expected value, and before asserting reports it as "
     "one line of output: " + MARKER + ' {"test": "Class.test_method", "status": "displayed", "displayed": the actual '
@@ -187,13 +187,13 @@ def _declared(path, source):
                     and row.get("original", "same") in ORIGINAL
                     and all(_text(row[field], 300) and row[field].strip() and "\n" not in row[field]
                             for field in ("control", "action"))
-                    and _fixture_path(row["fixture"]) and _plain(row["expected"])
+                    and (_fixture_path(row["fixture"]) or row["fixture"] == path) and _plain(row["expected"])
                     and len(json.dumps(row["expected"])) <= 4000
                     and (row.get("original") != "moved" or isinstance(row["expected"], dict)
                          and sorted(row["expected"]) == sorted(MOVE_EXPECTED))):
                 raise Stop(f"{path}: the UI observation for {ascii(name)[:120]} needs exactly {', '.join(FIELDS)}: the "
                            "path of one fixture data file inside the project ("
-                           + ", ".join(FIXTURE_SUFFIXES) + "), the control, the action, and the expected displayed "
+                           + ", ".join(FIXTURE_SUFFIXES) + "), or this module's own path when its data is written in it, the control, the action, and the expected displayed "
                            'result as plain data; and optionally "original": "same", "absent" or "moved". The '
                            'expected result of a moved control is {"location": ..., "result": ...}.', category="verification")
     except (SyntaxError, ValueError, TypeError, RecursionError, UnicodeError, MemoryError) as exc:
@@ -317,6 +317,8 @@ def fixture(repo, base, tree, path):
     (was, before), (now, after) = _entry(repo, base, path), _entry(repo, tree, path)
     origin = ("missing" if now != "file" else "approved" if was == "absent" else
               "project" if was == "file" and before == after else "changed")
+    if now == "file" and path.endswith(".py"):
+        origin = "approved"  # The check's own module, with its data written in it: both versions run the candidate's.
     return dict(path=path, blob=after, origin=origin)
 
 
@@ -326,7 +328,7 @@ def approved_fixtures(repo, base, tree, declared):
     The original is run with them too, so both versions are fed the same file.
     """
     return sorted({row["fixture"] for row in declared.values()
-                   if fixture(repo, base, tree, row["fixture"])["origin"] == "approved"})
+                   if not row["fixture"].endswith(".py") and fixture(repo, base, tree, row["fixture"])["origin"] == "approved"})
 
 
 def fixture_problem(repo, base, tree, declared):

@@ -280,6 +280,102 @@ class Sorting(unittest.TestCase):
             with self.subTest(new=new):
                 self.assertEqual(page_changes.restyled(sheet, sheet.replace(old, new, 1)), page)
 
+    LOAD = 'rejected, ready, n = store.rejected(), store.ready(), store.count()\nst.title("Orchard")\n'
+    READY, REJECTED = 'st.subheader("Ready")\nst.table(ready)\n', 'st.subheader("Rejected")\nst.table(rejected)\n'
+
+    def moved(self, before, after):
+        """The reason a move is more than the page, or "seen" when it counts once RockFlow saw it."""
+        found = page_changes.compare(HEAD + before, HEAD + after)
+        return found["logic"] or ("seen" if found["moved"] else "page")
+
+    def test_a_table_or_a_caption_with_a_number_moves_once_it_is_seen(self):
+        load, ready, rejected = self.LOAD, self.READY, self.REJECTED
+        number = 'st.caption(f"{n} trees")\n'
+        for name, before, after in (
+                ("with its heading", load + ready + rejected, load + rejected + ready),
+                ("without one", load + 'st.metric("All", n)\nst.dataframe(rejected, hide_index=True)\n', load + 'st.dataframe(rejected, hide_index=True)\nst.metric("All", n)\n'),
+                ("a caption", load + 'st.metric("All", n)\n' + number, load + number + 'st.metric("All", n)\n'),
+                ("past an input", load + 'kind = st.selectbox("Kind", ["a"])\nst.table(rejected)\n', load + 'st.table(rejected)\nkind = st.selectbox("Kind", ["a"])\n')):
+            with self.subTest(name):
+                self.assertEqual(self.moved(before, after), "page" if name == "past an input" else "seen")
+
+    def test_a_moved_table_or_caption_that_is_not_the_same_or_in_the_right_place_is_logic(self):
+        load, ready, rejected = self.LOAD, self.READY, self.REJECTED
+        step = "rejected.append(store.more())\n"
+        for name, before, after in (
+                ("other rows", load + ready + rejected, load + rejected.replace("(rejected)", "(rejected[1:])") + ready),
+                ("another table's data", load + ready + rejected, load + rejected.replace("(rejected)", "(ready)") + ready.replace("(ready)", "(rejected)")),
+                ("another heading", load + ready + rejected, load + rejected.replace('"Rejected"', '"Accepted"') + ready),
+                ("under each other's heading", load + ready + rejected, load + ready.replace("(ready)", "(rejected)") + rejected.replace("(rejected)", "(ready)")),
+                ("under another heading", load + ready + rejected, load + 'st.subheader("Ready")\nst.table(ready)\nst.table(rejected)\nst.subheader("Rejected")\n'),
+                ("its heading over something else", load + 'st.metric("All", 7)\n' + rejected, load + rejected + 'st.metric("All", 7)\n'),
+                ("another section", load + 'st.header("Live")\n' + ready + 'st.header("Test")\n' + rejected, load + 'st.header("Live")\n' + rejected + ready + 'st.header("Test")\n'),
+                ("past a step that changes it", load + step + "st.table(rejected)\n", load + "st.table(rejected)\n" + step),
+                ("past any step", load + "store.save()\nst.table(rejected)\n", load + "st.table(rejected)\nstore.save()\n"),
+                ("past the end of the page", load + "if not n:\n    st.stop()\nst.table(rejected)\n", load + "st.table(rejected)\nif not n:\n    st.stop()\n"),
+                ("into another case", load + 'if n:\n    st.metric("All", 7)\nst.table(rejected)\n', load + 'if n:\n    st.table(rejected)\n    st.metric("All", 7)\n'),
+                ("something computed for it", load + 'st.metric("All", 7)\nst.table(store.late())\n', load + 'st.table(store.late())\nst.metric("All", 7)\n'),
+                ("something computed beside it", load + "st.write(store.late())\nst.table(rejected)\n", load + "st.table(rejected)\nst.write(store.late())\n"),
+                ("a caption in other words", load + 'st.metric("All", n)\n' + 'st.caption(f"{n} trees")\n', load + 'st.caption(f"{n} ripe trees")\nst.metric("All", n)\n'),
+                ("a caption with another number", load + 'st.metric("All", n)\n' + 'st.caption(f"{n} trees")\n', load + 'st.caption(f"{n + 1} trees")\nst.metric("All", n)\n'),
+                ("a caption past a new count", load + 'st.metric("All", n)\nn = store.count()\nst.caption(f"{n} trees")\n', load + 'st.caption(f"{n} trees")\nst.metric("All", n)\nn = store.count()\n'),
+                ("read once", load + "st.table(rejected)\nst.dataframe(rejected)\n", load + "st.dataframe(rejected)\nst.table(rejected)\n"),
+                ("away from its unit", load + 'st.metric("All", 7)\nst.caption(f"{n}")\nst.caption("in kg")\n', load + 'st.caption(f"{n}")\nst.metric("All", 7)\nst.caption("in kg")\n'),
+                ("before another's unit", load + 'st.metric("All", 7)\nst.caption("in kg")\nst.table(rejected)\n', load + 'st.metric("All", 7)\nst.table(rejected)\nst.caption("in kg")\n'),
+                ("a table that is chosen from", load + 'st.metric("All", 7)\nst.dataframe(rejected, key="t", on_select="rerun")\n', load + 'st.dataframe(rejected, key="t", on_select="rerun")\nst.metric("All", 7)\n'),
+                ("a metric", load + 'st.metric("All", n)\nst.metric("Ripe", 7)\n', load + 'st.metric("Ripe", 7)\nst.metric("All", n)\n'),
+                ("into a column that says what it is for", load + 'l, r = st.columns(2)\nl.metric("A", 1)\nr.metric("B", 2)\nst.table(rejected)\n',
+                 load + 'l, r = st.columns(2)\nl.metric("A", 1)\nl.table(rejected)\nr.metric("B", 2)\n'),
+                ("two at once", load + 'st.metric("A", 1)\nst.metric("B", 2)\nst.table(ready)\nst.table(rejected)\n',
+                 load + 'st.table(ready)\nst.metric("A", 1)\nst.table(rejected)\nst.metric("B", 2)\n'),
+                ("a button left under another heading", load + ready + rejected + 'if st.button("Discard all"):\n    store.drop(rejected)\n',
+                 load + rejected + ready + 'if st.button("Discard all"):\n    store.drop(rejected)\n'),
+                ("an input left under another heading", load + ready + rejected + 'q = st.text_input("Search")\n', load + rejected + ready + 'q = st.text_input("Search")\n'),
+                ("under a bold text that heads another section", load + 'st.markdown("**Live**")\n' + ready + 'st.markdown("**Test**")\n' + rejected,
+                 load + 'st.markdown("**Live**")\n' + rejected + ready + 'st.markdown("**Test**")\n'),
+                ("under a heading with a value", load + 'st.header(f"Live {n}")\n' + ready + 'st.header(f"Test {n}")\n' + rejected,
+                 load + 'st.header(f"Live {n}")\n' + rejected + ready + 'st.header(f"Test {n}")\n'),
+                ("into a part of the page made under another heading", load + 'st.subheader("Ready")\nc = st.container()\nst.table(ready)\n' + rejected,
+                 load + 'st.subheader("Ready")\nc = st.container()\nc.table(rejected)\nst.table(ready)\nst.subheader("Rejected")\n'),
+                ("over its heading in a loop", load + 'for g, k in ready:\n    st.subheader(f"Tree {k}")\n    st.table(g)\n', load + 'for g, k in ready:\n    st.table(g)\n    st.subheader(f"Tree {k}")\n'),
+                ("over its heading in a function", load + 'def part():\n    st.subheader("Rejected")\n    st.table(rejected)\n' + ready + "part()\n",
+                 load + 'def part():\n    st.table(rejected)\n    st.subheader("Rejected")\n' + ready + "part()\n"),
+                ("a number without words to another number", load + 'st.metric("Trees", n)\nst.caption(f"of {n}")\nst.metric("B", 2)\n', load + 'st.metric("Trees", n)\nst.metric("B", 2)\nst.caption(f"of {n}")\n'),
+                ("between a number and its caption", load + 'st.table(rejected)\nst.metric("Trees", n)\nst.caption(f"{n} kg")\n', load + 'st.metric("Trees", n)\nst.table(rejected)\nst.caption(f"{n} kg")\n'),
+                ("away from a unit with a value", load + 'st.metric("All", 7)\nst.table(rejected)\nst.caption(f"prices in {n}")\n', load + 'st.table(rejected)\nst.metric("All", 7)\nst.caption(f"prices in {n}")\n'),
+                ("without the words over it", load + 'st.metric("All", 7)\nst.caption("Rejected trees:")\nst.table(rejected)\nst.table(ready)\n',
+                 load + 'st.table(rejected)\nst.metric("All", 7)\nst.caption("Rejected trees:")\nst.table(ready)\n'),
+                ("its heading into another case", load + "if not n:\n    st.stop()\n" + ready + rejected, load + 'st.subheader("Rejected")\nif not n:\n    st.stop()\nst.table(rejected)\n' + ready),
+                ("read once under two names", load + "again = iter(rejected)\nst.table(rejected)\nst.dataframe(again)\n", load + "again = iter(rejected)\nst.dataframe(again)\nst.table(rejected)\n"),
+                ("a value changed beside it", load + 'st.metric("All", 7)\nst.table(rejected)\n', load + 'st.table(rejected)\nst.metric("All", 8)\n')):
+            with self.subTest(name):
+                self.assertNotIn(self.moved(before, after), ("seen", "page"))
+
+    def test_a_section_moves_past_one_with_a_button_of_its_own(self):
+        pick = 'st.button("Pick")\n'
+        self.assertEqual(self.moved(self.LOAD + self.READY + pick + self.REJECTED, self.LOAD + self.REJECTED + self.READY + pick), "seen")
+
+    def test_only_a_report_that_says_something_shows_a_move(self):
+        def saw(first, second, shown=2, then=None, **sides):
+            row = dict(outcome="demonstrated", baseline=dict(status="FAIL", reported="displayed", displayed=dict(location=first, shown=shown)),
+                       candidate=dict(status="ok", reported="displayed", displayed=dict(location=second, shown=shown if then is None else then)))
+            for side, change in sides.items():
+                row[side].update(change)
+            return page_changes.saw_move({"one": row})
+        self.assertTrue(saw(["title", 2], [2, "title"]))
+        self.assertTrue(saw("Live", "Test", [["Pear", 3]]))
+        for shown in (False, True, None, "", " ", [], {}, [[]], {"rows": []}, [" "]):
+            with self.subTest(shown=shown):
+                self.assertFalse(saw("Live", "Test", shown))
+        for first, second in (("Live", "Live"), ("", "Test"), ([[]], "Test"), (True, "Test")):
+            with self.subTest(first=first):
+                self.assertFalse(saw(first, second))
+        self.assertFalse(saw("Live", "Test", 2, 3))
+        for sides in (dict(baseline=dict(status="skipped 'x'")), dict(candidate=dict(status="skipped 'x'")), dict(baseline=dict(reported="")),
+                      dict(candidate=dict(reported="missing")), dict(baseline=dict(status="ok"))):
+            with self.subTest(sides=sides):
+                self.assertFalse(saw("Live", "Test", **sides))
+
     def test_source_that_does_not_parse_is_logic(self):
         self.assertTrue(page_changes.compare(PAGE, PAGE + "\n  (")["logic"])
 

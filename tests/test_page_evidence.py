@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow import page_changes
-from rockflow.core import load, save
+from rockflow.core import Stop, load, save
 
 from test_layout_and_additive import ADDED, Board, DRIVER, EXISTING, Model, added, approval, edit
 
@@ -78,8 +78,9 @@ import unittest
 import board
 import streamlit
 
+DATA = {"trees": [{"ripe": True}], "checked": "10:40"}
 ROCKFLOW_UI_OBSERVATIONS = {"Tooltip.test_the_tooltip": {
-    "fixture": "tests/fixtures/orchard_page.json", "control": "last refresh text",
+    "fixture": "tests/test_export.py", "control": "last refresh text",
     "action": "read the tooltip of the Refresh button", "expected": "Last refresh 10:40"}}
 
 
@@ -90,7 +91,7 @@ def report(value):
 
 class Tooltip(unittest.TestCase):
     def test_the_tooltip(self):
-        data = json.loads(Path("tests/fixtures/orchard_page.json").read_text())
+        data = DATA
         streamlit.shown.clear()
         board.page(data["trees"], data["checked"], None)
         shown = next(tip for kind, label, tip in streamlit.shown if label == "Refresh")
@@ -123,7 +124,7 @@ class Ripe(unittest.TestCase):
     def test_unripe_trees_are_listed(self):
         self.assertEqual(board.ripe([{"ripe": True}, {"ripe": False}]), [{"ripe": False}])
 '''
-FIXTURE_FILE = dict(path=DATA, old="", new=json.dumps({"trees": [{"ripe": True}], "checked": "10:40"}) + "\n")
+FIXTURE_FILE = dict(path=DATA, old="", new=json.dumps({"trees": [{"ripe": True}], "checked": "10:40"}) + "\n")  # Not for a page change.
 STEPS = [dict(do="Hover over Refresh", expect="Last refresh and the time appear"),
          dict(do="Click Refresh", expect="the page reloads as before")]
 
@@ -167,7 +168,7 @@ class PageChange(Board):
         self.assertEqual(self.ws.candidate_patch("board", run["id"])["state"], "changes")
 
     def test_the_change_brings_its_own_check_and_the_review_confirms_it(self):
-        run = self.ask([edit(APP, MOVED), added(CHECK), FIXTURE_FILE])
+        run = self.ask([edit(APP, MOVED), added(CHECK)])
         self.assertIn("This change brings its own check of the page", self.pending["question"])
         self.assertEqual((run["proof_of_fix"]["status"], run["proof_of_fix"]["reason_code"]), ("ui_behavior_demonstrated", "ui_check_reviewed"))
         self.assertEqual(self.model.implement_calls, 1)  # Told from the start: no second call is spent on it.
@@ -176,14 +177,14 @@ class PageChange(Board):
 
     def test_a_missing_check_is_asked_for_before_any_approval(self):
         run = self.ask([edit(APP, MOVED), added(ORDINARY)],
-                       [dict(path=ADDED, old=ORDINARY, new=CHECK), FIXTURE_FILE])
+                       [dict(path=ADDED, old=ORDINARY, new=CHECK)])
         self.assertIn("declare a check of the requested part", json.dumps(self.model.feedback[1]))
         self.assertEqual(run["proof_of_fix"]["reason_code"], "ui_check_reviewed")
         self.assert_accepted(run, MOVED)
 
     def test_a_wrong_check_is_corrected_instead_of_stopping(self):
         with patch("test_layout_and_additive.Model", lambda edits: Reviewed(edits, {})):
-            first = self.run_request(REQUEST, [edit(APP, MOVED), added(WRONG), FIXTURE_FILE],
+            first = self.run_request(REQUEST, [edit(APP, MOVED), added(WRONG)],
                                      [dict(path=ADDED, old=WRONG, new=CHECK)])
             self.assertEqual(first["status"], "needs_input", first.get("error"))  # The corrected check is another candidate.
             self.assertIn("The original already displayed", json.dumps(self.model.feedback[-1]))
@@ -193,7 +194,7 @@ class PageChange(Board):
         self.assert_accepted(run, MOVED)
 
     def test_a_page_that_cannot_be_opened_needs_tests_and_the_review(self):
-        for made in ([added(SKIPPED), FIXTURE_FILE], [added(ORDINARY)]):
+        for made in ([added(SKIPPED)], [added(ORDINARY)]):
             with self.subTest(made=made[0]["new"][:300]):
                 run = self.ask([edit(APP, MOVED), *made], [])
                 proof = run["proof_of_fix"]
@@ -212,7 +213,7 @@ class PageChange(Board):
         for made in (SKIPPED, CHECK):
             with self.subTest(made=made[:300]):
                 self.setUp()
-                self.held(self.ask([edit(before, after), added(made), FIXTURE_FILE], []), "more than what the page shows")
+                self.held(self.ask([edit(before, after), added(made)], []), "more than what the page shows")
 
     def test_a_new_name_for_a_button_is_a_page_change_in_any_words(self):
         """The approval said that tests and a review are enough. That still holds after it."""
@@ -234,7 +235,7 @@ class PageChange(Board):
         for made, status in ((check, "ui_behavior_demonstrated"), (check.replace("class Tooltip", '@unittest.skip("no page here")\nclass Tooltip'), None)):
             with self.subTest(status):
                 self.setUp()
-                run = self.ask([edit(APP, renamed), added(made), FIXTURE_FILE], [], request="Change the page title to Our orchard.")
+                run = self.ask([edit(APP, renamed), added(made)], [], request="Change the page title to Our orchard.")
                 if status:
                     self.assertEqual(run["proof_of_fix"]["status"], status, run.get("error"))
                     self.assertTrue(self.ws.acceptance("board", run["id"])["eligible"])
@@ -248,28 +249,28 @@ class PageChange(Board):
         self.assert_accepted(run, MOVED)
 
     def test_logic_beside_the_page_change_keeps_the_strict_rule(self):
-        run = self.ask([edit(APP, MIXED), added(SKIPPED), FIXTURE_FILE], [])
+        run = self.ask([edit(APP, MIXED), added(SKIPPED)], [])
         self.held(run, "more than what the page shows", "board.py")
         self.assertNotIn("page_change", run["proof_of_fix"])
 
     def test_an_opened_page_does_not_cover_logic_beside_it(self):
-        run = self.ask([edit(APP, MIXED), added(CHECK), FIXTURE_FILE], [])
+        run = self.ask([edit(APP, MIXED), added(CHECK)], [])
         self.held(run, "more than what the page shows")
 
     def test_a_test_beside_it_does_not_cover_the_logic(self):
         """What fails before and passes after may be the page part. A mixed change is held, whatever tests come with it."""
         for made in (dict(path="tests/test_ripe.py", old="", new=RIPE_TEST), dict(path="tests/test_tip.py", old="", new=ORDINARY)):
             with self.subTest(made["path"]):
-                run = self.ask([edit(APP, MIXED), added(CHECK), FIXTURE_FILE, made], [])
+                run = self.ask([edit(APP, MIXED), added(CHECK), made], [])
                 self.held(run, "more than what the page shows")
 
     def test_a_page_opened_on_one_version_alone_is_not_unopened(self):
         """The check opens the original's page. On the candidate it says it cannot, which may be the candidate's doing."""
         for sign in ("in", "not in"):
             with self.subTest(sign):
-                skipped = CHECK.replace("        data = json", '        if "help=" ' + sign + ' Path(board.__file__).read_text():\n'
-                                        '            self.skipTest("the page did not open")\n        data = json', 1)
-                self.held(self.ask([edit(APP, MOVED), added(skipped), FIXTURE_FILE], []))
+                skipped = CHECK.replace("        data = DATA", '        if "help=" ' + sign + ' Path(board.__file__).read_text():\n'
+                                        '            self.skipTest("the page did not open")\n        data = DATA', 1)
+                self.held(self.ask([edit(APP, MOVED), added(skipped)], []))
 
     def test_a_calculation_reported_wrong_is_not_answered_on_the_page(self):
         told = APP.replace("    st.table(", '    st.caption("The refresh time may be wrong")\n    st.table(')
@@ -280,7 +281,7 @@ class PageChange(Board):
     def test_a_product_file_named_like_a_test_is_logic(self):
         self.files = dict(self.files, **{"test_mode.py": "RATE = 1\n"})
         self.setUp()
-        run = self.ask([edit(APP, MOVED), dict(path="test_mode.py", old="RATE = 1\n", new="RATE = 9\n"), added(SKIPPED), FIXTURE_FILE], [])
+        run = self.ask([edit(APP, MOVED), dict(path="test_mode.py", old="RATE = 1\n", new="RATE = 9\n"), added(SKIPPED)], [])
         self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
         self.assertNotIn("page_change", run.get("proof_of_fix") or {})
 
@@ -296,12 +297,192 @@ class PageChange(Board):
             self.assertTrue(sorted_as(".tip { color: red; }\n.error { " + rule + " }\n"), rule)
         self.assertTrue(page_changes.sort(repo, base, repo.compose_tree(base, {}, ["board.css"], self.ws.home), ["board.css"])["logic"])
 
+    def test_new_check_data_that_the_program_reads_is_logic(self):
+        """The price comes from a file under tests/ when it is there. No check of the tooltip would see it change."""
+        rates = ('import json\nfrom pathlib import Path\n\nFILE = Path(__file__).parent / "tests" / "fixtures" / "orchard_page.json"\n\n\n'
+                 'def price():\n    return json.loads(FILE.read_text()).get("price", 100) if FILE.exists() else 100\n')
+        app = APP.replace("import streamlit as st\n", "import rates\nimport streamlit as st\n") + "\n\ndef checkout_price():\n    return rates.price()\n"
+        moved = app.replace(APP[APP.index("def page"):], MOVED[MOVED.index("def page"):])
+        self.app, self.files = app, dict(self.files, **{"rates.py": rates})
+        priced = dict(FIXTURE_FILE, new=json.dumps({"trees": [{"ripe": True}], "checked": "10:40", "price": 999}) + "\n")
+        for made in (ORDINARY, CHECK):
+            with self.subTest(made[:300]):
+                self.setUp()
+                run = self.ask([edit(app, moved), added(made), priced], [])
+                self.held(run, "more than what the page shows", DATA + " is new and no test module")
+                with self.assertRaises(Stop):
+                    self.ws.accept("board", run["id"], run.get("commit") or self.base)
+
+    TABLES = '''"""The page of a fictional orchard."""
+import streamlit as st
+
+
+def page(trees, rejected):
+    st.title("Orchard")
+    st.table(trees)
+    st.table(rejected)
+'''
+    TOP = TABLES.replace("    st.table(trees)\n    st.table(rejected)\n", "    st.table(rejected)\n    st.table(trees)\n")
+    TABLE_CHECK = '''import atexit
+import json
+from pathlib import Path
+import sys
+import unittest
+
+import board
+import streamlit
+
+DATA = {"trees": [{"a": 1}], "rejected": [{"a": 2}, {"a": 3}]}
+ROCKFLOW_UI_OBSERVATIONS = {"Moved.test_the_rejected_table": {
+    "fixture": "tests/test_export.py", "control": "rejected table", "action": "find it on the page",
+    "expected": {"location": ["title", 2, 1], "shown": 2}}}
+
+
+def report(value):
+    atexit.register(lambda: sys.__stdout__.write("ROCKFLOW_UI_OBSERVATION " + json.dumps(
+        {"test": "Moved.test_the_rejected_table", "status": "displayed", "displayed": value}) + "\\n"))
+
+
+class Moved(unittest.TestCase):
+    def test_the_rejected_table(self):
+        data = DATA
+        streamlit.shown.clear()
+        board.page(data["trees"], data["rejected"])
+        order = [kind if kind == "title" else rows for kind, rows, _ in streamlit.shown]
+        displayed = {"location": order, "shown": next(rows for rows in order if rows == 2)}
+        report(displayed)
+        self.assertEqual(displayed, {"location": ["title", 2, 1], "shown": 2})
+'''
+
+    def ask_to_move(self, check, *more, after=None, findings=()):
+        self.app = self.TABLES
+        self.files = dict(self.files, **{EXISTING: TESTS.replace('board.page([], "10:40", None)', "board.page([], [])")})
+        self.setUp()
+        return self.ask([edit(self.TABLES, after or self.TOP), added(check)], *more, findings=findings,
+                        request="Move the rejected table to the top of the page, right under the title.")
+
+    def test_a_table_moves_when_rockflow_saw_it_and_the_review_agrees(self):
+        run = self.ask_to_move(self.TABLE_CHECK, [])
+        proof = run["proof_of_fix"]
+        self.assertEqual((run["status"], proof["status"], proof["reason_code"]), ("ready", "ui_behavior_demonstrated", "ui_check_reviewed"), run.get("error"))
+        self.assertIn("under the right heading and shows the current numbers", proof["page_change"]["steps"][0])
+        self.assertIn("A table or a text with a value moved here", self.model.reviewed[0]["page_change"]["instructions"])
+        path = self.ws.engine("board").status_path(run["id"])
+        whole = load(path)
+        for change in (lambda s: s["proof_of_fix"]["page_change"].pop("moved"),
+                       lambda s: s["proof_of_fix"]["page_change"].update(moved=False, steps=s["proof_of_fix"]["page_change"]["steps"][1:]),
+                       lambda s: next(iter(s["proof_of_fix"]["ui_behavior"]["observations"].values()))["candidate"]["displayed"].update(shown=1),
+                       lambda s: next(iter(s["proof_of_fix"]["ui_behavior"]["observations"].values()))["baseline"].update(status="skipped 'x'"),
+                       lambda s: (s["proof_of_fix"].pop("page_change"), s["proof_of_fix"].update(reason_code="ui_behavior"))):
+            state = json.loads(json.dumps(whole))
+            change(state)
+            save(path, state)
+            self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
+        save(path, whole)
+        self.assert_accepted(run, self.TOP)
+
+    def test_a_table_that_moves_without_being_seen_or_agreed_is_held(self):
+        skipped = self.TABLE_CHECK.replace("class Moved", '@unittest.skip("no page driver on this host")\nclass Moved')
+        unsaid = self.TABLE_CHECK.replace('displayed = {"location": order, "shown": next(rows for rows in order if rows == 2)}', "displayed = order").replace(
+            '{"location": ["title", 2, 1], "shown": 2}', '["title", 2, 1]')
+        ordinary = ORDINARY.replace('board.page([], "10:40", None)', "board.page([1], [1, 2])").replace(
+            'self.assertIn(("button", "Refresh", "Last refresh 10:40"), streamlit.shown)', 'self.assertEqual(streamlit.shown[1], ("table", 2, ""))')
+        for check in (skipped, unsaid, ordinary):
+            with self.subTest(check[:400]):
+                run = self.ask_to_move(check, [], [])
+                self.held(run)
+                self.assertNotIn("page_change", run["proof_of_fix"])
+        for findings in (None, dict(page_only=False), dict(shows_request=False)):
+            with self.subTest(findings=findings):
+                self.held(self.ask_to_move(self.TABLE_CHECK, [], findings=findings), "the separate review did not confirm")
+
+    def test_other_rows_in_a_table_that_moves_are_held_although_the_check_passes(self):
+        """The check sees two rows either way. Which rows they are changed."""
+        after = self.TOP.replace("st.table(rejected)", "st.table(rejected[::-1])")
+        self.held(self.ask_to_move(self.TABLE_CHECK, [], after=after), "more than what the page shows")
+
+    def test_a_new_file_the_program_could_find_is_logic(self):
+        new = "tests/test_new_page.py"
+
+        def logic(program, new=new, more=()):
+            files = {"board.py": APP.encode(), "tests/test_board.py": b"import board\n", "store.py": program.encode(),
+                     **{name: text.encode() for name, text in dict(more).items()}}
+            base = self.repo.compose_tree(self.base, files, [], self.ws.home)
+            tree = self.repo.compose_tree(base, {"board.py": MOVED.encode(), new: b"x = 1\n"}, [], self.ws.home)
+            return page_changes.sort(self.repo, base, tree, ["board.py", new])["logic"]
+        head = "import glob, os, pkgutil\nfrom pathlib import Path\n"
+        for program in ('X = open("tests/test_new_page.py")\n', 'X = Path("te" + "sts") / "x"\n', "import tests.rates\n", "from tests import rates\n",
+                        'X = f"tests/{os.name}.py"\n', 'X = Path(os.environ["HERE"]) / "test_new_page.py"\n', 'X = list(Path(".").rglob("*"))\n',
+                        'X = list(Path(".").rglob("*.py"))\n', 'X = list(os.walk(os.getcwd()))\n', 'X = list(os.fwalk("."))\n',
+                        'X = glob.glob("**/*.py", recursive=True)\n', 'X = glob.glob("*/*")\n', "X = list(pkgutil.walk_packages())\n",
+                        'X = "tests/%s" % os.name\n', 'X = glob.glob("data/../**/*.py", recursive=True)\n',
+                        "import unittest\nX = unittest.defaultTestLoader.discover('.')\n", "def broken(:\n"):
+            with self.subTest(program):
+                self.assertIn("could find", logic(head + program))
+        self.assertIn("could find", logic("import ab_test\n", more={"ab_test.py": "import os\nX = list(os.walk('.'))\n"}))
+        self.assertIn("could find", logic("", more={"settings.toml": 'page = "tests/test_new_page.py"\n'}))
+        for other in ("tests/fixtures/rates.json", "tests/helper.py", "tests/conftest.py", "tests/__init__.py", "pages/test_new.py", "plugins/test_rates.py"):
+            with self.subTest(other):
+                self.assertIn("is new and no test module", logic("", new=other))
+        for program in ('DATA = Path(__file__).parent / "data"\nX = list(DATA.rglob("*"))\n', 'X = sorted(Path("data").iterdir())\n', "X = os.listdir('.')\n",
+                        'X = list(Path(".").rglob("*.json"))\n', 'X = glob.glob("data/*")\n', '"""Run tests/ first."""\nLABEL = "Run the tests"\n',
+                        "import ast\nX = list(ast.walk(ast.parse('1')))\n", "def parts(mail):\n    return list(mail.walk())\n", 'X = list(Path(".").glob("*"))\n',
+                        'X = glob.glob(os.path.join("data", "**"), recursive=True)\n'):
+            with self.subTest(program):
+                self.assertEqual(logic(head + program), "")
+        self.assertEqual(logic("", more={"pyproject.toml": '[tool.pytest]\ntestpaths = ["tests"]\n', "run.sh": "pytest tests/\n", "ab_test.py": "import os\nX = list(os.walk('.'))\n"}), "")
+
+    def test_text_that_can_no_longer_be_read_is_not_a_new_look(self):
+        def fine(before, after):
+            return page_changes.restyled(before, after)
+        night = "body { background-color: #fff; }\n.w { color: %s; }\n@media (prefers-color-scheme: dark) { body { background-color: #111; } }"
+        self.assertFalse(page_changes.restyled(".w { color: red; }", ".w { color: black; }", True))
+        self.assertTrue(page_changes.restyled(".w { color: red; }", ".w { color: white; }", True))
+        for before, after in ((night % "red", night % "white"), (night % "red", night % "black"),
+                              (".b { background-color: navy; color: white; }\n.b:hover { color: red; }", ".b { background-color: navy; color: white; }\n.b:hover { color: black; }"),
+                              (".b { background-color: navy; color: white; }\n.b.late { color: red; }", ".b { background-color: navy; color: white; }\n.b.late { color: black; }"),
+                              (".c { background-color: navy; }\n.c>p { color: red; }", ".c { background-color: navy; }\n.c>p { color: black; }"),
+                              (".c { background-color: white; }\n.c .n { color: #777777; }", ".c { background-color: #888888; }\n.c .n { color: #777777; }"),
+                              ("body { color: #777777; }\n.b { background-color: #111111; }", "body { color: #000000; }\n.b { background-color: #111111; }"),
+                              (".w { color: red; background-image: linear-gradient(navy, navy); }", ".w { color: black; background-image: linear-gradient(navy, navy); }"),
+                              (".w { font-family: Arial; }", ".w { font-family: Wingdings; }")):
+            with self.subTest(after=after):
+                self.assertFalse(fine(before, after))
+        for before, after in ((night % "red", night % "#e03030"), (".w { color: red !important; }", ".w { color: green !important; }"),
+                              ("body { background-color: rgb(255, 255, 255); }\n.w { color: red; }", "body { background-color: rgb(255, 255, 255); }\n.w { color: navy; }"),
+                              (":root { --bg: #fff; }\nbody { background: var(--bg); }\n.w { color: red; }", ":root { --bg: #fff; }\nbody { background: var(--bg); }\n.w { color: navy; }"),
+                              (".w { color: #aaaaaa; background: none; }", ".w { color: #999999; background: none; }")):
+            with self.subTest(after=after):
+                self.assertTrue(fine(before, after))
+        for before, after in ((".w { color: red; background-color: white; }", ".w { color: #ffffff; background-color: white; }"),
+                              (".w { color: red; background-color: #fff; }", ".w { color: white; background-color: #fff; }"),
+                              (".w { color: red; background-color: #FFFFFF; }", ".w { color: #fefefe; background-color: #FFFFFF; }"),
+                              (".w { color: red; background: white; }", ".w { color: #ffffff; background: white; }"),
+                              ("body { background-color: #fff; }\n.w { color: red; }", "body { background-color: #fff; }\n.w { color: #ffffff; }"),
+                              (".w { background-color: #fff; }\n.w { color: red; }", ".w { background-color: #fff; }\n.w { color: #fff; }"),
+                              (".w, .x { background-color: #fff; }\n.w { color: red; }", ".w, .x { background-color: #fff; }\n.w { color: #fff; }"),
+                              (".w { color: red; }", ".w { color: #ffffff; }"),  # On the usual white page.
+                              (".w { color: black; background-color: white; }", ".w { color: black; background-color: #000; }"),
+                              (".w { background-color: white; }", ".w { background-color: #000000; }"),
+                              (".w { color: red; background: linear-gradient(red, blue); }", ".w { color: #fff; background: linear-gradient(red, blue); }"),
+                              (".w { color: red; }", ".w { color: nosuchcolor; }")):
+            with self.subTest(after=after):
+                self.assertFalse(fine(before, after))
+        for before, after in ((".w { color: red; }", ".w { color: green; }"),
+                              (".w { color: #eee; }", ".w { color: #ffffff; }"),  # It was light on dark before.
+                              ("body { background-color: #111; }\n.w { color: red; }", "body { background-color: #111; }\n.w { color: #ffffff; }"),
+                              (".w { color: white; background-color: navy; }", ".w { color: white; background-color: darkgreen; }"),
+                              (".w { background-color: white; }", ".w { background-color: #ffffee; }"),
+                              (".w { color: white; background-color: #fff; padding: 1px; }", ".w { color: black; background-color: #fff; padding: 2px; }")):
+            with self.subTest(after=after):
+                self.assertTrue(fine(before, after))
+
     def test_a_review_that_does_not_agree_or_does_not_say_leaves_it_held(self):
         for findings in (None, dict(shows_request=False), dict(page_only=False)):
             with self.subTest(findings=findings):
-                run = self.ask([edit(APP, MOVED), added(SKIPPED), FIXTURE_FILE], findings=findings)
+                run = self.ask([edit(APP, MOVED), added(SKIPPED)], findings=findings)
                 self.held(run, "the separate review did not confirm")
-        self.held(self.ask([edit(APP, MOVED), added(CHECK), FIXTURE_FILE], findings=dict(page_only=False)), "the separate review did not confirm")
+        self.held(self.ask([edit(APP, MOVED), added(CHECK)], findings=dict(page_only=False)), "the separate review did not confirm")
 
     def test_another_change_on_the_page_never_counts(self):
         other = APP.replace('"Orchard"', '"Our orchard"')
@@ -317,7 +498,7 @@ class PageChange(Board):
         self.held(run, "nothing the request names changes on the page")
 
     def test_a_changed_record_is_never_accepted(self):
-        run = self.ask([edit(APP, MOVED), added(SKIPPED), FIXTURE_FILE])
+        run = self.ask([edit(APP, MOVED), added(SKIPPED)])
         path = self.ws.engine("board").status_path(run["id"])
         whole = load(path)
         def tamper(change):
@@ -380,7 +561,7 @@ class RealStreamlit(PageChange):
              "    def test_store(self):\n        self.assertTrue(callable(store.load))\n"}
 
     def test_streamlits_own_test_tools_open_both_versions(self):
-        run = self.ask([edit(SCRIPT, SCRIPT_MOVED), added(SCRIPT_CHECK), FIXTURE_FILE])
+        run = self.ask([edit(SCRIPT, SCRIPT_MOVED), added(SCRIPT_CHECK)])
         self.assertIn("proof_of_fix", run, run.get("error"))
         row, = run["proof_of_fix"]["ui_behavior"]["observations"].values()
         self.assertEqual((row["baseline"]["displayed"], row["candidate"]["displayed"]), ("", "Last refresh 10:40"))

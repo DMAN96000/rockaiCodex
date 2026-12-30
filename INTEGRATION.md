@@ -1062,9 +1062,10 @@ still counts in the results. The command line's own `talk` and `accept` do not r
 ### Undoing an accepted change
 
 `Workspace.undo_status(project, run, include_diff=False)` says whether an accepted run can be undone now (`possible`, `reason`, `later`, the
-`head` it would be undone on, and with the difference the `files`). `Workspace.undo(project, run, head)` does it: one new commit on the branch
+`head` it would be undone on, and with the difference the `files`). `Workspace.undo(project, run, head, tree)` does it, with the `head` and `tree` that were shown: one new commit on the branch
 the run was accepted into, with the exact tree recorded as `acceptance.previous`. It runs only while that branch still has the accepted run's
-exact tree, is the project's branch and the one checked out, and the folder is clean, under the same locks as acceptance. A `head` that moved
+exact tree, `acceptance.previous` is what the run's `accepted` event says and lies in its history, the branch is the
+project's and the one checked out, and the folder is clean, under the same locks as acceptance. A `head` or `tree` other than shown
 and a chat in the trash are refused. The run keeps its acceptance and gets `undo` (`time`, `commit`, `previous`, `branch`). The new commit is
 recorded as `undoing` before the branch moves, so an interruption is finished from what the branch holds. Where the interruption
 left the folder unfinished, `undo.folder` says what is left there, and the task says not to commit before it is put right.
@@ -1485,10 +1486,25 @@ that uses Streamlit directly, and every step of its program must be the same, in
 - the place of a caption that says itself what its value is (`f"Last refresh {time}"`), likewise, or into a button's tooltip, but never past
   a step that ends the page early, calls something that could, or may change a value kept between visits;
 - new columns and containers for these;
-- in a style sheet, other plain values of `color`, `background-color`, `font-weight`, `font-family`, `padding` and `border`.
+- in a style sheet, other plain values of `color`, `background-color`, `font-weight`, `font-family`, `padding` and `border`. Colours are
+  compared as `#rrggbb` whatever their spelling. Text that had a contrast of 3:1 with its background must keep it, and other text must not
+  get worse. The background is that of the rule, of what the selector is a kind of or stands in, or of the page, also under each `@media`
+  rule; where the sheet says nothing it is white, or black with a dark Streamlit theme.
+
+The only new files may be test modules, under `tests/` or beside the project's other tests, with their made-up data written in them. Both
+versions are given the same new files, so no check would show what else a new data file changes in a program that reads it. A new test
+module is held too when the program names it or `tests/`, or goes through folders where it could find it. The same holds at acceptance.
+A path put together only while the program runs, or a program that is not Python, is not seen.
 
 Everything else is logic, and so is whatever RockFlow cannot read: any value, message or words, where they stand and when they show.
 That a check opened the page does not widen the list. It shows that the requested part changed, not that nothing else did.
+
+One move counts only when RockFlow saw it: a table (`st.table`, `st.dataframe`) or a caption with a value stands elsewhere, alone or with
+the heading right above it. The source must show that it is the same value, in the same case, with no step of the program, no computed value and
+no unit passed on the way, that it stands under its own heading or none, and that nothing else changed its heading. The declared check must report
+`{"location": ..., "shown": ...}` on both versions, with another `location` and the same `shown`, and the review must confirm it. The steps to try
+then start with looking at the heading and the numbers. When the page cannot be opened, such a move is kept and cannot be accepted.
+That the check read `shown` from what moved, and not from something else on the page, is for the review and the person to see.
 
 - **The page was opened**: `ui_check_reviewed`.
 - **The page could not be opened** (the check is skipped on both versions, or none could be written): the change
