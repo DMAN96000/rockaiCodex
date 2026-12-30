@@ -1,11 +1,60 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `b72f0c82a68b11f9c2a1a7e0fb9d1ebf03c9e5a8`, tree `534c4f9b8ea94858ebc7346f0e695b3f421f0bdc`. The code is `1a195ec9cd7b409bdb53d1071df44f11ded650df`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `714d275834a04fbe00bc08e805eea865fac18417`, tree `eb09ab4a7aa237cab16ef78a9b9370b0cc6197e2`. The code is `0d779bf18c56919007c8f0fa00b840a463800204`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: waiting for review.** `208fe9c`, the version before, was held for one blocker (comment 8208861923), fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `b72f0c8`: the message box, page changes that bring their own check, and Undo
+
+This replaces `b72f0c8` as the version to review. `run_checks_after_yes` and `review_before_first_run` stay **off**.
+
+**One rule for proof changed, with the owner's approval of 29 December 2026, 11:40 PM Eastern.** It is one widening, and it is the first thing to review.
+A change to how a page looks or what a person clicks, when RockFlow could not open the page, may reach Ready on passing tests plus the second model's review. The owner still
+approves it and tries it. The owner's approval does not cover logic, data, calculations or mappings. Their rules are as strict as before.
+
+| Before | Now | Tests |
+| --- | --- | --- |
+| A page change in a project without a registered UI probe stopped before planning and asked for a registration | The implementer writes the declared check itself, with made-up data. It runs on the original and on the candidate, and the independent review must confirm that it shows the request. A wrong check is corrected once within the normal limit | `tests/test_page_evidence.py`, also with Streamlit's own `AppTest` |
+| When the page could not be opened, nothing could be accepted | The rule above. The result says that the page was not opened and lists what to click and what should happen | `test_a_page_that_cannot_be_opened_needs_tests_and_the_review` |
+| | `rockflow/page_changes.py` sorts page from logic by both versions' parsed source. What is unclear is logic. A change that mixes both is held, whatever tests come with it. Acceptance sorts it again from Git | `tests/test_page_changes.py`, `test_a_test_beside_it_does_not_cover_the_logic`, `test_a_changed_record_is_never_accepted` |
+| "Do not make any edits" held in neither a request nor a reply, while "do not make any changes" did (Dot's finding on `b72f0c8`) | Both rules share one list of words: changes, edits and modifications, also "a change" and "any more". A named object, such as "any edits to the API", stays part of a change request | `test_every_word_for_a_change_holds_alike`, `test_a_reply_that_asks_for_no_change_is_kept_whatever_routing_says`, `test_a_hold_after_continue_starts_nothing`. Each failed before |
+| A stop for want of a UI check spoke of configuration | It says in everyday words what is unproven and that the change is kept | `held` in `tests/test_page_evidence.py` |
+| A log line with its time inside a unittest result line hid the result, as Streamlit prints for every page test | The result is read | `test_a_log_line_with_its_time_does_not_hide_the_status_after_it` |
+| The message box took much of the page | It is one line. A click opens it over the page, a click outside closes it and keeps the text. While RockFlow works it says so in that line | `tests/browser_message_box.py`, at 1440, 820 and 390 pixels |
+| Attach PNG, Reviews and Set up regression testing stood in a row | The first two are icons beside the gear, with a tooltip and a name for screen readers. The setup is offered only on a task whose stop names it, and while a begun setup waits | the same, `tests/test_regression_setup.py` |
+| An accepted change could only be taken back by another request | **Undo this change** puts back the exact tree the branch had before it, as one new commit. It shows the files, asks once, and is refused with the reason when newer changes are on top, the folder is not clean or another branch is open. An interruption is finished from what the branch holds. RockFlow's own source is refused | `tests/test_undo.py`, two tests in `tests/test_dashboard_app.py` |
+| A large request was planned without a word | One sentence suggests smaller requests at six files, or at four with the page and the code behind it. It stops nothing | `tests/test_correction_limit.py` |
+| After the tries ran out, the stop named only Continue | It names the simplest next step for what kept failing | the same |
+| A new test that waits for a log line (`assertLogs`) never counted, because Python reports that failure from its own file | The failure belongs to the line of the test that asked, as for a mock's assertion since `d7c6b62` | `test_a_log_line_the_test_waits_for`. It failed before |
+| Two stops for want of a test spoke of regression cases and probes | They say that nothing shows yet that the change works, and what to answer | `tests/test_dashboard_app.py` |
+
+**What counts as the page** is a short list, and everything else is logic (INTEGRATION.md, "A page change without a probe"). Every step of the program must be the same, in the same order. Only this may differ: a button's name,
+tooltip and look; the place of a button, of an input whose name tells it apart and of a caption that says itself what its value is, under the same words; new columns for these; and colours, borders, padding and fonts. That a check
+opened the page does not widen the list.
+
+The page check is asked for only where the request names something on a page. "Move the search into its own module" brings none.
+
+A reviewer without part in the change attacked this sorting four times with real runs. The first two versions listed what was forbidden, and each round found new cases: exchanged "Saved" and "Not saved", tables under each
+other's heading, a secret shown before the step that checks who is asking, a deleted error message. The third still allowed other words beside values. The fourth allowed more when a check had opened the page, and RockFlow cannot
+prove what a check looked at. The list above is the answer: it only takes away from what the fourth round saw. Each case has a test, and all the reviewer's scripts were run again on it: nothing harmful passes, except new names and
+tooltips of buttons, which are the reviewer's and the owner's to judge.
+
+A reviewer attacked Undo twice, the second time by stopping the process after each of its 51 steps. No work was lost in any case. What the reviewer found is fixed and tested: an undo interrupted after the branch moved stayed
+unrecorded, the page did not say that the folder was unfinished, a change whose contents cannot be shown could not be undone, and the list of confirmed behaviors was wrong after going back to an earlier one.
+
+**Limits.**
+
+- A new name or tooltip of a button is the page: "Delete all" renamed "Refresh" is sorted as a page change. The reviewer and the person see it.
+- The list is short on purpose. Other words, or a table that moves, count as logic. Without a registered probe such a change can still be held, and it says so in everyday words.
+- Also when the change's own check opened both versions and saw the requested move, a table, or a caption that leaves its heading, is held. Easing this is the owner's decision and has not been asked for here.
+- Undo restores files in the project, not data the program wrote meanwhile. An undone change still counts as accepted in the results. It reads the run by project, branch and exact trees, so settings edited since do not prevent it. Putting the accepted commit back by hand after an undo does not offer Undo again.
+- Only Streamlit pages imported by one name are read. Other pages are logic.
+- A project test that prints a line shaped like Streamlit's log and then `ok` can make its own skipped result read as passed. A line shaped like Python's own log could do so before.
+- A reload of the browser loses text and a screenshot that were not sent. RockFlow's own redraws keep them.
+- The sample of the self-update rehearsal now moves the model menu, because Reviews is already in the top bar.
 
 ## Since `208fe9c`: a hold in a reply, the text color, and the offline helper
 
@@ -401,8 +450,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2381 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2162 | 0 | 220 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2454 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2227 | 0 | 228 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -417,9 +466,9 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 145
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 157
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
-   purpose. It also holds the text of these files in the 17 versions before, to find what a checkout is built on. For this version it was rehearsed on
+   purpose. It also holds the text of these files in the 18 versions before, to find what a checkout is built on. For this version it was rehearsed on
    fictional checkouts of `271cc1d` and `ea0fb3f` without the public history and with one own line: both merged without a conflict, and the smoke and
    192 targeted tests passed with none skipped. A real overlap named only its file (`test_copies_of_released_versions_with_local_edits`).
 2. **The test that hung on Python 3.12 and 3.13** (`test_stopping.Places`). The lock of the shared places is now freed however a step is
