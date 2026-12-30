@@ -2933,7 +2933,7 @@ class Engine:
         except (Stop, OSError, ValueError, LookupError, TypeError):
             published = None  # Another project's answer, or one no longer there.
         if contract.overlength(published):
-            raise Stop(contract.TOO_LONG, category="unsupported")
+            raise Stop(contract.WORK_TOO_LONG, category="unsupported")
 
     def _usable(self, prior):
         """The targets of the option a candidate saved (see items.check_selected), when work may still go on from its answer."""

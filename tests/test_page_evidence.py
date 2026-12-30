@@ -436,7 +436,12 @@ class Moved(unittest.TestCase):
                         "import subprocess\nX = subprocess.run(['git', 'log', '--name-only'])\n", "import subprocess\nX = subprocess.run(['du', '-a', '.'])\n",
                         "import subprocess\nrun = subprocess.run\n", "import tarfile\nwith tarfile.open('a.tar', 'w') as t:\n    t.add('.')\n",
                         "import filecmp\nX = filecmp.dircmp('.', 'old')\n", "import pytest\nX = pytest.main()\n", "every = Path.rglob\n", "from os import *\nX = list(walk('.'))\n",
-                        "def load(d, ext):\n    return list(Path(d).rglob(f'*.{ext}'))\n", "X = " + "-" * 20000 + "1\n"):
+                        "def load(d, ext):\n    return list(Path(d).rglob(f'*.{ext}'))\n", "X = " + "-" * 20000 + "1\n",
+                        "X = list(filter(os.path.isdir, ['data', 'tests']))\n", "X = [d for d in 'data, tests'.split(', ') if os.path.isdir(d)]\n",
+                        "X = list((Path(__file__).resolve().parents[1] / 'orchard').rglob('*.py'))\n", "HERE = Path(__file__).parent\nX = list((HERE.parent / 'orchard').rglob('*.py'))\n",
+                        "def go(d):\n    os.chdir(d)\ngo('tests')\nX = os.listdir('.')\n", "from importlib import resources\nX = list(resources.contents('orchard'))\n",
+                        "import subprocess\ndef files(runner=subprocess):\n    return runner.check_output(['git', 'ls-files'])\n",
+                        "import subprocess\nX = subprocess.run(['git', 'log', '-1', '-U0'])\n", "import zipfile\nX = zipfile.PyZipFile('a.zip', 'w').writepy('.')\n"):
             with self.subTest(program):
                 self.assertIn("could find", logic(head + program))
         self.assertIn("could find", logic("import ab_test\n", more={"ab_test.py": "import os\nX = list(os.walk('.'))\n"}))
@@ -451,7 +456,7 @@ class Moved(unittest.TestCase):
         self.assertIn("could find", logic("import files, config\nX = [files.has(d) for d in config.PARTS]\n", more={
             "files.py": "import os\ndef has(d):\n    return os.path.exists(d)\n", "config.py": "PARTS = ['docs', 'tests']\n"}))
         seen = "import os\nX = list(os.walk('.'))\n"
-        for more in ({"pages/2_Load_test.py": seen}, {"store.py": "import importlib\nX = importlib.import_module('ab_test')\n", "ab_test.py": "import unittest\n" + seen}):
+        for more in ({"pages/2_Load_test.py": seen}, {"store.py": "import streamlit as st\nX = st.Page('ab_test.py')\n", "ab_test.py": seen + "def test_statistic(a, b):\n    return a\n"}, {"store.py": "import importlib\nX = importlib.import_module('ab_test')\n", "ab_test.py": "import unittest\n" + seen}):
             with self.subTest(more=more):
                 self.assertIn("could find", logic("", more=more))
         for more, new, program in (({}, "checks/tests/test_new.py", 'X = os.listdir(".")\n'),
@@ -476,6 +481,8 @@ class Moved(unittest.TestCase):
                         "import plugins\nX = list(pkgutil.iter_modules(plugins.__path__))\n", 'URL = "https://example.org/api/tests/1"\nTABLE = "tests"\n',
                         "LABEL = 'Run the tests'\ndef load(path):\n    return path.read_text() if path.exists() else ''\n", 
                         "import subprocess\nX = subprocess.run(['git', 'log', '-1', '--format=%h', '--', 'README.md'])\n", "D = os.environ.get('D')\nX = glob.glob(os.path.join(D, '*.csv'))\n",
+                        "import subprocess\nX = subprocess.run(['git', '-C', '.', 'rev-parse', 'HEAD'])\n", "def load(row, path):\n    return row.get('tests'), open(path)\n",
+                        "HERE = Path(__file__).parent\nX = list((HERE / 'data').rglob('*'))\n", "import doctest\n",
                         "from requests import utils\n", "".join(f"a{n} = a{n + 1} + a{n + 1}\n" for n in range(40)) + "a40 = 'x'\nX = os.path.exists(a0)\n",
                         'def count(row):\n    return row["tests"]\n', 'SKIP = {"tests", ".git"}\n'):
             with self.subTest(program):

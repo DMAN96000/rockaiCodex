@@ -476,6 +476,10 @@ TOO_LONG = ("That answer has text over the length limit, so it is there to read 
             + " For a change of your own, start a new chat and describe it.")
 
 
+WORK_TOO_LONG = ("This work started from an answer with text over the length limit, so it goes on no further. Refresh that answer in the chat "
+                 "it was given in, or start a new chat and describe the change.")
+
+
 def refreshable(run):
     """Whether refresh can ask this answer's question again: not for a review, nor when it needs a screenshot that was not kept."""
     return "review_preset" not in run and not screenshots.attached(run)
@@ -1055,14 +1059,14 @@ def within_limits(prior):
         return found if isinstance(found, kind) else kind()
 
     said, chosen, carried = (part(prior, key, dict) for key in ("findings", "selected_item", "transferred_evidence"))
-    if not (chosen or carried or "support" in said):  # From an answer recorded before published options, which had its own rules.
+    if not (chosen or carried):  # Perhaps from an answer recorded before published options, which had its own limits.
         return
     given = {"summary": said.get("summary"), "verification": said.get("verification"),
              "findings": [one for source, key in ((said, "findings"), (chosen, "linked_findings"), (carried, "linked_findings")) for one in part(source, key, list)],
              "items": [part(chosen, "item", dict), *part(chosen, "unselected", list)],
              "open_questions": [{"text": question} for question in part(said, "open_questions", list)]}
     if overlength(given):
-        raise Stop(TOO_LONG, category="unsupported")
+        raise Stop(WORK_TOO_LONG, category="unsupported")
 
 
 def check_selected(prior):

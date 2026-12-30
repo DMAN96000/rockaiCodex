@@ -729,12 +729,14 @@ _STARTS = re.compile(r"run|call|check_call|check_output|Popen|getoutput|getstatu
                      r"create_subprocess_\w+|subprocess_(?:exec|shell)")
 _STARTERS = frozenset("subprocess os pty asyncio pexpect sh".split())
 _LOADS = frozenset("import_module __import__ run_path run_module spec_from_file_location SourceFileLoader find_spec find_module exec eval".split())
-_ASKS = frozenset("exists isdir isfile is_dir is_file lexists stat lstat access getmtime getsize open read_text read_bytes".split())
+_ASKS = frozenset("exists isdir isfile is_dir is_file lexists stat lstat access getmtime getsize open read_text read_bytes mkdir makedirs".split())
 _JOINS = frozenset("Path PurePath join joinpath str resolve absolute abspath realpath normpath expanduser fspath as_posix".split())
 _UP = frozenset("parent parents dirname".split())
-_FINDERS = frozenset("pytest nose coverage compileall zipapp filecmp doctest modulefinder git pygit2 dulwich".split())
-_QUIET_GIT = frozenset("rev-parse describe branch config remote log".split())  # Says nothing about the files that are there,
-_FILES_TOO = re.compile(r"--(?:name-only|name-status|stat|numstat|shortstat|dirstat|raw|patch|summary)\b.*|-[pu]")  # but with these it does.
+_FINDERS = frozenset("pytest nose coverage compileall zipapp filecmp modulefinder git pygit2 dulwich".split())
+# Questions of Git that say nothing about the files that are there, with the options that keep them so.
+_QUIET_GIT = frozenset("rev-parse describe branch config remote log".split())
+_QUIET_OPTION = re.compile(r"[^-].*|--?|-\d+|-[nvaC]|--(?:format|pretty|oneline|abbrev|abbrev-ref|abbrev-commit|short|always|tags|dirty|long|show-current|verify|get|get-url|"
+                           r"show-toplevel|is-inside-work-tree|git-dir|date|first-parent|reverse|max-count|since|until|author|decorate|no-decorate|list|all|exact-match|merges|no-merges)(?:=.*)?")
 
 
 def _said(node):
@@ -848,13 +850,27 @@ class _Program:
         found = [self._path(part) for part in parts]
         return [text for texts, _ in found for text in texts], all(whole for _, whole in found)
 
+    def _climbs(self, node, seen=()):
+        """How many folders up this path goes from where it starts."""
+        up = 0
+        for part in ast.walk(node):
+            if isinstance(part, ast.Attribute) and part.attr == "parent" or isinstance(part, ast.Call) and _leaf(part.func) == "dirname":
+                up += 1
+            elif isinstance(part, ast.Subscript) and _leaf(part.value) == "parents":
+                up += part.slice.value + 1 if isinstance(part.slice, ast.Constant) and isinstance(part.slice.value, int) and part.slice.value >= 0 else 99
+            elif isinstance(part, ast.Name) and part.id in self.bound and part.id not in seen and len(seen) < 20:
+                up += self._climbs(self.bound[part.id], (*seen, part.id))
+        return up
+
     def _away(self, node):
         """Whether this path is plainly in a folder that is none of the new module's: it names one, and nothing leads out of it."""
         texts, _ = self._path(node)
+        if self._climbs(node) > len(PurePosixPath(self.path).parts):
+            return False  # Above the project, where its own folder has a name that cannot be told.
         folders = [part for text in texts for part in _folders(text)]
         return (any(re.fullmatch(r"\w[\w-]*(?:\.\w+)*", folder) for folder in folders) and not any(text.startswith(("/", "\\", "~")) or ":" in text for text in texts)
                 and ".." not in " ".join(texts) and not set(folders) & (self.own | self.names)
-                and not any(_leaf(part) in ("pardir", "curdir") for part in ast.walk(node)))
+                and not any(_leaf(part) in ("pardir", "curdir", "home") for part in ast.walk(node)))
 
     def _other_files(self, node):
         """Whether what this pattern finds has another suffix than a module."""
@@ -873,22 +889,32 @@ class _Program:
 
     def _hit(self, text):
         """Whether this text has the new module's name or its tests folder's as one of its parts."""
-        if "://" in text or re.search(r"\s", text) and not self.splits:  # An address, or words to read.
+        if "://" in text or re.search(r"\s", text) and not re.fullmatch(r"[a-z\d_./,;\s-]+", text):  # An address, or words to read.
             return False
         return (bool(self.names & set(re.split(r"[/\\\s,.;:]+", text))) or self.new.name in text or _folders(text)[-1:] == ["test_"])
 
     def _read(self):
         docs = {id(node.value) for node in self.nodes if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
         docs |= {id(part) for node in self.nodes if isinstance(node, ast.Subscript) for part in ast.walk(node.slice)}  # A column, or a key.
+        docs |= {id(node.args[0]) for node in self.nodes if isinstance(node, ast.Call) and _leaf(node.func) == "get" and node.args}
         called = {id(node.func) for node in self.nodes if isinstance(node, ast.Call)}
-        self.splits = any(isinstance(node, ast.Call) and _leaf(node.func) in ("split", "splitlines") and not node.args for node in self.nodes)
+        # Where a module of the standard library is only asked for something of its own, or asked about.
+        used = {id(node.value) for node in self.nodes if isinstance(node, ast.Attribute)}
+        used |= {id(node.args[0]) for node in self.nodes if isinstance(node, ast.Call) and _leaf(node.func) in ("getattr", "hasattr") and node.args}
         for node in self.nodes:
             text = None if id(node) in docs else _said(node)
             if text and self._hit(text):
                 self.mentions = True
                 self.reaches = self.reaches or not re.search(r"\s", text) and bool(re.search(r"[/\\]|\.py\Z|\Atests\.\w", text))
+            if text and re.fullmatch(r"[\w./-]+\.py", text):  # A page or a script by its path.
+                self.loads |= _candidates(text)
             if isinstance(node, ast.Attribute) and id(node) not in called and self._capable(node):
                 self.reaches = True  # Kept under another name, so where it is used cannot be told.
+            if isinstance(node, ast.Attribute) and id(node) not in called and node.attr in ("exists", "isdir", "isfile", "is_dir", "is_file", "lexists"):
+                self.asks = True
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in used and self.modules.get(node.id, "").split(".")[0] in (
+                    "os", "subprocess", "glob", "shutil", "importlib", "runpy", "pty"):
+                self.reaches = True  # Likewise the whole library.
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in called and node.id in self.origin and self._capable(node):
                 self.reaches = True
             if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) or isinstance(node, ast.Call) and _leaf(node.func) in _JOINS | {"chdir"}:
@@ -897,12 +923,19 @@ class _Program:
             if isinstance(node, ast.Call):
                 self._call(node)
 
+    def _origin(self, owner):
+        """The library this name stands for: that of os.path, of "import x as y" and of "from x import y". "" for anything else."""
+        if not isinstance(owner, ast.Name):
+            return ""
+        origin = self.origin.get(owner.id, ("", ""))[0]
+        return self.modules.get(owner.id) or (origin if origin in ("os", "importlib", "asyncio") else "")
+
     def _capable(self, node):
         name, owner = _leaf(node), node.value if isinstance(node, ast.Attribute) else None
         if owner is None:
             origin, name = self.origin[name]
         else:
-            origin = self.modules.get(_leaf(owner), "")
+            origin = self._origin(owner)
         origin = origin.split(".")[0]
         return owner is not None and name in ("rglob", "iterdir", "listdir", "scandir") or name in _SCANS | _LISTS and origin in ("", "os", "glob", "pkgutil", "shutil") and (owner is None or bool(origin)) or name in _LOADS and (
             origin in ("importlib", "runpy", "builtins")) or origin in _STARTERS and origin != "asyncio" and bool(_STARTS.fullmatch(name))
@@ -910,7 +943,7 @@ class _Program:
     def _call(self, node):
         owner = node.func.value if isinstance(node.func, ast.Attribute) else None
         kind = _leaf(node.func)
-        origin = self.modules.get(_leaf(owner), "") if owner is not None else ""
+        origin = self._origin(owner) if owner is not None else ""
         if owner is None and kind in self.origin:
             origin, kind = self.origin[kind]
         origin = origin.split(".")[0]
@@ -922,12 +955,16 @@ class _Program:
         elif kind in _LOADS:
             self._load(node, kind, owner)
         elif _STARTS.fullmatch(kind) and (origin in _STARTERS or _leaf(owner) in ("subprocess", "loop")) and not (origin == "asyncio" and kind == "run"):
-            words = node.args[0].elts if node.args and isinstance(node.args[0], (ast.List, ast.Tuple)) else []
+            words = list(node.args[0].elts) if node.args and isinstance(node.args[0], (ast.List, ast.Tuple)) else []
+            if [_said(word) for word in words[:2]] == ["git", "-C"]:
+                del words[1:3]
             said = [_said(word) for word in words[:2]]
             # Another program may go through the folders, or run the tests. Of those that do not, a few of Git's are known.
             self.reaches = self.reaches or not (len(said) == 2 and said[0] == "git" and said[1] in _QUIET_GIT and all(
-                _said(word) is not None and not _FILES_TOO.fullmatch(_said(word)) for word in words))
-        elif kind == "main" and origin == "unittest" or kind == "add" and "tarfile" in self.loads and not any(map(self._away, node.args[:1])):
+                _said(word) is not None and _QUIET_OPTION.fullmatch(_said(word)) for word in words))
+        elif kind == "chdir" and not self._path(given[0] if given else node)[1]:
+            self.reaches = True  # What "." is from here on cannot be told.
+        elif kind == "writepy" or kind in ("contents", "is_resource") and origin == "importlib" or kind == "main" and origin == "unittest" or kind == "add" and "tarfile" in self.loads and not any(map(self._away, node.args[:1])):
             self.reaches = True
         elif kind in _SCANS | _LISTS and not (kind == "walk" and origin == "ast") and not (
                 kind == "walk" and owner is not None and not node.args and not node.keywords and "email" in {name.split(".")[0] for name in self.loads}):
@@ -994,8 +1031,8 @@ class _Program:
 
 def _candidates(path):
     """The names under which a program could load this module, whatever folder it looks in."""
-    parts = PurePosixPath(path).with_suffix("").parts
-    parts = parts[:-1] if parts[-1] == "__init__" else parts
+    parts = tuple(part for part in PurePosixPath(re.sub(r"\.py\Z", "", path)).parts if part not in ("..", "/"))
+    parts = parts[:-1] if parts[-1:] == ("__init__",) else parts
     return {".".join(parts[at:]) for at in range(len(parts))}
 
 
@@ -1078,6 +1115,12 @@ def _within_reach(repo, old, new, tree, changed):
         return held("a module", " could not be read")
     seen, plain = set(), {name for path in waiting for name in _candidates(path)}
     mentions = asks = ""
+    if any("tests" in names for names in fresh.values()):  # The project's first such folder: its settings may list the name.
+        for found in repo.git("grep", "-I", "-l", "-z", "-w", "-F", "-e", "tests", tree, ok=(0, 1)).decode("utf-8", "replace").split("\0"):
+            found = found.partition(":")[2]
+            if PurePosixPath(found).suffix.lower() in (".json", ".yaml", ".yml", ".ini", ".cfg", ".toml", ".csv") and not found.startswith(".") and (
+                    PurePosixPath(found).name not in ("pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "package.json")):
+                mentions = found
     while waiting:
         path = waiting.pop(0)
         if path in seen:

@@ -658,12 +658,18 @@ class ConversationRepairTests(unittest.TestCase):
                     before = self.branches()
                     with self.assertRaisesRegex(Stop, "over the length limit"):
                         engine.retry(run["id"])
-                    # Also without the answer's own record, from what was saved of it, but for a text that went in joined to others.
-                    if message != "Go ahead with that." or change_it is summary:
+                    # Also without the answer's own record, from what was saved of it with a chosen option.
+                    if message == "Implement option 1":
                         with self.assertRaisesRegex(Stop, "over the length limit"):
                             items.within_limits(prior)
                     self.assertIn("over the length limit", self.talk("continue", code=1))
                     self.assertEqual(self.branches(), before)
+
+    def test_work_from_an_answer_recorded_before_published_options_keeps_its_own_limits(self):
+        engine = project(self.configs["tracker"], model=True)
+        items.within_limits({"run_id": "gone", "findings": {"summary": "s", "findings": [], "support": [[1]], "verification": "v" * 3000,
+                                                            "open_questions": ["q" * 2500]}})
+        engine._within_limits({"run_id": "gone", "findings": {"summary": "s" * 5000, "findings": [], "support": [[1]]}})
 
     def stop_at_plan(self):
         actual = JourneyModel.complete
