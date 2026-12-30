@@ -1085,11 +1085,14 @@ class Workspace:
                 return dict(run=run_key, possible=False, reason="This is RockFlow's own source. Ask for a change that takes this one out, "
                             "so that it is checked before RockFlow runs it")
             return undo.status(self.engine(project_id), run_key, include_diff=include_diff)
+        except (AttributeError, TypeError):
+            return dict(run=run_key, possible=False, reason="The record of this change is damaged")
         except (Stop, release.LaunchError, OSError, ValueError, KeyError) as exc:
             return dict(run=run_key, possible=False, reason=str(exc)[:600])
 
-    def undo(self, project_id, run_key, head):
-        """Put the project back as it was before an accepted change, with one new commit on the target branch."""
+    def undo(self, project_id, run_key, head, tree):
+        """Put the project back as it was before an accepted change, with one new commit on the target branch.
+        head and tree: what undo_status showed."""
         with RUNNER.changing(self, project_id), RUNNER.uninterrupted():
             holding = [entry for entry in self.conversations(project_id) if run_key in entry.get("runs", [])]
             if holding and all(entry.get("trashed") for entry in holding):
@@ -1097,7 +1100,7 @@ class Workspace:
             report = self.undo_status(project_id, run_key)
             if not report["possible"]:
                 raise Stop(report["reason"])
-            done = undo.undo(self.engine(project_id), run_key, text(head, "Commit", 64))
+            done = undo.undo(self.engine(project_id), run_key, text(head, "Commit", 64), text(tree, "Tree", 64))
             for entry in self.conversations(project_id):
                 if run_key in entry.get("runs", []):
                     self.refresh_index(entry["id"])

@@ -1716,7 +1716,7 @@ def main():
         st.markdown(md(V.plural(len(files), "file") + ": " + ", ".join(files[:12]) + (", …" if len(files) > 12 else "")))
         if st.button("Undo it", type="primary", key="undo-confirm-" + shown["head"][:12]):
             try:
-                ws.undo(project_id, run_key, shown["head"])
+                ws.undo(project_id, run_key, shown["head"], shown["tree"])
             except (Stop, OSError, ValueError) as exc:
                 st.error(md(str(exc)))
                 return

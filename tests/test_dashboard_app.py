@@ -874,7 +874,7 @@ class DashboardAppTests(unittest.TestCase):
         self.ws.accept("pantry-planner", run["id"], run["commit"])
         self.ws.trash(conversation)
         with self.assertRaisesRegex(Stop, "in the trash"):
-            self.ws.undo("pantry-planner", run["id"], run["commit"])
+            self.ws.undo("pantry-planner", run["id"], run["commit"], self.ws.undo_status("pantry-planner", run["id"])["tree"])
         self.assertEqual(GitRepo(self.root / "pantry-planner").head("main"), run["commit"])
 
     def test_undo_says_what_is_in_the_way(self):

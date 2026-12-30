@@ -7,6 +7,8 @@ would be a mixture nobody checked, and the reason says what is in the way.
 No check, review or approval is used again, so an edited project setting does not stand in the way. The project, the
 branch and the exact trees must be the recorded ones.
 """
+import json
+
 from .core import Record, Stop, load, lock, now
 from . import behaviors
 
@@ -36,7 +38,8 @@ def settle(engine, key):
     directory = engine._run_directory(key)
     try:
         repo = engine.repository(engine.cfg.repo)
-        if repo.output("merge-base", begun["commit"], begun["branch"], ok=(0, 1, 128)) != begun["commit"]:
+        if (repo.output("merge-base", begun["commit"], begun["branch"], ok=(0, 1, 128)) != begun["commit"]
+                or repo.output("rev-parse", "--verify", "-q", begun["commit"] + "^", ok=(0, 1)) != begun["previous"]):
             return state
         with lock(directory / "run.lock"):
             return _finish(engine, key, recorded(engine, key), _folder(engine, repo))
@@ -86,6 +89,21 @@ def in_history(engine, change):
     return False
 
 
+def _accepted_onto(engine, key, commit):
+    """The commit the branch had when this one was accepted, as the run's own list of events says, or ""."""
+    found = ""
+    try:
+        with (engine._run_directory(key) / "events.jsonl").open(encoding="utf-8") as stream:
+            for line in stream:
+                if '"accepted"' in line:
+                    event = json.loads(line)
+                    if event.get("stage") == "accepted" and event.get("commit") == commit:
+                        found = str(event.get("previous"))
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return found
+
+
 def _in_the_way(repo, head, previous):
     """A path that would come back and that the folder has already, although Git does not count it as a change."""
     for name in repo.names("diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", head, previous):
@@ -106,7 +124,7 @@ def status(engine, key, *, include_diff=False):
         return dict(report, reason="This change was undone before")
     if state.get("status") != "ready" or acceptance.get("status") != "accepted" or acceptance.get("commit") != state.get("commit"):
         return dict(report, reason="Only an accepted change can be undone")
-    ref, commit, previous = acceptance["branch"], acceptance["commit"], acceptance["previous"]
+    ref, commit, previous = acceptance["branch"], acceptance["commit"], str(acceptance.get("previous"))
     if engine.cfg.base not in (ref, ref.replace("refs/heads/", "", 1)):
         return dict(report, reason="This change was accepted into another branch than the project uses now")
     try:
@@ -115,6 +133,9 @@ def status(engine, key, *, include_diff=False):
         report.update(branch=ref, head=head, commit=commit, previous=previous)
         if not all((head, *trees)) or trees[1] != state.get("candidate_tree"):
             return dict(report, reason="The project's history no longer holds this change as it was accepted")
+        # Written down twice when it was accepted, and Accept only moves the branch forward.
+        if previous != _accepted_onto(engine, key, commit) or previous == commit or repo.output("merge-base", previous, commit, ok=(0, 1)) != previous:
+            return dict(report, reason="The record of what the project was before this change no longer fits its history")
         if repo.output("merge-base", commit, head, ok=(0, 1)) != commit:
             return dict(report, reason="The project no longer contains this change")
         if trees[0] != trees[1]:
@@ -143,15 +164,15 @@ def status(engine, key, *, include_diff=False):
     return report
 
 
-def undo(engine, key, head):
-    """Undo an accepted change. head: the commit the person saw it would be undone on."""
+def undo(engine, key, head, tree):
+    """Undo an accepted change. head and tree: the commit the person saw it would be undone on, and what would come back."""
     settle(engine, key)
     directory = engine._run_directory(key)
     with lock(directory / "run.lock"):
         report = status(engine, key)
         if not report["possible"]:
             raise Stop(report["reason"])
-        if report["head"] != head:
+        if (report["head"], report["tree"]) != (head, tree):
             raise Stop("The project changed since this was shown. Look at it again before undoing")
         state, repo = recorded(engine, key), engine.repository(engine.cfg.repo)
         title = " ".join((state.get("commit_message") or state.get("request") or key).split("\n")[0].split())[:60]
