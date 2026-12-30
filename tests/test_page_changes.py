@@ -198,6 +198,23 @@ class Sorting(unittest.TestCase):
         load = "rows = store.load()\n"
         self.assertTrue(self.between(button.format("") + load + f"st.caption({text})\n", button.format(f", help={text}") + load))
 
+    def test_only_a_text_that_says_when_moves_with_its_value(self):
+        """A number may be in any other text, also one that is used only there (Dot's case)."""
+        load = "trees, rejected = store.load()\n"
+        button = 'if st.button("Refresh"{}):\n    store.reload()\n'
+        for text in ("{rejected} rejected trees", "Rejected trees {rejected}", "Last count {rejected}", "Updated trees: {rejected}", "{rejected} trees checked",
+                     "Last refresh {trees} of {rejected}", "Last refresh {rejected} trees", "As of today {rejected}", "Last import {rejected}", "Signed in as {rejected}"):
+            with self.subTest(text):
+                said = f'st.caption(f"{text}")\n'
+                self.assertTrue(self.between(load + 'st.metric("All", trees)\n' + said, load + said + 'st.metric("All", trees)\n'))
+                self.assertTrue(self.between(load + button.format("") + said, load + button.format(f', help=f"{text}"')))
+                self.assertFalse(self.between(load + button.format("") + said, load + button.format(', type="primary"') + said))
+        for text in ("Last refresh {rejected}", "Last checked: {rejected}", "Updated at {rejected}", "Last updated on {rejected}.", "Imported on {rejected}"):
+            with self.subTest(text):
+                said = f'st.caption(f"{text}")\n'
+                self.assertFalse(self.between(load + button.format("") + said, load + button.format(f', help=f"{text}"')))
+                self.assertFalse(self.between(load + button.format("") + said, load + said + button.format("")))
+
     def test_words_exchanged_between_cases_are_logic(self):
         said = 'def done():\n    st.caption("Saved")\ndef failed():\n    st.caption("Failed")\nif store.save():\n    done()\nelse:\n    failed()\n'
         tries = "".join(f'try:\n    store.{name}()\nexcept OSError:\n    st.error("{name} failed")\n' for name in ("load", "save"))

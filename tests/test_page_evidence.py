@@ -14,7 +14,7 @@ from unittest.mock import patch
 from rockflow import page_changes
 from rockflow.core import Stop, load, save
 
-from test_layout_and_additive import ADDED, Board, DRIVER, EXISTING, Model, added, approval, edit
+from test_layout_and_additive import ADDED, Board, DRIVER, EXISTING, Model, SOURCE, added, approval, edit
 
 STUB = '''"""A stand-in for the few Streamlit calls the orchard page makes."""
 shown = []
@@ -634,6 +634,39 @@ class RealStreamlit(PageChange):
         self.assertEqual((row["baseline"]["displayed"], row["candidate"]["displayed"]), ("", "Last refresh 10:40"))
         self.assertEqual(run["proof_of_fix"]["reason_code"], "ui_check_reviewed")
         self.assert_accepted(run, SCRIPT_MOVED)
+
+    def test_a_count_that_moves_needs_the_ordinary_proof_opened_or_not(self):
+        """The count is used in this caption alone, and the words beside it would let anybody read it. It is held all the same."""
+        page = SCRIPT.replace("trees = store.load()", "trees, rejected = store.load()").replace(
+            'st.table(trees)\n', 'st.metric("All", trees)\nst.caption(f"{rejected} rejected trees")\n')
+        moved = page.replace('st.metric("All", trees)\nst.caption(f"{rejected} rejected trees")\n', 'st.caption(f"{rejected} rejected trees")\nst.metric("All", trees)\n')
+        self.assertNotEqual(page, moved)
+        opened = '''from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from streamlit.testing.v1 import AppTest
+
+import store
+
+
+class Order(unittest.TestCase):
+    def test_the_count_stands_first(self):
+        with patch.object(store, "load", return_value=(2, 0)), patch.object(store, "checked_at", return_value="10:40"):
+            page = AppTest.from_file(str(Path("board.py").resolve()), default_timeout=30).run()
+        kinds = [part.type for part in page.main if part.type in ("metric", "caption")]
+        self.assertEqual(kinds[-2:], ["caption", "metric"])
+'''
+        unopened = opened.replace("    def test_the_count", '    @unittest.skip("no page driver on this host")\n    def test_the_count')
+        for check in (opened, unopened):
+            with self.subTest(skipped=check is unopened):
+                self.setUp()
+                (self.repo.root / SOURCE).write_text(page)
+                self.repo.git("commit", "-qam", "Show how many trees were rejected")
+                self.base = self.repo.head("main")
+                run = self.ask([edit(page, moved), added(check)], [], request="Show the rejected trees caption above the All metric.")
+                self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"], run.get("proof_of_fix"))
+                self.assertEqual(self.repo.head("main"), self.base)
 
 
 for _name in [name for name in dir(PageChange) if name.startswith("test_")]:

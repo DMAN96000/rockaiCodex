@@ -7,7 +7,7 @@ keeps every rule of proof it had.
 
 Every step of the page's program must be the same, in the same order. Only this may differ: a button's name, tooltip and
 look; the place of a button, or of an input whose name tells it apart, under the same words; the place of a caption that
-says itself what its value is, also in a button's tooltip; new columns or containers for these; and in a style sheet the
+says when something happened (_WHEN), also in a button's tooltip; new columns or containers for these; and in a style sheet the
 values of _STYLES, while the text can still be read. New test files count as nothing only while no part of the program could
 read them. That a check opened the page does not widen this: it shows that something changed, not all that did.
 """
@@ -37,6 +37,9 @@ _INPUTS = frozenset("checkbox toggle radio selectbox multiselect slider select_s
 _BUTTONS = frozenset("button download_button form_submit_button".split())
 _LINK = re.compile(r"\]\s*[\[(:]|://|www\.|<|@|javascript:|&#", re.I)
 # Arguments that change only how something looks. Any other argument belongs to the program.
+# Words that say when something happened. Any other value may be a number, and nothing in the source tells them apart.
+_WHEN = re.compile(r"(?:last|latest) (?:refresh|update|check|load|sync|sav)(?:e?d|e|ing)?(?: (?:at|on))?|(?:last )?(?:refreshed|updated|checked|loaded|synced|"
+                   r"saved|imported) (?:at|on)")
 _LOOKS = frozenset("use_container_width divider gap border vertical_alignment".split())
 _CALLS = frozenset("len str round int float".split())
 _METHODS = frozenset("strftime isoformat upper lower title strip".split())
@@ -231,8 +234,11 @@ class _Page:
         self.shown.append((kind, where, ast.dump(node), frozenset({kind, *words})))
 
     def _saying(self, node, path, line, where=None):
-        """Keep a text that says itself what its value is, when it can be shown at another moment and still be the same."""
-        if not isinstance(node, ast.JoinedStr) or not any(isinstance(part, ast.FormattedValue) for part in node.values):
+        """Keep a text that says when something happened, with its one value last, when it can be shown elsewhere and still be the same."""
+        if not isinstance(node, ast.JoinedStr) or [isinstance(part, ast.FormattedValue) for part in node.values][:3] not in ([False, True], [False, True, False]):
+            return False
+        if len(node.values) > 2 and str(node.values[2].value).strip() not in ("", ".") or len(node.values) > 3 or not _WHEN.fullmatch(
+                " ".join(str(node.values[0].value).lower().replace(":", " ").split())):
             return False
         fixed = " ".join(str(part.value) for part in node.values if isinstance(part, ast.Constant))
         kept = [part for part in ast.walk(node) if isinstance(part, ast.Attribute) and self._session(part)]

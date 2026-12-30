@@ -2935,6 +2935,13 @@ class Engine:
         if contract.overlength(published):
             raise Stop(contract.WORK_TOO_LONG, category="unsupported")
 
+    def _accept_within_limits(self, trigger):
+        """The same for a change that an earlier version already made ready: it and what stands on it are not accepted."""
+        try:
+            self._within_limits(trigger.get("prior_analysis"))
+        except Stop as exc:
+            raise Stop(str(exc) + " Its patch, branch and record stay as they are.", category="unsupported") from exc
+
     def _usable(self, prior):
         """The targets of the option a candidate saved (see items.check_selected), when work may still go on from its answer."""
         targets = contract.check_selected(prior)
@@ -3400,6 +3407,7 @@ class Engine:
         permitted = {state["base"]}
         items = {item["test"]: item for item in ui_observations.pending_items(state)}
         previous = state.get("trigger") or {}
+        self._accept_within_limits(previous)
         while previous.get("prior_change"):
             parent = self.status(previous["prior_change"]["id"])
             self._check_proof_policy(parent)
@@ -3408,6 +3416,7 @@ class Engine:
             for item in ui_observations.pending_items(parent):
                 items.setdefault(item["test"], dict(item, earlier=parent["id"]))
             previous = parent.get("trigger") or {}
+            self._accept_within_limits(previous)
         if not items:
             return permitted, None
         owed = dict(status="needed", items=list(items.values()), tree=state.get("candidate_tree"),
