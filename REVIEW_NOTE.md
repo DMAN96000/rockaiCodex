@@ -1,11 +1,33 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `14ebf7869818546dfee103e5a0da93176a5cfcdc`, tree `5a0475db9275ff8101316c9a0d3adfb12a635930`. The code is `6a9129bd32d63a083d23ff7eaa64723954b2756b`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `208fe9c6d314c00c9400da28f9fda571dc241303`, tree `d7ab6bf1db29e9a585c9b488321eec1e3311147f`. The code is `3ee393d49269ae131578160d023cac3d70f2aa82`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: waiting for review.** `4dfc78e`, the version before, was held with two follow-ups (comment 8201653492), both fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
+- **Status: waiting for review.** `14ebf78`, the version before, was held for one gap (comment 8205140364), fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `14ebf78`: the wording you found, requests taken for questions, and the order of the projects
+
+This answers your comment 8205140364. `14ebf78` itself is unchanged. `run_checks_after_yes` and `review_before_first_run` stay **off**.
+
+| Before, on `14ebf78` | Now | Tests |
+| --- | --- | --- |
+| "Show expected behavior first." and "Before editing orders.py, show me the expected behavior." were not recognized: code was staged before any behavior was confirmed | both count, and so do further ordinary forms: lower case, as the end of a sentence, "before editing", another verb, a file without an extension. Negated, quoted and most page wording does not | `AskedToSee` in `tests/test_behavior_questions.py` |
+| The first sorting could take such a request for a question. It ended as an answer with nothing to say yes to | sorting is told that it asks for a change, and an answer is sent back once. If it comes again, the owner is asked what should change | the same |
+| The projects were listed as registered | by latest activity, on the board and in every menu. Those without any stay last. The order is made when a page is opened and then stays | `Pages` in `tests/test_project_board.py` |
+
+**What sorting still leaves an answer:** "Analysis only", in the request or in a reply; a message that asks or wants something explained, when sorting says so twice; a project with `ask_about_tests` off.
+No new way to write: a change that starts this way has every gate of any other change, and no code before the yes.
+
+**Limits.**
+
+- It is still read from words. Unusual wording can be missed. More wordings are recognized now, so one question too many is more likely than before.
+- A request with a screenshot is read-only feedback, as before, whatever its words are.
+- Activity is what the dashboard started: a message, its run or an acceptance. Work from the command line does not move a project.
+
+A reviewer without part in the change found eight points in it, two of high weight: a reply of "Analysis only" could be turned into a change, and the sorting rule also held where the project has these
+questions off. All but one are fixed, with tests. What stays: two page wordings that lead to one question too many. The fixes had no further review.
 
 ## Since `4dfc78e`: your two follow-ups, and less sent in long chats and corrections
 
@@ -350,8 +372,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2342 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2129 | 0 | 214 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2353 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2136 | 0 | 218 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
