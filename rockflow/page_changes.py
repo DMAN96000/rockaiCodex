@@ -768,7 +768,8 @@ class _Program:
         self.path, self.new = path, PurePosixPath(new)
         self.own = set(self.new.parts[:-1])
         self.names = {"tests", self.new.name, self.new.stem} | set(fresh)
-        self.beside = PurePosixPath(path).parent == self.new.parent or bool(fresh)
+        # Among other files, or with a folder that is new too, it shows in a listing of one folder. Below tests/ it does not.
+        self.beside = "tests" not in self.own or PurePosixPath(path).parent == self.new.parent or bool(fresh)
         self.reaches = self.mentions = self.asks = False
         self.loads = set()
         self.nodes = list(ast.walk(module))
@@ -784,7 +785,7 @@ class _Program:
                 self._import(node)
         # A name with one value in the whole module. Any other may stand for anything.
         self.bound = {name: value for name, value in self.bound.items() if count[name] == 1 and name not in self.modules and name not in self.origin}
-        self.known = {}
+        self.known, self.ups = {}, {}
         self._read()
 
     def _import(self, node):
@@ -852,7 +853,9 @@ class _Program:
 
     def _climbs(self, node, seen=()):
         """How many folders up this path goes from where it starts."""
-        up = 0
+        if id(node) in self.ups:
+            return self.ups[id(node)]
+        self.ups[id(node)], up = 99, 0  # Until it is read.
         for part in ast.walk(node):
             if isinstance(part, ast.Attribute) and part.attr == "parent" or isinstance(part, ast.Call) and _leaf(part.func) == "dirname":
                 up += 1
@@ -860,7 +863,8 @@ class _Program:
                 up += part.slice.value + 1 if isinstance(part.slice, ast.Constant) and isinstance(part.slice.value, int) and part.slice.value >= 0 else 99
             elif isinstance(part, ast.Name) and part.id in self.bound and part.id not in seen and len(seen) < 20:
                 up += self._climbs(self.bound[part.id], (*seen, part.id))
-        return up
+        self.ups[id(node)] = min(up, 99)
+        return self.ups[id(node)]
 
     def _away(self, node):
         """Whether this path is plainly in a folder that is none of the new module's: it names one, and nothing leads out of it."""
@@ -902,7 +906,7 @@ class _Program:
         used = {id(node.value) for node in self.nodes if isinstance(node, ast.Attribute)}
         used |= {id(node.args[0]) for node in self.nodes if isinstance(node, ast.Call) and _leaf(node.func) in ("getattr", "hasattr") and node.args}
         for node in self.nodes:
-            text = None if id(node) in docs else _said(node)
+            text = None if id(node) in docs else node.arg if isinstance(node, ast.keyword) else _said(node)
             if text and self._hit(text):
                 self.mentions = True
                 self.reaches = self.reaches or not re.search(r"\s", text) and bool(re.search(r"[/\\]|\.py\Z|\Atests\.\w", text))
@@ -962,7 +966,7 @@ class _Program:
             # Another program may go through the folders, or run the tests. Of those that do not, a few of Git's are known.
             self.reaches = self.reaches or not (len(said) == 2 and said[0] == "git" and said[1] in _QUIET_GIT and all(
                 _said(word) is not None and _QUIET_OPTION.fullmatch(_said(word)) for word in words))
-        elif kind == "chdir" and not self._path(given[0] if given else node)[1]:
+        elif kind == "chdir" and not (given and self._path(given[0]) == ((), True)):
             self.reaches = True  # What "." is from here on cannot be told.
         elif kind == "writepy" or kind in ("contents", "is_resource") and origin == "importlib" or kind == "main" and origin == "unittest" or kind == "add" and "tarfile" in self.loads and not any(map(self._away, node.args[:1])):
             self.reaches = True
@@ -1118,7 +1122,7 @@ def _within_reach(repo, old, new, tree, changed):
     if any("tests" in names for names in fresh.values()):  # The project's first such folder: its settings may list the name.
         for found in repo.git("grep", "-I", "-l", "-z", "-w", "-F", "-e", "tests", tree, ok=(0, 1)).decode("utf-8", "replace").split("\0"):
             found = found.partition(":")[2]
-            if PurePosixPath(found).suffix.lower() in (".json", ".yaml", ".yml", ".ini", ".cfg", ".toml", ".csv") and not found.startswith(".") and (
+            if PurePosixPath(found).suffix.lower() in (".json", ".yaml", ".yml", ".ini", ".cfg", ".toml", ".csv", ".txt") and not found.startswith(".") and (
                     PurePosixPath(found).name not in ("pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", "package.json")):
                 mentions = found
     while waiting:

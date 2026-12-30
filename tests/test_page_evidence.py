@@ -441,6 +441,7 @@ class Moved(unittest.TestCase):
                         "X = list((Path(__file__).resolve().parents[1] / 'orchard').rglob('*.py'))\n", "HERE = Path(__file__).parent\nX = list((HERE.parent / 'orchard').rglob('*.py'))\n",
                         "def go(d):\n    os.chdir(d)\ngo('tests')\nX = os.listdir('.')\n", "from importlib import resources\nX = list(resources.contents('orchard'))\n",
                         "import subprocess\ndef files(runner=subprocess):\n    return runner.check_output(['git', 'ls-files'])\n",
+                        "X = [d for d in dict(docs='Docs', tests='Tests') if os.path.isdir(d)]\n", "os.chdir('orchard')\nX = os.listdir('.')\n",
                         "import subprocess\nX = subprocess.run(['git', 'log', '-1', '-U0'])\n", "import zipfile\nX = zipfile.PyZipFile('a.zip', 'w').writepy('.')\n"):
             with self.subTest(program):
                 self.assertIn("could find", logic(head + program))
@@ -459,6 +460,11 @@ class Moved(unittest.TestCase):
         for more in ({"pages/2_Load_test.py": seen}, {"store.py": "import streamlit as st\nX = st.Page('ab_test.py')\n", "ab_test.py": seen + "def test_statistic(a, b):\n    return a\n"}, {"store.py": "import importlib\nX = importlib.import_module('ab_test')\n", "ab_test.py": "import unittest\n" + seen}):
             with self.subTest(more=more):
                 self.assertIn("could find", logic("", more=more))
+        for program in ('X = os.listdir()\n', 'X = os.listdir(".")\n', 'X = glob.glob("*.py")\n', 'X = list(Path(".").glob("*.py"))\n',
+                        "X = list(Path(__file__).resolve().parent.parent.glob('*.py'))\n"):
+            with self.subTest(beside=program):  # The tests stand among the project's own files, and the program in a package.
+                self.assertIn("could find", logic("", new="test_new.py", more={"test_board.py": "import unittest\n", "orchard/scan.py": head + program}))
+        self.assertEqual(logic("", new="test_new.py", more={"test_board.py": "import unittest\n", "orchard/scan.py": head + 'X = list(Path("data").glob("*"))\n'}), "")
         for more, new, program in (({}, "checks/tests/test_new.py", 'X = os.listdir(".")\n'),
                                    ({"orchard/__init__.py": ""}, "orchard/tests/test_new.py", 'X = glob.glob("orchard/**/*.py", recursive=True)\n'),
                                    ({"orchard/__init__.py": ""}, "orchard/tests/test_new.py", "import orchard\nX = list(pkgutil.iter_modules(orchard.__path__))\n"),
