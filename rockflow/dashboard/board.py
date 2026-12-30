@@ -308,6 +308,17 @@ def _stamp(path):
         return None
 
 
+def recent(projects, conversations, jobs):
+    """The projects with the latest activity first: one that works now, then by its latest message, run or acceptance. Those without
+    any stay last, in the order they are registered in. An empty chat is no activity, and neither is one in the trash."""
+    latest = {}
+    for entry in conversations:
+        if entry.get("turns") or entry.get("runs"):
+            latest[entry["project"]] = max(latest.get(entry["project"], ""), str(entry.get("updated", "")))
+    working = {job["project"] for job in jobs}
+    return sorted(projects, key=lambda item: (item["id"] in working, latest.get(item["id"], "")), reverse=True)
+
+
 class Reader:
     """Reads what the board needs, and reads a conversation again only when one of its records changed.
 

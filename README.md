@@ -219,7 +219,8 @@ off. The page uses system fonts and made no requests beyond the local server in
 testing. Keep the address local: the dashboard has no sign-in and can move the
 target branch.
 
-The first page is the **project board**. Its headline counts what needs you and what runs. Each
+The first page is the **project board**. Its headline counts what needs you and what runs. The
+projects with the latest activity come first, there and in the menus, and keep their places while a page is open. Each
 project has a card with its state, its present task, a bar with five parts (Plan, Change, Checks,
 Review, Ready) and one line on what is happening. **Open** opens the project; a finished change has
 **Open to review** instead. Accepting happens only inside the project. **Finished earlier** lists what

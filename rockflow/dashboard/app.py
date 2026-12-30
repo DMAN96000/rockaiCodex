@@ -156,6 +156,7 @@ def open_board():
     leave_attach()
     close_accept()
     S["project"] = None
+    S.pop("project_order", None)
     S.pop("conversation", None)
     S.update(sheet=None, detail=None, view=None, project_form=None, model_form=None)
 
@@ -492,7 +493,6 @@ def main():
                 st.button("Add a project", key="first-project", type="primary", on_click=open_settings)
         st.stop()
     ids = [p["id"] for p in projects]
-    ready = [p["id"] for p in projects if not p["error"]]
     if "project" not in S and "chat" in st.query_params:  # A page that reopened itself after a restart.
         found = next((c for p in ids for c in ws.conversations(p) if c["id"] == st.query_params["chat"]), None)
         if found:
@@ -500,6 +500,13 @@ def main():
         st.query_params.clear()
     if S.get("project") not in ids:
         S["project"] = None  # The board is the first page.
+    kept = S.get("project_order")
+    if not kept or kept[0] != S["project"] or set(kept[1]) != set(ids):
+        # Sorted when a page is opened, and then left: nothing moves under the pointer when something ends meanwhile.
+        kept = S["project_order"] = (S["project"], [p["id"] for p in board.recent(projects, ws.conversations(trashed=False), RUNNER.jobs())])
+    projects.sort(key=lambda item: kept[1].index(item["id"]))
+    ids = [p["id"] for p in projects]
+    ready = [p["id"] for p in projects if not p["error"]]
     if S.get("board_project") not in ready:
         S["board_project"] = None
     if len(ids) == 1:

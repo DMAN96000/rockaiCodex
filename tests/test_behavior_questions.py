@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -278,6 +279,88 @@ class AskedToSee(Asked):
         self.assertEqual(run["status"], "ready", run.get("error"))
         self.assertEqual(self.model.calls.count("implement"), 1)
 
+    def test_other_ordinary_ways_to_ask_for_it_are_held_to_as_well(self):
+        for number, words in enumerate(("Rename the total's argument. Show expected behavior first.",
+                                        "Rename the total's argument. Before editing orders.py, show me the expected behavior.",
+                                        REQUEST + " Show expected behavior first.")):
+            with self.subTest(words):
+                self.chat = self.ws.create_conversation("shop")["id"]
+                run = self.say(words, Asker([self.RENAMED], rows=[]))
+                self.assertNotIn("implement", self.model.calls)
+                self.assertEqual((run["status"], run.get("attempts")), ("blocked", []))
+                self.assertIn("asked to see the expected behavior", run["error"])
+
+    def routed(self, words, *replies):
+        """What the routing call answers, in order. The rest is as scripted."""
+        asker = Asker([self.RENAMED], rows=[self.SAME])
+        usual, left, self.routing = asker.complete, list(replies), []
+
+        def complete(role, system, ctx):
+            if role == "intake":
+                self.routing.append(ctx)
+                return left.pop(0) if len(left) > 1 else dict(left[0])
+            return usual(role, system, ctx)
+
+        asker.complete = complete
+        self.chat = self.ws.create_conversation("shop")["id"]
+        return self.say(words, asker)
+
+    def test_such_a_request_is_not_answered_as_a_question(self):
+        """An answer with an option to discuss would leave nothing to say yes to."""
+        analysis, change = {"action": "analysis"}, {"action": "change", "target": "shop"}
+        for words in ("Rename the total's argument. Show me the expected behavior before coding.",
+                      "Rename the total's argument. Show expected behavior first.",
+                      "Can you rename the total's argument? Show me the expected behavior before coding."):
+            with self.subTest(words):
+                run = self.routed(words, analysis, change)
+                self.assertIn("asks for a change", self.routing[1]["response_error"])
+                self.assertIn("behavior_review", run, run.get("error"))
+                self.assertNotIn("implement", self.model.calls)
+        self.assertIn("test_review_tree", self.say("yes"))
+
+    def test_a_reply_that_asks_for_no_change_is_kept(self):
+        ask, analysis, change = {"question": "Which total?"}, {"action": "analysis"}, {"action": "change", "target": "shop"}
+        self.routed("Rename the total's argument. Show me the expected behavior before coding.", ask, analysis, change)
+        self.say("Analysis only.")
+        self.assertNotIn("plan", [role for role, _ in self.model.asked])
+        self.assertIn("analysis", [role for role, _ in self.model.asked])
+        self.routed("How is the total computed? Show me examples first.", ask, analysis)
+        self.say("The order total.")
+        self.assertIn("analysis", [role for role, _ in self.model.asked])
+
+    def test_without_such_questions_in_the_project_an_answer_stays_an_answer(self):
+        self.configure(ask_about_tests=False)
+        self.routed("Rename the total's argument. Show me the expected behavior before coding.", {"action": "analysis"}, {"action": "change", "target": "shop"})
+        self.assertNotIn("preview_requested", str(self.routing))
+        self.assertNotIn("implement", self.model.calls)
+
+    def test_long_text_is_read_quickly(self):
+        for words in ("do not code until ", "do not code until show ", "before editing ", "show expected ", "and first show the expected behavior "):
+            started = time.monotonic()
+            behaviors.previewed(words * (20000 // len(words)))
+            self.assertLess(time.monotonic() - started, 5, words)
+
+    def test_routing_says_that_seeing_it_first_is_part_of_the_change(self):
+        self.routed("Rename the total's argument. Show me the expected behavior before coding.", {"action": "change", "target": "shop"})
+        self.assertIn("before any edit", self.routing[0]["preview_requested"])
+        self.routed("Rename the total's argument.", {"action": "change", "target": "shop"})
+        self.assertNotIn("preview_requested", self.routing[0])
+
+    def test_a_clear_request_never_ends_as_an_answer_and_a_real_question_still_can(self):
+        run = self.routed("Rename the total's argument. Show me the expected behavior before coding.", {"action": "analysis"})
+        self.assertIn("What should change?", run["question"])
+        self.assertNotIn("analysis", [role for role, _ in self.model.asked])
+        self.assertNotIn("implement", self.model.calls)
+        self.routed("How is the total computed? Show me examples first.", {"action": "analysis"})
+        self.assertEqual(len(self.routing), 2)  # It is asked once whether a change was meant.
+        self.assertIn("analysis", [role for role, _ in self.model.asked])
+        for words in ("Explain how the total is computed. Show me examples first.", "List the bugs in orders.py. Show expected behavior first."):
+            self.routed(words, {"action": "analysis"})
+            self.assertIn("analysis", [role for role, _ in self.model.asked], words)
+        self.routed("Analysis only. Show me the expected behavior before coding.", {"action": "change", "target": "shop"})
+        self.assertNotIn("preview_requested", str(self.routing))  # Only asked about guidance.
+        self.assertNotIn("implement", self.model.calls)
+
     def test_a_test_that_was_planned_is_still_required(self):
         self.configure(corrections=0)
         run = self.say(self.WANTED, Asker([FIX], rows=[FREE], paths=["orders.py", "tests/test_limit.py"]))
@@ -325,7 +408,19 @@ class AskedToSee(Asked):
                       "I'd like to see the expected behavior before you code.", "Do not code until I have confirmed the expected behavior.",
                       "Do not code yet please show me the expected behavior first.", "Show the expected behavior prior to coding.",
                       "Before coding, show me how it should behave.", "Show me the expected behavior, e.g. for 50, before coding.",
-                      "Show me the expected\nbehavior before coding.", "Show expected behavior. Then code."):
+                      "Show me the expected\nbehavior before coding.", "Show expected behavior. Then code.",
+                      "Show expected behavior first.", "First, show the expected behavior.", "But show the intended results first!",
+                      "Show what should happen first.", "Fix the rounding, but show the expected behavior first.",
+                      "Show the expected behavior first, then fix the rounding.", "show expected behavior first.",
+                      "Rename it, show expected behavior first.", "Rename it; show expected behavior first", "Rename it (show expected behavior first).",
+                      "Rename it, but first show the expected behavior.", "OK, show expected behavior first.", "Show expected behavior first; don't code yet.",
+                      "Show expected behavior first and wait for my ok.", "Show expected behavior first?", "Show expected output first.",
+                      "Before editing, show me the expected behavior.", "Show expected behavior before editing.", "Show expected behavior before any changes.",
+                      "Before fixing orders.py, show the expected behavior.", "Before writing to orders.py, show me the expected behavior.",
+                      "Before editing Dockerfile, show the expected behavior.", "Before editing src\\orders.py, show the expected behavior.",
+                      "Before editing **orders.py**, show me the expected behavior.", "Show expected behavior before making the change.", "Before editing orders.py, show me the expected behavior.",
+                      "Before editing `shop/orders.py`, show the expected behavior.", "Show the expected behavior before you modify the file orders.py.",
+                      "Before changing orders.py and page.py, tell me what should happen.", "Before updating the code, show expected behavior."):
             self.assertTrue(behaviors.previewed(REQUEST + " " + words), words)
         for words in ("", "Do not show the expected behavior before coding.", "Don't show me what will happen first, just do it.",
                       "Before you change anything, do not show me the expected behavior.",
@@ -334,7 +429,12 @@ class AskedToSee(Asked):
                       "Give the expected result first in the error message.", "Confirm the new results before writing them to the file.",
                       "In the diff table, show the expected results before the change column.",
                       "The confirm dialog must explain what will happen before changing the plan.",
-                      "Before the change is saved, show the new results in the preview."):
+                      "Before the change is saved, show the new results in the preview.",
+                      "Do not show expected behavior first.", "Show the expected results first and the actual results second in the report.",
+                      "The label is “Show expected behavior first.”", "Name the button `Show expected behavior first`.",
+                      "On the page, show the expected results first.", "Show new results first.", "Show the planned scenarios first, then the finished ones.",
+                      "Fix the rounding and do not show the expected behavior first.", "Before editing a row, show the expected results in a hint.",
+                       "Before editing orders.py, do not show me the expected behavior."):
             self.assertFalse(behaviors.previewed(REQUEST + " " + words), words)
 
 

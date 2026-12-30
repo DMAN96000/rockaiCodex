@@ -92,6 +92,10 @@ def confirm_question(examples):
             "your clarification, and these examples alone then no longer verify it.")
 
 
+PREVIEW = ("The operator asks to see the expected behavior first, so this asks for a change: RockFlow shows that behavior and "
+           "waits for a yes before any edit.")
+
+
 def analysis_only(message):
     """The operator explicitly asked for an assessment and no changes; intake is not consulted."""
     return contract.held(message)
@@ -260,6 +264,11 @@ def route(engine, record, assessment):
         "previous_change": state.get("previous_change"),
         "assessment_request": assessment["request"] if same_project else None,
     }
+    words = [state["message"], *(answer["answer"] for answer in state["answers"])]
+    # Only where the project has such questions asked: elsewhere a change would start without one. A hold is never talked out of.
+    preview = engine.cfg.ask_about_tests and any(map(behaviors.previewed, words)) and not any(map(contract.held, words))
+    if preview:
+        context["preview_requested"] = PREVIEW
     if same_project and specialist.recorded(assessment):  # So a follow-up can be chosen for in the light of it.
         context["assessment_guidance"] = specialist.recorded(assessment)
     # "Implement option 2" selects displayed item 2, deterministically. The latest message or answer that names an
@@ -309,6 +318,8 @@ def route(engine, record, assessment):
     elif pressed is not None:
         raise contract.selection_stop("That button belongs to an answer without published options.")
 
+    asked = []
+
     def validate(reply):
         # Specialist guidance is optional and never part of routing: it is taken out before the strict checks,
         # only registry names survive, and it is kept for an analysis alone.
@@ -349,6 +360,11 @@ def route(engine, record, assessment):
             if implement:  # "Implement option 2" is not answered by an analysis in its place.
                 raise Stop(f"Honor the operator's explicit recommendation number: return followup with recommendation "
                            f"{number}, or a question.")
+            if preview and not asked:  # An answer has nothing to say yes to.
+                asked.append(True)
+                raise Stop(PREVIEW + " Return change, followup or revise, or a question if it is unclear what to change.")
+            if preview and not any(map(behaviors.asks, words)):  # The same again. Only a message that asks something may be a question.
+                return {"question": "What should change? I will show you the expected behavior first, and write nothing before your yes."}
             # The operator's own wording comes first, then the names this reply chose (an empty list is a
             # choice of none), and only a reply without a list leaves it to the narrow keyword.
             reply["guidance"] = specialist.decide(state["message"], nominated=named)

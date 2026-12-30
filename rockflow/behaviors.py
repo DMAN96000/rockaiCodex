@@ -208,34 +208,69 @@ def joined(rows, kept):
 
 # "Show me the expected behavior before coding." Read one sentence at a time. What the program itself is to show, and when, is not that.
 _KIND = r"(?:expected|intended|desired|correct|proposed|planned|user-visible|resulting)"
-_OUTCOME = (rf"(?:{_KIND}\s+(?:behaviou?rs?|outcomes?|results?|scenarios?|examples?|inputs?\s+and\s+outputs?)|(?:behaviou?rs?|scenarios)\b|(?:a\s+few\s+)?examples\b"
+_OUTCOME = (rf"(?:{_KIND}\s+(?:behaviou?rs?|outcomes?|results?|outputs?|scenarios?|examples?|inputs?\s+and\s+outputs?)|(?:behaviou?rs?|scenarios)\b|(?:a\s+few\s+)?examples\b"
             r"|what\s+(?:should|will|would|is\s+(?:expected|supposed)\s+to)\s+happen|how\s+(?:it|this|that)\s+(?:should|will|would)\s+(?:behave|work)|what\s+you\s+expect)")
 _TO = r"(?:\s+(?:me|us|to\s+me|with\s+me))?"
 _SHOW = (r"(?:show|tell|give|list|describe|present|preview|propose|state|summari[sz]e|explain|confirm|verify|ask|write\s+(?:down|out)|walk"
          r"|let\s+me\s+(?:see|check|review|confirm|approve)|i(?:['’]d|\s+would)\s+like\s+to\s+(?:see|check|review|confirm|approve)|i\s+(?:want|need)\s+to\s+(?:see|check|review|confirm|approve))")
 _ASKS = re.compile(rf"(?P<verb>\b{_SHOW})(?P<me>{_TO})(?:\s+(?!not\b)[\w-]+,?){{0,4}}?\s+{_OUTCOME}", re.I)
-_CODING = (r"(?:(?:you|we|rockflow)\s+(?:(?:actually|even|start\s+to)\s+)?(?:code|implement|edit|write|build|begin|start|proceed|do|make|touch|change)\b(?!\s+the\s+(?!code\b|files?\b|implementation\b))"
+_EDITING = r"(?:cod|writ|touch|chang|edit|mak|modify|updat|fix|refactor|rewrit|implement|build)(?:e|ing)?"
+_CODING = (r"(?:(?:you|we|rockflow)\s+(?:(?:actually|even|start\s+to)\s+)?(?:code|implement|edit|write|build|begin|start|proceed|do|make|touch|change|fix|refactor|rewrite)\b"
+           r"(?!\s+the\s+(?!code\b|files?\b|implementation\b))"
            r"|(?:the\s+|any\s+|you\s+)?(?:coding|implementation|implementing|code|edits)\b(?!\s+(?:is|are|section|block|column|step)\b)"
-           r"|(?:start(?:ing)?\s+)?(?:writing|touching|changing|editing|making)\s+(?:any\s+|the\s+)?(?:code|files?|anything|edits|changes)\b)")
+           rf"|(?:start(?:ing)?\s+)?{_EDITING}\s+(?:any\s+|the\s+)?(?:code|files?|anything|edits|changes)\b"
+           rf"|(?:{_EDITING}|(?:any\s+)?changes?|anything(?:\s+else)?)\s*(?=[,.;:!?)]|$)"  # "Before editing, show me …"
+           rf"|(?:(?:you|we|rockflow)\s+)?{_EDITING}\s+(?:to\s+|in\s+)?(?:the\s+)?(?:file\s+)?(?:(?:[\w.-]+[\\/])*[\w-]*\.(?!g\b)[a-z]\w{{0,7}}|(?:docker|make)file|readme)\b)")
 _BEFORE = re.compile(rf"\b(?:before|prior\s+to)\s+(?:any\s+|you\s+start\s+|starting\s+)?{_CODING}", re.I)
-_NO_CODE = re.compile(rf"\b(?:do\s+not|don['’]?t|never|no)\s+(?:\w+\s+){{0,2}}?(?:cod(?:e|ing)|implement\w*|edit\w*|writ(?:e|ing)|chang(?:e|ing)|start\w*|begin|touch)\b.*?"
-                      rf"\b(?:until|before|unless|without)\b.*?\b(?:confirm|approv|agree|show|seen?\b|told|tell)\w*.*?{_OUTCOME}", re.I)
+# "Do not code until I have confirmed the expected behavior.": these, in this order.
+_NO_CODE = tuple(re.compile(part, re.I) for part in (
+    r"\b(?:do\s+not|don['’]?t|never|no)\s+(?:\w+\s+){0,2}?(?:cod(?:e|ing)|implement\w*|edit\w*|writ(?:e|ing)|chang(?:e|ing)|start\w*|begin|touch)\b",
+    r"\b(?:until|before|unless|without)\b", r"\b(?:confirm|approv|agree|show|seen?\b|told|tell)\w*", _OUTCOME))
 _THEN = re.compile(rf"(?:\b{_SHOW}{_TO}\s+)?(?:the\s+)?{_OUTCOME}(?:\s+first)?[\s,.;:]+(?:and\s+)?(?:only\s+)?then\s+(?:you\s+(?:can\s+|may\s+)?)?(?:start\s+)?(?:code|coding|implement\w*)\b", re.I)
+# "Show expected behavior first." as its whole sentence. With anything after it, it may be about what a page shows.
+_PLAIN = rf"{_SHOW}{_TO}\s+(?:the\s+)?{_OUTCOME}"
+_CHANGE = r"(?:making\s+)?(?:the|this|that|any)\s+change"
+_LEAD = r"(?:(?:and|but|also|please|just|always|ok|okay|yes|so|now)[\s,]+)*"
+_FIRST = re.compile(rf"{_LEAD}(?:first[\s,]+(?:please\s+)?{_PLAIN}|(?:{_PLAIN}|{_KIND}\s+behaviou?rs?)[\s,]+first"
+                    rf"|{_PLAIN}\s+before\s+{_CHANGE}|before\s+{_CHANGE}[\s,:]+(?:please\s+)?{_PLAIN})(?:[\s,]+please)?[.!?]*", re.I)
+# The expected behavior itself is seldom what a page shows, so for that a part of a sentence is enough.
+_BEHAVIOR = rf"{_SHOW}{_TO}\s+(?:the\s+)?{_KIND}\s+behaviou?rs?"
+_PART = re.compile(rf"(?:^|[,;:(–—-]\s*|\b(?:and|but)\s+){_LEAD}(?:first[\s,]+(?:please\s+)?{_BEHAVIOR}|{_BEHAVIOR}[\s,]+first)(?=\s*(?:$|[.,;:!?)–—-]|(?:and|then|before|please|so)\b))", re.I)
+_FILE = re.compile(r"[`\"'“‘]((?:[\w.-]+[\\/])*(?:[\w-]*\.[a-z]\w{0,7}|\w+file))[`\"'”’]", re.I)
+_SENTENCES = re.compile(r"(?<=[.?!])(?<!\be\.g\.)(?<!\bi\.e\.)[\"”'’)]*\s+|\n\s*(?:\n|[-*•]|\d+[.)])\s*", re.I)
+_QUESTION = re.compile(r"(?:(?:please|just|only|first|ok|okay)[\s,]+)*(?:explain|describe|list|summari[sz]e|investigate|analy[sz]e|review|compare|find\s+out|trace|assess|tell|why|how|what|where|which|who|when|is|are|does|do\s+(?:we|you|they))\b", re.I)
 _REFUSED = re.compile(r"(?:\b(?:do\s+not|don['’]?t|never|not|without|no\s+need\s+to|need\s+not|needn['’]?t|skip|instead\s+of|rather\s+than)\s+(?:(?:have|need|bother|want)\s+(?:you\s+)?(?:to\s+)?|to\s+|just\s+|even\s+)?)$", re.I)
+
+
+def _in_order(patterns, words):
+    at = 0
+    for pattern in patterns:
+        found = pattern.search(words, at)
+        if not found:
+            return False
+        at = found.end()
+    return True
+
+
+def asks(request):
+    """Whether any sentence of it, but for one that only asks to see the behavior first, wants something answered or explained."""
+    return any(("?" in sentence or _QUESTION.match(sentence.strip())) and not previewed(sentence)
+               for sentence in _SENTENCES.split(request) if sentence.strip())
 
 
 def previewed(request):
     """Whether these words ask to see the expected behavior before any code. Quoted or refused words do not."""
     if not isinstance(request, str):
         return False
+    request = request.replace("**", "")
     whole = request.strip().rstrip(".!?")  # Quoted as a whole, it is the request.
-    plain = guidance.QUOTES.sub(lambda match: match[0] if match[0] == whole else "“”", request)
+    plain = guidance.QUOTES.sub(lambda match: match[0] if match[0] == whole else name[1] if (name := _FILE.fullmatch(match[0])) else "“”", request)
     then = _THEN.search(plain)
     if then and not _REFUSED.search(plain[:then.start()]):
         return True
-    for sentence in re.split(r"(?<=[.?!])[\"”'’)]*\s+(?=[\"“'‘(]?[A-Z])|\n\s*(?:\n|[-*•]|\d+[.)])\s*", plain):
+    for sentence in _SENTENCES.split(plain):
         sentence = " ".join(sentence.split())
-        if _NO_CODE.search(sentence):
+        if _in_order(_NO_CODE, sentence) or _FIRST.fullmatch(sentence) or _PART.search(sentence):
             return True
         early = _BEFORE.search(sentence)
         for asks in _ASKS.finditer(sentence):

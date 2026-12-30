@@ -479,6 +479,56 @@ class Pages(Page):
         self.assertNotIn("Finished earlier", text)
         self.assertTrue(self.button("copy-card-off-pantry-planner").disabled)
 
+    def order(self, prefix="open-"):
+        return [key[len(prefix):] for key in self.keys(prefix) if key not in ("open-settings", "open-reviews")]
+
+    def test_the_projects_with_the_latest_activity_come_first_everywhere(self):
+        self.fresh("herb-garden")
+        for item in load(self.home / "projects.json")["projects"]:
+            self.assertFalse(self.ws.conversations(item["id"]))
+        self.show()
+        self.assertEqual(self.order(), ["pantry-planner", "reading-room", "herb-garden"])  # Without any, as registered.
+        self.ws.send(self.chat("reading-room"), "Look?")
+        self.chat("herb-garden")  # An empty chat is no activity.
+        self.press("home")
+        self.assertEqual(self.order(), ["reading-room", "pantry-planner", "herb-garden"])
+        self.assertEqual(self.order("all-project-"), self.order())
+        self.assertEqual(self.order("new-chat-in-"), self.order())
+        self.assertEqual(self.at.selectbox(key="board_pick").options, ["reading-room", "pantry-planner", "herb-garden"])
+        self.press("open-pantry-planner")
+        self.assertEqual(self.order("other-project-"), ["reading-room", "herb-garden"])
+
+    def test_the_order_holds_still_while_the_page_is_open(self):
+        self.ws.send(self.chat("reading-room"), "Look?")
+        self.show()
+        self.assertEqual(self.order(), ["reading-room", "pantry-planner"])
+        with patch("rockflow.workspace.now", return_value="2999-01-01T00:00:00+00:00"):
+            self.ws.send(self.chat(), scripted.ASK)
+        self.show()  # As a refresh in the background draws it.
+        self.assertEqual(self.order(), ["reading-room", "pantry-planner"])
+        self.press("open-reading-room")
+        self.press("home")
+        self.assertEqual(self.order(), ["pantry-planner", "reading-room"])
+
+    def test_the_order_also_holds_on_a_page_that_opened_by_itself_after_a_restart(self):
+        key = self.chat()
+        self.ws.send(key, scripted.ASK)
+        self.fresh("herb-garden")
+        self.at.query_params["chat"] = key
+        self.show()
+        self.assertEqual(self.order("other-project-"), ["reading-room", "herb-garden"])
+        with patch("rockflow.workspace.now", return_value="2999-01-01T00:00:00+00:00"):
+            self.ws.send(self.chat("herb-garden"), "Look?")
+        self.show()
+        self.assertEqual(self.order("other-project-"), ["reading-room", "herb-garden"])
+
+    def test_a_project_that_works_now_comes_first(self):
+        self.ws.send(self.chat("reading-room"), "Look?")
+        projects = self.ws.projects()
+        job = {"project": "pantry-planner"}
+        self.assertEqual([p["id"] for p in board.recent(projects, self.ws.conversations(trashed=False), [job])], ["pantry-planner", "reading-room"])
+        self.assertEqual([p["id"] for p in board.recent(projects, self.ws.conversations(trashed=False), [])], ["reading-room", "pantry-planner"])
+
     def test_one_project_and_none(self):
         entries = load(self.home / "projects.json")["projects"]
         self.projects(entries[:1])
