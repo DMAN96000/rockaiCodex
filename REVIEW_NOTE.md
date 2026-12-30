@@ -1,11 +1,36 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `b008c93491b0a005e306edd86d0928a7072e08e0`, tree `e9bb6a878493ef729e06f70ec0b75f6b22746d8a`. The code is `fe9295854545dd21aa0fac05051a079e66296f03`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `635c89e2bb48f4fcc0bab3197f3eb940c8e929e0`, tree `c13f954196160736d3f71f82f3fd36245ea7dc37`. The code is `ceda0f7887c4d4dc8f321e7bae741a9b4009ad4d`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: waiting for review.** `208fe9c`, the version before, was held for one blocker (comment 8208861923), fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `b008c93`: tests the program could find, moved tables taken out, and long answers for reading only
+
+This replaces `b008c93` as the version to review. `run_checks_after_yes` and `review_before_first_run` stay **off**. Nothing is eased here. One exception of `b008c93` is taken back.
+
+| Before | Now | Tests |
+| --- | --- | --- |
+| A new test beside a page change could change what the program does, through a module of the program in a folder named `tests` (Dot's first finding) | Every module is read, and those of the tests that the program loads. The new test counts only when each folder that is listed, each program that is started and each module that is loaded is plainly elsewhere. What cannot be told holds it | `test_a_test_module_that_the_program_loads_is_part_of_the_program` is Dot's case; `test_a_new_file_the_program_could_find_is_logic` has the others |
+| A moved table was accepted on a count of its rows (second finding) | The exception is out of this version. A table, or a caption whose number is also used elsewhere, stops as it did before `b008c93`, whatever the check reports. It may come back as a change of its own, once the check compares the identities, values and scope that are shown | `test_a_table_that_moves_is_held_whatever_the_check_reports`, `test_a_moved_table_or_caption_with_a_number_is_logic`, `test_a_record_of_a_moved_table_from_an_earlier_version_counts_no_more` |
+| An answer with a text over its limit was marked valid and could be implemented (third finding) | It is shown whole, for reading only: `contract_validation` is `over_length`, no option has a button, and no route starts a change from it: typed, button, API, another project, revision, retry or resume. The answer says so and what to do: refresh, or a new chat where refresh cannot work. The length is measured on the text itself, so answers and candidates of `b008c93` are held too | `test_a_description_that_stays_too_long_is_shown_whole_and_no_option_can_be_implemented`, `test_an_answer_an_earlier_version_recorded_as_eligible_is_held_by_its_own_length`, `test_work_an_earlier_version_started_from_an_answer_over_a_limit_goes_on_no_further`, `test_an_answer_over_a_limit_is_read_and_refreshed_before_an_option_is_implemented`, `test_go_ahead_in_another_project_starts_nothing_from_an_answer_over_a_limit`, `test_an_answer_over_a_limit_about_a_candidate_keeps_it_and_revises_nothing`, `test_refresh_is_advised_only_where_it_can_work` |
+| The first prompt did not state the limits of a description, summary, title, tradeoff or question | It states each, from the values that are checked | `test_the_prompt_states_the_limits_the_validator_enforces` |
+| Ctrl+C or Stop while a text was being shortened lost the list of files that were read | It is kept, and Continue asks for the answer without reading again | `test_an_interruption_while_a_text_is_shortened_keeps_what_was_read` |
+
+The limits, 3,000 characters for a description among them, are RockFlow's own, not the model's. So is four times the limit, up to which a text is shown whole.
+
+Two reviewers without part in the work attacked it before the full run. The first form of the reach rule looked for names of calls one by one, and a reviewer found ordinary programs it missed: a folder passed to a function, `find` in a shell, a glob inside the
+package, a page whose name looks like a test. The rule was then turned round, as in the table. The other reviewer found that work started by an earlier version from a long answer still went on, and that refresh lost the candidate the answer was about. All of these are cases in the tests now.
+
+**Limits.**
+
+- A page change with a new test is held more often than before: when the project starts other programs, lists a folder that is passed to it, or has a module that Python cannot read. Without the new test, or with a registered probe, it goes on as before.
+- A name put together only while the program runs, a listing made inside another library, and programs that are not Python are not seen.
+- An answer about a candidate that is refreshed describes the candidate. An option of it that starts from the project instead asks for one more refresh, as with any answer about a candidate.
+- A finding of a long answer may still stand in the project's notes, marked as not verified.
+- A candidate that an earlier version finished from a long answer can still be accepted by its owner. It was checked and reviewed; it cannot be revised.
 
 ## Since `714d275`: Dot's three findings, a table that moves once it was seen, and an answer that is a little too long
 
@@ -482,8 +507,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2479 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2252 | 0 | 228 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2485 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2258 | 0 | 228 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -500,7 +525,7 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 158
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
-   purpose. It also holds the text of these files in the 19 versions before, to find what a checkout is built on. For this version it was rehearsed on
+   purpose. It also holds the text of these files in the 20 versions before, to find what a checkout is built on. For this version it was rehearsed on
    fictional checkouts of `271cc1d` and `ea0fb3f` without the public history and with one own line: both merged without a conflict, and the smoke and
    192 targeted tests passed with none skipped. A real overlap named only its file (`test_copies_of_released_versions_with_local_edits`).
 2. **The test that hung on Python 3.12 and 3.13** (`test_stopping.Places`). The lock of the shared places is now freed however a step is

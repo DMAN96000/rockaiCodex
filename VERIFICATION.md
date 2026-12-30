@@ -4,13 +4,13 @@
 
 **Waiting for independent review. Not merged, not deployed, no live model, private runner or notebook host used.** Base
 `00a20abbde09267069664699b89eb180b149e64f`. Branch `review/rockflow-combined-dec27`. Tested commit
-`b008c93491b0a005e306edd86d0928a7072e08e0`, tree `e9bb6a878493ef729e06f70ec0b75f6b22746d8a`; later commits change only documentation. Model
+`635c89e2bb48f4fcc0bab3197f3eb940c8e929e0`, tree `c13f954196160736d3f71f82f3fd36245ea7dc37`; later commits change only documentation. Model
 replies are scripted, projects fictional. The sections below it are of the parts and of earlier versions.
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2479 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2252 | 0 | 228 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2485 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2258 | 0 | 228 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
