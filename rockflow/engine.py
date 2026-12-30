@@ -4840,7 +4840,8 @@ class Engine:
         if "prior_change" in trigger:
             shared["prior_change"] = trigger["prior_change"]
         if "prior_analysis" in trigger:
-            shared["prior_analysis"] = trigger["prior_analysis"]
+            # That its lengths were measured is for the record alone.
+            shared["prior_analysis"] = {key: value for key, value in trigger["prior_analysis"].items() if key != "within_limits"}
         stated_examples = requested_checks.direct_examples(state)
         literal_request = stated_examples if requested_checks.answers_keep_examples(state) else []
         self.expectation_paths, pinned = set(), None
