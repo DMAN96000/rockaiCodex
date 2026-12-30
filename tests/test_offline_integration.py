@@ -45,11 +45,18 @@ class Checkout(unittest.TestCase):
         self.git("init", "-q")
         self.start = self.commit(BASE)
         self.helper = load()
-        files = {"rockflow/page.py": ["100644", PAGE, PUBLIC_PAGE], "tests/test_header.py": ["100644", None, TEST]}
-        blobs = {path: self.git("rev-parse", self.start + ":" + path) for path in BASE if path != "README.md"}
-        raw = json.dumps({"files": files, "foundation": blobs}).encode()
-        for name, value in (("PAYLOAD", base64.b64encode(lzma.compress(raw)).decode()), ("FOUNDATION", self.start),
-                            ("PAYLOAD_SHA256", hashlib.sha256(raw).hexdigest()), ("TARGETED", ["test_header"]), ("TARGETED_COUNT", 1)):
+        self.blobs = {path: self.git("rev-parse", self.start + ":" + path) for path in BASE if path != "README.md"}
+        for name, value in (("FOUNDATION", self.start), ("TARGETED", ["test_header"]), ("TARGETED_COUNT", 1)):
+            setattr(self.helper, name, value)
+        self.carry([], {"rockflow/page.py": [PAGE, PUBLIC_PAGE], "tests/test_header.py": [None, TEST]})
+
+    def carry(self, versions, files):
+        """The helper holds these public files: the text of each at the foundation, at each of these versions and in the new one."""
+        texts = [text for text in dict.fromkeys(text for row in files.values() for text in row) if text is not None]
+        raw = json.dumps({"files": {path: ["100644", *(None if text is None else texts.index(text) for text in row)] for path, row in files.items()},
+                          "texts": texts, "foundation": self.blobs}).encode()
+        for name, value in (("PAYLOAD", base64.b64encode(lzma.compress(raw)).decode()), ("PAYLOAD_SHA256", hashlib.sha256(raw).hexdigest()),
+                            ("VERSIONS", versions)):
             setattr(self.helper, name, value)
 
     def git(self, *words):
@@ -154,6 +161,212 @@ class Baselines(Checkout):
         self.assertEqual(code, 0, out)
         self.assertIn("Your two commits have no commit in common.", out)
         self.assertEqual(self.shown("rockflow/page.py"), PUBLIC_PAGE + "# mine\n")
+
+
+def page(title="Board", limit=1800, end="end"):
+    return PAGE.replace("'Board'", "'%s'" % title).replace("1800", str(limit)).replace("'end'", "'%s'" % end)
+
+
+class InstalledVersions(Checkout):
+    """The checkout already holds a newer public version than the foundation, as files and without its commits."""
+    OLDER, NEWER = "1" * 40, "2" * 40
+    STYLE = ["".join("color-%d: %d;\n" % (n, version if n in (3, 40) else 0) for n in range(60)) for version in range(4)]
+
+    def setUp(self):
+        super().setUp()
+        self.files = {"rockflow/page.py": [PAGE, page("Two rows"), page("Two rows", 2400), page("One row", 2400)],
+                      "rockflow/style.css": self.STYLE, "tests/test_header.py": [None, "old = 1\n", "old = 2\n", TEST],
+                      "rockflow/brief.py": [None, "gone = 1\n", None, None]}
+        self.carry([self.OLDER, self.NEWER], self.files)
+
+    def install(self, at, **changed):
+        """That public version, committed as if it were local work, with these files as given instead. None leaves one out."""
+        rows = {path: row[at] for path, row in self.files.items()}
+        rows.update({{"page": "rockflow/page.py", "style": "rockflow/style.css", "test": "tests/test_header.py"}[key]: text
+                     for key, text in changed.items()})
+        return self.commit({path: text for path, text in rows.items() if text is not None})
+
+    def test_local_edits_elsewhere_merge_cleanly_on_each_version(self):
+        for at, sha in ((1, self.OLDER), (2, self.NEWER)):
+            with self.subTest(at):
+                self.git("checkout", "-q", "-B", "work-%d" % at, self.start)
+                style = self.STYLE[at].replace("color-20: 0;", "color-20: mine;") + "/* mine */\n"
+                self.install(at, style=style, page=self.files["rockflow/page.py"][at].replace("'end'", "'my end'"))
+                code, out = self.run_helper()
+                self.assertEqual(code, 0, out)
+                self.assertIn("built on the public version " + sha + ": by content, not by history", out)
+                self.assertEqual(self.shown("rockflow/style.css"), self.STYLE[3].replace("color-20: 0;", "color-20: mine;") + "/* mine */\n")
+                self.assertEqual(self.shown("rockflow/page.py"), page("One row", 2400, "my end"))
+                self.assertEqual(self.shown("tests/test_header.py"), TEST)
+                self.assertFalse((self.folder / "checkout/rockflow/brief.py").exists())
+                self.assertEqual(self.evidence()["built_on"], {"version": sha, "other_files": {}})
+
+    def test_an_overlap_names_only_its_file(self):
+        self.install(2, style=self.STYLE[2].replace("color-3: 2;", "color-3: mine;"), page=page("Two rows", 2400, "my end"))
+        code, out = self.run_helper()
+        self.assertEqual(code, 3, out)
+        self.assertIn("Files to resolve (1):\n  rockflow/style.css\n", out)
+        self.assertNotIn("rockflow/page.py", out)
+        self.assertIn("color-3: mine;", self.shown("rockflow/style.css"))
+
+    def test_a_file_from_another_version_is_merged_from_that_one_and_named(self):
+        self.install(2, style=self.STYLE[1])
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+        self.assertIn("(1):\n  rockflow/style.css: as in 1111111, and brought up to date from there\n", out)
+        self.assertEqual(self.shown("rockflow/style.css"), self.STYLE[3])
+        self.assertIn("apart from older public text", out)
+        self.assertEqual(list(self.evidence()["built_on"]["other_files"]), ["rockflow/style.css"])
+
+    def test_line_endings_of_the_checkout_do_not_hide_what_a_file_is_built_on(self):
+        self.commit({".gitattributes": "*.css text eol=crlf\n"})
+        self.install(2, style=self.STYLE[1])
+        self.assertIn(b"\r\n", self.git_bytes("cat-file", "--filters", "HEAD:rockflow/style.css"))
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+        self.assertIn("rockflow/style.css: as in 1111111", out)
+        self.assertEqual(self.shown("rockflow/style.css"), self.STYLE[3])
+
+    def git_bytes(self, *words):
+        return subprocess.run(["git", *words], cwd=str(self.repo), check=True, stdout=subprocess.PIPE).stdout
+
+    def test_an_edit_on_a_line_that_a_later_version_changed_is_named(self):
+        self.files["rockflow/style.css"] = ["a: 0;\nb: 0;\n", "a: 1;\nb: 0;\n", "a: 2;\nb: 0;\n", "a: 2;\nb: 0;\n"]
+        self.carry([self.OLDER, self.NEWER], self.files)
+        self.install(2, style="a: mine;\nb: 0;\n")
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+        self.assertIn("(1):\n  rockflow/style.css: with your edits as near to 1111111. Merged from 2222222", out)
+        self.assertEqual(self.shown("rockflow/style.css"), "a: mine;\nb: 0;\n")
+
+    def test_older_text_put_back_after_the_version_in_the_history_is_kept(self):
+        self.install(2)
+        self.helper.VERSIONS = [self.OLDER, self.git("rev-parse", "HEAD")]
+        self.files["rockflow/style.css"] = [self.STYLE[0], self.STYLE[1], self.STYLE[2], self.STYLE[2]]
+        self.carry(self.helper.VERSIONS, self.files)
+        self.install(2, style=self.STYLE[1])
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+        self.assertIn("rockflow/style.css: as in the older 1111111, kept as your change", out)
+        self.assertEqual(self.shown("rockflow/style.css"), self.STYLE[1])
+
+    def test_a_file_that_could_be_built_on_two_versions_is_named_and_not_guessed(self):
+        """Mostly the older text, with an own line: an older file, or a public change taken back on purpose."""
+        self.files["rockflow/style.css"] = [self.STYLE[0], self.STYLE[1], self.STYLE[2], self.STYLE[2] + "last: 1;\n"]
+        self.carry([self.OLDER, self.NEWER], self.files)
+        self.install(2, style=self.STYLE[1].replace("color-20: 0;", "color-20: mine;"))
+        code, out = self.run_helper()
+        self.assertEqual(code, 3, out)
+        self.assertIn("cannot be told which public version", out)
+        self.assertIn("(1):\n  rockflow/style.css: nearer to 1111111 than to 2222222", out)
+        self.assertNotIn("Files to resolve", out)
+        self.assertFalse((self.folder / "evidence.json").exists())
+
+    def removed(self, **changed):
+        """A checkout on the newer version without one long file that this version brought."""
+        self.files["rockflow/extra.py"] = [None, None, "a = 1\n" * 99, "a = 1\n" * 99]
+        self.blobs.update({"rockflow/plain_%d.py" % n: self.blobs["rockflow/core.py"] for n in range(30)})
+        self.carry([self.OLDER, self.NEWER], self.files)
+        self.files.pop("rockflow/extra.py")
+        self.commit({"rockflow/plain_%d.py" % n: CORE for n in range(30)})
+        self.install(2, **changed)
+
+    def test_a_public_file_that_was_removed_locally_stays_removed_and_is_named(self):
+        self.removed()
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+        self.assertIn("built on the public version " + self.NEWER, out)
+        self.assertIn("(1):\n  rockflow/extra.py: not in your checkout, and left out\n", out)
+        self.assertFalse((self.folder / "checkout/rockflow/extra.py").exists())
+
+    def test_a_removed_file_does_not_stop_the_run_after_a_resolution(self):
+        self.removed(style=self.STYLE[2].replace("color-3: 2;", "color-3: mine;"))
+        self.assertEqual(self.run_helper()[0], 3)
+        self.repo = self.folder / "checkout"
+        self.commit({"rockflow/style.css": self.STYLE[3]})
+        code, out = self.run_helper("--resolved")
+        self.assertEqual(code, 0, out)
+        self.assertIn("not in your checkout before either (1):\n  rockflow/extra.py\n", out)
+        self.git("rm", "-q", "rockflow/style.css")  # One that was there is still refused.
+        self.git("commit", "-q", "-m", "work")
+        self.commit({"notes.txt": "one more commit\n"})
+        code, out = self.run_helper("--resolved")
+        self.assertEqual((code, "has no such public file (1):\n  rockflow/style.css" in out), (1, True), out)
+        (self.repo / ".git" / self.helper.LEFT_OUT).unlink()  # Without its own record nothing is excused.
+        code, out = self.run_helper("--resolved")
+        self.assertEqual((code, "has no such public file (2):" in out), (1, True), out)
+
+    def test_a_file_removed_here_and_changed_publicly_is_a_conflict_and_not_called_left_out(self):
+        self.install(2)
+        self.git("rm", "-q", "rockflow/page.py")
+        self.git("commit", "-q", "-m", "work")
+        code, out = self.run_helper()
+        self.assertEqual(code, 3, out)
+        self.assertIn("Files to resolve (1):\n  rockflow/page.py", out)
+        self.assertNotIn("left out", out)
+
+    def test_a_link_in_place_of_a_public_file_is_not_called_missing(self):
+        self.files["rockflow/style.css"] = [self.STYLE[2]] * 4
+        self.files["rockflow/other.css"] = ["a\n", "b\n", "b\n", "b\n"]
+        self.carry([self.OLDER, self.NEWER], self.files)
+        self.install(2)
+        (self.repo / "rockflow/other.css").unlink()
+        (self.repo / "rockflow/other.css").symlink_to("style.css")
+        self.commit({})
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("not in your checkout", out)
+        self.assertTrue((self.folder / "checkout/rockflow/other.css").is_symlink())
+
+    def test_an_edited_file_that_is_no_longer_public_is_kept_and_named(self):
+        self.install(2)
+        self.commit({"rockflow/brief.py": "gone = 1\nmine = 1\n"})
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+        self.assertIn("rockflow/brief.py: no longer public, and left as it is", out)
+        self.assertEqual(self.shown("rockflow/brief.py"), "gone = 1\nmine = 1\n")
+
+    def test_two_local_commits_that_conflict_also_show_what_is_unsure_after_that(self):
+        self.files["rockflow/style.css"] = [self.STYLE[0], self.STYLE[1], self.STYLE[2], self.STYLE[2] + "last: 1;\n"]
+        self.carry([self.OLDER, self.NEWER], self.files)
+        self.install(2, style=self.STYLE[1].replace("color-20: 0;", "color-20: mine;"))
+        first = self.git("rev-parse", "HEAD")
+        second = self.branch("integration", first, {"README.md": "Studio\n"})
+        self.branch("development", first, {"README.md": "Development\n"})
+        code, out = self.run_helper("--also-merge", second)
+        self.assertEqual(code, 3, out)
+        self.assertIn("rockflow/style.css: nearer to 1111111 than to 2222222", out)
+
+    def test_versions_with_the_same_files_are_both_named(self):
+        self.files = {path: [row[0], row[2], row[2], row[3]] for path, row in self.files.items()}
+        self.carry([self.OLDER, self.NEWER], self.files)
+        self.install(2)
+        self.assertIn(self.NEWER + " (the same files as 1111111)", self.run_helper()[1])
+
+    def test_files_newer_than_the_history_count_and_so_does_newer_history(self):
+        self.install(2)
+        self.assertEqual(self.run_helper()[0], 0)
+        self.assertEqual(self.evidence()["built_on"]["version"], self.NEWER)  # The foundation is an ancestor here.
+        self.helper.VERSIONS = [self.OLDER, self.git("rev-parse", "HEAD")]
+        self.install(2, style=self.STYLE[0], page=PAGE, test="old = 1\n")
+        code, out = self.run_helper()
+        self.assertIn("built on the public version " + self.helper.VERSIONS[1] + ": it is an ancestor", out)
+
+    def test_a_checkout_that_is_no_public_version_stops(self):
+        self.git("checkout", "-q", "--orphan", "other")
+        self.git("rm", "-rfq", ".")
+        self.commit({"rockflow/page.py": "own = 1\n", "rockflow/core.py": "own = 2\n"})
+        code, out = self.run_helper()
+        self.assertEqual(code, 1, out)
+        self.assertIn("It cannot be told which public version", out)
+
+    def test_a_checkout_that_holds_the_new_version_already_keeps_its_edits(self):
+        style = self.STYLE[3] + "/* mine */\n"
+        self.install(3, style=style)
+        code, out = self.run_helper()
+        self.assertEqual(code, 0, out)
+        self.assertIn("already holds the public change", out)
+        self.assertEqual(self.shown("rockflow/style.css"), style)
 
 
 MARGIN = "\n\ndef margin(width):\n    return width // 12\n"
@@ -371,15 +584,65 @@ class Published(unittest.TestCase):
 
         def git(*words):
             return subprocess.run(["git", *words], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        if any(git("cat-file", "-e", sha + "^{commit}").returncode for sha in (helper.FOUNDATION, helper.PUBLIC)):
-            self.skipTest("this checkout does not hold both public commits")
-        changed = git("diff", "--name-only", "--no-renames", helper.FOUNDATION, helper.PUBLIC).stdout.decode().split()
-        self.assertEqual(sorted(held["files"]), sorted(set(changed) - {
-            "REVIEW_NOTE.md", "VERIFICATION.md", "rockflow_offline_integration.py", "tests/test_offline_integration.py"}))
-        for path, row in held["files"].items():
-            for commit, text in zip((helper.FOUNDATION, helper.PUBLIC), row[1:]):
-                done = git("cat-file", "blob", commit + ":" + path)
-                self.assertEqual(done.stdout.decode() if done.returncode == 0 else None, text, path)
+        if any(git("cat-file", "-e", sha + "^{commit}").returncode for sha in held["versions"]):
+            self.skipTest("this checkout does not hold every public commit")
+        left_out = {"REVIEW_NOTE.md", "VERIFICATION.md", "rockflow_offline_integration.py", "tests/test_offline_integration.py"}
+        trees = []
+        for sha in held["versions"]:
+            rows = git("ls-tree", "-r", "-z", sha).stdout.decode().split("\0")
+            trees.append({row.split("\t")[1]: (row.split()[0], row.split()[2]) for row in rows if row})
+        changed = {path for path in set().union(*trees) - left_out if len({tree.get(path) for tree in trees}) > 1}
+        self.assertEqual(set(held["files"]), changed)
+        for path, (mode, *numbers) in held["files"].items():
+            self.assertEqual([None if number is None else (mode, held["ids"][number]) for number in numbers], [tree.get(path) for tree in trees], path)
+
+    def test_copies_of_released_versions_with_local_edits(self):
+        """Made from the public commits, each as one commit without their history. The checks that follow a merge are not run here."""
+        def run(*words, cwd=ROOT, data=None):
+            return subprocess.run(["git", "-c", "user.name=Local", "-c", "user.email=local@example.invalid", *words], cwd=str(cwd), input=data,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
+        versions = ("271cc1ded45d6922fb38aaaa4ec2efb2fce4b4d2", "ea0fb3f5550f0d53035b202d4502925d9c42d9a8")
+        try:
+            archives = [run("archive", "--format=tar", sha) for sha in versions]
+        except subprocess.CalledProcessError:
+            self.skipTest("this checkout does not hold these public commits")
+        helper = load()
+        public = helper.payload()
+        style, new = "rockflow/dashboard/style.css", public["texts"][public["files"]["rockflow/dashboard/app.py"][-1]]
+        for sha, archive in zip(versions, archives):
+            at = public["versions"].index(sha)
+            old = public["texts"][public["files"]["rockflow/dashboard/app.py"][1 + at]]
+            overlap = next(line for line in old.splitlines(keepends=True) if len(line) > 40 and old.count(line) == 1 and line not in new)
+            for conflict in (False, True):
+                with self.subTest(sha[:7], conflict=conflict), tempfile.TemporaryDirectory() as temporary:
+                    home = Path(temporary).resolve()
+                    repo = home / "local"
+                    repo.mkdir()
+                    subprocess.run(["tar", "-x"], cwd=str(repo), input=archive, check=True)
+                    with (repo / style).open("a") as sheet:
+                        sheet.write("/* a local line */\n")
+                    (repo / "rockflow/private_adapter.py").write_text("kept = True\n")
+                    if conflict:
+                        (repo / "rockflow/dashboard/app.py").write_text(old.replace(overlap, overlap.rstrip("\n") + "  # local\n"))
+                    run("init", "-q", cwd=repo)
+                    run("add", "-A", "-f", cwd=repo)
+                    run("commit", "-q", "-m", "work", cwd=repo)
+                    out = io.StringIO()
+                    with patch.object(tempfile, "tempdir", str(home)), patch.object(helper, "verify", return_value=([], {})), \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                        code = helper.main(["--repo", str(repo), "--expected-local-sha", run("rev-parse", "HEAD", cwd=repo).decode().strip()])
+                    self.assertIn("built on the public version " + sha, out.getvalue())
+                    self.assertEqual(code, 3 if conflict else 0, out.getvalue())
+                    copy, = home.glob("rockflow-offline-*/checkout")
+                    if conflict:
+                        self.assertIn("Files to resolve (1):\n  rockflow/dashboard/app.py\n", out.getvalue())
+                        continue
+                    self.assertEqual((copy / "rockflow/private_adapter.py").read_text(), "kept = True\n")
+                    for path, (_, *numbers) in public["files"].items():
+                        if numbers[-1] is None:
+                            self.assertFalse((copy / path).exists(), path)
+                        else:
+                            self.assertEqual((copy / path).read_text(), public["texts"][numbers[-1]] + "/* a local line */\n" * (path == style), path)
 
     def test_a_damaged_copy_is_refused(self):
         helper = load()
