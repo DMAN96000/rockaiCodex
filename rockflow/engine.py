@@ -4545,6 +4545,41 @@ class Engine:
                 found[said] = found.get(said, 0) + 1
         return [text_ + (f" ({count} times)" if count > 1 else "") for text_, count in found.items()][-4:]
 
+    def _next_step(self, state):
+        """The simplest way on after the tries ran out, from what kept going wrong and how large the change is."""
+        failing = self._kept_failing(state)
+        repeated = len(failing) == 1 and failing[0].endswith(" times)")
+        paths = [path for path in (state.get("plan") or {}).get("paths", ()) if not test_module(path)]
+        if len(paths) > 3:
+            return (f"The simplest next step is a smaller one: this change touches {len(paths)} files, so ask for one part of it first, in a new chat. "
+                    "Continue gives the whole change another round")
+        if repeated:
+            return ("The same thing went wrong each time, so another round alone may not help. The simplest next step is to say in one "
+                    "sentence what should happen there. Send: continue: <what should happen>. A plain Continue gives it another round as it is")
+        return "The simplest next step is Continue, which gives it another round. Or say in a new request what should be different"
+
+    @staticmethod
+    def _size_note(repo, base, paths):
+        """One sentence when a planned change is large enough that two smaller ones are safer, else "". Never a stop."""
+        paths = [path for path in paths if not test_module(path)]
+        there = repo.entries(base)
+
+        def page(path):
+            if path.endswith((".css", ".html", ".js")):
+                return True
+            try:
+                return path in there and bool(re.search(r"^\s*(?:import|from) streamlit\b", repo.git(
+                    "cat-file", "blob", base + ":" + path, max_stdout=300001).decode("utf-8"), re.M))
+            except (Stop, UnicodeError):
+                return False
+
+        code = [path for path in paths if path.endswith((".py", ".css", ".html", ".js", ".sql"))]
+        if len(code) >= 4 and len({page(path) for path in code}) == 2:
+            return (f"This changes both the page and what is behind it, in {len(code)} files. Asked for as two requests, each part is easier to "
+                    "check and to undo.")
+        return (f"This touches {len(paths)} files. Asked for in smaller parts, each one is easier to check and to undo."
+                if len(paths) >= 6 else "")
+
     @staticmethod
     def _record_diff(record, repo, checkout):
         diff = repo.diff("--cached", cwd=checkout)
@@ -4823,6 +4858,7 @@ class Engine:
                 return record.finish("no_change", summary=plan["no_change"], verification="not_run")
             state["plan"] = plan
             self._keep_windows(state, explorer)
+            state["size_note"] = self._size_note(repo, state["base"], plan["paths"])
             record.note("planned", plan=plan)
         waiting = self._confirm_runs(record, repo, plan) or self._confirm_behaviors(record, plan)
         if waiting:
@@ -5413,7 +5449,7 @@ class Engine:
                                     "; ".join(map(requested_checks.describe, examples))) if examples
                                else self._evidence_blocker(state, setup))
                     state.update(verification="unverified_fix", evidence_blocker=blocker)
-                    raise Stop("No eligible before-and-after regression case for this candidate, so RockFlow stopped "
+                    raise Stop("Nothing here shows yet that this change works, so RockFlow stopped "
                                "before asking for any approval. What is missing: " + blocker["missing"]
                                + ". Candidate checks have not run.", category="verification")
                 if changes_existing and not page_only:
@@ -5933,10 +5969,10 @@ class Engine:
         failing = self._kept_failing(state)
         if self._never_loaded(state):
             raise self._never_loaded(state)
+        state["next_step"] = self._next_step(state)
         raise Stop("RockFlow used all its tries on this change and it is still not right. " + (
             "What kept failing: " + "; ".join(failing).rstrip(".") + ". " if failing else "")
-            + "The target is unchanged and the work so far is kept. Continue gives it another round; or say in a new request what "
-              "should be different", category="budget")
+            + "The target is unchanged and the work so far is kept. " + state["next_step"], category="budget")
 
     def _reads_binding(self, state, plan, tree):
         """What the files read for an implementation belong to: this plan, on this exact staged tree and read scope."""
@@ -6506,10 +6542,8 @@ class Engine:
         if state.get("requested_observing_test"):
             return dict(code="observing_test_not_supplied", files=setup["files"], missing=(
                 "no test in the candidate observes this change on both versions. RockFlow asked the model once for one "
-                "and it supplied none. Ask again and name what the test should observe: for a page, a declared UI "
-                "check with one fixture, \"original\": \"same\" for what stays the same and \"original\": \"absent\" "
-                "for a control that is new. A control the request moves or replaces is verified only by a registered "
-                "UI probe (a check with \"ui_probe\": true)"))
+                "and it supplied none. The change is kept. Say in one sentence what should be seen or returned once it works, "
+                "with an example, and RockFlow goes on from there"))
         if not setup["ready"]:
             return dict(code=setup["code"], missing=setup["missing"], files=setup["registered"])
         files = ", ".join(setup["files"])

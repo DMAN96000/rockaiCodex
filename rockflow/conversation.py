@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 import uuid
 
-from . import actions, behaviors, candidates, continuity, looking, requested_checks, reviews, unfinished
+from . import actions, behaviors, candidates, continuity, looking, requested_checks, reviews, undo, unfinished
 from . import attachments as screenshots
 from . import guidance as specialist
 from . import items as contract
@@ -618,6 +618,8 @@ class Conversation:
                         candidate = old.get("previous_change")
             elif selection is not None:
                 raise contract.selection_stop("There is no answer in this conversation for that option to select from.")
+            if candidate and undo.in_history(engine, candidate):
+                candidate = None  # It was taken out again: what is asked now starts from the project as it is.
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
             return self._start_turn(config, engine, message, source, candidate=candidate, model=model,
                                     selection=selection, attachment=attachment, confirm_example=confirm_example)

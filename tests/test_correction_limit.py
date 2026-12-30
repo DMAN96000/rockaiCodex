@@ -58,8 +58,34 @@ class Limit(Asked):
         self.assertIn("RockFlow used all its tries on this change", run["error"])
         self.assertIn("these checks did not pass", run["error"])
         self.assertIn("(2 times)", run["error"])
+        self.assertIn("The same thing went wrong each time", run["error"])
         self.assertIn("Continue gives it another round", run["error"])
         self.assertTrue(self.ws.view(self.chat)["turns"][-1]["status"]["continuable"])
+
+    def test_the_simplest_next_step_fits_what_happened(self):
+        engine = self.ws.engine("shop")
+        def step(paths, *said):
+            attempts = [{"edits_rejected": words} for words in said]
+            return engine._next_step(dict(attempts=attempts, plan=dict(paths=paths)))
+        self.assertIn("say in one sentence what should happen there", step(["a.py"], "same", "same"))
+        self.assertTrue(step(["a.py"], "one", "another").startswith("The simplest next step is Continue"))
+        large = step(["a.py", "b.py", "c.py", "d.py", "tests/test_a.py"], "same", "same")
+        self.assertIn("this change touches 4 files, so ask for one part of it first", large)
+
+    def test_a_large_plan_is_told_in_one_sentence_and_never_stops(self):
+        names = ["screen.py", "prices.py", "stock.py", "rates.py", "names.py", "terms.py"]
+        for name in names:
+            (self.repo.root / name).write_text("import streamlit as st\n" if name == "screen.py" else "RATE = 1\n")
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-m", "More fictional modules")
+        base = self.repo.head("HEAD")
+        note = lambda paths: Engine._size_note(self.repo, base, [*paths, "tests/test_shop.py"])
+        self.assertEqual([note(names[:1]), note(names[1:5]), note(names[:3])], ["", "", ""])
+        self.assertIn("both the page and what is behind it, in 4 files", note(names[:4]))
+        self.assertIn("This touches 6 files", note([*names[1:], "new.py"]))
+        with patch.object(Engine, "_size_note", return_value="Large."):
+            run = self.wrong(1, [edit("orders.py", "amount > 50", "amount > 51"), SHOWN], [edit("orders.py", "amount > 51", "amount >= 50")])
+        self.assertEqual((run["status"], run["size_note"]), ("ready", "Large."), run.get("error"))
 
     def test_tests_that_never_loaded_are_not_called_a_failed_change(self):
         (self.repo.root / "tests/test_missing.py").write_text("import fictional_missing_module\n")

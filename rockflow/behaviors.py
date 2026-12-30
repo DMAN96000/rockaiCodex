@@ -609,6 +609,15 @@ def given(engine):
     return [{key: row[key] for key in ("id", *WORDS, "value", "in_project") if key in row} for row in known(engine)[-GIVEN:]]
 
 
+def _before(path):
+    """{run: {behavior: whether it was in the project before that run was accepted}}, of the latest accepted runs."""
+    try:
+        found = load(path).get("before", {}) if path.exists() else {}
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError, AttributeError, Stop):
+        return {}
+
+
 def keep(engine, run, rows):
     path = _path(engine)
     with lock(path.with_suffix(".lock")):
@@ -623,19 +632,43 @@ def keep(engine, run, rows):
             kept = [old for old in kept if old["id"] != row["id"]]
             kept.append({**{key: row[key] for key in ("id", *WORDS, "value", "supersedes") if key in row},
                          "confirmed": now(), "run": run, "in_project": row["id"] in there})
-        save(path, {"behaviors": kept[-KEPT:]})
+        save(path, {"behaviors": kept[-KEPT:], "before": _before(path)})
     return True
 
 
 def accepted(engine, state):
-    """Mark what this accepted run brought into the project."""
+    """Mark what this accepted run brought into the project, and what it replaced there."""
     ids = {row["id"] for row in state.get("confirmed_behaviors") or ()}
     path = _path(engine)
     if not ids or not path.exists():
         return
     with lock(path.with_suffix(".lock")):
-        kept = known(engine, everything=True)
+        kept, before = known(engine, everything=True), _before(path)
+        gone = {row["supersedes"] for row in kept if row["id"] in ids and row.get("supersedes")} - ids
+        before[state["id"]] = {row["id"]: bool(row.get("in_project")) for row in kept if row["id"] in ids | gone}
         for row in kept:
-            row["in_project"] = row.get("in_project") or row["id"] in ids
+            if row["id"] in ids:
+                row["in_project"] = True
+            elif row["id"] in gone:
+                row["in_project"] = False
         if kept:
-            save(path, {"behaviors": kept})
+            save(path, {"behaviors": kept, "before": dict(list(before.items())[-KEPT:])})
+
+
+def undone(engine, run):
+    """What an undone run brought is confirmed still, and no longer in the project. What it replaced holds again.
+    Doing it twice changes nothing more."""
+    path = _path(engine)
+    if not path.exists():
+        return
+    with lock(path.with_suffix(".lock")):
+        kept, before = known(engine, everything=True), _before(path)
+        # Accepted by an earlier version: only what this run confirmed itself is known to be its own.
+        was = before.get(run, {row["id"]: False for row in kept if row.get("run") == run})
+        for row in kept:
+            if row["id"] in was:
+                row["in_project"] = was[row["id"]]
+                if was[row["id"]]:
+                    row.pop("superseded_by", None)
+        if kept:
+            save(path, {"behaviors": kept, "before": before})

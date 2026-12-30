@@ -40,6 +40,7 @@
         "tests/test_trash.py",
         "tests/test_two_projects.py",
         "tests/test_ui_observations.py",
+        "tests/test_undo.py",
         "tests/test_unrun_tests.py",
         "tests/test_verification_workflow.py"
       ],

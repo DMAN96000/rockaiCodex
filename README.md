@@ -530,6 +530,18 @@ network access.
 One task runs at a time per dashboard process. Notes and history are
 read-only.
 
+### Undo an accepted change
+
+An accepted change has **Undo this change**. It shows which files go back and asks once. The project's folder and its
+target branch then hold exactly what they held before that change. History is not rewritten: undoing is a new commit on
+top. It is refused, with the reason, when newer changes are on top (undo the newest first), when the folder has changes
+that are not committed, and for RockFlow's own source, where taking something out is an ordinary checked change.
+Nothing is pushed, and data your program wrote meanwhile stays as it is.
+
+A plan that touches six or more files, or a page and the code behind it in four or more, says in one sentence that
+smaller requests are easier to check and to undo. It is a suggestion, not a stop. After the tries on one problem are used
+up, RockFlow says what kept failing and names the simplest next step.
+
 ### Settings
 
 The gear at the end of the top bar opens Settings over the

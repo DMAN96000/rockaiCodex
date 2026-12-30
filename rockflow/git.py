@@ -398,7 +398,7 @@ class GitRepo:
             updates.append((dest, source if source.exists() else None, original, scratch))
         return candidate_index, updates
 
-    def fast_forward_checkout(self, index, ref, old, new, check_checkout):
+    def fast_forward_checkout(self, index, ref, old, new, check_checkout, reflog="RockFlow accept: fast-forward"):
         """Called with the live HEAD and index locked. Prepare the checkout privately before the named-ref CAS."""
         if self.head(ref) != old or self.output("symbolic-ref", "-q", ref, ok=(0, 1)):
             raise Stop("Destination changed. Preview the candidate again before accepting")
@@ -428,7 +428,7 @@ class GitRepo:
                         shutil.copy2(source, local / "candidate")
                         source = local / "candidate"
                 prepared.append((dest, source, _file_signature(source) if source else None, original, backup))
-            self.git("update-ref", "--no-deref", "-m", "RockFlow accept: fast-forward", ref, new, old, env=ref_env)
+            self.git("update-ref", "--no-deref", "-m", reflog, ref, new, old, env=ref_env)
             with ExitStack() as undo:
                 # A failed CAS has touched no checkout files. If publication itself fails, restore only our
                 # own update. An independent ref writer must never be rewound by recovery.

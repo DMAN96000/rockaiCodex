@@ -257,7 +257,13 @@ def open_note(project_id):
     S["noting"] = project_id
 
 
+def open_undo(run_key):
+    close_accept()
+    S["undoing"] = run_key
+
+
 def close_accept():
+    S.pop("undoing", None)
     S.pop("accepting", None)
     S.pop("accept_binding", None)
     S.pop("accept_error", None)
@@ -802,7 +808,9 @@ def main():
         accepted = status["key"] == "accepted"
         acceptance = run.get("acceptance") if accepted else None
         blocked = status.get("blocked", False)
-        if accepted:
+        if status.get("undone"):
+            decision = decision_stage = "Undone"
+        elif accepted:
             decision = "Accepted" if acceptance else "On target branch"
             decision_stage = "Acceptance recorded" if acceptance else decision
         elif blocked:
@@ -868,13 +876,13 @@ def main():
     def candidate_review(turn, run, latest, status):
         decision, stages = candidate_state(run, latest, status)
         accepted = status["key"] == "accepted"
-        acceptance = run.get("acceptance") if accepted else None
+        acceptance = run.get("acceptance") if accepted and not status.get("undone") else None
         blocked = status.get("blocked", False)
         previews = sum(p.lower().endswith((".html", ".htm")) for p in run.get("files_modified", []))
         attempt = V.last_with(run, "checks") or {}
         with st.container(key=f"candidate-review-{turn['id']}", gap="small"):
             label("Candidate review")
-            tone = "green" if accepted else "orange"
+            tone = "gray" if status.get("undone") else "green" if accepted else "orange"
             st.markdown(f":{tone}[●] **{decision}** · `{run['commit'][:12]}`")
             st.markdown(md(attempt.get("summary", run.get("commit_message", "").split("\n")[0])) + ".")
             show_stages(stages)
@@ -1105,6 +1113,8 @@ def main():
             st.markdown(limits)
         else:
             st.warning(limits)
+        if run.get("size_note"):
+            st.caption(md(run["size_note"]))
         st.caption("Approval permits the configured checks and baseline comparison. Accepting the change into the target is "
                    "a separate decision.")
         approval(run, "Approve this candidate to run checks", f"test-review-{run['id']}-{tree}",
@@ -1167,7 +1177,7 @@ def main():
                 label("Candidate review")
                 st.markdown(":orange[●] **Review blocked**")
                 st.markdown("I stopped. The independent review did not pass the candidate, and I have used my corrections. "
-                            "Nothing has touched the target branch.")
+                            "Nothing has touched the target branch." + (" " + md(run["next_step"]) + "." if run.get("next_step") else ""))
                 for finding in V.open_findings(run):
                     st.markdown(f"**{md(finding.get('id', ''))}** `{finding['path']}`  \n{md(finding['issue'])}")
                 if latest and not trashed:
@@ -1693,6 +1703,32 @@ def main():
                 flash(f"Accepted {commit[:12]} into {target}." + (f" {found['label']}. {found['detail']}" if found else ""))
             st.rerun()
 
+    @st.dialog("Undo this change", width="large", on_dismiss=close_accept)
+    def undo_dialog(project_id, run_key):
+        shown = ws.undo_status(project_id, run_key, include_diff=True)
+        if not shown["possible"]:
+            st.markdown(md(shown["reason"]) + ".")
+            if shown.get("later"):
+                st.markdown("On top of it now:  \n" + "  \n".join("- " + md(line) for line in shown["later"]))
+            return
+        st.markdown(f"**{md(project['name'])}** goes back to exactly what it was before this change, on **{md(shown['branch'].replace('refs/heads/', '', 1))}**. The history keeps both: undoing is a new change on top.")
+        files = shown["files"]
+        st.markdown(md(V.plural(len(files), "file") + ": " + ", ".join(files[:12]) + (", …" if len(files) > 12 else "")))
+        if st.button("Undo it", type="primary", key="undo-confirm-" + shown["head"][:12]):
+            try:
+                ws.undo(project_id, run_key, shown["head"])
+            except (Stop, OSError, ValueError) as exc:
+                st.error(md(str(exc)))
+                return
+            close_accept()
+            flash("Undone. The project is as it was before that change.")
+            st.rerun()
+        if shown["diff"]:
+            with st.expander("What goes back"):
+                st.code(shown["diff"], language="diff")
+        else:
+            st.caption("The contents are too long or no text to show here. What goes back is exactly what was there.")
+
     def detail_decision(turn, run, latest):
         eligibility = ws.acceptance(project["id"], run["id"])
         st.markdown(f"Candidate `{run['commit']}` on `{run['branch']}`  \n"
@@ -1702,6 +1738,9 @@ def main():
             actor = f" by {md(acceptance['actor'])}" if acceptance.get("actor") else ""
             st.success(f"Accepted {when(acceptance['time'])}{actor}: {acceptance['branch'].removeprefix('refs/heads/')} "
                        f"moved from {acceptance['previous'][:12]} to {acceptance['commit'][:12]}.")
+            if run.get("undo"):
+                st.markdown(f"Undone {when(run['undo']['time'])} with the new change `{run['undo']['commit'][:12]}`. The project went back to what it was before this one.")
+                return
             st.markdown(md(acceptance_detail(acceptance, eligibility)))
             found = ws.deployment(project["id"], acceptance["commit"])
             if found:
@@ -2219,6 +2258,9 @@ def main():
                 decision(turn, status)
             elif status["key"] in ("stopped", "review_blocked") and not (view["live"] or trashed):
                 going_on(turn, status)
+            if (record.get("acceptance") or {}).get("status") == "accepted" and not (record.get("undo") or view["live"] or trashed):
+                st.button("Undo this change", key=f"undo-open-{turn['id']}", icon=":material/undo:", disabled=bool(taken()),
+                          on_click=open_undo, args=(record["id"],))
             if not (view["live"] or trashed or project["error"]):
                 said = [status.get("detail") or ""]
                 if status.get("approval") and record.get("test_review_tree"):
@@ -2392,6 +2434,8 @@ def main():
         pass
     elif S.get("accepting"):
         accept_dialog(project["id"], S["accepting"])
+    elif S.get("undoing"):
+        undo_dialog(project["id"], S["undoing"])
     elif S.get("noting") and project and S["noting"] == project["id"]:
         note_dialog()
     elif S.get("recording"):

@@ -1059,6 +1059,23 @@ task runs, stops or waits is refused: stop it first, and move it once it has end
 that went on since is refused too. `Workspace.restore(conversation)` removes the mark. Accepted work of a trashed chat
 still counts in the results. The command line's own `talk` and `accept` do not read this list.
 
+### Undoing an accepted change
+
+`Workspace.undo_status(project, run, include_diff=False)` says whether an accepted run can be undone now (`possible`, `reason`, `later`, the
+`head` it would be undone on, and with the difference the `files`). `Workspace.undo(project, run, head)` does it: one new commit on the branch
+the run was accepted into, with the exact tree recorded as `acceptance.previous`. It runs only while that branch still has the accepted run's
+exact tree, is the project's branch and the one checked out, and the folder is clean, under the same locks as acceptance. A `head` that moved
+and a chat in the trash are refused. The run keeps its acceptance and gets `undo` (`time`, `commit`, `previous`, `branch`). The new commit is
+recorded as `undoing` before the branch moves, so an interruption is finished from what the branch holds. Where the interruption
+left the folder unfinished, `undo.folder` says what is left there, and the task says not to commit before it is put right.
+
+No check runs, because the tree is the one the project had. Nothing of an earlier check or approval is used either, so settings edited since the
+acceptance do not prevent it; the project identity does. The next message of that chat starts from the project as it is, also after a revision
+that was built on the undone change. Confirmed behaviors the run brought are marked as not in the project, and those it replaced hold again.
+The installed RockFlow's own source is refused.
+
+`state["size_note"]` is the sentence about a large plan and `state["next_step"]` the simplest way on after the tries ran out. Neither decides anything.
+
 ### Continuing, abandoning or revising a stopped candidate
 
 - `continue` on a blocked or interrupted change resumes the same run in place

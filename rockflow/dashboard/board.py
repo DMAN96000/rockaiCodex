@@ -228,6 +228,8 @@ def explanation(view, target="", limit=240):
     if key == "ready":
         return V.clip(status["detail"], limit).rstrip(".") + "." if status.get("blocked") else (
             f"Checked and reviewed. {branch[0].upper() + branch[1:]} is unchanged until you accept.")
+    if status.get("undone"):
+        return status["detail"] + "."
     if key == "accepted":
         accepted = (run.get("acceptance") or {}).get("branch", branch).replace("refs/heads/", "", 1)
         return V.clip(status["detail"], limit) if status["detail"] and limit > 240 else f"Accepted into {accepted}."
@@ -354,7 +356,8 @@ class Reader:
         finished = [{"title": turn["title"], "time": turn["run"]["acceptance"]["time"], "conversation": conversation,
                      "project": project["id"], "name": project["name"], "turn": turn["id"],
                      "commit": turn["run"]["acceptance"].get("commit", "")}
-                    for turn in turns if ((turn["run"] or {}).get("acceptance") or {}).get("status") == "accepted"]
+                    for turn in turns if ((turn["run"] or {}).get("acceptance") or {}).get("status") == "accepted"
+                    and not turn["run"].get("undo")]
         return finished, outcomes.rows(turns, is_change)
 
     def project(self, ws, project, jobs, errors=None):

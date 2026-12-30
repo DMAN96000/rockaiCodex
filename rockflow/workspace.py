@@ -29,7 +29,7 @@ import re
 import threading
 import time
 
-from . import attachments as screenshots, behaviors, capacity, page_changes, release, ui_observations
+from . import attachments as screenshots, behaviors, capacity, page_changes, release, ui_observations, undo
 from .capacity import SHARED
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, screenshot_limit, project as open_project,
                            separate, smaller_step, started)
@@ -283,6 +283,11 @@ def task_status(view, *, live=False, eligibility=None):
         found.update(extra)
         return found
 
+    if (state or {}).get("undo"):
+        folder = state["undo"].get("folder")
+        return result("accepted", "You undid this change. " + (
+            f"It was interrupted: the branch went back, but the project's folder was not finished. {folder}. Do not commit there before that "
+            "is put right" if folder else "The project went back to what it was before it"), label="Undone", undone=True)
     if view.get("settings_changed"):
         changes = view.get("settings_changes") or []
         why = (" Since then " + (changes[0] if len(changes) == 1 else ", ".join(changes[:-1]) + " and " + changes[-1])
@@ -481,7 +486,7 @@ class TaskRunner:
         with self._guard:
             uses = workspace.uses(project_id)
             if any(_shares(entry["uses"], uses) for entry in self._jobs.values()):
-                raise Stop("RockFlow is working on a task in this project. Accept the change when it finishes.", category="busy")
+                raise Stop("RockFlow is working on a task in this project. Try again when it finishes.", category="busy")
             if any(_shares(held, uses) for held in self._changing):
                 raise Stop("Another change is being accepted in this project.", category="busy")
             self._changing.append(uses)
@@ -949,6 +954,11 @@ class Workspace:
             except (OSError, ValueError):
                 continue
             run = self.read_run(storage, turn.get("run"))
+            if engine and run and run.get("undoing"):  # Interrupted after the branch moved, perhaps.
+                try:
+                    run = undo.settle(engine, run["id"])
+                except (Stop, OSError, ValueError):
+                    pass
             if engine and not live and run is None and turn.get("revalidates") and not engine.matches_policy(turn):
                 # Interrupted before its new run was made, under settings that changed again: the earlier run counts.
                 turn = started(turn, False)
@@ -1066,6 +1076,32 @@ class Workspace:
                     self.refresh_index(entry["id"])
             outcome = self.deployment(project_id, commit)
         return message + (f"\n{outcome['label']}. {outcome['detail']}" if outcome else "")
+
+    def undo_status(self, project_id, run_key, *, include_diff=False):
+        """Whether an accepted change can be undone now, what that would put back, and why not when it cannot."""
+        try:
+            home = release.installed()
+            if home and release.is_source(home, self.project(project_id)):
+                return dict(run=run_key, possible=False, reason="This is RockFlow's own source. Ask for a change that takes this one out, "
+                            "so that it is checked before RockFlow runs it")
+            return undo.status(self.engine(project_id), run_key, include_diff=include_diff)
+        except (Stop, release.LaunchError, OSError, ValueError, KeyError) as exc:
+            return dict(run=run_key, possible=False, reason=str(exc)[:600])
+
+    def undo(self, project_id, run_key, head):
+        """Put the project back as it was before an accepted change, with one new commit on the target branch."""
+        with RUNNER.changing(self, project_id), RUNNER.uninterrupted():
+            holding = [entry for entry in self.conversations(project_id) if run_key in entry.get("runs", [])]
+            if holding and all(entry.get("trashed") for entry in holding):
+                self._refuse_trashed(holding[0])
+            report = self.undo_status(project_id, run_key)
+            if not report["possible"]:
+                raise Stop(report["reason"])
+            done = undo.undo(self.engine(project_id), run_key, text(head, "Commit", 64))
+            for entry in self.conversations(project_id):
+                if run_key in entry.get("runs", []):
+                    self.refresh_index(entry["id"])
+        return done
 
     # ---------------------------------------------------------------- the installed release of RockFlow itself
     def deployment(self, project_id, commit):

@@ -102,6 +102,13 @@ class Counts(Shop):
         self.assertIn("independent review confirms", question)
 
 
+    def test_a_log_line_the_test_waits_for(self):
+        """assertLogs fails inside the standard library, at the line of the test that asked for it."""
+        self.ready(edit("orders.py", "def total", "import logging\n\n\ndef total"),
+                   edit("orders.py", "    return 0 if amount > 50 else 5", "    if amount > 50:\n        logging.info('free shipping')\n        return 0\n    return 5"),
+                   tested("log", "orders", "with self.assertLogs(level='INFO') as found:", "    orders.shipping(80)", "self.assertIn('free shipping', found.output[0])"),
+                   request="Log a line when shipping is free. It is missing today.")
+
     def test_a_file_of_the_same_name_in_another_folder(self):
         for folder in ("a", "b"):
             (self.repo.root / "tests" / folder).mkdir()

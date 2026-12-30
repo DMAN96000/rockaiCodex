@@ -18,9 +18,9 @@ def assertion_sites(output, snapshot, cfg, hidden):
         frames = re.findall(r'^  File "([^"\n]+)", line (\d+), in (\w+|<\w+>)', block, re.M)
         if not frames or not re.search(r"^AssertionError\b", block, re.M):
             continue
-        # A mock's own assertion ends in the standard library. It belongs to the line that made it. Any other code outside
+        # A mock's own assertion, and that of assertLogs, end in the standard library. It belongs to the line that made it. Any other code outside
         # the checkout keeps its failure: a test that only called it did not make that assertion.
-        while len(frames) > 1 and Path(frames[-1][0]).parts[-2:] == ("unittest", "mock.py") and not frames[-1][0].startswith(
+        while len(frames) > 1 and Path(frames[-1][0]).parts[-2:] in (("unittest", "mock.py"), ("unittest", "_log.py")) and not frames[-1][0].startswith(
                 str(snapshot)):
             frames.pop()
         # A comprehension or a lambda belongs to the function it is written in. A module that asserts on import does not.

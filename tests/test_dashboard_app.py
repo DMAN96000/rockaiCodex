@@ -833,6 +833,67 @@ class DashboardAppTests(unittest.TestCase):
         self.assertIn("**Accepted**", self.reply_text(turn["id"]))
         self.assertEqual(self.ws.view(conversation)["turns"][-1]["run"]["acceptance"]["commit"], run["commit"])
 
+    def test_an_accepted_change_is_undone_with_one_question(self):
+        self.say(scripted.ASK)
+        self.click("Implement option 2")
+        self.wait()
+        conversation = self.ws.conversations("pantry-planner")[0]["id"]
+        run = self.ws.view(conversation)["turns"][-1]["run"]
+        self.assertEqual(self.buttons("undo-open-"), [])  # Nothing is accepted yet.
+        self.click(prefix="review-")
+        self.click(prefix="accept-open")
+        self.button(prefix="accept-confirm").click().run()
+        self.run_app()
+        repo = GitRepo(self.root / "pantry-planner")
+        head = repo.head("main")
+        config = self.root / "pantry-planner.json"
+        config = config if config.exists() else Path(self.ws.project("pantry-planner")["config"])
+        settings = load(config)
+        settings["checks"][0]["timeout"] = settings["checks"][0].get("timeout", 60) + 1  # An edited setting takes nothing away.
+        save(config, settings)
+        self.run_app()
+        self.click(prefix="undo-open-")
+        self.assertIn("goes back to exactly what it was before this change", self.page())
+        self.assertEqual(repo.head("main"), head)
+        self.button(prefix="undo-confirm-").click().run()
+        self.run_app()
+        self.assertEqual(repo.output("rev-parse", "main^{tree}"), repo.output("rev-parse", run["base"] + "^{tree}"))
+        self.assertEqual(repo.output("rev-parse", "main~1"), head)
+        self.assertIn("**Undone**", self.header())
+        card = self.reply_text(self.latest_turn()["id"]).replace("\\", "")
+        self.assertIn("**Undone** ·", card)
+        self.assertNotIn("Accepted", card)
+        self.assertEqual(self.buttons("undo-open-"), [])
+
+    def test_a_chat_in_the_trash_undoes_nothing(self):
+        self.say(scripted.ASK)
+        self.click("Implement option 2")
+        self.wait()
+        conversation = self.ws.conversations("pantry-planner")[0]["id"]
+        run = self.ws.view(conversation)["turns"][-1]["run"]
+        self.ws.accept("pantry-planner", run["id"], run["commit"])
+        self.ws.trash(conversation)
+        with self.assertRaisesRegex(Stop, "in the trash"):
+            self.ws.undo("pantry-planner", run["id"], run["commit"])
+        self.assertEqual(GitRepo(self.root / "pantry-planner").head("main"), run["commit"])
+
+    def test_undo_says_what_is_in_the_way(self):
+        self.say(scripted.ASK)
+        self.click("Implement option 2")
+        self.wait()
+        self.click(prefix="review-")
+        self.click(prefix="accept-open")
+        self.button(prefix="accept-confirm").click().run()
+        repo = GitRepo(self.root / "pantry-planner")
+        (repo.root / "later.txt").write_text("later")
+        repo.git("add", "later.txt")
+        repo.git("-c", "user.name=Someone", "-c", "user.email=someone@example.com", "commit", "-qm", "A later change")
+        self.run_app()
+        self.click(prefix="undo-open-")
+        self.assertIn("Later changes are on top of this one", self.page())
+        self.assertIn("A later change", self.page())
+        self.assertEqual(self.buttons("undo-confirm-"), [])
+
     def test_stacked_dialog_binds_the_displayed_range_and_preserves_history(self):
         project = "pantry-planner"
         conversation = self.ws.create_conversation(project)["id"]
@@ -926,7 +987,7 @@ class DashboardAppTests(unittest.TestCase):
             self.wait(review_fixture=False)
         run = self.ws.view(self.at.session_state["conversation"])["turns"][-1]["run"]
         self.assertEqual(run["status"], "blocked")
-        self.assertIn("No eligible before-and-after regression case", run["error"])
+        self.assertIn("Nothing here shows yet that this change works", run["error"])
         self.assertFalse(self.buttons("test-review-"))
         self.assertFalse(any("checks" in a for a in run["attempts"]))
         self.assertEqual(repo.head("main"), base)
