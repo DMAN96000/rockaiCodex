@@ -85,7 +85,8 @@ WORDS = """const words = node => {
 
 NO_TEXT = """* { color: transparent !important; -webkit-text-fill-color: transparent !important;
                  transition: none !important; animation: none !important; }
-             ::placeholder { color: transparent !important; } svg, img { visibility: hidden !important; }"""
+             ::placeholder { color: transparent !important; }"""
+NO_ICONS = " svg, img { visibility: hidden !important; }"
 
 
 class Browser:
@@ -149,7 +150,7 @@ class Browser:
                 for (let at = node; at; at = at.parentElement) opacity *= getComputedStyle(at).opacity;
                 if (opacity < 0.2 || getComputedStyle(node).visibility === 'hidden') continue;
                 if (node.closest('[data-testid="stPopoverBody"]')) continue;
-                found.push({text, x: box.x, y: box.y + box.height / 2,
+                found.push({text, worded: Boolean(words(node)), x: box.x, y: box.y + box.height / 2,
                             box: [box.left, box.top, box.right, box.bottom].map(Math.round)});
             }
             return found;
@@ -162,12 +163,14 @@ class Browser:
             return Image.open(io.BytesIO(self.page.screenshot(caret="hide"))).convert("RGB")
 
         items, drawn = self.boxes(), picture()
-        without = self.page.add_style_tag(content=NO_TEXT)
-        blank = picture()
-        without.evaluate("node => node.remove()")
+        blank = {}
+        for worded, style in ((True, NO_TEXT), (False, NO_TEXT + NO_ICONS)):  # Words count as seen by themselves, not by an arrow beside them.
+            without = self.page.add_style_tag(content=style)
+            blank[worded] = picture()
+            without.evaluate("node => node.remove()")
         for item in sorted(items, key=lambda item: item["y"]):
             # Its words are seen when the page looks different without them.
-            changed = ImageChops.difference(drawn.crop(item["box"]), blank.crop(item["box"])).convert("L").histogram()
+            changed = ImageChops.difference(drawn.crop(item["box"]), blank[item["worded"]].crop(item["box"])).convert("L").histogram()
             if sum(changed[40:]) < 12 or item["box"][3] - item["box"][1] < 12:
                 item["text"] = "unseen " + item["text"]  # It can be pressed, so it is not gone, but it is no control to use.
             if not rows or item["y"] - rows[-1][0]["y"] > 12:
@@ -338,8 +341,10 @@ def observe(make, fixture, names):
         offered = page.page.get_by_role("option")
         offered.first.wait_for()
         names = offered.all_inner_texts()
-        offered.nth(next(at for at, name in enumerate(names) if name != "Automatic")).click()
-        page.settle()
+        other = [at for at, name in enumerate(names) if name != "Automatic"]
+        if other:  # Without another one there is nothing to choose, and what is chosen stays.
+            offered.nth(other[0]).click()
+            page.settle()
         return dict(before={"model": before}, after={"model": chosen(), "offered": names})
 
     def fresh(page):
