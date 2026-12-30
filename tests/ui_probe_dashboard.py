@@ -31,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 FIXTURE = "tests/fixtures/dashboard_header.json"
 APP = ROOT / "rockflow" / "dashboard" / "app.py"
-CONTROLS = (("chats", "Chats"), ("new-chat", "New chat"), ("settings", "Settings"), ("reviews", "Reviews"), ("record", "Record how it went"))
+CONTROLS = (("chats", "Chats"), ("new-chat", "New chat"), ("settings", "Settings"), ("reviews", "Reviews"))
+MODEL = "Model"  # The model menu. It shows the chosen model, so its name is this.
 SECTIONS = ("Projects", "Models", "Appearance", "Maintenance")
 PROJECTS = "projects"  # The projects menu. Its label is the open project's name, or this on the board of all projects:
 BOARD = "All projects"
@@ -282,6 +283,8 @@ def observe(make, fixture, names):
         for text, row in shown:
             if text == "RockFlow":
                 found.append(dict(id="rockflow-title", role="title", label=text, region="", row=row))
+            elif text in ("Automaticopen", "Automatic"):  # What it shows here, with the arrow's name.
+                found.append(dict(id="model", role="menu", label=MODEL, region="", row=row))
             elif text in ids:
                 found.append(dict(id=ids[text], role="button", label=text, region="", row=row))
             elif text in names:
@@ -324,13 +327,20 @@ def observe(make, fixture, names):
         page.press("Reviews")
         return dict(before={"reviews": before}, after={"reviews": opened()})
 
-    def record(page):
-        def opened():
-            return page.page.get_by_role("dialog").get_by_text("How did it go?", exact=True).is_visible()
+    def model(page):
+        menu = page.page.locator('[data-testid="stSelectbox"]').filter(has_text="Automatic")
 
-        before = opened()
-        page.press("Record how it went")
-        return dict(before={"recording": before}, after={"recording": opened()})
+        def chosen():
+            return menu.first.inner_text().split("\n")[-1] if menu.count() else "another"
+
+        before = chosen()
+        menu.first.locator('[data-baseweb="select"]').click()
+        offered = page.page.get_by_role("option")
+        offered.first.wait_for()
+        names = offered.all_inner_texts()
+        offered.nth(next(at for at, name in enumerate(names) if name != "Automatic")).click()
+        page.settle()
+        return dict(before={"model": before}, after={"model": chosen(), "offered": names})
 
     def fresh(page):
         before = page.chat()
@@ -341,7 +351,7 @@ def observe(make, fixture, names):
     present = {row["id"] for row in listed}
     actions = {name: on(action) for name, action in (
         (PROJECTS, switch), ("chats", leave), ("new-chat", fresh), ("settings", settings),
-        ("reviews", reviews), ("record", record), ("rockflow-title", home)) if name in present}
+        ("reviews", reviews), ("model", model), ("rockflow-title", home)) if name in present}
     return dict(fixture=FIXTURE, elements=listed, actions=actions)
 
 

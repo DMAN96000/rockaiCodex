@@ -1330,7 +1330,9 @@ the original run as well), both sides' status and displayed value, and an
 | `manual_preview` | `ui_move_unproven` | A declared moved check could not establish what operating its control does. The candidate and its patch are kept; Accept is refused. |
 | `ui_behavior_demonstrated` | `ui_request_verified` | The project's UI probe showed the requested control where the request puts it, doing what it did (see below). |
 | `not_demonstrated` | `ui_request_not_met` | The requested control stayed where it was, its result changed, or the requested replacement is not there. |
-| `manual_preview` | `ui_request_unverified` | No probe, a probe that failed or reported nothing on the original (the control is unresolved), an unreadable probe report, a control that changed id, or an action the probe did not operate. The candidate and its patch are kept; Accept is refused. |
+| `ui_behavior_demonstrated` | `ui_check_reviewed` | No probe is registered. The change's own declared check opened the page on both versions, and the independent review confirmed that it shows the request (see "A page change without a probe"). |
+| `page_reviewed` | `page_not_opened` | No probe is registered and no check opened the page. The change alters only what a page shows, the mandatory tests pass and the independent review confirmed it. |
+| `manual_preview` | `ui_request_unverified` | No probe and no confirmed page change, a probe that failed or reported nothing on the original (the control is unresolved), an unreadable probe report, a control that changed id, or an action the probe did not operate. The candidate and its patch are kept; Accept is refused. |
 
 A declaration may add `"original"`: `"same"` for a result this change keeps
 (both versions must display it), `"absent"` for a control new with this change
@@ -1393,9 +1395,8 @@ earlier place or one answer picks one id; otherwise one focused question is
 asked before planning, and an answer that still does not single one out stops.
 Bare "before" and "after" are not read as places.
 
-A request that moves or replaces a control on a page, in a project without a probe, stops
-before planning (`ui_probe_missing`): no candidate of it could be accepted. It
-says which check is missing, and that nothing was changed.
+A project without a probe takes the path in "A page change without a probe" below. Records of earlier
+versions that stopped before planning with `ui_probe_missing` stay readable.
 
 Several controls, a shared row, or a place together with controls to remove are
 one arrangement: every named control must be in its place and still do the same,
@@ -1443,14 +1444,44 @@ code that can show text it names (a page function that shows "Export", read
 from another module or not). An ordinary test that fails before and
 passes after does not say which control it observed, so it cannot unlock
 Accept: the candidate is kept with its exact patch, Accept is withheld, and
-the reason says which control, location and action are unverified, and how
-to name code if the request changes only code. A new control can be shown by
-a declared `"absent"` check of it. A stop names the UI check to register,
-never unittest examples or regression setup, and is not offered Continue: no
-test the model adds can show the control. Where the original's source shows
-the label (markup text, label attributes, `label=`/`text=` arguments) is
-added to the reason; it decides nothing. With a probe, the page decides: a
+the reason says in everyday words what is unproven. Nobody is asked to write
+configuration for it. With a probe, the page decides: a
 request that names nothing on it is left to the usual evidence rules.
+
+#### A page change without a probe
+
+No setup is needed. When a request is about what a page shows and the project registers no probe,
+the implementer is asked once, before the approval to run checks, to add a declared UI check of the
+requested part in a new test module, with made-up data (for Streamlit, `streamlit.testing.v1.AppTest`,
+which runs offline). It runs on the original and on the candidate under the same approval as the other tests. A
+check that is wrong or observes something else is corrected within the ordinary correction limit. The
+independent review gets `page_change` and must return `page_findings` (`shows_request`, `page_only`,
+`evidence`, `steps`); without its confirmation the change is kept and cannot be accepted.
+
+`rockflow/page_changes.py` sorts the change by comparing both versions' parsed source, never by the
+request's words or the reviewer's answer. Every changed file outside new tests must be a style sheet or a Python module
+that uses Streamlit directly, and every step of its program must be the same, in the same order. Only this may differ:
+
+- a button's name, tooltip, icon or emphasis, unless it takes the name or a word of another control;
+- the place of a button, or of an input whose name tells it apart, under the same words (a button also under none), and not into, out of or
+  within a column that shows something of its own;
+- the place of a caption that says itself what its value is (`f"Last refresh {time}"`), likewise, or into a button's tooltip, but never past
+  a step that ends the page early, calls something that could, or may change a value kept between visits;
+- new columns and containers for these;
+- in a style sheet, other plain values of `color`, `background-color`, `font-weight`, `font-family`, `padding` and `border`.
+
+Everything else is logic, and so is whatever RockFlow cannot read: any value, message or words, where they stand and when they show.
+That a check opened the page does not widen the list. It shows that the requested part changed, not that nothing else did.
+
+- **The page was opened**: `ui_check_reviewed`.
+- **The page could not be opened** (the check is skipped on both versions, or none could be written): the change
+  may be accepted on passing mandatory tests and the confirming review (`page_not_opened`). The result says that the page
+  was not opened and lists what to click and what should happen. A person still accepts it.
+- **A change that mixes page and logic, and any contradicting check**: kept, never accepted this way. The page part can be asked for on its own.
+- **A request about a calculation, data or something wrong**, with no control to place: the usual evidence rules, as before.
+
+Acceptance sorts the exact candidate again from Git and refuses a record that no longer fits. A registered
+probe always decides instead of this path.
 
 A request worded as an addition whose patch changes existing program code
 needs a result observed on both versions (a test that fails on the original

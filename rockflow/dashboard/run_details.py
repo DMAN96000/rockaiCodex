@@ -164,6 +164,8 @@ def _proof(run):
     for title, field in (("Failed before, pass now", "fail_to_pass"), ("Passed on both", "pass_on_both"), ("Warnings", "warnings")):
         if proof.get(field):
             lines += [title + ":", _list(proof[field])]
+    if V.page_steps(run):
+        lines += ["Try it yourself:", _list(V.page_steps(run))]
     for observed in V.ui_observations(proof):
         lines.append(_block(observed))
     return "\n".join(lines)

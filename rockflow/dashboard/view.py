@@ -164,6 +164,8 @@ def proof_copy(run):
         return "Named assertion demonstrated", "blue", proof["reason"]
     if status == "ui_behavior_demonstrated":
         return "Displayed result observed", "blue", proof["reason"]
+    if status == "page_reviewed":
+        return "Page not opened · tests and review agree", "orange", proof["reason"]
     if status == "manual_preview":
         # Its own wording: a check a person still has to do is never shown as something that was demonstrated.
         return "Manual Preview check needed", "orange", proof["reason"]
@@ -218,7 +220,7 @@ def caveats(run):
     copy = proof_copy(run)
     proof = (run or {}).get("proof_of_fix") or {}
     if copy and proof.get("status") not in ("demonstrated", "observed_pair", "confirmed_example", "example_demonstrated", "assertion_demonstrated", "requested_examples_demonstrated", "evolution_demonstrated",
-                                             "request_test_confirmed",
+                                             "request_test_confirmed", "page_reviewed",
                                              "ui_behavior_demonstrated", "not_applicable"):
         out.append(_GAP.get(proof.get("category"), _GAP["bug_fix"]) + " " + copy[2])
     listed = (run or {}).get("manual_preview") or {}
@@ -256,6 +258,11 @@ def manual_preview(run):
     if listed.get("status") != "needed" or not listed.get("checklist"):
         return None
     return "Manual Preview check needed · not automated proof", list(listed["checklist"])
+
+
+def page_steps(run):
+    """What to click after a page change, from the independent review, or []."""
+    return list((((run or {}).get("proof_of_fix") or {}).get("page_change") or {}).get("steps") or ())
 
 
 def ui_observations(proof):
@@ -701,7 +708,7 @@ def approval_notes(run):
         note = (f"The target branch moved since the earlier candidate was built ({moved['base'][:12]} to "
                 f"{run['base'][:12]}). " + carried + "The earlier approval and check results were not reused.")
     plan = run.get("evidence_plan")
-    return note, evidence_statement(plan), isinstance(plan, dict) and plan.get("status") == "assembled"
+    return note, evidence_statement(plan), isinstance(plan, dict) and plan.get("status") in ("assembled", "page")
 
 
 def caveat_hint(run):

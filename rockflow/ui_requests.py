@@ -144,6 +144,7 @@ _FILLERS = {_word for _word in ("button link control toggle shortcut item standa
 _PLACING = _FILLERS | set("please kindly can you could would just now let want directly right immediately add move put place bring shift relocate get have show display should must "
                           "need be to go sit up down over onto and so are is".split())
 _TEXT_ROLES = {"title", "heading", "text", "caption", "table", "image", "status", "label", "paragraph"}
+_GENERAL = {_word[:-1] if len(_word) > 3 and _word.endswith("s") else _word for _word in _PLACING | _TEXT_ROLES} | {"tooltip", "page"}
 _NOT_MEANT = re.compile(r"\s*(?:[,;(]\s*|\bbut\s+)(?:not|without|never)\b.*$", re.I)
 _AS_IS = re.compile(r"\s+(?:as (?:it is|they are|is)|unchanged|in place|alone|untouched|where (?:it is|they are))(?: now)?$", re.I)
 _LISTED = re.compile(r"\s*,\s*(?:and\s+)?|\s+and\s+", re.I)
@@ -755,6 +756,15 @@ def _own_words(control):
     """The words that tell one control from another: "Export button" is known by "export"."""
     words = _tokens(control)
     return words - {_stem(word) for word in _FILLERS | _TEXT_ROLES} or words
+
+
+def subject_words(req):
+    """The words that name what a request is about, without general ones such as "button" or "text"."""
+    return {word for word in _own_words(req["subject"]) - _GENERAL if len(word) > 2}
+
+
+def request_words(request):
+    return {word for word in _asked(request) - _GENERAL if len(word) > 2}
 
 
 def spoken(module, test):

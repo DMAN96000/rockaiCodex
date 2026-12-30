@@ -95,10 +95,10 @@ class HeaderCandidates(unittest.TestCase):
                      "pointer-events: none !important", "filter: opacity(0) !important",
                      "transform: scale(0.05) !important"):
             with self.subTest(rule=rule):
-                style.write_text(text + "\n.st-key-record-open { " + rule + "; }\n", encoding="utf-8")
+                style.write_text(text + "\n.st-key-model_pick { " + rule + "; }\n", encoding="utf-8")
                 status, reason = self.verdict()
                 self.assertNotEqual(status, ui_requests.VERIFIED, reason)
-        for rule in (".st-key-record-open button, .st-key-record-open button * { color: transparent !important; "
+        for rule in (".st-key-model_pick, .st-key-model_pick * { color: transparent !important; "
                      "background: transparent !important; border-color: transparent !important; }",
                      ".st-key-topnav { position: relative; } .st-key-topnav::after { content: ''; position: absolute; "
                      "inset: 0; background: #efe9e1; z-index: 9; pointer-events: none; }",
@@ -113,19 +113,17 @@ class HeaderCandidates(unittest.TestCase):
                 self.assertNotEqual(status, ui_requests.VERIFIED, reason)
 
     def test_the_wrong_header_is_stopped_although_its_source_names_every_control(self):
-        moved = ('            if turns and not current["live"] and not recorded_problem:\n'
-                 '                st.button("Change what you recorded" if recorded.get(turns[-1]["id"]) else "Record how it went", '
-                 'key="record-open",\n'
-                 '                          on_click=open_record, args=(turns[-1]["id"],))\n')
-        below = "        with st.container(key=\"project-page\"):\n"
-        lower = moved.replace("            if", "        if", 1).replace("                st", "            st")
+        moved = self.header[self.header.index("            if not closed:\n                st.selectbox("):self.header.index(
+            "            if (offered or not target)")]
+        below = "        with tools:\n"
+        lower = "\n".join(line[4:] for line in moved.split("\n"))
         for edits, said in (
                 # Something nobody asked for comes with it.
                 ([(moved, moved + '            st.button("All reviews", key="shortcut")\n')], "other-"),
                 # Moved, but only to another place below.
-                ([(moved, ""), (below, lower + below)], 'Record how it went (button "record") is not on the same row as'),
-                # A button on the right row that opens nothing.
-                ([(moved, moved.replace("on_click=open_record, args=(turns[-1][\"id\"],)", ""))], "Record how it went")):
+                ([(moved, ""), (below, lower + below)], 'Model (menu "model") is not on the same row as'),
+                # A menu on the right row that offers nothing to choose.
+                ([(moved, moved.replace("if pending else labels", "if pending else labels[:1]"))], "Model")):
             with self.subTest(said=said):
                 status, reason = self.verdict(*edits)
                 self.assertNotEqual(status, ui_requests.VERIFIED)
@@ -243,7 +241,8 @@ class SelfUpdate(unittest.TestCase):
             return box["y"] + box["height"] / 2
 
         found = {name: middle(page.locator("button:visible", has_text=name).first)
-                 for name in ("Chats", "New chat", "Settings", "Record how it went")}
+                 for name in ("Chats", "New chat", "Settings")}
+        found["Model"] = middle(page.locator('[data-testid="stSelectbox"]:visible').last)
         found["projects"] = middle(page.locator(".st-key-project-picker").get_by_role("button").first)
         return dict(found, RockFlow=middle(page.locator(".st-key-home").get_by_role("button").first))
 
@@ -256,7 +255,7 @@ class SelfUpdate(unittest.TestCase):
         line = text.rstrip("\n").splitlines()[-1]
         end = text[text.rindex("\n", 0, text.rindex(line) - 1):] if text.count(line) > 1 else line + "\n"
         self.assertEqual(text.count(end), 1)
-        hidden = dict(path=style, old=end, new=end + ".st-key-record-open { display: none !important; }\n")
+        hidden = dict(path=style, old=end, new=end + ".st-key-model_pick { display: none !important; }\n")
         # Without the project's own header test, which stops this candidate too: here the probe has to do it alone.
         raw = load(self.config)
         raw["checks"][0]["argv"][-1] = other = "test_dashboard_launcher.py"
@@ -274,7 +273,7 @@ class SelfUpdate(unittest.TestCase):
         # Kept to look at, as for any control the probe no longer finds. Accept is withheld and names the control.
         seen = run["proof_of_fix"]["ui_behavior"]["request"]
         self.assertEqual(seen["status"], "unverified")
-        self.assertIn('Record how it went (button "record") is not on the candidate page', json.dumps(seen).replace('\\"', '"'))
+        self.assertIn('Model (menu "model") is not on the candidate page', json.dumps(seen).replace('\\"', '"'))
         self.assertFalse(ws.acceptance("rockflow", run["id"])["eligible"])
         with self.assertRaises(Stop):
             ws.accept("rockflow", run["id"], run["commit"])
@@ -305,8 +304,8 @@ class SelfUpdate(unittest.TestCase):
             run = next(iter(self.runs()))
             self.assertEqual(launcher.read(self.home)["current"]["commit"], self.first)  # Not accepted: nothing changes.
             self.assertEqual(run["proof_of_fix"]["ui_behavior"]["request"]["status"], "verified")
-            rows = self.rows(page)  # The control is there once there is a task to say something about.
-            self.assertGreater(rows["Record how it went"] - rows["RockFlow"], 30)
+            rows = self.rows(page)
+            self.assertGreater(rows["Model"] - rows["RockFlow"], 30)
             self.picture(page, "ready")
             self.accept(page, review)
 
@@ -324,7 +323,7 @@ class SelfUpdate(unittest.TestCase):
             self.assertEqual(same["loaded"]["process"], before["loaded"]["process"])
             self.assertFalse((self.home / "releases" / run["commit"]).exists())
             rows = self.rows(page)
-            self.assertGreater(rows["Record how it went"] - rows["RockFlow"], 30)
+            self.assertGreater(rows["Model"] - rows["RockFlow"], 30)
             self.picture(page, "accepted")
 
             confirm = self.release(page)
@@ -346,7 +345,7 @@ class SelfUpdate(unittest.TestCase):
             self.assertNotIn(after["checked"]["process"][0], (self.server.pid, os.getpid()))
 
             # The page the person had open is now the new release.
-            expect(page.locator(".st-key-topnav .st-key-record-open")).to_be_visible(timeout=60000)
+            expect(page.locator(".st-key-topnav .st-key-model_pick")).to_be_visible(timeout=60000)
             expect(card).to_contain_text("Deployed")  # On the chat it was accepted in.
             expect(card).to_contain_text("loaded exactly this commit")
             rows = self.rows(page)

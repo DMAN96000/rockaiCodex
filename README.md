@@ -256,6 +256,11 @@ with their state and switches to them. Switching never stops or restarts a task.
 way ends first, which can take a few minutes for a model reply. What was done is kept, and **Continue**
 takes it up again.
 
+**A change to how a page looks** needs no setup. RockFlow writes a small check that opens the page with made-up data before and
+after the change, and a second model confirms that it shows what you asked. When the page cannot be opened in a test, a change that
+alters only what the page shows can still be Ready once the tests pass and the second model agrees. RockFlow then says that it
+did not open the page and lists what to click. Changes to logic, data, calculations or mappings need the same proof as always.
+
 The bar at the top is the same on every page: RockFlow opens the board, the folder menu switches
 projects and opens the read-only project notes, then **Chats**, **New chat**
 and the Settings gear. **Copy all for Copilot** is left of the project's name, and in that bar on the board. The message box below it writes to the open project. On the board, choose the

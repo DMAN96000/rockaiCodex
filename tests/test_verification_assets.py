@@ -188,7 +188,7 @@ class IncompatibleTest(Assets):
 
 class ProbeNotRegistered(Assets):
     """Incomplete setup: the probe script is configured as an ordinary check, without ui_probe. It is not run for the
-    request and is never evidence: the request stops before planning, as without any probe."""
+    request and is never evidence: the change is kept and cannot be accepted, as without any probe."""
     probe = True
 
     def setUp(self):
@@ -197,8 +197,8 @@ class ProbeNotRegistered(Assets):
 
     def test_an_unregistered_probe_never_runs_for_the_request_or_counts(self):
         run = self.run_request(MOVE, [board.edit(self.app, board.st_moved(self.app))], [])
-        self.assertEqual((run["blocker"]["code"], run["attempts"]), ("ui_probe_missing", []))
-        self.assertNotIn("ui-probe", run.get("baseline_checks") or {})
+        self.assertIn("RockFlow could not show that this change does what you asked on the page", run["error"])
+        self.assertNotIn("page_change", run.get("proof_of_fix") or {})
         self.assertNotEqual((run.get("proof_of_fix") or {}).get("reason_code"), "ui_request_verified")
         self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"])
         self.assertEqual(self.repo.head("main"), self.base)

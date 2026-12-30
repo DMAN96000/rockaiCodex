@@ -260,6 +260,8 @@ def evidence_statement(plan):
                          "here if this run cannot show the change. Numbers and other values need an example check the project owner registered, and a "
                          "named test that asserts the value directly.")
         return lines
+    if plan.get("status") == "page":  # What decides it is said above.
+        return lines
     setup = plan.get("setup") or {}
     lines.append("No before-and-after case covers this change. With approval, RockFlow runs the project's configured "
                  "checks on this exact candidate and reports their results, but it cannot show the same case failing "

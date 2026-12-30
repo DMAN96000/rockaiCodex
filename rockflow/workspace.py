@@ -29,7 +29,7 @@ import re
 import threading
 import time
 
-from . import attachments as screenshots, behaviors, capacity, release, ui_observations
+from . import attachments as screenshots, behaviors, capacity, page_changes, release, ui_observations
 from .capacity import SHARED
 from .conversation import (TIMED_OUT, Conversation, accepts_screenshot, check_screenshot, screenshot_limit, project as open_project,
                            separate, smaller_step, started)
@@ -357,6 +357,9 @@ def task_status(view, *, live=False, eligibility=None):
                           if moved else eligibility.get("reason", ""), blocked=True,
                           recheck_request=eligibility.get("state") == "outdated_proof" and not state.get("trigger")
                           and not state.get("forced_checks") and not screenshots.attached(state))
+        if (state.get("proof_of_fix") or {}).get("status") == page_changes.NOT_OPENED:
+            return result("ready", "Tests passed and the separate review agrees. RockFlow did not open the page, so try it "
+                          "yourself first. Nothing has touched the target branch")
         return result("ready", "Checked and reviewed. Nothing has touched the target branch")
     if status == "abandoned" and state:
         # The operator ended this candidate. Nothing waits on it and nothing of it can be continued or accepted.

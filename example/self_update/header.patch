@@ -1,23 +1,25 @@
 diff --git a/rockflow/dashboard/app.py b/rockflow/dashboard/app.py
 --- a/rockflow/dashboard/app.py
 +++ b/rockflow/dashboard/app.py
-@@ -648,6 +648,9 @@
-                     for item in projects:
-                         st.button(md(item["name"]), key=f"new-chat-in-{item['id']}", width="stretch", type="tertiary",
-                                   on_click=new_chat_in, args=(item["id"],), disabled=bool(item["error"]))
-+            if turns and not current["live"] and not recorded_problem:
-+                st.button("Change what you recorded" if recorded.get(turns[-1]["id"]) else "Record how it went", key="record-open",
-+                          on_click=open_record, args=(turns[-1]["id"],))
-             if not project:
-                 with st.container(key="copy-top", gap=None):
-                     copy_top()
-@@ -2073,9 +2076,6 @@
-                 f"<div><dt>{name}</dt><dd>{escape(value)}</dd></div>" for name, value in rows) + "</dl>")
-             if recorded_problem:
-                 st.error(md(recorded_problem))
--            elif not view["live"]:
--                st.button("Change what you recorded" if mine else "Record how it went", key="record-open", width="stretch",
--                          on_click=open_record, args=(turn["id"],))
- 
-     def use_panel():
-         """Whether the project is in use: only what the person wrote, never worked out from what RockFlow did."""
+@@ -1359,17 +1359,16 @@ def main():
+                         st.selectbox("Project for this message", ready, index=None, key="board_pick", width=230,
+                                      format_func=names.get, placeholder="Choose a project", disabled=not ready,
+                                      on_change=lambda: S.update(board_project=S["board_pick"]))
+-                    if pending:
+-                        st.selectbox("Model", [V.model_used(turn)], disabled=True, width=170)
+-                    else:
+-                        st.selectbox("Model", labels, key="model_pick", disabled=bool(project and busy), width=170,
+-                                     on_change=lambda: S.update(model_saved=S["model_pick"], model_chosen=True))
+             problem = S.pop("board_problem", None)
+             if problem and not project:
+                 st.html(f'<p class="rf-problem" role="alert">{escape(problem)}</p>')
+             if target and not broken:
+                 setup_panel(st, ws, target, md)
+         with tools:
++            if not closed:
++                st.selectbox("Model", [V.model_used(turn)] if pending else labels, key=None if pending else "model_pick",
++                             disabled=bool(pending or project and busy), width=170, label_visibility="collapsed",
++                             on_change=None if pending else lambda: S.update(model_saved=S["model_pick"], model_chosen=True))
+             if (offered or not target) and not attaching and not closed:
+                 st.button("Attach PNG", key="attach-png", icon=":material/image:",
+                           help=V.ATTACH_HELP if target else "Attach PNG. " + V.CHOOSE_FIRST,

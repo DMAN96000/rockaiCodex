@@ -28,6 +28,7 @@ from .case_data import (added_literal_cases, automatic_tree, editable_literal, e
 from .named_proof import assertion_sites, registered_proof
 from .behavior_examples import (CONFIRMED, REVIEW_OWN_TESTS, SETUP_ACTION, STALE, assertion_evidence, confirm, confirmation_matches,
                                 own_tests, read_findings, require_recoverable_evidence)
+from . import page_changes
 from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, decode, edit, safe_file
 from .memory import read_notes
@@ -63,6 +64,18 @@ DISPLAY_TEST = (
     "of what is displayed, or add one, and keep the rest of the change as it is. " + ui_observations.HOW_TO_DECLARE +
     " Use an existing data file, or add a small one if the plan and the write scope allow it. Request a replan if a "
     "file is outside the plan. If nothing this change alters is displayed, return the summary with no edits.")
+# Said from the start, and asked once more, when a request names a control or a text on a page and the project registered
+# no UI check: RockFlow has the check written for this change instead of asking its owner to set one up.
+PAGE_CHECK = (
+    "This request is about what a page shows, and the project has no registered UI check, so this change brings its own. "
+    "In a new test module, declare a check of the requested part, with \"control\" in the request's own words. "
+    + ui_observations.HOW_TO_DECLARE + ' For a control that moves, declare "original": "moved"; for one that is new, '
+    '"original": "absent". For a Streamlit page, render it with streamlit.testing.v1.AppTest, or call its page function '
+    "under a stand-in the project's tests already use. Use a small new data file with made-up data, and replace whatever loads, saves "
+    "or sends real data, so that the check reads and changes nothing real. Skip the test, with the reason, where the page "
+    "cannot be rendered. Also add an ordinary test of anything this change alters that is not visible on the page. Existing tests "
+    "and fixtures stay as they are. Request a replan if a file is outside the plan. If the page cannot be rendered in a "
+    "test at all, return the summary with no edits and say why.")
 # A reproduction run, recorded with the run when the operator explicitly asks for one: the reply "reproduce only" to
 # the conversation's offer, or reproduction=True from the command line or the API. Never inferred from a request's
 # words. It adds new failing tests to the original as evidence, and nothing more. Version 1 records were started from
@@ -1808,10 +1821,11 @@ class Engine:
 
     @staticmethod
     def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None, evolved=(), counted=(),
-                asked=None):
+                asked=None, page=False):
         optional = ((("assessments",) if prior else ()) + (("test_assessments",) if obligations else ())
                     + (("selection",) if subject else ()) + (("test_findings",) if evolved else ())
-                    + (("request_findings",) if counted else ()) + (("behavior_findings",) if asked else ()))
+                    + (("request_findings",) if counted else ()) + (("behavior_findings",) if asked else ())
+                    + (("page_findings",) if page else ()))
         object_keys(value, ("verdict", "summary", "findings"), optional)
         text(value["summary"], "Review summary")
         verdict, findings = value["verdict"], value["findings"]
@@ -1832,6 +1846,8 @@ class Engine:
                 value["findings"] = findings = (findings + problems)[:12]
         if "request_findings" in value:  # Without it nothing is confirmed (see behavior_examples.confirm).
             read_findings(value["request_findings"], counted)
+        if "page_findings" in value:  # Without it nothing is confirmed (see page_changes.confirm).
+            page_changes.read_findings(value["page_findings"])
         if evolved:
             problems = evolution.review_problems(value.get("test_findings"), evolved)
             if problems:
@@ -3801,6 +3817,10 @@ class Engine:
         if (proof.get("status") == CONFIRMED or proof.get("request_tests")) and not confirmation_matches(state, proof):
             raise Stop("The review's confirmation of the new tests does not match this base, candidate and comparison. "
                        "Run a fresh request.", category="outdated_proof")
+        if (proof.get("page_change") or proof.get("status") == page_changes.NOT_OPENED or proof.get("reason_code") == "ui_check_reviewed"):
+            if not page_changes.settled(state) or self._page_logic(state):
+                raise Stop("The review's confirmation of this page change does not match this base, candidate and review. "
+                           "Run a fresh request.", category="outdated_proof")
         if ((proof.get("ui_behavior") or proof.get("status") in (ui_observations.DEMONSTRATED, ui_observations.MANUAL))
                 and not ui_observations.binding_matches(state, proof)):
             raise Stop("The observed UI behavior does not match this base and candidate. Run a fresh request.",
@@ -4757,14 +4777,12 @@ class Engine:
                 "for Accept.")}
         if requirement and "question" in requirement:
             return self._question(record, requirement["question"])
-        if (requirement and requirement.get("probe") is None and not requirement.get("code")
-                and requirement["kind"] in ("move", "replace") and not state.get("plan") and not state["attempts"]
-                and (requirement.get("shown") or ui_requests.about_a_page(requirement))):
-            # Whatever were built, nothing could show the requested control, so it could never be accepted.
-            raise self._early(state, "verification", "ui_probe_missing", continuable=False, reason=(
-                f"This request {'replaces' if requirement['kind'] == 'replace' else 'moves'} "
-                f"{json.dumps(requirement['subject'])} on a page, and this project has no registered UI check that can "
-                "observe the original page"), action=ui_requests.CORRECT["probe"])
+        # Without a registered UI check, the change brings its own check of the page (see page_changes).
+        # A move of code, such as "Move the search into its own module.", names nothing on a page and brings none.
+        own_page = bool(requirement) and requirement.get("probe") is None and not requirement.get("code") and bool(
+            requirement["kind"] not in ("move", "replace") or requirement.get("shown") or ui_requests.about_a_page(requirement))
+        if own_page:
+            shared["page_check"] = PAGE_CHECK
         probe_name = (requirement or {}).get("probe")
         # The probe runs on the candidate only when it resolved the request on the original. One that failed there
         # cannot verify anything on the candidate, and its failure there is not the candidate's to correct.
@@ -5164,6 +5182,11 @@ class Engine:
                 needs_comparison = True
                 if intent in ("feature", "refactor"):
                     intent = "fix"
+            page_only, page_problem = False, ""
+            # An approval makes the comparison dominate above; what the request itself says does not change with it.
+            if ui_required and own_page or not requirement and change_intent(wording, repair=bool(state["forced_checks"])) != "fix" and not page_changes.WORKINGS.search(wording) and not any(check.ui_probe for check in self.checks.values()) and (
+                    about_display(wording) or presentation_wording(wording)):
+                page_only, page_problem = self._page_only(repo, state, tree, paths, requirement if own_page else None, wording)
             expectation = None
             if self.expectation_paths.intersection(paths):
                 # Held to the one supported edit before any other rule looks at this candidate, and long before a
@@ -5362,6 +5385,15 @@ class Engine:
                 removal = retirement.grant(state["id"], self.identity, state["base"], tree, self.context["checks"],
                                            [c.name for c in selected], evolved)
                 needs_approval = needs_approval or (state.get("approved_retirement") or {}).get("digest") != removal["digest"]
+            # The owner's rule for page changes needs passing tests, and nothing else that decides this request.
+            page_only = page_only and not (bindings or examples or expectation or self.retired or self.tests_only or (evolved and evolved.rows)) and any(
+                measures_inventory(c) for c in selected)
+            # Not asked for where a registered check already shows it, or where no new test could be written or run.
+            if (ui_required and own_page and not ui_declared and needs_approval and not any(prior_assertions.values())
+                    and self._new_test_module(selected, base_files) and self._request_case(record, plan, selected, base_files, displayed=PAGE_CHECK)):
+                if attempt["edited"]:
+                    state.setdefault("staged_summaries", []).append(reply["summary"])
+                continue
             if ((examples and observation_gap) or (wants_case and not has_evidence_plan)) and (needs_approval or not selected):
                 can_request = not examples or observation_gap == requested_checks.DIRECT_TESTS_NEEDED
                 if can_request and self._request_case(record, plan, selected, base_files,
@@ -5370,12 +5402,13 @@ class Engine:
                     if attempt["edited"]:
                         state.setdefault("staged_summaries", []).append(reply["summary"])
                     continue
-                if ui_missing and (needs_comparison or changes_existing):
+                if ui_missing and (needs_comparison or changes_existing) and not page_only:
+                    missing = self._page_unproven(page_problem) if own_page else ui_missing
                     state.update(verification="unverified_fix",
-                                 evidence_blocker=dict(code="independent_observation_missing", missing=ui_missing))
+                                 evidence_blocker=dict(code="independent_observation_missing", missing=missing))
                     raise Stop("No check here can show the requested control, so RockFlow stopped before asking for any "
-                               "approval. " + ui_missing + " Candidate checks have not run.", category="verification")
-                if needs_comparison:
+                               "approval. " + missing + " Candidate checks have not run.", category="verification")
+                if needs_comparison and not page_only:
                     blocker = (dict(code="independent_observation_missing", missing=observation_gap + " Missing: " +
                                     "; ".join(map(requested_checks.describe, examples))) if examples
                                else self._evidence_blocker(state, setup))
@@ -5383,7 +5416,7 @@ class Engine:
                     raise Stop("No eligible before-and-after regression case for this candidate, so RockFlow stopped "
                                "before asking for any approval. What is missing: " + blocker["missing"]
                                + ". Candidate checks have not run.", category="verification")
-                if changes_existing:
+                if changes_existing and not page_only:
                     blocker = self._evidence_blocker(state, setup)
                     state.update(verification="unverified_fix", evidence_blocker=blocker)
                     raise Stop(self._replaced_code(repo, state["base"], tree, paths) + " No check in this candidate "
@@ -5439,10 +5472,16 @@ class Engine:
                 if bindings:
                     state["evidence_plan"]["assertion_scopes"] = bindings
                 if ui_required:  # As in ui_requests.apply below.
-                    state["evidence_plan"]["ui_request"] = ui_requests.describe(requirement)
+                    state["evidence_plan"]["ui_request"] = self._page_plan(
+                        ui_declared, page_only, page_problem) if own_page else ui_requests.describe(requirement)
                     if probed and ui_requests.resolved(requirement) and state["evidence_plan"]["status"] == "none":
                         state["evidence_plan"].update(status="assembled", ui_probe_compares=True)
                         state["evidence_plan"].pop("setup", None)
+                elif page_only and state["evidence_plan"]["status"] == "none":
+                    state["evidence_plan"]["ui_request"] = self._page_plan(ui_declared, page_only, page_problem)
+                if page_only and state["evidence_plan"]["status"] == "none":
+                    state["evidence_plan"].update(status="page")
+                    state["evidence_plan"].pop("setup", None)
                 if evolved:
                     state["evidence_plan"].update(status="assembled", test_evolution=dict(
                         inventory=assessed, kind=evolved.kind, tests=evolved.tests()))
@@ -5735,6 +5774,17 @@ class Engine:
                     state.update(verify_checkpoint=False, requested_test_form=True, feedback=form)
                     record.note("verification_incomplete", reason="test_form", problem=form["test_form"]["problem"][:600])
                     continue
+            page, page_wrong = (None, "")
+            if (ui_required and own_page or page_only) and not (bindings or examples or expectation or evolved and evolved.rows
+                                                               or contradicted or untied or astray or proof.get("incomplete")) and (
+                    unverified_fix or manual):
+                page, page_wrong = self._page_evidence(proof, requirement if own_page else None, page_only, page_problem)
+                if page_wrong and not state.get("requested_page_correction") and self._may_correct(state):
+                    # What is corrected is another candidate: this approval and these results do not carry over to it.
+                    attempt["proof"] = proof
+                    state.update(verify_checkpoint=False, requested_page_correction=True, feedback=ui_observations.correction(page_wrong))
+                    record.note("verification_incomplete", reason="page_check", problem=page_wrong[:600])
+                    continue
             subjects = list(cases)
             for path in paths:
                 if test_module(path) and not any(key.startswith(path + "::") for key in cases):
@@ -5774,12 +5824,13 @@ class Engine:
                    if proof.get("test_evolution") else {}),
                 **({"confirmed_behaviors": dict(behaviors=confirmed, tests=subjects, instructions=behaviors.REVIEW)} if confirmed else {}),
                 **({"request_tests": dict(tests=counted, instructions=REVIEW_OWN_TESTS)} if counted else {}),
+                **({"page_change": dict(opened=page["opened"], checks=sorted(ui_declared), instructions=page_changes.REVIEW)} if page else {}),
                 **({"planned_command": dict(self._command_output(record, attempt["command_run"]), instructions=plan_runs.OUTPUT)} if command else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
                 state.get("intentional_tests", {}).get(tree, []), subject,
                 (proof.get("test_evolution") or {}).get("tests", ()), counted,
-                (confirmed, subjects, changed) if confirmed else None),
+                (confirmed, subjects, changed) if confirmed else None, page=bool(page)),
                 suffix=REVISION_REVIEW if subject and stacked_on else "",
                 review_tree=tree, correction_base=blocked[-1] if blocked else None)
             attempt["review"] = review
@@ -5798,8 +5849,13 @@ class Engine:
                 record.note("reviewed", **review)
                 record.note("correction_required")
                 continue
-            if counted and confirm(proof, counted, review, state["base"], tree):
+            if (counted and not (page and page["tests"]) and confirm(proof, counted, review, state["base"], tree)
+                    or page and page_changes.confirm(proof, page, review, state["base"], tree)):
                 unverified_fix = False
+            elif ui_required and own_page and not (contradicted or untied or (proof.get("ui_behavior") or {}).get("blocker")) and (
+                    (proof.get("ui_behavior") or {}).get("request") or {}).get("status") == ui_requests.UNVERIFIED:
+                proof["reason"] = self._page_unproven(
+                    page_problem if not page else "the separate review did not confirm that this change shows your request")
             if unverified_fix:
                 if form:
                     # Continue takes up this candidate and asks for the test, instead of the whole request again.
@@ -6528,6 +6584,65 @@ class Engine:
         if requirement:
             record.note("ui_requirement", requirement=requirement)
         return requirement
+
+    def _page_logic(self, state):
+        """Why the recorded candidate is more than a page change, read again from Git, or ""."""
+        repo, base, tree = self.repository(self.cfg.repo), state["base"], state["candidate_tree"]
+        names = repo.git("diff", "--name-only", "--no-renames", "-z", base, tree).decode("utf-8", "replace")
+        return page_changes.sort(repo, base, tree, [name for name in names.split("\0") if name])["logic"]
+
+    def _page_only(self, repo, state, tree, paths, requirement, wording):
+        """(whether this candidate changes only what the page shows, of what the request names; why not)."""
+        found = page_changes.sort(repo, state["base"], tree, paths)
+        if found["logic"]:
+            return False, ("the change is more than what the page shows, or RockFlow could not tell (" + found["logic"] + "). "
+                           "You can ask for the page part on its own, and for the rest as another request")
+        styled = not found["touched"]
+        named = ui_requests.subject_words(requirement) if requirement else ui_requests.request_words(wording)
+        if named & found["touched"] or styled and not requirement:
+            return True, ""
+        return False, "nothing the request names changes on the page"
+
+    @staticmethod
+    def _page_evidence(proof, requirement, page_only, page_problem):
+        """(what the review is asked to confirm, or None; what to correct first, or "")."""
+        rows = (proof.get("ui_behavior") or {}).get("observations") or {}
+        outcomes = {row["outcome"] for row in rows.values()}
+        blocker = (proof.get("ui_behavior") or {}).get("blocker")
+        if not rows or outcomes <= {"skipped", "kept"} and "skipped" in outcomes:
+            # The page was not opened on either version. Opened on one alone, the other may no longer open.
+            both = all("skipped" in (str((row.get(side) or {}).get("status")).lower() if isinstance(row.get(side), dict) else "")
+                       for row in rows.values() if row["outcome"] == "skipped" for side in ("baseline", "candidate"))
+            return (dict(opened=False), "") if page_only and both else (None, "")
+        shown = [row for row in rows.values() if row["outcome"] in ("demonstrated", "introduced", "moved")]
+        if outcomes <= set(page_changes.SEEN) and shown and not blocker:
+            if requirement and not any(ui_requests.subject_words(requirement) & ui_requests.subject_words(dict(subject=row["control"]))
+                                       for row in shown):
+                return None, "The declared check does not observe what the request names. " + ui_requests.OBSERVE_REQUESTED
+            if page_only:
+                return dict(opened=True), ""
+            return None, f"The declared check shows the page, but {page_problem}. Leave out what is not part of the request."
+        wrong = next((row for row in rows.values() if row["outcome"] not in ("demonstrated", "introduced", "moved", "kept", "skipped")), None)
+        issue = (wrong or {}).get("issue") or (blocker or {}).get("issue") or "nothing_changed"
+        return None, ((wrong or {}).get("reason", "") + " " + ui_observations.CORRECTIONS.get(issue, "")).strip()
+
+    @staticmethod
+    def _page_unproven(why):
+        """What a person is told when a page change stays unproven."""
+        return ("RockFlow could not show that this change does what you asked on the page" + (": " + why if why else "")
+                + ". The change is kept, and your project is unchanged.")
+
+    @staticmethod
+    def _page_plan(declared, page_only, why):
+        """What a person is told before approving, when the change brings its own check of the page."""
+        if declared:
+            return ("This change brings its own check of the page. RockFlow opens the page with made-up data before and after the "
+                    "change, and a separate review must agree that the check shows your request.")
+        if page_only:
+            return ("No check here opens the page. The change alters only what the page shows, so passing tests and a separate "
+                    "review are enough, and RockFlow then lists what to click to try it yourself.")
+        return ("No check here opens the page" + (", and " + why if why else "") + ". The change is kept, but it cannot be accepted "
+                "from these checks.")
 
     @staticmethod
     def _reader(repo, tree):

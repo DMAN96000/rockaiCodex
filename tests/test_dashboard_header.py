@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow import ui_requests
-from rockflow.core import Check, load
+from rockflow.core import Check, load, save
 from rockflow.workspace import RUNNER
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -276,7 +276,7 @@ class RegisteredProbe(unittest.TestCase):
             self.skipTest(report["error"])
         self.assertNotIn("error", report)
         rows = {row["id"]: row.get("row") for row in report["elements"]}
-        controls = {"rockflow-title", "projects", "chats", "new-chat", "settings", "reviews", "record"}
+        controls = {"rockflow-title", "projects", "chats", "new-chat", "settings", "reviews", "model"}
         self.assertLessEqual(controls, set(rows))
         self.assertTrue(all(isinstance(row, int) for row in rows.values()), rows)
         offered = ["All projects", "pantry-planner Nothing running", "reading-room Nothing running", "Project notes"]
@@ -286,17 +286,17 @@ class RegisteredProbe(unittest.TestCase):
         self.assertEqual(report["actions"]["rockflow-title"], {"before": {"board": False}, "after": {"board": True}})
         self.assertEqual(set(report["actions"]), controls)
         self.assertTrue(all(seen["before"] != seen["after"] for seen in report["actions"].values()))
-        if rows["record"] == rows["rockflow-title"]:
+        if rows["model"] == rows["rockflow-title"]:
             return  # With the sample change applied, its request has nothing left to move.
         asked = ui_requests.resolve(ui_requests.parse(SAMPLE), report)  # The rehearsal's request names what is here.
-        self.assertEqual(([row["id"] for row in asked["controls"]], ui_requests.unchecked(asked)), (["record"], ""))
+        self.assertEqual(([row["id"] for row in asked["controls"]], ui_requests.unchecked(asked)), (["model"], ""))
 
 
 @unittest.skipUnless(importlib.util.find_spec("streamlit"), "Streamlit is not installed")
 class NoProbe(unittest.TestCase):
-    """The same request in a project whose configuration has no UI probe, on the dashboard."""
+    """The same request on the dashboard in a project without a UI probe, and a stop before planning."""
 
-    def test_it_stops_before_planning_and_never_speaks_of_a_candidate(self):
+    def test_it_goes_on_to_a_plan_and_asks_for_no_configuration(self):
         from streamlit.testing.v1 import AppTest
         from example.dashboard import fixture, scripted
         from rockflow.workspace import Workspace
@@ -319,14 +319,45 @@ class NoProbe(unittest.TestCase):
                 return " ".join(texts + [button.label for button in at.button] + [at.chat_input(key="composer").placeholder])
 
             text = shown()
+            for word in ("registered UI check", "ui_probe", "Register a", "INTEGRATION.md"):
+                self.assertNotIn(word, text)
+            self.assertIn("plan", {role for role, _ in scripted.LOG})
+            run = ws.view(at.session_state["conversation"])["turns"][-1]["run"]
+            self.assertNotIn("blocker", run)
+
+    def test_a_stop_before_planning_never_speaks_of_a_candidate(self):
+        from streamlit.testing.v1 import AppTest
+        from example.dashboard import fixture, scripted
+        from rockflow.workspace import Workspace
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        ws = Workspace(fixture.create(Path(temporary.name) / "demo"))
+        config = ws.project("pantry-planner")["config"]
+        raw = load(config)
+        raw["checks"][0]["argv"][0] = str(Path(temporary.name) / "missing" / "python3")
+        save(config, raw)
+        scripted.LOG.clear()
+        with patch.dict(os.environ, {"ROCKFLOW_DASHBOARD_HOME": str(ws.home)}), \
+                patch.object(scripted.PantryModel, "_intake", staticmethod(lambda ctx: {"action": "change", "target": ctx["selected_name"]})):
+            at = AppTest.from_file(str(ROOT / "rockflow/dashboard/app.py"), default_timeout=60).run()
+            at.button(key="all-project-pantry-planner").click().run()  # The board is the first page.
+            at.chat_input(key="composer").set_value(REQUEST).run()
+            self.assertTrue(RUNNER.wait(60))
+            at.run()
+            self.assertEqual([e.value for e in at.exception], [])
+
+            def shown():
+                texts = [item.value for kind in ("markdown", "caption", "error", "warning", "info") for item in at.get(kind)]
+                texts = [text for text in texts if "<style>" not in text]
+                return " ".join(texts + [button.label for button in at.button] + [at.chat_input(key="composer").placeholder])
+
+            text = shown()
             self.assertIn("This request stopped before planning. Nothing was changed", text)
-            self.assertIn("this project has no registered UI check that can observe the original page", text)
             for word in ("candidate", "Abandon", "before any model call"):
                 self.assertNotIn(word, text)
             self.assertLessEqual({role for role, _ in scripted.LOG}, {"intake"})  # Never planned or implemented.
             run = ws.view(at.session_state["conversation"])["turns"][-1]["run"]
-            self.assertEqual((run["blocker"]["code"], run["attempts"]), ("ui_probe_missing", []))
-            self.assertEqual([b.label for b in at.button if (b.key or "").startswith("continue-")], [])
+            self.assertEqual((run["blocker"]["code"], run["attempts"]), ("check_program_missing", []))
             next(b for b in at.button if (b.key or "").startswith("abandon-")).click().run()
             self.assertTrue(RUNNER.wait(60))
             at.run()

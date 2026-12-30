@@ -98,7 +98,8 @@ def _test_id(name, owner):
     return owner if owner.endswith("." + name) else owner + "." + name
 
 
-_DIAGNOSTIC = re.compile(r"(?:WARNING|INFO|DEBUG|ERROR|CRITICAL):[^:\n]+:|(?P<warning>.+?:\d+: [\w.]*Warning:)")
+_DIAGNOSTIC = re.compile(r"(?:WARNING|INFO|DEBUG|ERROR|CRITICAL):[^:\n]+:|\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[.,]\d{3} "
+                         r"(?:Thread '[^'\n]*': |(?:WARNING|INFO|DEBUG|ERROR|CRITICAL) [\w.]+: )|(?P<warning>.+?:\d+: [\w.]*Warning:)")
 
 
 def test_outcomes(output):

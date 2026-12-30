@@ -52,6 +52,7 @@ import json
 from pathlib import PurePosixPath
 import re
 
+from . import page_changes
 from .core import Stop
 from .verification import _discovery, bounded_parse, methods, module_command
 
@@ -610,6 +611,8 @@ def binding_matches(state, proof):
 def pending_items(state):
     """Recheck each declared comparison, including records written before unpaired checks had a checklist."""
     proof = state.get("proof_of_fix") or {}
+    if proof.get("page_change") and page_changes.settled(state):
+        return []
     rows = (proof.get("ui_behavior") or {}).get("observations") or {}
     tree = state.get("candidate_tree")
     attempt = next((a for a in reversed(state.get("attempts", ())) if a.get("tree") == tree and a.get("checks")), {})

@@ -1551,6 +1551,10 @@ def main():
             label("UI behavior · the same check on the original and on the candidate")
             for block in observed:
                 st.code(block, language=None, wrap_lines=True)
+        steps = V.page_steps(run)
+        if steps:
+            label("Try it yourself")
+            st.markdown("\n".join(f"{n}. {md(step)}" for n, step in enumerate(steps, 1)))
         listed = V.manual_preview(run)
         if listed:
             st.markdown(f":orange[●] **{md(listed[0])}**")

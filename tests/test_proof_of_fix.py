@@ -466,6 +466,18 @@ class OutcomeParsingTests(unittest.TestCase):
                 cut = output[output.index("=" * 70 + "\nFAIL:"):]
                 self.assertFalse(verification.errors_attributed(cut, verification.test_outcomes(cut)))
 
+    def test_a_log_line_with_its_time_does_not_hide_the_status_after_it(self):
+        """Streamlit prints one for each test that runs without its server, in the middle of the test's line."""
+        note = "missing ScriptRunContext! This warning can be ignored when running in bare mode."
+        for said in ("2031-02-03 04:05:06.789 WARNING streamlit.runtime.scriptrunner_utils.script_run_context: Thread 'MainThread': ",
+                     "2031-02-03 04:05:06.789 Thread 'MainThread': "):
+            for status in ("ok", "FAIL"):
+                output = f"test_a (test_sample.Sample) ... {said}{note}\n{said}{note}\n{status}\n"
+                self.assertEqual(verification.test_outcomes(output)["test_sample.Sample.test_a"]["status"], status)
+            for unfinished in (f"{said}ok\n", f"{said}{note}\nprinted by the test\nok\n"):
+                found = verification.test_outcomes("test_a (test_sample.Sample) ... " + unfinished)
+                self.assertNotEqual(found.get("test_sample.Sample.test_a", {}).get("status"), "ok")
+
     def test_current_interpreter_outcomes(self):
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "test_outcomes_sample.py").write_text(OUTCOME_MODULE)
