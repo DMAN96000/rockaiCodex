@@ -1382,6 +1382,22 @@ change what is displayed on both versions, and the result must be the same on
 both. A declared moved check is evidence about the control it operates; it never
 decides a request by itself (see the next section).
 
+### Regression tests of new features
+
+A request that adds or changes behavior, and is neither a fix (which has a stricter rule) nor a refactoring, brings its test
+(`rockflow/regression_tests.py`). This applies to projects with a mandatory unittest check, or a visible pytest check.
+
+- The planner and the implementer get `regression_tests`: look first for a test that already checks it, then add to the test file of that area
+  where `project_tests` opens it, otherwise a new file; assert the literal result. The existing tests that name the changed modules are listed.
+- A first try without one is asked for a test once. With `ask_about_tests` on, that is done while planning, so the one question about what the
+  test should expect comes before any edit. Otherwise it is done before the approval, and only while a correction is left.
+- The review gets `new_tests` and may return `regression_findings`: what each test checks and whether it would notice the feature breaking.
+  A missing or malformed account refuses nothing. A test that also passes on the original does not count as a guard.
+- `regression_tests` in the run record holds the result, and the page shows it as **Regression test**. A feature without a useful test is not
+  stopped. Accepted tests belong to the suite that every later change runs.
+
+Not asked for: changes of only prose, styles or what `page_changes` calls the page alone, weekly repairs, reproductions, setups and requests for tests only.
+
 ### Requested controls and the project's UI probe
 
 A request that moves, places or replaces a control decides what counts as

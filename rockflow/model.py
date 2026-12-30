@@ -114,7 +114,7 @@ If the behavior already exists or no repository change is needed, return {"no_ch
     "implement": """For a behavioral fix, exercise an existing public entry point with inputs that expose the old defect.
 Use identical assertions on baseline and candidate. Isolate tests of new APIs from baseline-compatible tests
 so an import error cannot prevent discovery of the behavioral regression. Use the staged candidate, blocking_findings, plan and latest feedback. Correct every prior defect. Make the smallest
-correct change and preserve compatible behavior. Add or update regression tests when appropriate.
+correct change and preserve compatible behavior. Add or update regression tests when appropriate, and follow regression_tests when supplied.
 Return {"summary":"what the edits do","edits":[{"path":"one of the plan paths",
 "old":"unique exact LF text","new":"replacement LF text"}]}.
 For large implementations, return one file or a bounded edit batch with optional "more_edits":true.

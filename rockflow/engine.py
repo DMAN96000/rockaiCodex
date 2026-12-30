@@ -28,7 +28,7 @@ from .case_data import (added_literal_cases, automatic_tree, editable_literal, e
 from .named_proof import assertion_sites, registered_proof
 from .behavior_examples import (CONFIRMED, REVIEW_OWN_TESTS, SETUP_ACTION, STALE, assertion_evidence, confirm, confirmation_matches,
                                 own_tests, read_findings, require_recoverable_evidence)
-from . import page_changes
+from . import page_changes, regression_tests
 from .setup_examples import registered_scope, uncovered_operations
 from .git import Explorer, GitRepo, decode, edit, safe_file
 from .memory import read_notes
@@ -1872,11 +1872,11 @@ class Engine:
 
     @staticmethod
     def _review(value, prior=(), tree=None, blocked_trees=(), obligations=(), authorized=(), subject=None, evolved=(), counted=(),
-                asked=None, page=False):
+                asked=None, page=False, guards=False):
         optional = ((("assessments",) if prior else ()) + (("test_assessments",) if obligations else ())
                     + (("selection",) if subject else ()) + (("test_findings",) if evolved else ())
                     + (("request_findings",) if counted else ()) + (("behavior_findings",) if asked else ())
-                    + (("page_findings",) if page else ()))
+                    + (("page_findings",) if page else ()) + (("regression_findings",) if guards else ()))
         object_keys(value, ("verdict", "summary", "findings"), optional)
         text(value["summary"], "Review summary")
         verdict, findings = value["verdict"], value["findings"]
@@ -4888,6 +4888,10 @@ class Engine:
         if declared:
             shared["test_evolution"] = {"paths": sorted(declared)[:200],
                                         "instructions": evolution.PLAN_INSTRUCTIONS + " " + evolution.EDIT_INSTRUCTIONS}
+        guarded = not (reproducing or self.tests_only or state["forced_checks"] or trigger.get("setup") or characterization(request)) and (
+            regression_tests.wanted(change_intent(request), ["any.py"], self.checks.values()))
+        if guarded:
+            shared["regression_tests"] = regression_tests.instructions(bool(declared))
         if (state.get("rebased_from") or {}).get("carried") and self.selected_targets is not None:
             shared["carried_over"] = {"option_read_at": trigger["prior_analysis"]["selected_item"]["source_commit"], "note": (
                 "The target moved after this option was chosen, and its change was carried over exactly. No file of the change and none its findings cite "
@@ -4962,6 +4966,15 @@ class Engine:
             self._keep_windows(state, explorer)
             state["size_note"] = self._size_note(repo, state["base"], plan["paths"])
             record.note("planned", plan=plan)
+            if (guarded and self.asking and not requirement and not (about_display(request) or presentation_wording(request))
+                    and regression_tests.wanted(change_intent(request), plan["paths"], self.checks.values()) and not self._states_tests(plan["paths"])):
+                # What a test should expect is asked about before any edit, so a missing one is asked for here and not later.
+                state["requested_guard"] = True
+                record.note("plan_without_test")
+                plan = self._plan_a_test(record, repo, checkout, shared, check_catalog, plan)
+                if "question" in plan:
+                    del state["plan"]
+                    return self._question(record, plan["question"])
         waiting = self._confirm_runs(record, repo, plan) or self._confirm_behaviors(record, plan)
         if waiting:
             return waiting
@@ -5011,6 +5024,8 @@ class Engine:
                 # Known now, whatever the implementer would write: no candidate can be compared with this original.
                 self._require_original(record, repo, selected)
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
+            if guarded:
+                shared["regression_tests"]["tests_that_name_the_changed_modules"] = regression_tests.near(repo, state["base"], plan["paths"])
             shared.pop("original_checks_running", None)
             if self.observing:
                 shared["original_checks_running"] = {"names": [check.name for check, _ in needed], "note": (
@@ -5560,6 +5575,21 @@ class Engine:
                     raise Stop(self._replaced_code(repo, state["base"], tree, paths) + " No check in this candidate "
                                "compares the two versions, so RockFlow stopped before asking for any approval. What is "
                                "missing: " + blocker["missing"] + ". Candidate checks have not run.", category="verification")
+            guards = regression_tests.tests(cases, paths, repo.entries(tree))
+            guard_due = (guarded and not (needs_comparison or characterizing or page_only or ui_required or expectation or self.retired or self.tests_only)
+                         and regression_tests.wanted(intent, paths, selected) and not (additions or probed or evolved and evolved.rows)
+                         and not regression_tests.looks_only(repo, state["base"], tree, paths))
+            if (guard_due and not guards and state.get("approved_test_tree") != tree and not state.get("requested_guard")
+                    and not state.get("requested_regression_evidence") and self._may_correct(state) and self._new_test_module(selected, base_files)
+                    and (not self.asking or self._states_tests(plan["paths"]))):
+                # Once, before any approval. Without a useful test the change goes on, and its result says so.
+                state.update(verify_checkpoint=False, requested_guard=True, feedback={"regression_tests": regression_tests.IMPLEMENT_AGAIN})
+                record.note("verification_incomplete", reason="missing_regression_test")
+                if attempt["edited"]:
+                    state.setdefault("staged_summaries", []).append(reply["summary"])
+                continue
+            if (state.get("feedback") or {}).get("regression_tests") and not guards and implemented:
+                state["guard_declined"] = reply["summary"]
             # Known before anything runs: assertion_evidence credits no ordinary assertion where a comparison is needed.
             display = needs_comparison and about_display(wording)
             if (display and needs_approval and cases and not (bindings or examples or ui_declared or ui_required or expectation)
@@ -5962,13 +5992,14 @@ class Engine:
                    if proof.get("test_evolution") else {}),
                 **({"confirmed_behaviors": dict(behaviors=confirmed, tests=subjects, instructions=behaviors.REVIEW)} if confirmed else {}),
                 **({"request_tests": dict(tests=counted, instructions=REVIEW_OWN_TESTS)} if counted else {}),
+                **({"new_tests": dict(tests=guards, instructions=regression_tests.REVIEW)} if guard_due and guards else {}),
                 **({"page_change": dict(opened=page["opened"], checks=sorted(ui_declared), instructions=page_changes.REVIEW)} if page else {}),
                 **({"planned_command": dict(self._command_output(record, attempt["command_run"]), instructions=plan_runs.OUTPUT)} if command else {}),
             }, explorer, record, lambda v: self._review(
                 v, shared["blocking_findings"], tree, blocked, obligations,
                 state.get("intentional_tests", {}).get(tree, []), subject,
                 (proof.get("test_evolution") or {}).get("tests", ()), counted,
-                (confirmed, subjects, changed) if confirmed else None, page=bool(page)),
+                (confirmed, subjects, changed) if confirmed else None, page=bool(page), guards=bool(guard_due and guards)),
                 suffix=REVISION_REVIEW if subject and stacked_on else "",
                 review_tree=tree, correction_base=blocked[-1] if blocked else None)
             attempt["review"] = review
@@ -6022,6 +6053,7 @@ class Engine:
             )
             message = self._commit_message(state)
             state["proof_of_fix"] = proof_summary(proof)
+            state["regression_tests"] = regression_tests.account(guards, review, proof, guard_due, state.get("guard_declined", ""))
             state["regression_coverage"] = check_setup.coverage(selected, results, repo.entries(tree),
                                                                 first_suite=state.get("first_suite", ()))
             state.pop("manual_preview", None)
@@ -6946,6 +6978,30 @@ class Engine:
                                    "summary with no edits." if optional else "")})
         record.note("verification_incomplete", reason="missing_regression_example", eligible_files=files)
         return True
+
+    def _plan_a_test(self, record, repo, checkout, shared, catalog, plan):
+        """The plan with a regression test, asked for once. A reply that cannot be used leaves the plan as it was."""
+        state = record.state
+        explorer = self._explorer(repo, record, state["request"], cwd=checkout)
+        try:
+            found = self._ask("plan", {
+                **shared, **self._behavior_context(), "repository": explorer.overview(), "write_scope": self.cfg.write, "checks": catalog,
+                "required_checks": state["forced_checks"], "previous_plan": plan, "revision_reason": regression_tests.PLAN_AGAIN,
+            }, explorer, record, lambda value: self._plan(value, state["forced_checks"]), look=self._looked(explorer), inspect=True)
+        except Stop as exc:
+            if exc.category in ("temporary_failure", "rate_limit", "quota_exhausted", "integrity", "git_tool", "abandoned"):
+                raise
+            record.note("plan_kept", reason=str(exc)[:400])
+            return plan
+        if "no_change" in found:
+            return plan
+        if "question" not in found:
+            state["plan"] = found
+            self._keep_windows(state, explorer)
+            if not self._states_tests(found["paths"]):
+                state["guard_declined"] = found["summary"]
+            record.note("planned", plan=found)
+        return found
 
     def _new_test_module(self, selected, base_files):
         """A path for a new test module that a selected unittest check discovers and the write scope allows, or None.

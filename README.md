@@ -262,6 +262,10 @@ alters only what the page shows can still be Ready once the tests pass and the s
 did not open the page and lists what to click. Moving a table or a caption
 with a value, also a time such as "Last refresh 10:40", or adding, moving or crossing a divider, needs the ordinary proof for now. Changes to logic, data, calculations or mappings need the same proof as always.
 
+**A new feature** leaves a regression test in the project's own suite, so a later change that breaks it is caught before you can accept
+it. You do not have to ask for one. The line **Regression test** beside the change says in plain words what it checks. When no
+useful test can be written, the change can still be Ready, and that line says that nothing guards it.
+
 The bar at the top is the same on every page: RockFlow opens the board, the folder menu switches
 projects and opens the read-only project notes, then **Chats**, **New chat**
 and the Settings gear. **Copy all for Copilot** is left of the project's name, and in that bar on the board. The message box below it writes to the open project. On the board, choose the
