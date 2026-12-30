@@ -209,11 +209,35 @@ class Sorting(unittest.TestCase):
                 self.assertTrue(self.between(load + 'st.metric("All", trees)\n' + said, load + said + 'st.metric("All", trees)\n'))
                 self.assertTrue(self.between(load + button.format("") + said, load + button.format(f', help=f"{text}"')))
                 self.assertFalse(self.between(load + button.format("") + said, load + button.format(', type="primary"') + said))
+        for value in ("{rejected:,}", "{rejected:.2f}", "{rejected:%}", "{rejected:.1%}", "{rejected:d}", "{rejected:{trees}}", "{len(rejected)}", "{rejected * 100}", "{int(rejected)}",
+                      "{round(rejected, 2)}", "{f'{rejected} rejected trees'}", "{str(rejected) + ' rejected trees'}", "{rejected!r}"):
+            with self.subTest(value):
+                said = f'st.caption(f"Last refresh {value}")\n'
+                self.assertTrue(self.between(load + 'st.metric("All", trees)\n' + said, load + said + 'st.metric("All", trees)\n'))
+                self.assertTrue(self.between(load + button.format("") + said, load + button.format(f', help=f"Last refresh {value}"')))
+        for made in ("n = len(trees)\n", "n = 5\n", "n = trees * 2\n", "n = f'{rejected} rejected trees'\n", "n = sum(trees)\n", "n = (trees, rejected)\n"):
+            with self.subTest(made):
+                said = 'st.caption(f"Last refresh {n}")\n'
+                self.assertTrue(self.between(load + made + button.format("") + said, load + made + button.format(', help=f"Last refresh {n}"')))
+        for value in ("{rejected:%H:%M}", "{rejected.strftime('%H:%M')}", "{rejected.isoformat()}"):
+            with self.subTest(value):
+                self.assertFalse(self.between(load + button.format("") + f'st.caption(f"Last refresh {value}")\n',
+                                              load + f'st.caption(f"Last refresh {value}")\n' + button.format("")))
         for text in ("Last refresh {rejected}", "Last checked: {rejected}", "Updated at {rejected}", "Last updated on {rejected}.", "Imported on {rejected}"):
             with self.subTest(text):
                 said = f'st.caption(f"{text}")\n'
                 self.assertFalse(self.between(load + button.format("") + said, load + button.format(f', help=f"{text}"')))
                 self.assertFalse(self.between(load + button.format("") + said, load + said + button.format("")))
+
+    def test_nothing_with_a_value_crosses_a_divider(self):
+        load = "trees, rejected = store.load()\n"
+        for shown in ('st.caption(f"{rejected} rejected")\n', "st.table(rejected)\n"):
+            page = load + 'st.metric("All", trees)\n{}st.divider()\n{}st.metric("Bad", rejected)\n'
+            with self.subTest(shown):
+                self.assertTrue(self.between(page.format(shown, ""), page.format("", shown)))
+                self.assertTrue(self.between(page.format("", shown), page.format(shown, "")))
+                self.assertFalse(self.between(page.format(shown, ""), page.format(shown, "").replace("st.divider()\n", "")))
+                self.assertFalse(self.between(page.format(shown, "").replace("st.divider()\n", ""), page.format(shown, "")))
 
     def test_words_exchanged_between_cases_are_logic(self):
         said = 'def done():\n    st.caption("Saved")\ndef failed():\n    st.caption("Failed")\nif store.save():\n    done()\nelse:\n    failed()\n'

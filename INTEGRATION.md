@@ -146,6 +146,7 @@ or an unavailable model), the whole text as the model first
 wrote it is published, up to four times the limit (or its shorter wording, when only that fits). The outcome is
 `kept_in_full`, `presentation.long_fields` names the fields, and `contract_validation.status` is `over_length`. The limits, and the four times, are RockFlow's own. A change that an earlier
 version already made ready from such an answer, or on top of one, is not accepted either: `acceptance_status` says why, and its patch, branch and record stay. What was already accepted is left alone.
+A change records that its answer was measured (`prior_analysis.within_limits`). Without that, an answer that is gone, damaged or another project's holds the work too.
 Such an answer is there to be read: nothing of it is cut, its changes are `suppressed` (`text_too_long`), and no option, typed message,
 button, hand-off to another project, retry or resume starts a change from it. The length is measured on the published text, so an answer that an earlier version
 recorded as eligible is held too. The answer says so and what comes next: `refresh` asks again for one within the limits.
@@ -1499,9 +1500,9 @@ that uses Streamlit directly, and every step of its program must be the same, in
 - a button's name, tooltip, icon or emphasis, unless it takes the name or a word of another control;
 - the place of a button, or of an input whose name tells it apart, under the same words (a button also under none), and not into, out of or
   within a column that shows something of its own;
-- the place of a caption that says when something happened, with its one value last (`f"Last refresh {time}"`, `f"Updated at {time}"`), likewise, or into a button's tooltip, but never past
+- the place of a caption that says when something happened, with its one value last (`f"Last refresh {time}"`, `f"Updated at {time}"`; a plain name, a value kept between visits or one formatted as a time, that the source does not show to be a number), likewise, or into a button's tooltip, but never past
   a step that ends the page early, calls something that could, or may change a value kept between visits;
-- new columns and containers for these;
+- new columns and containers for these, and lines (`st.divider()`) added or taken away, while nothing with a value or words crosses one;
 - in a style sheet, other plain values of `color`, `background-color`, `font-weight`, `font-family`, `padding` and `border`. Colours are
   compared as `#rrggbb` whatever their spelling. Text that had a contrast of 3:1 with its background must keep it, and other text must not
   get worse. The background is that of the rule, of what the selector is a kind of or stands in, or of the page, also under each `@media`

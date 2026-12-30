@@ -2927,13 +2927,18 @@ class Engine:
     def _within_limits(self, prior):
         """Stops work from an answer over a length limit, by what was saved of it and as this project recorded it: an earlier
         version started such work."""
+        if not prior:
+            return
         contract.within_limits(prior)
         try:
-            published = self.recorded_run(prior["run_id"]).get("published") if prior else None
-        except (Stop, OSError, ValueError, LookupError, TypeError):
-            published = None  # Another project's answer, or one no longer there.
+            published = self.recorded_run(prior["run_id"]).get("published")
+            known = published is None or isinstance(published, dict)
+        except (Stop, OSError, ValueError, LookupError, TypeError, AttributeError):
+            published, known = None, False  # Another project's answer, or one no longer there or damaged.
         if contract.overlength(published):
             raise Stop(contract.WORK_TOO_LONG, category="unsupported")
+        if not known and prior.get("within_limits") is not True:
+            raise Stop(contract.UNKNOWN_LENGTH, category="unsupported")
 
     def _accept_within_limits(self, trigger):
         """The same for a change that an earlier version already made ready: it and what stands on it are not accepted."""
@@ -3608,7 +3613,7 @@ class Engine:
                 "run_id": analysis["id"], "source_repo": str(source.cfg.repo),
                 "source_commit": analysis["base"], "request": analysis["request"],
                 "answers": analysis.get("answers", []),
-                "findings": findings,
+                "findings": findings, "within_limits": True,  # Measured above, for when the answer cannot be read any more.
                 "note": "Prior model analysis based on source inspection. Reinspect and verify applicability.",
             }
             if analysis.get("local_references"):

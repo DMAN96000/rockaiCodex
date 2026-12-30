@@ -219,6 +219,34 @@ class EngineRepairTests(unittest.TestCase):
         self.assertEqual(engine.status_path(run["id"]).read_bytes(), record)
         self.assertTrue(repo.output("diff", before, run["commit"]))
 
+    def test_an_answer_that_cannot_be_read_again_counts_only_when_its_length_was_recorded(self):
+        """Its record is gone, damaged or another project's. Work of an earlier version says nothing about the length."""
+        approve_scripted_candidates(self, self.root)
+        engine, script, analysed = self.analyze(report(), request=REQUEST_NAME)
+        other = Settings.parse(dict(self.raw, storage=str(self.root / "other-runs")), self.root)
+        elsewhere = Engine(other, script.model)
+        runs = [(engine, engine.change(REQUEST_NAME, from_analysis=analysed["id"])),
+                (elsewhere, elsewhere.change(REQUEST_NAME, from_analysis=analysed["id"], source_settings=engine.cfg))]
+        source, whole = engine.status_path(analysed["id"]), engine.status_path(analysed["id"]).read_bytes()
+        for place, run in runs:
+            self.assertEqual(run["status"], "ready", run.get("error"))
+            path = place.status_path(run["id"])
+            kept = path.read_text()
+            state = json.loads(kept)
+            self.assertIs(state["trigger"]["prior_analysis"].pop("within_limits"), True)
+            for damage in (b"[]", b"\xff", json.dumps(dict(json.loads(whole), published="x")).encode(), None):
+                with self.subTest(other=place is elsewhere, damage=damage):
+                    source.write_bytes(damage) if damage else source.unlink()
+                    self.assertTrue(place.acceptance_status(run["id"])["eligible"], place.acceptance_status(run["id"])["reason"])
+                    path.write_text(json.dumps(state))
+                    found = place.acceptance_status(run["id"])
+                    self.assertFalse(found["eligible"])
+                    self.assertIn("cannot be read here", found["reason"])
+                    with self.assertRaisesRegex(Stop, "cannot be read here"):
+                        place.accept(run["id"], run["commit"])
+                    path.write_text(kept)
+                    source.write_bytes(whole)
+
     def test_what_was_already_accepted_from_such_an_answer_stays_accepted(self):
         with earlier_version():
             engine, run = self.ready_option_of_an_earlier_version()
@@ -748,9 +776,13 @@ class ConversationRepairTests(unittest.TestCase):
 
     def test_work_from_an_answer_recorded_before_published_options_keeps_its_own_limits(self):
         engine = project(self.configs["tracker"], model=True)
-        items.within_limits({"run_id": "gone", "findings": {"summary": "s", "findings": [], "support": [[1]], "verification": "v" * 3000,
+        items.within_limits({"run_id": "old", "findings": {"summary": "s", "findings": [], "support": [[1]], "verification": "v" * 3000,
                                                             "open_questions": ["q" * 2500]}})
-        engine._within_limits({"run_id": "gone", "findings": {"summary": "s" * 5000, "findings": [], "support": [[1]]}})
+        prior = {"run_id": "old", "findings": {"summary": "s" * 5000, "findings": [], "support": [[1]]}}
+        with patch.object(Engine, "recorded_run", return_value={"kind": "analysis", "status": "analyzed"}):
+            engine._within_limits(prior)
+        with self.assertRaisesRegex(Stop, "cannot be read here"):
+            engine._within_limits(prior)
 
     def stop_at_plan(self):
         actual = JourneyModel.complete

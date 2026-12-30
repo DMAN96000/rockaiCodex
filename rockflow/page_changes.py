@@ -101,6 +101,7 @@ class _Page:
         self.steps = []  # Of each step: (line, the names in it, whether it is a control that does nothing by itself, the statement).
         self.ends = []  # Of each step: whether it may end the page early: (it says so, it calls something that could).
         self.flow = []  # What is shown and the parts made for it, in order: dicts of kind, path, dump, where, at, moment, guards, line.
+        self.dividers = []  # How much was shown before each line across the page.
         self.sayings = []  # Texts that say themselves what their value is.
         self.controls = []  # Buttons and inputs, with their names and places.
         self.shown = []  # What the request's words are compared with.
@@ -238,7 +239,7 @@ class _Page:
         if not isinstance(node, ast.JoinedStr) or [isinstance(part, ast.FormattedValue) for part in node.values][:3] not in ([False, True], [False, True, False]):
             return False
         if len(node.values) > 2 and str(node.values[2].value).strip() not in ("", ".") or len(node.values) > 3 or not _WHEN.fullmatch(
-                " ".join(str(node.values[0].value).lower().replace(":", " ").split())):
+                " ".join(str(node.values[0].value).lower().replace(":", " ").split())) or not self._moment(node.values[1]):
             return False
         fixed = " ".join(str(part.value) for part in node.values if isinstance(part, ast.Constant))
         kept = [part for part in ast.walk(node) if isinstance(part, ast.Attribute) and self._session(part)]
@@ -254,6 +255,24 @@ class _Page:
         self.sayings.append(dict(path=path, dump=ast.dump(node), there=there, moment=moment, words=_normal(fixed), line=line,
                                  where=where, at=len(self.flow), guards=self._guards(path), calls=self._guards(path, 1)))
         return True
+
+    def _moment(self, part):
+        """Whether this value may be a time: a name, a value kept between visits, or one written as a time. One that the source
+        shows to be a number, or to have words of its own, is not."""
+        value, form = part.value, "".join(str(one.value) if isinstance(one, ast.Constant) else "?" for one in part.format_spec.values) if part.format_spec else ""
+        if part.conversion != -1 or form and not re.fullmatch(r"(?=.*%)(?:%[aAbBcdHIjmMpSxXyYzZ]|[-/.:, T])+", form):
+            return False
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute) and value.func.attr in ("strftime", "isoformat"):
+            value = value.func.value
+        if isinstance(value, ast.Attribute) and self._session(value):
+            return True
+        if not isinstance(value, ast.Name):
+            return False
+        return not any(isinstance(node.value, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.IfExp, ast.Compare, ast.Name, ast.Tuple, ast.List,
+                                               ast.Dict, ast.Set, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp))
+                       or isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and hasattr(builtins, node.value.func.id)
+                       for node in ast.walk(self.module) if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr))
+                       and any(isinstance(target, ast.Name) and target.id == value.id for target in getattr(node, "targets", None) or [node.target]))
 
     def _session(self, node):
         return (isinstance(node.value, ast.Attribute) and node.value.attr == "session_state"
@@ -311,6 +330,7 @@ class _Page:
         self._show(kind, node, where, [*node.args, *(key.value for key in node.keywords)])
         looks = all(key.arg in _LOOKS and _constant(key.value) for key in node.keywords)
         if kind == "divider" and not node.args and looks:
+            self.dividers.append(len(self.flow))
             return
         if kind in _WORDS and looks and len(node.args) == 1:
             said = node.args[0]
@@ -531,6 +551,9 @@ def _logic(old, new):
             return other[-1], "a value, a message or words change or move"
     if len(was) != len(now):
         return 0, "a value, a message or words are added or taken away"
+    lines = [Counter(sum(row["kind"] != "part" for row in page.flow[:at]) for at in page.dividers) for page in (old, new)]
+    if lines[0] - lines[1] and lines[1] - lines[0]:  # Lines may be added or taken away. Otherwise something went to the other side of one.
+        return 0, "a value, a message or words move across a line that divides the page"
 
     # Texts that say themselves what their value is.
     def key(row):
