@@ -124,23 +124,25 @@ _HOLD_END = (r"[*_]*(?:\s*(?:[.!?;:]|$|,\s*(?:just|only|please|first|instead|i (
 # "until I say so" holds. "until I confirm the behavior" asks for a change that shows it first (rockflow.behaviors).
 _SAID = r"(?:until|unless) (?:i (?:say so|tell you(?: to)?|ask(?: for (?:it|them))?)|further notice)"
 _NOW = r"(?: at all)?(?: (?:yet|for now|right now|now)|,? " + _SAID + ")?"
-_NONE = r"(?:please,?\s+)?(?:make\s+)?no (?:code )?(?:changes|edits)"
+# The words both rules below share, so that no way of saying it holds in a request and not in a reply.
+_CHANGES = r"(?:code )?(?:changes?|edits?|modifications?)"
+_NONE = r"(?:please,?\s+)?(?:make\s+)?no " + _CHANGES
+_NOT = (r"(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any |a |a single )?(?:more |further )?" + _CHANGES + r"|modify|change|touch|write any code|write code{})"
+        r"(?: (?:to )?(?:it|this|that|them|these|anything|any of (?:it|them|these)|any files?|any code|the code))?")
 HELD = re.compile(r"(?:^|[.!?;]\s*|\n[ \t]*[-*•]\s+)[*_]*(?:analysis[ -]only|read[ -]only assessment)\b"
-                  r"|\b(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?(?:code )?changes|modify|change|touch)"
-                  r"(?: (?:it|this|that|them|these|anything|to anything|any of (?:it|them|these)|any files?|any code|the code))?"
-                  + _NOW + _HOLD_END +
+                  r"|\b" + _NOT.format("") + _NOW + r"(?:,?\s*please)?" + _HOLD_END +
                   r"|\bno implementation" + _NOW + r"(?:,?\s*please)?" + _HOLD_END +
                   # "No changes, please." is a sentence of its own. "with no changes", "no other changes" and a line that only happens to
                   # break before "no changes." describe the change.
                   r"|(?:^|[.!?;]\s*|\n[ \t]*[-*•]\s+)[*_]*" + _NONE + _NOW + r"(?:,?\s*please)?" + _HOLD_END +
-                  r"|\n[ \t]*(?:(?:please,?\s+)?make\s+no (?:code )?(?:changes|edits)" + _NOW + "|" + _NONE + _NOW + r",?\s*please)" + _HOLD_END, re.I)
+                  r"|\n[ \t]*(?:(?:please,?\s+)?make\s+no " + _CHANGES + _NOW + "|" + _NONE + _NOW + r",?\s*please)" + _HOLD_END, re.I)
 # Wording that asks only for an explanation. "Make the export read-only." is a change request; "Read-only." and
 # "Just investigate the crash and fix it." are not holds of the same kind, so neither matches.
 _THEN_CHANGE = r"(?![^.!?]*\b(?:and|then)\s+(?:fix|change|implement|update|edit|modify|patch|add|remove|make)\b)"
 DISPLAY_ONLY = re.compile(r"(?:^|[.!?;,]\s*)read[ -]only(?:,?\s*please)?\s*(?:[.!?;:]|$)"
                           r"|\b(?:just|only) (?:explain|describe|investigate|trace)\b" + _THEN_CHANGE +
                           r"|\bexplain only\b" + _THEN_CHANGE +
-                          r"|\bwithout (?:changing|modifying|editing|touching) anything\b|\bno code changes\b", re.I)
+                          r"|\bwithout (?:changing|modifying|editing|touching) anything\b|\bno code (?:changes|edits|modifications)\b", re.I)
 
 
 def held(request):
@@ -152,8 +154,7 @@ def held(request):
 # The same in a reply to a question, where it is often a few words between others: "Yes, analysis only."
 _REPLY = re.compile(r"(?:(?:yes|yeah|no|nope|ok|okay|sure|actually|please|sorry|wait|stop|thanks|just|but|and|then|this is|it is|it's|i (?:only |just )?want|i(?:'d| would) like)\s+)*"
                     r"(?:analysis[ -]only|read[ -]only|explain only|change nothing|leave (?:it|everything) (?:as (?:it )?is|alone)|" + _NONE +
-                    r"|no implementation|(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?(?:code )?changes|modify|change|touch|write|code|start|do)"
-                    r"(?: (?:it|this|that|them|these|anything|any of (?:it|them|these)|any files|any code|the code))?)"
+                    r"|no implementation|" + _NOT.format("|write|code|start|do") + ")"
                     + _NOW + r"(?: please)?", re.I)
 _YET = re.compile(r"\s*(?:but|except|only|other than|apart from|besides|unless|until)\b", re.I)
 _UNTIL = re.compile(r"\s*" + _SAID + r"\s*$", re.I)

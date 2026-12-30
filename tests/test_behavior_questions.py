@@ -335,7 +335,8 @@ class AskedToSee(Asked):
             for reply in ("Analysis only.", "Do not change anything.", "No changes, please.", "The order total. No changes, please.",
                           "Yes, analysis only.", "Do not change anything at all.", "**Analysis only.**", "- No changes at all, please.",
                           "Do not change anything, I only want to understand it.", "Do not change anything\nHow is it computed?",
-                          "Do not change anything until I say so.", "Yes but analysis only.", "I want analysis only."):
+                          "Do not change anything until I say so.", "Yes but analysis only.", "I want analysis only.",
+                          "Please do not make any edits."):
                 with self.subTest(request=request, reply=reply):
                     self.routed(request, ask, change)
                     run = self.say(reply)
@@ -402,8 +403,9 @@ class AskedToSee(Asked):
             run = self.say(approval(run))
         self.assertEqual(run["status"], "blocked", run.get("error"))
         before = len(self.model.asked)
-        with self.assertRaisesRegex(Stop, "asks for no changes"):
-            self.say("continue: Do not change anything.")
+        for hold in ("Do not change anything.", "Please do not make any edits."):
+            with self.assertRaisesRegex(Stop, "asks for no changes"):
+                self.say("continue: " + hold)
         self.assertEqual(len(self.model.asked), before)
 
     def test_ordinary_replies_are_no_hold(self):
@@ -418,6 +420,24 @@ class AskedToSee(Asked):
         for words in ("please ", "*", ", ", "no changes at all ", "do not ", "\n"):
             contract.reply_held(words * (20000 // len(words)))
         self.assertLess(time.monotonic() - started, 5)
+
+    def test_every_word_for_a_change_holds_alike(self):
+        """In a request and in a reply. "Do not make any edits" held in neither, while "do not make any changes" did."""
+        for noun in ("changes", "edits", "modifications"):
+            for words in ("Do not make any {}.", "Please don't make any {} yet.", "Do not make {}.", "Don’t make any code {}.", "No {}, please.", "Make no {}.",
+                          "Do not make any more {}.", "Do not make any {} to anything.", "Do not make any {} to the code."):
+                with self.subTest(words.format(noun)):
+                    self.assertTrue(contract.held(words.format(noun)))
+                    self.assertTrue(contract.reply_held(words.format(noun)))
+            for words in ("Do not make any {} to the API, but rename the total.", "Do not make any {} to page.py.", "Do not make any other {}.",
+                          "Do not make any {}, but fix the label.", "Do not make any {} when the file is empty.", "Do not make any {} until I confirm the behavior."):
+                with self.subTest(words.format(noun)):
+                    self.assertFalse(contract.held(words.format(noun)))
+                    self.assertFalse(contract.reply_held(words.format(noun)))
+        for words in ("Do not make a change.", "Do not make a single edit.", "Do not edit any files.", "Don't write any code.", "Do not make any edits, please.", "Do not make any changes yet please."):
+            with self.subTest(words):
+                self.assertTrue(contract.held(words))
+                self.assertTrue(contract.reply_held(words))
 
     def test_without_such_questions_in_the_project_an_answer_stays_an_answer(self):
         self.configure(ask_about_tests=False)
