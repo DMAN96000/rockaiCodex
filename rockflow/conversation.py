@@ -585,7 +585,8 @@ class Conversation:
                     config = Path(old["source"]["config"])
                     engine = project(config, model=True)
                     original = engine.status(old["source"]["id"])
-                    return self._start_turn(config, engine, original["request"], None, analysis=original, model=model)
+                    return self._start_turn(config, engine, original["request"], None, analysis=original, model=model,
+                                            candidate=self._assessed(engine, old_engine, old, original))
                 if (status == "analyzed" and message.strip().lower() == "refresh" and selection is None
                         and (not contract.is_contract(result) or contract.overlength(old_engine.completed_analysis(result)))):
                     # An answer recorded before published options, or over a length limit: none of them can be implemented, so
@@ -593,7 +594,8 @@ class Conversation:
                     # The earlier record stays as it was.
                     config = Path(old["config"])
                     engine = project(config, model=True)
-                    return self._start_turn(config, engine, result["request"], None, analysis=result, model=model)
+                    return self._start_turn(config, engine, result["request"], None, analysis=result, model=model,
+                                            candidate=self._assessed(engine, old_engine, old, result))
                 if selection is not None and (status != "analyzed" or selection.get("run") != result["id"]):
                     # An option of an earlier answer, or of an answer since refreshed, selects nothing now.
                     raise contract.selection_stop("That option belongs to an earlier answer (stale selection).")
@@ -623,6 +625,14 @@ class Conversation:
             engine.model = load_model(engine.cfg.adapter, engine.cfg.model_options)
             return self._start_turn(config, engine, message, source, candidate=candidate, model=model,
                                     selection=selection, attachment=attachment, confirm_example=confirm_example)
+
+    @staticmethod
+    def _assessed(engine, old_engine, old, answer):
+        """The unaccepted candidate an answer over a length limit was about, for the refresh of that answer. None for any other."""
+        candidate = old.get("previous_change") if engine.policy == old_engine.policy else None
+        if not candidate or not contract.overlength(answer.get("published")) or not answer.get("previous_candidate") or undo.in_history(engine, candidate):
+            return None
+        return candidate
 
     def _start_turn(self, config, engine, message, source, analysis=None, candidate=None, model=None, selection=None,
                     attachment=None, review=None, confirm_example=False):
@@ -680,7 +690,7 @@ class Conversation:
 
     @staticmethod
     def _authorize(record, decision=None):
-        """Stop a change, follow-up or revision whose turn follows screenshot feedback. Analyses pass.
+        """Stop a change, follow-up or revision whose turn follows screenshot feedback, or an answer over a length limit. Analyses pass.
 
         Called with the decision routing just made, and again before every saved decision is acted on: a turn
         left waiting is handed over, retried, resumed, finalized or moved to another project only after this.
@@ -700,9 +710,11 @@ class Conversation:
             answered = load(project(Path(source["config"])).status_path(source["id"]))
         except (OSError, ValueError):
             return
-        if screenshots.attached(answered):
-            record.finish("handoff_stopped", error=screenshots.SEPARATE_REQUEST, failure_category="unsupported")
-            raise Stop(screenshots.SEPARATE_REQUEST, category="unsupported")
+        why = screenshots.SEPARATE_REQUEST if screenshots.attached(answered) else (
+            contract.TOO_LONG if contract.overlength(answered.get("published")) else "")
+        if why:
+            record.finish("handoff_stopped", error=why, failure_category="unsupported")
+            raise Stop(why, category="unsupported")
 
     def _revalidate(self, record, engine, config):
         """Check the turn's candidate again, from the beginning, under the project's current settings and target.
@@ -1164,14 +1176,12 @@ class Conversation:
             try:  # The operator describes this change directly. An assessment of assumptions only is no evidence for it.
                 assessed = source_engine.status(source["id"])
                 if contract.is_contract(assessed):  # Read from its checked snapshot; a damaged one stops here.
-                    published = source_engine.completed_analysis(assessed)
-                    if contract.overlength(published):  # "Go ahead with that" would be a change from it.
-                        raise Stop(contract.TOO_LONG, category="unsupported")
-                    same_source = any(finding["counts_as_evidence"] for finding in published["findings"])
+                    same_source = any(finding["counts_as_evidence"]
+                                      for finding in source_engine.completed_analysis(assessed)["findings"])
                 else:
                     same_source = not actions.assumed_only(assessed.get("analysis") or {})
             except Stop as exc:
-                if exc.category in ("integrity", "unsupported"):
+                if exc.category == "integrity":
                     record.finish("handoff_stopped", error=str(exc), failure_category=exc.category)
                     raise
                 # Otherwise not readable here: the engine refuses it with its own reason, as before.

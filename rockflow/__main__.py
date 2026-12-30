@@ -14,7 +14,7 @@ from .core import Settings, Stop, load
 from .conversation import Conversation, options, project, smaller_step
 from .demo import REQUEST, create_demo
 from .guidance import summary as guidance_summary
-from .items import long_note
+from .items import long_note, refreshable
 
 
 def setup(path, *, require_model=True):
@@ -56,6 +56,12 @@ def show_proof(state):
             print("  Warning: " + warning)
 
 
+def show_long(run):
+    note = long_note(run.get("published"), refreshable(run))
+    if note:
+        print(note)
+
+
 def show_change(engine, state):
     print(f"{state['id']}  {state['status']}")
     print(f"Record: {engine.status_path(state['id'])}")
@@ -70,6 +76,7 @@ def show_change(engine, state):
     if state["status"] == "analyzed":
         print(json.dumps(state["analysis"], ensure_ascii=True, indent=2))
         print("Evidence is model-generated from source inspection. No behavioral checks were run.")
+        show_long(state)
     for check in state.get("selected_checks", []):
         baseline = state.get("baseline_checks", {}).get(check["name"])
         before = ""
@@ -188,8 +195,7 @@ def show_turn(engine, result):
     if result["status"] == "analyzed":
         report = result["analysis"]
         print(report["summary"])
-        if long_note(result.get("published")):
-            print(long_note(result["published"]))
+        show_long(result)
         for number, finding in enumerate(report["findings"], 1):  # Numbered as a follow-up refers to them.
             print(f"Finding {number}: {finding['claim']} [{', '.join(finding['evidence'])}] {finding['qualification']}")
         for index, recommendation in enumerate(options(report), 1):
@@ -266,8 +272,7 @@ def inspect_turn(engine, state):
     show_proof(state)
     if state.get("kind") == "analysis" and state.get("analysis"):
         print(state["analysis"]["summary"])
-        if long_note(state.get("published")):
-            print(long_note(state["published"]))
+        show_long(state)
     directory = engine.status_path(state["id"]).parent
     if (directory / "candidate.diff").is_file():
         print(f"Candidate diff: {directory / 'candidate.diff'}")

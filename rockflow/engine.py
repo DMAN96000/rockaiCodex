@@ -657,7 +657,7 @@ class Engine:
 
         Only what was asked and proposed is then carried over. Every check, approval and review is made again."""
         prior = (state.get("trigger") or {}).get("prior_analysis") or {}
-        contract.check_selected(prior)
+        self._usable(prior)
         chosen = prior.get("selected_item")
         if not chosen:
             return "it was made from an answer without one chosen option of this project"
@@ -2924,6 +2924,23 @@ class Engine:
         self._analysis(state.get("analysis"), set(state.get("inspected_files", [])))
         return None
 
+    def _within_limits(self, prior):
+        """Stops work from an answer over a length limit, by what was saved of it and as this project recorded it: an earlier
+        version started such work."""
+        contract.within_limits(prior)
+        try:
+            published = self.recorded_run(prior["run_id"]).get("published") if prior else None
+        except (Stop, OSError, ValueError, LookupError, TypeError):
+            published = None  # Another project's answer, or one no longer there.
+        if contract.overlength(published):
+            raise Stop(contract.TOO_LONG, category="unsupported")
+
+    def _usable(self, prior):
+        """The targets of the option a candidate saved (see items.check_selected), when work may still go on from its answer."""
+        targets = contract.check_selected(prior)
+        self._within_limits(prior)
+        return targets
+
     def _follow_up(self, reference, base):
         """Check a follow-up reference against the recorded analyses and note which cited files differ at base.
 
@@ -3657,6 +3674,7 @@ class Engine:
             if base not in (ancestor, previous["base"], previous["commit"]):
                 raise Stop("The configured base advanced. Start a new request against the current base with talk --new.")
             if not trigger and (previous.get("trigger") or {}).get("prior_analysis"):
+                self._usable(previous["trigger"]["prior_analysis"])
                 trigger = {"prior_analysis": previous["trigger"]["prior_analysis"]}
             trigger = dict(trigger or {}, prior_change={
                 "id": from_change, "commit": previous["commit"], "configured_base": base,
@@ -3675,6 +3693,7 @@ class Engine:
                               recovery=recovery, selection=selection, reproduction=reproduction)
 
     def _open(self, request, base, *, key, forced, answers, trigger, recovery, selection, reproduction=None):
+        self._within_limits((trigger or {}).get("prior_analysis"))  # Before anything of a run exists, and again when it goes on.
         fixed_id = key is not None
         key = key or run_id()
         directory = self._run_directory(key)
@@ -4796,7 +4815,7 @@ class Engine:
         self.derived_trees = {}
         # The item a candidate implements is the copy it saved, checked again on every resume and retry: never the
         # latest answer. Its targets bound every plan and replan.
-        self.selected_targets = contract.check_selected(trigger.get("prior_analysis"))
+        self.selected_targets = self._usable(trigger.get("prior_analysis"))
         shared = {
             "request": request, "answers": state["answers"],
             "observed_failure": {key: trigger[key] for key in ("check", "path", "failure_line", "evidence") if key in trigger},

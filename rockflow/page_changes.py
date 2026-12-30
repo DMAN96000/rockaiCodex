@@ -13,8 +13,10 @@ read them. That a check opened the page does not widen this: it shows that somet
 """
 import ast
 import builtins
+import io
 import posixpath
 import re
+import tokenize
 from collections import Counter
 from pathlib import PurePosixPath
 
@@ -721,14 +723,18 @@ def _legible(old, new, dark):
 
 # ---------------------------------------------------------------------- new files beside the page change
 # What lists files in the folders below one, or runs what it finds there.
-_SCANS = frozenset("walk fwalk rglob glob iglob walk_packages iter_modules discover copytree make_archive".split())
+_SCANS = frozenset("walk fwalk rglob glob iglob walk_packages iter_modules discover copytree make_archive dircmp loadTestsFromName loadTestsFromNames".split())
 _LISTS = frozenset("iterdir listdir scandir".split())  # One folder alone.
-_STARTS = frozenset("run call check_call check_output Popen".split())
-_LISTERS = ("find", "ls-files", "unittest", "pytest", "ls", "grep", "rg", "tree")
+_STARTS = re.compile(r"run|call|check_call|check_output|Popen|getoutput|getstatusoutput|system|popen|startfile|spawn\w*|exec[lv]\w*|posix_spawnp?|fork\w*|"
+                     r"create_subprocess_\w+|subprocess_(?:exec|shell)")
+_STARTERS = frozenset("subprocess os pty asyncio pexpect sh".split())
 _LOADS = frozenset("import_module __import__ run_path run_module spec_from_file_location SourceFileLoader find_spec find_module exec eval".split())
-_COMMANDS = frozenset("system popen execv execve execvp execl execlp spawnv spawnl startfile create_subprocess_exec create_subprocess_shell getoutput getstatusoutput".split())
-_ASKS = frozenset("exists isdir isfile is_dir is_file lexists stat lstat access getmtime getsize".split())
-_TEST_FOLDER = re.compile(r"(?:^|[./\\])tests(?:[./\\]|\Z)")
+_ASKS = frozenset("exists isdir isfile is_dir is_file lexists stat lstat access getmtime getsize open read_text read_bytes".split())
+_JOINS = frozenset("Path PurePath join joinpath str resolve absolute abspath realpath normpath expanduser fspath as_posix".split())
+_UP = frozenset("parent parents dirname".split())
+_FINDERS = frozenset("pytest nose coverage compileall zipapp filecmp doctest modulefinder git pygit2 dulwich".split())
+_QUIET_GIT = frozenset("rev-parse describe branch config remote log".split())  # Says nothing about the files that are there,
+_FILES_TOO = re.compile(r"--(?:name-only|name-status|stat|numstat|shortstat|dirstat|raw|patch|summary)\b.*|-[pu]")  # but with these it does.
 
 
 def _said(node):
@@ -745,118 +751,252 @@ def _leaf(node):
     return node.attr if isinstance(node, ast.Attribute) else node.id if isinstance(node, ast.Name) else ""
 
 
-def _elsewhere(text):
-    """Whether files with this pattern or in this folder are plainly no test module: another suffix, or a named folder."""
-    first, name = text.replace("\\", "/").split("/")[0], text.replace("\\", "/").rsplit("/", 1)[-1]
-    return ".." not in text and (bool(re.search(r"\.(?!py\Z)[A-Za-z]\w*\Z", name)) or bool(re.fullmatch(r"[\w-]+", first)) and first != "tests")
+def _folders(text):
+    return [part for part in re.split(r"[/\\]", text) if part not in ("", ".")]
 
 
-def _reaches(source, path, new, files):
-    """Whether this program names a new test module or its folder, goes through folders where it could find it, or loads or
-    starts code that cannot be told from here. files: the names of the project's files."""
-    # A program that lives among the tests finds a new one right beside it.
-    module, apart = bounded_parse(source), "tests" in PurePosixPath(new).parts[:-1] and "tests" not in PurePosixPath(path).parts[:-1]
-    names, docs, bound = (PurePosixPath(new).name, PurePosixPath(new).stem), set(), {}
-    parts = set(PurePosixPath(new).parts[:-1])
-    for node in ast.walk(module):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            docs.add(node.value)
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            bound.setdefault(node.targets[0].id, []).append(node.value)
+class _Program:
+    """What one module of the program could find out about a new test module, at path new. fresh: the folders that are new with it.
 
-    known = {alias.asname: alias.name for node in ast.walk(module) if isinstance(node, ast.ImportFrom) for alias in node.names if alias.asname}
-    joins = frozenset("Path PurePath join joinpath str resolve absolute abspath".split())
-    # Where a text is a path or a part of one: beside "/", or given to what joins, opens or lists paths.
-    placed = {id(part) for node in ast.walk(module) for part in (
-        [node.left, node.right] if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) else
-        [*node.args, *(key.value for key in node.keywords)] if isinstance(node, ast.Call) and _leaf(node.func) in joins | _SCANS | _LISTS | _ASKS | _LOADS | {"open", "chdir", "append", "insert"} else [])}
-    placed |= {id(value) for values in bound.values() for value in values}
-    called = {id(node.func) for node in ast.walk(module) if isinstance(node, ast.Call)}
+    reaches: it names the module or its tests folder as a path, or lists folders, starts something or loads code that is not
+    plainly elsewhere. Whatever cannot be told counts as that. mentions: it has such a name as a plain text, which is harmless
+    unless some module of the program (asks) opens, lists or asks about a path that cannot be told. loads: the modules it loads."""
 
-    def spelled(value):
-        """The texts this path is put together from. What only leads to one, such as a setting's name, is none."""
-        text = _said(value)
+    def __init__(self, module, path, new, fresh):
+        self.path, self.new = path, PurePosixPath(new)
+        self.own = set(self.new.parts[:-1])
+        self.names = {"tests", self.new.name, self.new.stem} | set(fresh)
+        self.beside = PurePosixPath(path).parent == self.new.parent or bool(fresh)
+        self.reaches = self.mentions = self.asks = False
+        self.loads = set()
+        self.nodes = list(ast.walk(module))
+        self.bound, count, self.modules, self.origin = {}, Counter(), {}, {}
+        for node in self.nodes:
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                self.bound[node.targets[0].id] = node.value
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                count[node.id] += 1
+            elif isinstance(node, ast.arg):
+                count[node.arg] += 1
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                self._import(node)
+        # A name with one value in the whole module. Any other may stand for anything.
+        self.bound = {name: value for name, value in self.bound.items() if count[name] == 1 and name not in self.modules and name not in self.origin}
+        self.known = {}
+        self._read()
+
+    def _import(self, node):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                self.modules[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
+            said = [alias.name for alias in node.names]
+        else:
+            origin = node.module or ""
+            for alias in node.names:
+                self.origin[alias.asname or alias.name] = (origin, alias.name)
+            said = [name for name in (origin, *((origin + "." if origin else "") + alias.name for alias in node.names)) if name]
+            if any(alias.name == "*" for alias in node.names) and origin.split(".")[0] in ("os", "glob", "subprocess", "shutil", "pathlib"):
+                self.reaches = True
+        for name in said:
+            parts = name.split(".")
+            self.loads |= {".".join(parts[:n]) for n in range(1, len(parts) + 1)}
+            self.reaches = self.reaches or bool({"tests", self.new.stem} & set(parts)) or parts[0] in _FINDERS
+
+    def _path(self, node):
+        """(the texts this path is put together from, whether they are all of it)."""
+        if id(node) not in self.known:
+            self.known[id(node)] = ((), False)  # Until it is read: a name that leads to itself cannot be told.
+            texts, whole = self._put(node)
+            self.known[id(node)] = tuple(dict.fromkeys(texts))[:50], whole and len(set(texts)) <= 50
+        return self.known[id(node)]
+
+    def _put(self, node):
+        text = _said(node)
         if text is not None:
-            return [text]
-        if isinstance(value, ast.Name):
-            return spelled(bound[value.id][0]) if len(bound.get(value.id, ())) == 1 and not any(
-                isinstance(part, ast.Name) and part.id == value.id for part in ast.walk(bound[value.id][0])) else []
-        if isinstance(value, ast.BinOp):
-            return spelled(value.left) + spelled(value.right)
-        if isinstance(value, ast.JoinedStr):
-            return [text for part in value.values for text in spelled(part.value if isinstance(part, ast.FormattedValue) else part)]
-        if isinstance(value, ast.Call) and _leaf(value.func) in joins:
-            return [text for part in [*value.args, *([value.func.value] if isinstance(value.func, ast.Attribute) else [])] for text in spelled(part)]
-        return []
+            return (text,), True
+        if isinstance(node, ast.Name):
+            return self._path(self.bound[node.id]) if node.id in self.bound else ((), node.id == "__file__")
+        parts = None
+        if isinstance(node, ast.JoinedStr) or isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            # One text, with a star for each piece of it that cannot be told.
+            found = [self._path(part.value if isinstance(part, ast.FormattedValue) else part) for part in (
+                node.values if isinstance(node, ast.JoinedStr) else (node.left, node.right))]
+            return ("".join("/".join(texts) if whole else "*" for texts, whole in found)[:4000],), all(whole for _, whole in found)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            parts = [node.left, node.right]
+        elif isinstance(node, (ast.Attribute, ast.Subscript)):
+            inner = node.value
+            if isinstance(node, ast.Attribute) and node.attr == "__path__" and isinstance(inner, ast.Name):
+                module = self.modules.get(inner.id) or ".".join(filter(None, self.origin.get(inner.id, ())))
+                return ((module.replace(".", "/"),), True) if module else ((), False)
+            if isinstance(node, ast.Subscript) and not (isinstance(inner, ast.Attribute) and inner.attr == "parents") or isinstance(
+                    node, ast.Attribute) and node.attr not in _UP:
+                return (), False
+            return (), self._path(inner)[1]  # The folder above: what named a folder below says nothing about it.
+        elif isinstance(node, ast.Call):
+            kind, owner = _leaf(node.func), node.func.value if isinstance(node.func, ast.Attribute) else None
+            if kind == "dirname" and len(node.args) == 1:
+                return (), self._path(node.args[0])[1]
+            if kind in ("cwd", "getcwd") and not node.args:
+                return (), True
+            if kind in _JOINS and not node.keywords:
+                named = isinstance(owner, ast.Attribute) and owner.attr == "path" or isinstance(owner, ast.Name) and (
+                    owner.id in self.modules or owner.id in self.origin and owner.id not in ("Path", "PurePath"))
+                parts = [*([owner] if owner is not None and not named and _leaf(owner) not in ("Path", "PurePath") else []), *node.args]
+        if parts is None:
+            return (), False
+        found = [self._path(part) for part in parts]
+        return [text for texts, _ in found for text in texts], all(whole for _, whole in found)
 
-    def named(value):
-        """Whether this folder is plainly another one: the texts it is put together from name one, and not its."""
-        said = [text for text in spelled(value) if text]
-        return any(map(_elsewhere, said)) and not any(".." in text or parts & set(re.split(r"[/\\\\]", text)) for text in said)
+    def _away(self, node):
+        """Whether this path is plainly in a folder that is none of the new module's: it names one, and nothing leads out of it."""
+        texts, _ = self._path(node)
+        folders = [part for text in texts for part in _folders(text)]
+        return (any(re.fullmatch(r"\w[\w-]*(?:\.\w+)*", folder) for folder in folders) and not any(text.startswith(("/", "\\", "~")) or ":" in text for text in texts)
+                and ".." not in " ".join(texts) and not set(folders) & (self.own | self.names)
+                and not any(_leaf(part) in ("pardir", "curdir") for part in ast.walk(node)))
 
-    if any(isinstance(node, ast.Call) and _leaf(node.func) in _ASKS and not any(
-            map(spelled, [*node.args, *([node.func.value] if isinstance(node.func, ast.Attribute) else [])])) for node in ast.walk(module)):
-        # It asks about paths that cannot be told, so "tests" in a list of names may be one of them.
-        placed |= {id(part) for node in ast.walk(module) if isinstance(node, (ast.List, ast.Tuple, ast.Set)) for part in node.elts}
+    def _other_files(self, node):
+        """Whether what this pattern finds has another suffix than a module."""
+        while _said(node) is None:  # The last part of it.
+            if isinstance(node, ast.Name) and node.id in self.bound and not any(isinstance(part, ast.Name) for part in ast.walk(self.bound[node.id])):
+                node = self.bound[node.id]
+            elif isinstance(node, ast.BinOp):
+                node = node.right
+            elif isinstance(node, ast.JoinedStr) and node.values:
+                node = node.values[-1]
+            elif isinstance(node, ast.Call) and _leaf(node.func) in _JOINS and node.args:
+                node = node.args[-1]
+            else:
+                return False
+        return bool(re.search(r"\.(?!py)[A-Za-z]\w*\Z", _said(node)))
 
-    def unknown(node):
-        """Whether this call loads or starts code that cannot be told, or that is a file of the project other than a module it names."""
-        given = [*node.args, *(key.value for key in node.keywords if key.arg in ("name", "path_name", "mod_name", "args", "cmd"))][:1]
-        if kind in _LOADS:
-            if kind in ("exec", "eval") and isinstance(node.func, ast.Attribute):
-                return False  # Such as that of a table.
-            said = spelled(given[0]) if given else []
-            return not (given and _said(given[0]) is not None or said and re.match(r"[\w-]+[./]", said[0]))
-        owner = node.func.value if isinstance(node.func, ast.Attribute) else None
-        if kind in _STARTS and not (_leaf(owner) == "subprocess" if owner is not None else _leaf(node.func) in from_subprocess):
+    def _hit(self, text):
+        """Whether this text has the new module's name or its tests folder's as one of its parts."""
+        if "://" in text or re.search(r"\s", text) and not self.splits:  # An address, or words to read.
             return False
-        words = given[0].elts if given and isinstance(given[0], (ast.List, ast.Tuple)) else given
-        words = [*words, *(node.args[1:] if kind not in _STARTS else [])]
-        said = [_said(word) for word in words]
-        return not said or said[0] is None or any(PurePosixPath(word).name in files for text in said if text for word in text.split())
+        return (bool(self.names & set(re.split(r"[/\\\s,.;:]+", text))) or self.new.name in text or _folders(text)[-1:] == ["test_"])
 
-    from_subprocess = {alias.asname or alias.name for node in ast.walk(module) if isinstance(node, ast.ImportFrom) and node.module == "subprocess" for alias in node.names}
-    alone = 0
-    for node in ast.walk(module):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            for name in [alias.name for alias in node.names] + [getattr(node, "module", None) or ""]:
-                if {"tests", names[1]} & set(name.split(".")):
-                    return True
-        text = None if node in docs else _said(node)
-        if text and (_TEST_FOLDER.search(text) and not re.search(r"\s", text) and (text != "tests" or id(node) in placed) or re.split(r"[/\\\\]", text)[-1] in (*names, "test_")):
-            return True
-        if isinstance(node, ast.Attribute) and node.attr in _SCANS | _LISTS | _LOADS and id(node) not in called and node.attr not in ("eval", "exec"):
-            return True  # Kept under another name, so where it is used cannot be told.
-        kind = known.get(_leaf(node.func), _leaf(node.func)) if isinstance(node, ast.Call) else ""
-        if kind in _STARTS and any(_said(part) in _LISTERS for part in ast.walk(node)) or kind in ("system", "popen") and re.search(
-                rf"\b(?:{'|'.join(_LISTERS)})\b", " ".join(filter(None, map(_said, ast.walk(node))))):
-            return True  # Another program goes through the folders, or runs the tests.
-        if kind in _LOADS | _STARTS | _COMMANDS and unknown(node) or kind == "getattr" and any(_said(arg) in _SCANS | _LISTS | _LOADS for arg in node.args):
-            return True
-        if kind not in _SCANS | _LISTS:
-            continue
+    def _read(self):
+        docs = {id(node.value) for node in self.nodes if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)}
+        docs |= {id(part) for node in self.nodes if isinstance(node, ast.Subscript) for part in ast.walk(node.slice)}  # A column, or a key.
+        called = {id(node.func) for node in self.nodes if isinstance(node, ast.Call)}
+        self.splits = any(isinstance(node, ast.Call) and _leaf(node.func) in ("split", "splitlines") and not node.args for node in self.nodes)
+        for node in self.nodes:
+            text = None if id(node) in docs else _said(node)
+            if text and self._hit(text):
+                self.mentions = True
+                self.reaches = self.reaches or not re.search(r"\s", text) and bool(re.search(r"[/\\]|\.py\Z|\Atests\.\w", text))
+            if isinstance(node, ast.Attribute) and id(node) not in called and self._capable(node):
+                self.reaches = True  # Kept under another name, so where it is used cannot be told.
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in called and node.id in self.origin and self._capable(node):
+                self.reaches = True
+            if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) or isinstance(node, ast.Call) and _leaf(node.func) in _JOINS | {"chdir"}:
+                put = [node] if isinstance(node, ast.BinOp) else node.args
+                self.reaches = self.reaches or any(self.names & set(_folders(text)) for one in put for text in self._path(one)[0])
+            if isinstance(node, ast.Call):
+                self._call(node)
+
+    def _capable(self, node):
+        name, owner = _leaf(node), node.value if isinstance(node, ast.Attribute) else None
+        if owner is None:
+            origin, name = self.origin[name]
+        else:
+            origin = self.modules.get(_leaf(owner), "")
+        origin = origin.split(".")[0]
+        return owner is not None and name in ("rglob", "iterdir", "listdir", "scandir") or name in _SCANS | _LISTS and origin in ("", "os", "glob", "pkgutil", "shutil") and (owner is None or bool(origin)) or name in _LOADS and (
+            origin in ("importlib", "runpy", "builtins")) or origin in _STARTERS and origin != "asyncio" and bool(_STARTS.fullmatch(name))
+
+    def _call(self, node):
         owner = node.func.value if isinstance(node.func, ast.Attribute) else None
+        kind = _leaf(node.func)
+        origin = self.modules.get(_leaf(owner), "") if owner is not None else ""
+        if owner is None and kind in self.origin:
+            origin, kind = self.origin[kind]
+        origin = origin.split(".")[0]
+        library = bool(origin) or isinstance(owner, ast.Attribute) and owner.attr == "path"
         given = [*node.args, *(key.value for key in node.keywords)]
-        if kind == "walk" and owner is not None and not (isinstance(owner, ast.Name) and owner.id == "os") and not node.args and not any(
-                isinstance(part, ast.Name) and part.id in ("Path", "__file__") for one in (owner, *bound.get(getattr(owner, "id", ""), ())) for part in ast.walk(one)):
-            continue  # The parts of a mail, not the files of a folder.
-        if isinstance(owner, ast.Name) and owner.id == "ast":
-            continue
-        if kind in ("copytree", "make_archive"):  # What is copied, not where to.
-            given = node.args[:1] if kind == "copytree" else node.args[2:]
-            given += [key.value for key in node.keywords if key.arg in ("src", "root_dir", "base_dir")]
-            owner = None
-        pattern = next((_said(arg) for arg in node.args[:1] if kind in ("glob", "iglob", "rglob")), None)
-        if pattern and _elsewhere(pattern):
-            continue  # Another kind of file.
-        if any(map(named, [*given, *([owner] if owner is not None and not (isinstance(owner, ast.Name) and owner.id in ("os", "glob", "pkgutil")) else [])])):
-            continue
-        if apart and (kind in _LISTS or pattern and kind != "rglob" and not re.search(r"[*?\]][^/]*/|\*\*", pattern)):
-            alone += 1  # What is right in that folder. The new test is in one below it.
-            continue
-        return True
-    # Going on into the folders it found.
-    return alone > 1 or alone == 1 and any(_leaf(node) in ("is_dir", "isdir") for node in ast.walk(module))
+        if kind == "getattr" and any(_said(arg) is None and _leaf(node.args[0]) in ("os", "subprocess", "importlib", "glob", "shutil") or
+                                     _said(arg) in _SCANS | _LISTS | _LOADS for arg in node.args[1:2]):
+            self.reaches = True
+        elif kind in _LOADS:
+            self._load(node, kind, owner)
+        elif _STARTS.fullmatch(kind) and (origin in _STARTERS or _leaf(owner) in ("subprocess", "loop")) and not (origin == "asyncio" and kind == "run"):
+            words = node.args[0].elts if node.args and isinstance(node.args[0], (ast.List, ast.Tuple)) else []
+            said = [_said(word) for word in words[:2]]
+            # Another program may go through the folders, or run the tests. Of those that do not, a few of Git's are known.
+            self.reaches = self.reaches or not (len(said) == 2 and said[0] == "git" and said[1] in _QUIET_GIT and all(
+                _said(word) is not None and not _FILES_TOO.fullmatch(_said(word)) for word in words))
+        elif kind == "main" and origin == "unittest" or kind == "add" and "tarfile" in self.loads and not any(map(self._away, node.args[:1])):
+            self.reaches = True
+        elif kind in _SCANS | _LISTS and not (kind == "walk" and origin == "ast") and not (
+                kind == "walk" and owner is not None and not node.args and not node.keywords and "email" in {name.split(".")[0] for name in self.loads}):
+            self._list(node, kind, owner, library)
+        elif kind in _ASKS:
+            paths = given[:1] if library or owner is None else [owner]
+            if any(self.names & {part for text in self._path(path)[0] for part in _folders(text)} for path in paths):
+                self.reaches = True
+            self.asks = self.asks or any(not self._path(path)[1] and not self._away(path) for path in paths)
+
+    def _load(self, node, kind, owner):
+        """Code loaded by a name or from a path, or run from a text."""
+        if kind in ("exec", "eval"):
+            self.reaches = self.reaches or owner is None and not (node.args and _said(node.args[0]) is not None)
+            return
+        by_path = kind in ("run_path", "spec_from_file_location", "SourceFileLoader")
+        at = 1 if by_path and kind != "run_path" else 0
+        names = {"name", "mod_name", "path_name", "location", "path"}
+        given = [*node.args[at:at + 1], *(key.value for key in node.keywords if key.arg in names)][:1]
+        if not given:
+            self.reaches = True
+            return
+        said = _said(given[0])
+        if said is not None:
+            module = re.sub(r"\.py\Z", "", said).replace("/", ".") if by_path else said
+            parts = module.strip(".").split(".")
+            self.loads |= {".".join(parts[:n]) for n in range(1, len(parts) + 1)}
+            self.reaches = self.reaches or bool(self.names & set(parts))
+            return
+        if by_path:
+            self.reaches = self.reaches or not self._away(given[0])
+            return
+        texts, _ = self._path(given[0])
+        first = re.match(r"(\w+)\.", texts[0]) if isinstance(given[0], (ast.JoinedStr, ast.BinOp)) and texts else None
+        # Of f"plugins.{name}" the package is known, and it has no tests of its own that are new.
+        self.reaches = self.reaches or not (first and not {first[1]} & (self.own | self.names))
+
+    def _list(self, node, kind, owner, library):
+        """A listing of folders is harmless when it is plainly elsewhere, finds other files, or is of one known folder that has nothing new in it."""
+        given = [*node.args, *(key.value for key in node.keywords if key.arg in ("top", "path", "pathname", "root_dir", "start_dir", "src", "base_dir", "pattern"))]
+        pattern = None
+        if kind in ("glob", "iglob", "rglob"):
+            pattern = next(iter([*node.args[:1], *(key.value for key in node.keywords if key.arg in ("pattern", "pathname"))]), None)
+            if pattern is not None and self._other_files(pattern):
+                return
+            given = [one for one in given if one is not pattern]
+        if kind == "copytree":  # What is copied, not where to.
+            given = given[:1]
+        elif kind == "make_archive":
+            given = [*node.args[2:], *(key.value for key in node.keywords if key.arg in ("root_dir", "base_dir"))]
+        elif kind in ("walk", "fwalk", "listdir", "scandir", "iter_modules", "walk_packages", "discover"):
+            given = given[:1]
+        if owner is not None and not library and kind in ("glob", "rglob", "iterdir", "walk"):
+            given = [owner]
+        if pattern is not None and (library or owner is None) and self._away(pattern) or any(map(self._away, given)):
+            return
+        texts, whole = self._path(pattern) if pattern is not None else ((), True)
+        one = kind in _LISTS or pattern is not None and kind != "rglob" and not re.search(r"[*?\]][^/]*/|\*\*", "/".join(texts))
+        known = whole and all(self._path(path)[1] for path in given)
+        folders = {part for path in [*given, *([pattern] if pattern is not None else [])] for text in self._path(path)[0] for part in _folders(text)}
+        if not (one and known and not self.beside and not folders & (self.own | self.names)):
+            self.reaches = True
+
+
+def _candidates(path):
+    """The names under which a program could load this module, whatever folder it looks in."""
+    parts = PurePosixPath(path).with_suffix("").parts
+    parts = parts[:-1] if parts[-1] == "__init__" else parts
+    return {".".join(parts[at:]) for at in range(len(parts))}
 
 
 def _within_reach(repo, old, new, tree, changed):
@@ -868,33 +1008,53 @@ def _within_reach(repo, old, new, tree, changed):
     added = sorted(path for path in new if path not in old)
     for path in added:
         parts, parent = PurePosixPath(path).parts[:-1], PurePosixPath(path).parent
-        if not (test_module(path) and str(new[path]).startswith("100") and (
+        if not (test_module(path) and "pages" not in parts and str(new[path]).startswith("100") and (  # Streamlit shows every module in pages/.
                 "tests" in parts or any(test_module(one) and PurePosixPath(one).parent == parent for one in old))):
             return path, "is new and no test module. Made-up data for a check of the page belongs in the check itself"
     if not added:
         return None
 
     def read(path):
-        return repo.git("cat-file", "blob", tree + ":" + path, max_stdout=300001).decode("utf-8")
+        return repo.git("cat-file", "blob", tree + ":" + path, max_stdout=300001)
+
+    def parsed(path):
+        data = read(path)
+        return bounded_parse(data.decode(tokenize.detect_encoding(io.BytesIO(data).readline)[0]))
+
+    unread = (Stop, UnicodeError, SyntaxError, ValueError, RecursionError, MemoryError)
 
     def apart(path):
+        """Whether this is one of the project's tests, or what they are run with. A page whose name only looks like a test's is not."""
         one = PurePosixPath(path)
-        return path not in changed and (test_module(path) or "tests" in one.parts[:-1] or one.name in ("setup.py", "conftest.py", "noxfile.py"))
+        if path in changed or "pages" in one.parts[:-1]:
+            return False
+        if "tests" in one.parts[:-1] or one.name in ("setup.py", "conftest.py", "noxfile.py"):
+            return True
+        return test_module(path) and bool(re.search(rb"^\s*(?:async\s+)?def test|\b(?:unittest|pytest)\b", read(path), re.M))
+
+    def held(path, why=""):
+        return added[0], "is new, and the program could find it (" + path + why + ")"
 
     modules, linked = [path for path in sorted(new) if path not in added and path.endswith(".py")], set()
     for path in sorted(new):
         mode = str(new[path])
         if mode.startswith("160"):
-            return added[0], f"is new, and the program could find it ({path} is another repository)"
+            return held(path, " is another repository")
         if mode.startswith("120"):
             try:
-                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), read(path).strip()))
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), read(path).decode("utf-8").strip()))
             except (Stop, UnicodeError):
                 target = "."
             if target == "." or any(one == target or one.startswith(target + "/") for one in added):
-                return added[0], f"is new, and the program could find it (through {path})"
+                return held(path)
             linked |= {one for one in modules if one == target or one.startswith(target + "/")}
             modules = [one for one in modules if one != path]
+        elif mode == "100755" and not PurePosixPath(path).suffix:
+            try:
+                if re.match(rb"#![^\n]*python", read(path)):
+                    modules.append(path)
+            except Stop:
+                return held(path, " could not be read")
     # A file of the tests that the project's settings start, such as a command in pyproject.toml.
     helpers = {path: re.sub(r"\.py\Z", "", path[path.rindex("tests/"):]) for path in modules if "tests/" in path and not test_module(path)
                and PurePosixPath(path).name not in ("__init__.py", "conftest.py")}
@@ -904,34 +1064,45 @@ def _within_reach(repo, old, new, tree, changed):
             found = found.partition(":")[2]
             if found and PurePosixPath(found).suffix.lower() in ("", ".toml", ".cfg", ".json", ".service", ".conf") and not found.startswith("."):
                 try:
-                    said = read(found)
+                    said = read(found).decode("utf-8")
                 except (Stop, UnicodeError):
-                    return added[0], f"is new, and the program could find it ({found} could not be read)"
+                    return held(found, " could not be read")
                 linked |= {path for path, name in helpers.items() if name in said or name.replace("/", ".") in said}
-    plain = {PurePosixPath(path).stem for path in modules if not apart(path)}
-    waiting, seen, files = [path for path in modules if not apart(path) or path in linked], set(), {PurePosixPath(path).name for path in new}
+    fresh = {}
+    for path in added:
+        folders = [one for one in PurePosixPath(path).parents if str(one) != "."]
+        fresh[path] = {one.name for one in folders if not any(other.startswith(str(one) + "/") for other in old)}
+    try:
+        waiting = [path for path in modules if path in linked or not apart(path)]
+    except Stop:
+        return held("a module", " could not be read")
+    seen, plain = set(), {name for path in waiting for name in _candidates(path)}
+    mentions = asks = ""
     while waiting:
         path = waiting.pop(0)
         if path in seen:
             continue
         seen.add(path)
+        loads = set()
         try:
-            source = read(path)
-            module = bounded_parse(source)
-            if any(_reaches(source, path, one, files) for one in added):
-                return added[0], f"is new, and the program could find it ({path})"
-        except (Stop, UnicodeError, SyntaxError, ValueError, RecursionError):
-            return added[0], f"is new, and the program could find it ({path} could not be read)"
-        imported = {part for node in ast.walk(module) if isinstance(node, (ast.Import, ast.ImportFrom))
-                    for name in [alias.name for alias in node.names] + [getattr(node, "module", None) or ""] for part in name.split(".")}
+            module = parsed(path)
+            for one in added:
+                found = _Program(module, path, one, fresh[one])
+                if found.reaches:
+                    return held(path)
+                loads |= found.loads
+                mentions, asks = mentions or path * found.mentions, asks or path * found.asks
+        except unread:
+            return held(path, " could not be read")
+        if mentions and asks:
+            return held(mentions if mentions == asks else f"{mentions} names it or its folder, and {asks} asks for a path that cannot be told")
         # A module among the tests that is loaded by its name alone is part of the program, and so is what it loads.
-        waiting += [one for one in modules if one not in seen and apart(one) and PurePosixPath(one).stem in imported and (
-            test_module(one) or PurePosixPath(one).stem not in plain)]
+        waiting += [one for one in modules if one not in seen and loads & _candidates(one) and (test_module(one) or not loads & _candidates(one) & plain)]
     args = [part for path in added for part in ("-e", PurePosixPath(path).name)]
     for path in repo.git("grep", "-I", "-l", "-z", "-F", *args, tree, ok=(0, 1)).decode("utf-8", "replace").split("\0"):
         path = path.partition(":")[2]
         if path and not path.endswith(".py"):
-            return added[0], f"is new, and the program could find it (named in {path})"
+            return held("named in " + path)
     return None
 
 

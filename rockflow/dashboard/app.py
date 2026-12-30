@@ -26,6 +26,7 @@ from rockflow.core import Stop
 from rockflow.dashboard import board, drafts, run_details, settings_page, theme
 from rockflow.dashboard.copy_button import HEIGHT as COPY_HEIGHT, SHORT as COPY_SHORT, copy_button
 from rockflow.dashboard.setup_panel import setup_button, setup_panel, unfinished_setup
+from rockflow import items as contract
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
 from rockflow.troubleshooting import COMPLETED, bundle, stop_kind, time_spent
@@ -1316,6 +1317,8 @@ def main():
             placeholder = "Attach the screenshot and send the request again, or start with --new…"
         elif status["key"] == "stopped" and V.separate_request_needed(turn["turn"]):
             placeholder = "Ask about that answer. For a code change, start a new chat…"
+        elif status["key"] == "stopped" and turn["turn"].get("error") == contract.TOO_LONG:
+            placeholder = "Reply refresh for a shorter answer, or start a new chat for a change of your own…"
         elif status["key"] == "stopped" and turn["turn"].get("failure_category") == "unsupported":
             # Refused for want of evidence. Nothing is there to retry, and the answer is still there to discuss.
             placeholder = "Ask about that answer, or describe the change you want…"

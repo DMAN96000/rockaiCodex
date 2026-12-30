@@ -491,7 +491,7 @@ def needs_refresh(view):
     """True for an answer recorded before published options, or over a length limit: its options can be discussed, not implemented."""
     run = (view or {}).get("run") or {}
     if long_note(run):
-        return True
+        return contract.refreshable(run)
     return isinstance(run.get("analysis"), dict) and not contract.is_contract(run)
 
 
@@ -514,7 +514,7 @@ def answer_text(view):
 
 def long_note(run):
     """That some text of this answer is longer than usual, and is shown whole. "" otherwise."""
-    return contract.long_note(published(run)[0])
+    return contract.long_note(published(run)[0], contract.refreshable(run))
 
 
 def open_items(view):
@@ -579,7 +579,7 @@ def options_hint(view, items):
     if snapshot["presentation"].get("screenshot"):  # Read-only for good: no option of it is ever offered or taken.
         return SCREENSHOT_HINT
     if contract.overlength(snapshot):
-        return contract.NEXT_SHORTER
+        return contract.NEXT_SHORTER if contract.refreshable(view["run"]) else contract.NEXT_NEW_CHAT
     if not any(finding["counts_as_evidence"] for finding in snapshot["findings"]):
         why = ("Every finding in this answer is an assumption" if snapshot["findings"]
                else "This answer recorded no findings")

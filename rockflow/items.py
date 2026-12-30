@@ -19,6 +19,7 @@ import re
 from pathlib import PurePosixPath
 
 from .actions import DISCUSS, EVALUATE, EVIDENCE, IMPLEMENT, evidence as counts_as_evidence
+from . import attachments as screenshots
 from .attachments import CITATION as SCREENSHOT
 from .core import Stop, matches, portable_path, scoped
 
@@ -463,19 +464,28 @@ def in_full(value, original, fields):
 
 def overlength(published):
     """Whether a text of this published answer is over its limit, measured on the text itself and not only on what is recorded."""
-    return bool(published) and bool((published.get("presentation") or {}).get("long_fields") or repairable(published))
+    if not isinstance(published, dict):
+        return False
+    shown = published.get("presentation")
+    return bool(isinstance(shown, dict) and shown.get("long_fields") or repairable(published))
 
 
 NEXT_SHORTER = "No option of it can be implemented. Reply refresh to ask again for an answer within the limits, then choose an option from it."
+NEXT_NEW_CHAT = "No option of it can be implemented. For a change, start a new chat and describe it."
 TOO_LONG = ("That answer has text over the length limit, so it is there to read only. " + NEXT_SHORTER
             + " For a change of your own, start a new chat and describe it.")
 
 
-def long_note(published):
-    """That some text of this answer is longer than usual, and is shown whole. "" otherwise."""
+def refreshable(run):
+    """Whether refresh can ask this answer's question again: not for a review, nor when it needs a screenshot that was not kept."""
+    return "review_preset" not in run and not screenshots.attached(run)
+
+
+def long_note(published, again=True):
+    """That some text of this answer is longer than usual, is shown whole, and what comes next. "" otherwise. again: see refreshable."""
     fields = [field["field"] for field in repairable(published)] if published else []
     return ("Longer than usual: " + ("one text is" if len(fields) == 1 else f"{len(fields)} texts are")
-            + " over the length limit. RockFlow shows this in full and cut nothing. " + NEXT_SHORTER) if fields else ""
+            + " over the length limit. RockFlow shows this in full and cut nothing. " + (NEXT_SHORTER if again else NEXT_NEW_CHAT)) if fields else ""
 
 
 def repair_request(value, fields, again=False):
@@ -1038,9 +1048,20 @@ def transfer_context(published, item, selection):
             "binding": dict(selection)}
 
 
-def _short(findings, item=None):
-    """Raises when what a candidate was given from an answer is over a limit: no work goes on from it (see overlength)."""
-    if overlength({"findings": findings or [], "items": [item] if item else []}):
+def within_limits(prior):
+    """Raises when a text a candidate was given from a published answer is over its limit, whether or not it is its option's."""
+    def part(value, key, kind):
+        found = value.get(key) if isinstance(value, dict) else None
+        return found if isinstance(found, kind) else kind()
+
+    said, chosen, carried = (part(prior, key, dict) for key in ("findings", "selected_item", "transferred_evidence"))
+    if not (chosen or carried or "support" in said):  # From an answer recorded before published options, which had its own rules.
+        return
+    given = {"summary": said.get("summary"), "verification": said.get("verification"),
+             "findings": [one for source, key in ((said, "findings"), (chosen, "linked_findings"), (carried, "linked_findings")) for one in part(source, key, list)],
+             "items": [part(chosen, "item", dict), *part(chosen, "unselected", list)],
+             "open_questions": [{"text": question} for question in part(said, "open_questions", list)]}
+    if overlength(given):
         raise Stop(TOO_LONG, category="unsupported")
 
 
@@ -1054,7 +1075,6 @@ def check_selected(prior):
     if carried is not None:
         if not isinstance(carried, dict) or _digest(carried.get("linked_findings")) != carried.get("findings_digest"):
             raise damaged("the evidence this candidate carried was altered")
-        _short(carried.get("linked_findings"))
         return None
     if chosen is None:
         return None
@@ -1064,7 +1084,6 @@ def check_selected(prior):
             or _digest(chosen.get("unselected")) != chosen.get("unselected_digest")
             or chosen.get("contract_version") not in KNOWN):
         raise damaged("the selected item this candidate saved was altered")
-    _short(chosen.get("linked_findings"), chosen["item"])
     return {target["path"] for target in chosen["item"]["targets"]}
 
 

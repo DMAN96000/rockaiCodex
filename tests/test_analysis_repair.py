@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from rockflow import items
-from rockflow.__main__ import inspect_turn, main, show_turn
+from rockflow.__main__ import inspect_turn, main, show_change, show_turn
 from rockflow.conversation import project
 from rockflow.core import Settings, Stop, TemporaryFailure, load
 from rockflow.dashboard import run_details
@@ -426,7 +426,7 @@ class EngineRepairTests(unittest.TestCase):
             engine.change("Reject empty usernames.", from_analysis=state["id"], selection=binding)
         # A candidate that already carried such an option goes on no further either.
         with self.assertRaisesRegex(Stop, "over the length limit"):
-            items.check_selected({"selected_item": items.selected_context(published, published["items"][0], binding)})
+            items.within_limits({"selected_item": items.selected_context(published, published["items"][0], binding)})
         del published["presentation"]["long_fields"]
         self.assertTrue(overlength(published))
 
@@ -565,6 +565,10 @@ class ConversationRepairTests(unittest.TestCase):
                 return {"action": "followup", "target": "tracker", "recommendation": 1}
             if role == "intake" and context.get("message") == "Go ahead with that.":
                 return {"action": "change", "target": "tracker"}
+            if role == "intake" and context.get("message") == "Also do that.":
+                return {"action": "revise", "target": "tracker"}
+            if role == "intake" and context.get("message") == "Go ahead with that there.":
+                return {"action": "change", "target": "history"}
             if role == "analysis" and "field_repair" in context:
                 return self.repairs.pop(0)
             if role == "analysis" and context.get("request") == REQUEST:
@@ -619,6 +623,95 @@ class ConversationRepairTests(unittest.TestCase):
         self.assertNotIn("long_fields", current(self.root)["published"]["presentation"])
         self.talk("Implement option 1")
         self.assertEqual(current(self.root)["status"], "ready", current(self.root).get("error"))
+
+    @contextlib.contextmanager
+    def earlier_version(self):
+        """An answer over a limit was recorded and used like any other."""
+        evaluate = items.evaluate
+        with patch.object(items, "evaluate", lambda item, findings, scope, long=False: evaluate(item, findings, scope)), patch.object(
+                items, "overlength", lambda published: False):
+            yield
+
+    def test_work_an_earlier_version_started_from_an_answer_over_a_limit_goes_on_no_further(self):
+        """The text over the limit need not be in the option: the whole answer went into the implementation context."""
+        def summary(answer):
+            answer["summary"] = LONG * 3
+
+        def unselected(answer):
+            answer["items"][1]["description"] = LONG * 3
+
+        for change_it in (summary, unselected):
+            for message in ("Implement option 1", "Go ahead with that."):
+                with self.subTest(change_it.__name__, message=message):
+                    self.setUp()
+                    self.answer = mixed_answer()
+                    change_it(self.answer)
+                    self.repairs.append({"replacements": {}})
+                    with self.earlier_version():
+                        self.talk(REQUEST, "tracker")
+                        with patch.object(JourneyModel, "complete", self.stop_at_plan()):
+                            self.talk(message, code=2)
+                    run = current(self.root)
+                    self.assertEqual(run["status"], "interrupted")
+                    prior = run["trigger"]["prior_analysis"]
+                    engine = project(self.configs["tracker"], model=True)
+                    before = self.branches()
+                    with self.assertRaisesRegex(Stop, "over the length limit"):
+                        engine.retry(run["id"])
+                    # Also without the answer's own record, from what was saved of it, but for a text that went in joined to others.
+                    if message != "Go ahead with that." or change_it is summary:
+                        with self.assertRaisesRegex(Stop, "over the length limit"):
+                            items.within_limits(prior)
+                    self.assertIn("over the length limit", self.talk("continue", code=1))
+                    self.assertEqual(self.branches(), before)
+
+    def stop_at_plan(self):
+        actual = JourneyModel.complete
+
+        def complete(model, role, system, context):
+            if role == "plan":
+                raise KeyboardInterrupt
+            return actual(model, role, system, context)
+        return complete
+
+    def test_an_answer_over_a_limit_about_a_candidate_keeps_it_and_revises_nothing(self):
+        self.answer["findings"][1]["qualification"] = "Two sample rows."
+        self.talk(REQUEST, "tracker")
+        self.talk("Implement option 1")
+        candidate = current(self.root)
+        self.assertEqual(candidate["status"], "ready", candidate.get("error"))
+        self.answer["findings"][1]["qualification"] = LONG
+        self.repairs.append({"replacements": {}})
+        self.talk(REQUEST)
+        self.assertEqual(current(self.root)["previous_candidate"]["id"], candidate["id"])
+        with patch.object(Engine, "_start", side_effect=AssertionError("a candidate run was started")):
+            self.assertIn("over the length limit", self.talk("Also do that.", code=1))
+        self.answer["findings"][1]["qualification"] = "Two sample rows."
+        self.talk("refresh")
+        self.assertEqual(current(self.root)["previous_candidate"]["id"], candidate["id"])
+        self.assertEqual(current(self.root)["base"], candidate["commit"])
+
+    def test_go_ahead_in_another_project_starts_nothing_from_an_answer_over_a_limit(self):
+        self.repairs.append({"replacements": {}})
+        self.talk(REQUEST, "tracker")
+        with patch.object(Engine, "_start", side_effect=AssertionError("a candidate run was started")):
+            self.assertIn("over the length limit", self.talk("Go ahead with that there.", "history", code=1))
+
+    def test_refresh_is_advised_only_where_it_can_work(self):
+        self.repairs.append({"replacements": {}})
+        self.talk(REQUEST, "tracker")
+        state = current(self.root)
+        self.assertTrue(needs_refresh({"run": state, "turn": {}}))
+        for more in (dict(review_preset="bugs"), dict(attachment=dict(kind="screenshot", retained=False))):
+            with self.subTest(more):
+                run = dict(state, **more)
+                self.assertFalse(needs_refresh({"run": run, "turn": {}}))
+                self.assertIn("start a new chat", long_note(run))
+                self.assertNotIn("efresh", long_note(run) + options_hint({"run": run, "turn": {}}, option_actions({"run": run, "turn": {}})))
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            show_change(project(self.configs["tracker"]), state)
+        self.assertIn("Reply refresh", printed.getvalue())
 
     def test_refresh_right_after_an_answer_over_a_limit_asks_again(self):
         self.repairs.append({"replacements": {}})

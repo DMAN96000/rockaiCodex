@@ -1507,12 +1507,20 @@ that uses Streamlit directly, and every step of its program must be the same, in
   rule; where the sheet says nothing it is white, or black with a dark Streamlit theme.
 
 The only new files may be test modules, under `tests/` or beside the project's other tests, with their made-up data written in them. Both
-versions are given the same new files, so no check would show what else a new data file changes in a program that reads it. A new test
-module is held too when the program names it or `tests/`, or goes through folders where it could find it, imports from a tests package, or loads or starts
-code that cannot be told from its source. A module among the tests that the program loads is read as part of the program, and so is what that
-one loads. The same holds at acceptance. A path put together only while the program runs, or a program that is not Python, is not seen.
+versions are given the same new files, so no check would show what else a new file changes in a program that finds it. The project's
+modules are therefore read, and the new test counts only when none of them could find it. It is held when a module:
 
-A table, or a caption with a value, that stands elsewhere is logic in this version, whatever a check reports about it.
+- names it, or `tests/` as a path, or imports from a tests package;
+- lists folders, unless that is plainly in another folder, finds only files that are no Python modules, or is of one named folder with nothing new in it;
+- starts another program, other than a few of Git's questions (`rev-parse`, `describe`, `branch`, `config`, `remote`, `log`);
+- loads or runs code that its source does not name, other than from a named package;
+- has `tests` as a text while some module opens, lists or asks about a path that cannot be told;
+- cannot be read.
+
+A project's own tests are left out, unless the program loads one: then it is read as part of the program, and so is what it loads. A module in
+`pages/` is always part of it. The same holds at acceptance. A name put together only while the program runs, or a program that is not Python, is not seen.
+
+A table that stands elsewhere is logic in this version, whatever a check reports about it, and so is a caption with a value but for the case above.
 
 Everything else is logic, and so is whatever RockFlow cannot read: any value, message or words, where they stand and when they show.
 That a check opened the page does not widen the list. It shows that the requested part changed, not that nothing else did.

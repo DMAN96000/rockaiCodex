@@ -424,7 +424,19 @@ class Moved(unittest.TestCase):
                         "import runpy\nX = runpy.run_path(os.environ['PLUGIN'])\n", "def every(code):\n    exec(code)\n", "X = getattr(os, 'walk')\n",
                         "every = os.walk\n", "X = os.path.isdir('tests')\n", "X = [d for d in ('src', 'tests') if os.path.isdir(d)]\n", "X = os.stat('tests').st_mtime\n",
                         "import subprocess, sys\nX = subprocess.run([sys.executable, 'count.py'])\n", "import subprocess\nX = subprocess.run(['python', 'board.py'])\n",
-                        "def every(name):\n    return os.path.exists(f'test_{name}.py')\n"):
+                        "def every(name):\n    return os.path.exists(f'test_{name}.py')\n",
+                        # The same in other words: a folder that is passed on, kept in a list, or a listing by another program.
+                        "def count(d):\n    return len(os.listdir(d))\nX = count('tests')\n", "def count(d='tests'):\n    return len(list(Path(d).glob('*.py')))\n",
+                        "FOLDERS = ('board', 'tests')\nX = [os.listdir(d) for d in FOLDERS]\n", "def has(d):\n    return os.path.exists(d)\nX = has('tests')\n",
+                        "PARTS = {'docs': 'Docs', 'tests': 'Tests'}\nX = [p for p in PARTS if os.path.isdir(p)]\n", "X = [os.path.isdir(d) for d in 'tests docs'.split()]\n",
+                        "def count(d):\n    return sum(1 if p.is_file() else count(p) for p in d.iterdir())\nX = count(Path('.'))\n",
+                        "def scan(folder):\n    return list(os.walk(folder))\nX = scan('.')\nfolder = 'data'\n", "X = list(os.walk(os.path.join('data', os.pardir)))\n",
+                        "X = list(Path('data').parent.rglob('*'))\n", "import subprocess\nX = subprocess.check_output(\"find . -name '*.py' | wc -l\", shell=True)\n",
+                        "import subprocess\nX = subprocess.getoutput('git ls-files | wc -l')\n", "import subprocess as sp\nX = sp.run(['git', 'ls-tree', '-r', 'HEAD'])\n",
+                        "import subprocess\nX = subprocess.run(['git', 'log', '--name-only'])\n", "import subprocess\nX = subprocess.run(['du', '-a', '.'])\n",
+                        "import subprocess\nrun = subprocess.run\n", "import tarfile\nwith tarfile.open('a.tar', 'w') as t:\n    t.add('.')\n",
+                        "import filecmp\nX = filecmp.dircmp('.', 'old')\n", "import pytest\nX = pytest.main()\n", "every = Path.rglob\n", "from os import *\nX = list(walk('.'))\n",
+                        "def load(d, ext):\n    return list(Path(d).rglob(f'*.{ext}'))\n", "X = " + "-" * 20000 + "1\n"):
             with self.subTest(program):
                 self.assertIn("could find", logic(head + program))
         self.assertIn("could find", logic("import ab_test\n", more={"ab_test.py": "import os\nX = list(os.walk('.'))\n"}))
@@ -436,24 +448,43 @@ class Moved(unittest.TestCase):
                               ("import rates\n", {"tests/rates.py": "from pathlib import Path\nX = list(Path(__file__).parent.iterdir())\n"})):
             with self.subTest(program=program, more=more):
                 self.assertIn("could find", logic(program, more=more))
+        self.assertIn("could find", logic("import files, config\nX = [files.has(d) for d in config.PARTS]\n", more={
+            "files.py": "import os\ndef has(d):\n    return os.path.exists(d)\n", "config.py": "PARTS = ['docs', 'tests']\n"}))
+        seen = "import os\nX = list(os.walk('.'))\n"
+        for more in ({"pages/2_Load_test.py": seen}, {"store.py": "import importlib\nX = importlib.import_module('ab_test')\n", "ab_test.py": "import unittest\n" + seen}):
+            with self.subTest(more=more):
+                self.assertIn("could find", logic("", more=more))
+        for more, new, program in (({}, "checks/tests/test_new.py", 'X = os.listdir(".")\n'),
+                                   ({"orchard/__init__.py": ""}, "orchard/tests/test_new.py", 'X = glob.glob("orchard/**/*.py", recursive=True)\n'),
+                                   ({"orchard/__init__.py": ""}, "orchard/tests/test_new.py", "import orchard\nX = list(pkgutil.iter_modules(orchard.__path__))\n"),
+                                   ({"orchard/__init__.py": ""}, "orchard/tests/test_new.py", 'X = os.listdir(".")\nY = os.listdir("orchard")\n'),
+                                   ({"plugins/test_water.py": "import unittest\n"}, "plugins/test_soil.py", 'X = glob.glob("plugins/*.py")\n')):
+            with self.subTest(new=new, program=program):
+                self.assertIn("could find", logic(head + program, new=new, more=more))
+        self.assertIn("is new and no test module", logic("", new="pages/test_new.py", more={"pages/3_AB_test.py": "import unittest\n"}))
         self.assertIn("could find", logic("", more={"settings.toml": 'page = "tests/test_new_page.py"\n'}))
-        for other in ("tests/fixtures/rates.json", "tests/helper.py", "tests/conftest.py", "tests/__init__.py", "pages/test_new.py", "plugins/test_rates.py"):
+        for other in ("tests/fixtures/rates.json", "tests/helper.py", "tests/conftest.py", "tests/__init__.py", "pages/test_new.py", "plugins/test_rates.py", "pages/tests/test_new.py"):
             with self.subTest(other):
                 self.assertIn("is new and no test module", logic("", new=other))
         for program in ('DATA = Path(__file__).parent / "data"\nX = list(DATA.rglob("*"))\n', 'X = sorted(Path("data").iterdir())\n', "X = os.listdir('.')\n",
                         'X = list(Path(".").rglob("*.json"))\n', 'X = glob.glob("data/*")\n', '"""Run tests/ first."""\nLABEL = "Run the tests"\n',
-                        "import ast\nX = list(ast.walk(ast.parse('1')))\n", "def parts(mail):\n    return list(mail.walk())\n", 'X = list(Path(".").glob("*"))\n',
+                        "import ast\nX = list(ast.walk(ast.parse('1')))\n", "import email\ndef parts(mail):\n    return list(mail.walk())\n", 'X = list(Path(".").glob("*"))\n',
                         'X = glob.glob(os.path.join("data", "**"), recursive=True)\n',
                         "import importlib\nX = importlib.import_module('rates')\n", "import importlib\ndef load(name):\n    return importlib.import_module(f'plugins.{name}')\n",
                         "import subprocess\nX = subprocess.run(['git', 'rev-parse', 'HEAD'])\n", "import asyncio\nX = asyncio.run\n", "def pick(frame):\n    return frame.eval('a + b')\n",
-                        "X = os.path.exists(os.path.join('data', 'rates.csv'))\n",
+                        "X = os.path.exists(os.path.join('data', 'rates.csv'))\n", "import platform\nX = platform.system()\n", 'X = list(os.walk("./data"))\n',
+                        "import plugins\nX = list(pkgutil.iter_modules(plugins.__path__))\n", 'URL = "https://example.org/api/tests/1"\nTABLE = "tests"\n',
+                        "LABEL = 'Run the tests'\ndef load(path):\n    return path.read_text() if path.exists() else ''\n", 
+                        "import subprocess\nX = subprocess.run(['git', 'log', '-1', '--format=%h', '--', 'README.md'])\n", "D = os.environ.get('D')\nX = glob.glob(os.path.join(D, '*.csv'))\n",
+                        "from requests import utils\n", "".join(f"a{n} = a{n + 1} + a{n + 1}\n" for n in range(40)) + "a40 = 'x'\nX = os.path.exists(a0)\n",
                         'def count(row):\n    return row["tests"]\n', 'SKIP = {"tests", ".git"}\n'):
             with self.subTest(program):
                 self.assertEqual(logic(head + program), "")
         # The tests' own helpers are not the program while nothing of it loads them.
-        self.assertEqual(logic("import helpers\n", more={"helpers.py": "X = 1\n", "tests/helpers.py": "import os\nX = list(os.walk('.'))\n",
+        self.assertEqual(logic("import helpers\n", more={"old.py": "\ufeffX = 1\n", "helpers.py": "X = 1\n", "tests/helpers.py": "import os\nX = list(os.walk('.'))\n",
+                                                          "tests/utils.py": "import os\nX = list(os.walk('.'))\n",
                                                           "conftest.py": "import os\nX = list(os.walk('.'))\n"}), "")
-        self.assertEqual(logic("", more={"pyproject.toml": '[tool.pytest]\ntestpaths = ["tests"]\n', "run.sh": "pytest tests/\n", "ab_test.py": "import os\nX = list(os.walk('.'))\n"}), "")
+        self.assertEqual(logic("", more={"pyproject.toml": '[tool.pytest]\ntestpaths = ["tests"]\n', "run.sh": "pytest tests/\n", "ab_test.py": "import os, unittest\nX = list(os.walk('.'))\n"}), "")
 
     def test_text_that_can_no_longer_be_read_is_not_a_new_look(self):
         def fine(before, after):
