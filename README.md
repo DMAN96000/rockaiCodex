@@ -259,8 +259,8 @@ takes it up again.
 **A change to how a page looks** needs no setup. RockFlow writes a small check that opens the page with made-up data before and
 after the change, and a second model confirms that it shows what you asked. When the page cannot be opened in a test, a change that
 alters only what the page shows can still be Ready once the tests pass and the second model agrees. RockFlow then says that it
-did not open the page and lists what to click. Moving a table, or a caption with a
-value other than a time such as "Last refresh 10:40", stops there for now. Changes to logic, data, calculations or mappings need the same proof as always.
+did not open the page and lists what to click. Moving a table or a caption
+with a value, also a time such as "Last refresh 10:40", or adding, moving or crossing a divider, needs the ordinary proof for now. Changes to logic, data, calculations or mappings need the same proof as always.
 
 The bar at the top is the same on every page: RockFlow opens the board, the folder menu switches
 projects and opens the read-only project notes, then **Chats**, **New chat**
