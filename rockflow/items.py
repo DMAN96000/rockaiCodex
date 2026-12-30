@@ -121,11 +121,13 @@ REASONS = {
 # saving faster" and "Don't change the API" are change requests, not holds.
 _HOLD_END = (r"[*_]*(?:\s*(?:[.!?;:]|$|,\s*(?:just|only|please|first|instead|i (?:just|only) want to (?:understand|know|see|learn))\b)"
              r"|[ \t]*\n[ \t\n]*(?-i:[A-Z]))")
-_NOW = r"(?: at all)?(?: (?:yet|for now|right now|now))?"
+# "until I say so" holds. "until I confirm the behavior" asks for a change that shows it first (rockflow.behaviors).
+_SAID = r"(?:until|unless) (?:i (?:say so|tell you(?: to)?|ask(?: for (?:it|them))?)|further notice)"
+_NOW = r"(?: at all)?(?: (?:yet|for now|right now|now)|,? " + _SAID + ")?"
 _NONE = r"(?:please,?\s+)?(?:make\s+)?no (?:code )?(?:changes|edits)"
 HELD = re.compile(r"(?:^|[.!?;]\s*|\n[ \t]*[-*•]\s+)[*_]*(?:analysis[ -]only|read[ -]only assessment)\b"
                   r"|\b(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?(?:code )?changes|modify|change|touch)"
-                  r"(?: (?:it|this|that|them|these|anything|any of (?:it|them|these)|any files|any code|the code))?"
+                  r"(?: (?:it|this|that|them|these|anything|to anything|any of (?:it|them|these)|any files?|any code|the code))?"
                   + _NOW + _HOLD_END +
                   r"|\bno implementation" + _NOW + r"(?:,?\s*please)?" + _HOLD_END +
                   # "No changes, please." is a sentence of its own. "with no changes", "no other changes" and a line that only happens to
@@ -148,24 +150,25 @@ def held(request):
 
 
 # The same in a reply to a question, where it is often a few words between others: "Yes, analysis only."
-_REPLY = re.compile(r"(?:(?:yes|yeah|no|nope|ok|okay|sure|actually|please|sorry|wait|stop|thanks|just|this is|it is|it's)\s+)*"
+_REPLY = re.compile(r"(?:(?:yes|yeah|no|nope|ok|okay|sure|actually|please|sorry|wait|stop|thanks|just|but|and|then|this is|it is|it's|i (?:only |just )?want|i(?:'d| would) like)\s+)*"
                     r"(?:analysis[ -]only|read[ -]only|explain only|change nothing|leave (?:it|everything) (?:as (?:it )?is|alone)|" + _NONE +
                     r"|no implementation|(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?(?:code )?changes|modify|change|touch|write|code|start|do)"
                     r"(?: (?:it|this|that|them|these|anything|any of (?:it|them|these)|any files|any code|the code))?)"
                     + _NOW + r"(?: please)?", re.I)
 _YET = re.compile(r"\s*(?:but|except|only|other than|apart from|besides|unless|until)\b", re.I)
+_UNTIL = re.compile(r"\s*" + _SAID + r"\s*$", re.I)
 WAITS = ("Your reply asks for no changes, so nothing was written and no model was asked. This change waits as it is. Reply in other words "
          "to go on, or start your next message with --new to leave it and ask something else.")
 
 
 def reply_held(reply):
-    """held for a reply to a question. What it says between quotes is a text, not a hold."""
+    """held for a reply to a question. When in doubt it is one: that costs a reworded reply, and the other way an unwanted change."""
     if held(reply):
         return True
     for sentence in re.split(r"[.!?;:\n]+", reply or ""):
         parts = sentence.split(",")
         for part, after in zip(parts, parts[1:] + [""]):
-            if _REPLY.fullmatch(part.strip(" \t\r*_-–—•>()")) and not _YET.match(after):
+            if _REPLY.fullmatch(part.strip(" \t\r*_-–—•>()")) and (not _YET.match(after) or _UNTIL.match(after)):
                 return True
     return False
 

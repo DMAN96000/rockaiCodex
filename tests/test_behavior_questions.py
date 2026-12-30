@@ -334,7 +334,8 @@ class AskedToSee(Asked):
         for request in ("Rename the total argument.", "Rename the total argument. Show expected behavior first."):
             for reply in ("Analysis only.", "Do not change anything.", "No changes, please.", "The order total. No changes, please.",
                           "Yes, analysis only.", "Do not change anything at all.", "**Analysis only.**", "- No changes at all, please.",
-                          "Do not change anything, I only want to understand it.", "Do not change anything\nHow is it computed?"):
+                          "Do not change anything, I only want to understand it.", "Do not change anything\nHow is it computed?",
+                          "Do not change anything until I say so.", "Yes but analysis only.", "I want analysis only."):
                 with self.subTest(request=request, reply=reply):
                     self.routed(request, ask, change)
                     run = self.say(reply)
@@ -410,6 +411,9 @@ class AskedToSee(Asked):
                       "Do not change the API.", '"No changes"', "Show “No changes” there.", "The total, with no changes in what it returns.",
                       "Do not write to the file when it is empty.", "It should start with a capital."):
             self.assertFalse(contract.reply_held(reply), reply)
+        for reply in ("No changes, unless I say so.", "Do not make changes to anything.", "Do not change any file.", "Do not change it, until I tell you."):
+            self.assertTrue(contract.reply_held(reply), reply)
+        self.assertFalse(contract.held("Rename the total argument. Do not change anything until I confirm the behavior."))  # Shown first instead.
         started = time.monotonic()
         for words in ("please ", "*", ", ", "no changes at all ", "do not ", "\n"):
             contract.reply_held(words * (20000 // len(words)))
