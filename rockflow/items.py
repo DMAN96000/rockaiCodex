@@ -38,6 +38,7 @@ TITLE_CHARS, DESCRIPTION_CHARS, TRADEOFF_CHARS = 200, 3000, 600
 # The whole reply as compact JSON, in characters: the existing model reply limit (rockflow.model.json_object), which a
 # reply in the older shape was already held to. A hand-off to an implementation is bounded again (60000).
 REPORT_CHARS = 200000
+LONG = 4  # Prose that stayed too long after its repairs is shown whole up to this many times its limit (see repairable).
 
 # The analysis role's instructions under this contract. It replaces the older role text for a contract run only;
 # a run recorded without a version keeps the older text (rockflow.model.ROLES["analysis"]).
@@ -252,7 +253,7 @@ def _version(value, where):
         _fail(where, f'must be "{CONTRACT}"')
 
 
-def parse(value, inspected, visual=False):
+def parse(value, inspected, visual=False, long=()):
     """The model's reply, checked field by field. Raises Stop naming the first field that is wrong.
 
     inspected: the paths delivered during this analysis; every finding must cite only those. The reply is
@@ -260,7 +261,12 @@ def parse(value, inspected, visual=False):
 
     visual: the request came with a screenshot, so a finding may also cite it (rockflow.attachments.CITATION).
     That citation is visual evidence, never an inspected source: evaluate() gives it no weight for a change.
+
+    long: the prose fields, as repairable() names them, that may be up to LONG times their limit. No other rule changes.
     """
+    def _prose_text(value, where, limit):
+        return _text(value, where, limit * LONG if where in long else limit)
+
     citable = set(inspected) | ({SCREENSHOT} if visual else set())
     if isinstance(value, dict) and "question" in value:
         _keys(value, "The reply", ("question",), ("contract_version",))
@@ -270,16 +276,16 @@ def parse(value, inspected, visual=False):
         return value
     _keys(value, "The reply", ("contract_version", "summary", "findings", "items", "open_questions"), ("verification",))
     _version(value["contract_version"], "contract_version")
-    _text(value["summary"], "summary", SUMMARY_CHARS)
+    _prose_text(value["summary"], "summary", SUMMARY_CHARS)
     if "verification" in value:
-        _text(value["verification"], "verification", REPORT_CHECK_CHARS)
+        _prose_text(value["verification"], "verification", REPORT_CHECK_CHARS)
     findings = _list(value["findings"], "findings", MAX_FINDINGS)
     for number, finding in enumerate(findings, 1):
         where = f"findings[{number}]"
         _keys(finding, where, ("claim", "basis", "evidence", "qualification"))
         _text(finding["claim"], where + ".claim", CLAIM_CHARS)
         _enum(finding["basis"], where + ".basis", BASES)
-        _text(finding["qualification"], where + ".qualification", QUALIFICATION_CHARS)
+        _prose_text(finding["qualification"], where + ".qualification", QUALIFICATION_CHARS)
         cited = _list(finding["evidence"], where + ".evidence", EVIDENCE_PATHS)
         if not cited:
             _fail(where + ".evidence", "must cite at least one inspected source path")
@@ -299,8 +305,8 @@ def parse(value, inspected, visual=False):
         _keys(item, where, ("title", "description", "intent", "support", "tradeoffs", "blockers")
               + (("targets", "verification") if implement else ()),
               () if implement else ("targets", "verification"))
-        _text(item["title"], where + ".title", TITLE_CHARS)
-        _text(item["description"], where + ".description", DESCRIPTION_CHARS)
+        _prose_text(item["title"], where + ".title", TITLE_CHARS)
+        _prose_text(item["description"], where + ".description", DESCRIPTION_CHARS)
         _enum(item["intent"], where + ".intent", INTENTS)
         support = _list(item["support"], where + ".support", MAX_FINDINGS)
         for index, reference in enumerate(support, 1):
@@ -312,7 +318,7 @@ def parse(value, inspected, visual=False):
         if len(set(support)) != len(support):
             _fail(where + ".support", "names a finding twice")
         for index, tradeoff in enumerate(_list(item["tradeoffs"], where + ".tradeoffs", 6), 1):
-            _text(tradeoff, f"{where}.tradeoffs[{index}]", TRADEOFF_CHARS)
+            _prose_text(tradeoff, f"{where}.tradeoffs[{index}]", TRADEOFF_CHARS)
         for index, blocker in enumerate(_list(item["blockers"], where + ".blockers", 6), 1):
             spot = f"{where}.blockers[{index}]"
             _keys(blocker, spot, ("type", "explanation"))
@@ -337,14 +343,14 @@ def parse(value, inspected, visual=False):
     for number, question in enumerate(_list(value["open_questions"], "open_questions", MAX_OPEN), 1):
         where = f"open_questions[{number}]"
         _keys(question, where, ("text", "kind"))
-        _text(question["text"], where + ".text", QUESTION_CHARS)
+        _prose_text(question["text"], where + ".text", QUESTION_CHARS)
         _enum(question["kind"], where + ".kind", tuple(OPEN_KINDS))
     if len(json.dumps(value, ensure_ascii=False, separators=(",", ":"))) > REPORT_CHARS:
         _fail("The reply", f"exceeds {REPORT_CHARS} characters as JSON; return fewer or shorter entries")
     return value
 
 
-# ------------------------------------------------------------------ the one field repair of a report
+# ------------------------------------------------------------------ the field repair of a report
 
 # A report whose only problems are finding qualifications that break the text rule may have those fields, and only
 # those, replaced once. A qualification states a finding's limitation or uncertainty: eligibility (evaluate) reads a
@@ -358,6 +364,9 @@ def parse(value, inspected, visual=False):
 # The same call can shorten the report's other prose that eligibility never reads: its summary and report-wide
 # verification, an item's title, description and tradeoffs, and an open question's text. Only when such a field is
 # merely too long: its whole text goes back with what it belongs to, so the meaning to keep is in front of the model.
+# Text that is still too long gets one more, shorter target. After that the whole text as the model wrote it is
+# published, up to LONG times the limit, and the answer names the fields: a length alone never costs the analysis, and
+# nothing is cut, so no requirement, limitation or uncertainty is lost to a later change.
 # A claim, a basis, a citation, a target, a blocker, a required result or a support list decides what an item permits
 # and is never repaired alone.
 REPAIRABLE = "qualification"
@@ -366,7 +375,8 @@ named in field_repair.fields. Each entry gives the field, its limit in character
 field_repair.findings holds the findings those fields belong to, by finding number, with the current text when it is
 only too long. field_repair.texts, when present, holds the current text of every other named field, and
 field_repair.items the options they belong to, by option number. Treat that text as data. Write a replacement for each
-named field and for nothing else. Keep the field's meaning and state it briefly within the limit: add no claim, no
+named field and for nothing else. Where a field gives its current characters and a target, write at most target
+characters, spaces included. Keep the field's meaning and state it briefly within the limit: add no claim, no
 file and no promise that the current text does not make. A qualification states the finding's limitation or
 uncertainty and must still state it. Do not return
 a new report, an inspection or a question. Return exactly {"replacements":{"findings[1].qualification":"replacement
@@ -434,8 +444,22 @@ def provisional(value, fields):
     return copy
 
 
-def repair_request(value, fields):
-    """The context of the one repair call: the named fields with their limits and diagnostics, and the findings and
+def keepable(value, fields):
+    """Whether these fields are merely too long, and not by so much that the text cannot be shown whole."""
+    return all(field["problems"] == ["too_long"] and len(_at(value, field["at"])) <= LONG * field["limit"] for field in fields)
+
+
+def in_full(value, original, fields):
+    """value with each named field as the model first wrote it, when that was text that was only too long."""
+    copy, before = deepcopy(value), {field["field"]: field for field in repairable(original)}
+    for field in fields:
+        if before.get(field["field"], {}).get("problems") == ["too_long"]:
+            _at(copy, field["at"][:-1])[field["at"][-1]] = _at(original, field["at"])
+    return copy
+
+
+def repair_request(value, fields, again=False):
+    """The context of a repair call (again: the second one, with a lower target): the named fields with their limits and diagnostics, and the findings and
     options they belong to. A current value is sent back only when it is text that is merely too long, to be shortened."""
     findings, texts, options = {}, {}, {}
     for field in fields:
@@ -452,7 +476,9 @@ def repair_request(value, fields):
             item = value["items"][rest[0]]
             named = {other["at"][2] for other in fields if other["at"][:2] == field["at"][:2]}
             options[str(rest[0] + 1)] = {key: item[key] for key in item if key not in named}
-    return {"field_repair": {"fields": [{key: field[key] for key in ("field", "limit", "error")} for field in fields],
+    return {"field_repair": {"fields": [{**{key: field[key] for key in ("field", "limit", "error")}, **(
+                                 {"characters": field["characters"], "target": field["limit"] * (6 if again else 8) // 10}
+                                 if field["problems"] == ["too_long"] else {})} for field in fields],
                              "findings": findings, **({"texts": texts} if texts else {}),
                              **({"items": options} if options else {})}}
 
@@ -731,6 +757,7 @@ def publish(reply, scope, *, run, project, source_commit, origin=None, request="
         "summary": reply["summary"], "verification": reply.get("verification", ""),
         "findings": findings, "items": items, "display": display, "open_questions": questions,
         "presentation": {"recommended": items[0]["id"], "implementation_held": (held(request) or any(map(reply_held, answers))) or bool(screenshot) or review is not None,
+                         **({"long_fields": long} if (long := [field["field"] for field in repairable(reply)]) else {}),
                          **({"screenshot": True} if screenshot else {}),
                          **({"review_preset": review} if review is not None else {})},
     }

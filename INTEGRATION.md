@@ -133,11 +133,21 @@ only `field_repair`: each named field with its limit and diagnostic, and the fin
 exactly `{"replacements": {"findings[N].qualification": "..."}}` with one entry per named field. The
 replacements are merged into the reply as returned, every other field unchanged, and the merged report
 goes through every check a report gets before it is published. The repair is made only where that
-correction would be, within the same `invalid_responses`, per-role and per-run call budgets, never
-twice in one request, and a temporary failure of it is retried like any call. `field_repair` in
-`run.json` records the fields (paths, limits, problem codes, lengths) and the outcome. A repair that
-is invalid, names another field, leaves one out or still breaks the rule stops the analysis with the
-precise diagnostic: nothing is published and no option can be selected.
+correction would be, within the same `invalid_responses`, per-role and per-run call budgets, and a
+temporary failure of it is retried like any call. `field_repair` in `run.json` records the fields
+(paths, limits, problem codes, lengths) and the outcome.
+
+The same call shortens a report's other prose that is merely too long: its summary and report-wide
+check, an item's title, description and tradeoffs, an open question. For text that is too long it gives the
+current length and a target of 80% of the limit. When the text comes back changed but still too long, it is asked
+once more with a target of 60%. After that, or when no call is left for it, the whole text as the model first wrote it is
+published, up to four times the limit: the outcome is `kept_in_full`, `presentation.long_fields` names
+the fields, and the dashboard says that the answer is longer than usual. Nothing is cut, so no requirement,
+limitation or uncertainty is missing from a later change. No claim, citation, target, blocker, required result or
+support is ever repaired or kept this way, and every other check stays the same. A field that is empty or not text,
+or that is longer still, stops the analysis with the precise diagnostic when its repair fails: nothing is
+published and no option can be selected. The files read are kept, so Continue asks for the answer again and starts
+from them.
 
 RockFlow, not the model, decides what each item permits. A proposed change is `eligible` only when
 it names at least one target, has at least one required verification, declares no blocker, and rests

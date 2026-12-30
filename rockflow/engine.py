@@ -838,7 +838,9 @@ class Engine:
         rockflow.items.repairable), else None. Such a reply gets one field repair in place of the whole-reply
         correction it would otherwise get: one call that asks only for those fields, merged into the reply, which is
         then validated again in full. It is made only where that correction would be, within the same call budgets,
-        once per request; a repair that does not give a valid reply ends the request.
+        once per request, and once more when text that was only too long came back shorter but still too long.
+        A repair that does not give a valid reply ends the request, unless the fields were only too long and
+        repair.keep(fields) lets the text stand as the model first wrote it.
 
         carried is the observations a recovered request starts from, read again just now by the caller. A request
         that meets the adapter's deadline raises LocalDeadline with .inspections: what it had inspected itself.
@@ -897,7 +899,8 @@ class Engine:
         invalid = 0
         failed_replies, output_limits = set(), 0  # Consecutive invalid replies: identical ones cannot succeed.
         failed_errors = set()  # The same refusal after its correction: asking again would repeat the same call.
-        field_repair, repair_spent = None, False  # The one field repair of this request: (reply, fields) until asked.
+        # The field repair of this request: (reply, fields, whether it is the second) until asked, and the reply it began with.
+        field_repair, repair_spent, unrepaired = None, False, None
         review_mode = record.state.get("review_preset") is not None
         notes = {} if review_mode else {k: v[-6:] for k, v in read_notes(self).items() if v}
         while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, memory_room // 8):
@@ -937,7 +940,7 @@ class Engine:
                                         "If so, return a discuss_or_clarify item explaining why to keep the current behavior. "
                                         "Cite the exact path from each read. A report still needs at least one item.")
             if field_repair:
-                # The one field repair asks only for the named fields, beside the findings they belong to. Neither
+                # A field repair asks only for the named fields, beside the findings they belong to. Neither
                 # the report's context nor a whole report is sent or asked for again.
                 payload = contract.repair_request(*field_repair)
             else:
@@ -1154,21 +1157,42 @@ class Engine:
                 record.note("temporary_recovered", role=role, retries=temporary_tries)
                 temporary_tries = 0
             continuation = {}
-            repairing, field_repair = field_repair, None  # The repair call came back: it is never asked again.
+            repairing, field_repair = field_repair, None  # The repair call came back.
             value, repair_fields = None, None
+
+            def in_full(value, fields):
+                """The reply with this text, which is only too long, as the model first wrote it or else as it is, or None."""
+                keep = getattr(repair, "keep", None)
+                whole = next((one for one in (contract.in_full(value, unrepaired or value, fields), value)
+                              if contract.keepable(one, fields)), None) if keep else None
+                if whole is None:
+                    return None
+                keep(fields)
+                names = [{key: field[key] for key in ("field", "limit", "problems", "characters") if key in field} for field in fields]
+                record.state["field_repair"] = {"role": role, "fields": names, "outcome": "kept_in_full"}
+                record.note("field_repair_kept", role=role, fields=names)
+                return whole
+
             try:
                 longest = getattr(model, "response_limit", 200000)
                 try:
-                    value = model_object(reply, allow_fence=not getattr(model, "normalizes_json_fence", False), max_chars=longest)
-                except Stop:
-                    alone = unwrapped(reply, strict=role == "review") if isinstance(reply, str) and len(reply) <= longest else None
-                    if alone is None:
+                    try:
+                        value = model_object(reply, allow_fence=not getattr(model, "normalizes_json_fence", False), max_chars=longest)
+                    except Stop:
+                        alone = unwrapped(reply, strict=role == "review") if isinstance(reply, str) and len(reply) <= longest else None
+                        if alone is None:
+                            raise
+                        value = model_object(alone, max_chars=longest)  # Read and validated like any other reply.
+                        record.note("reply_unwrapped", role=role, characters=len(reply) - len(alone))
+                    if repairing:
+                        # Exactly the named fields, merged into the reply as it was. The whole is validated below.
+                        value = contract.repaired(*repairing[:2], value)
+                except Stop as exc:
+                    value = in_full(*repairing[:2]) if repairing else None  # Nothing of a reply that is not a repair is used.
+                    if value is None:
                         raise
-                    value = model_object(alone, max_chars=longest)  # Read and validated like any other reply.
-                    record.note("reply_unwrapped", role=role, characters=len(reply) - len(alone))
-                if repairing:
-                    # Exactly the named fields, merged into the reply as it was. The whole is validated below.
-                    value = contract.repaired(*repairing, value)
+                    record.note("invalid_response", role=role, error=str(exc), category=exc.category)
+                    repairing = None
                 automatic_read = None
                 if "inspect" not in value:
                     if inspect and not delivered_source:
@@ -1180,9 +1204,23 @@ class Engine:
                     except Stop:
                         if role == "review" and context.get("blocking_findings"):
                             record.state["verify_checkpoint"] = False
-                        if repair is not None and not repair_spent:
-                            repair_fields = repair(value)
-                        raise
+                        fields = repair(value) if repair is not None else None
+                        if not fields:
+                            raise
+                        short = all(field["problems"] == ["too_long"] for field in fields)
+                        again = bool(repairing) and not repairing[2] and short and value != repairing[0]
+                        first = not repair_spent and invalid + 1 < budgets.invalid_responses
+                        if short and not ((first or again) and progress["calls_remaining"]
+                                          and left(contract.repair_request(value, fields, again)) >= 0):
+                            whole = in_full(value, fields)
+                            if whole is None:
+                                repair_fields = fields if again or not repair_spent else None
+                                raise
+                            value, repairing = whole, None
+                            validated = validate(value)
+                        else:
+                            repair_fields = fields if again or not repair_spent else None
+                            raise
                     if repairing:
                         record.state["field_repair"]["outcome"] = "repaired"
                     # Valid, but it asks for what could still be looked up. It goes back once, as no invalid reply, and only when an
@@ -1282,16 +1320,16 @@ class Engine:
                                 **({"correction_field": repair_fields[0]["field"]} if repair_fields else
                                    {"correction_field": found[0]} if (found := REPLY_FIELD.match(str(exc))) else {}))
                 kept = ("policy", "malformed_json", "likely_truncation", "response_size", "output_limit")
-                if repairing:
-                    # The one field repair did not give a valid reply. Neither it nor a whole new reply is asked for:
+                if repairing and not repair_fields:
+                    # The field repair did not give a valid reply. Neither it nor a whole new reply is asked for:
                     # the request ends with what was wrong.
                     record.state["field_repair"]["outcome"] = "failed"
                     raise Stop(f"{role} returned invalid responses: the field repair did not give a valid reply: "
                                f"{str(exc).rstrip('.')}." + self._invalid_cause(
                                    exc.category, record.state.get("model_diagnostic", {}), repeated),
                                category=exc.category if exc.category in kept else "invalid_response") from exc
-                if (invalid >= budgets.invalid_responses or repeated or corrected or output_limits >= 2
-                        or (attempts and call >= limit)):
+                if not repairing and (invalid >= budgets.invalid_responses or repeated or corrected or output_limits >= 2
+                                      or (attempts and call >= limit)):
                     if exc.category == "budget":
                         raise Stop(f"{role} exhausted its inspection budget", category="budget") from exc
                     raise Stop(f"{role} returned invalid responses: {str(exc).rstrip('.')}." + self._invalid_cause(
@@ -1307,12 +1345,14 @@ class Engine:
                     if not progress["calls_remaining"]:
                         raise Stop(f"{role} returned invalid responses: {str(exc).rstrip('.')}. No model call remained "
                                    "for a field repair.", category="budget") from exc
-                    if left(contract.repair_request(value, repair_fields)) >= 0:
-                        field_repair, repair_spent, error = (value, repair_fields), True, ""
+                    second = bool(repairing)
+                    if left(contract.repair_request(value, repair_fields, second)) >= 0:
+                        field_repair, repair_spent, error = (value, repair_fields, second), True, ""
+                        unrepaired = unrepaired if second else value
                         # Field paths, limits, problem codes and lengths: never the text.
                         fields = [{key: field[key] for key in ("field", "limit", "problems", "characters") if key in field}
                                   for field in repair_fields]
-                        record.state["field_repair"] = {"role": role, "fields": fields, "outcome": "requested"}
+                        record.state["field_repair"] = {"role": role, "fields": fields, "outcome": "requested", **({"again": True} if second else {})}
                         record.note("field_repair", role=role, fields=fields)
                 continue
             if "inspect" in value:
@@ -3181,9 +3221,11 @@ class Engine:
             raise Stop(f"This analysis was started under contract {str(version)[:40]}, which this RockFlow does not know. "
                        "Ask again as a new request.", category="integrity")
 
+        long = set()  # Text that stayed too long after its repairs, which is shown whole.
+
         def validate(value):
             if version is not None:
-                result = contract.parse(value, explorer.delivered_paths, visual=visual)
+                result = contract.parse(value, explorer.delivered_paths, visual=visual, long=long)
                 if review is not None:
                     result = reviews.advice(result)
             else:
@@ -3219,6 +3261,8 @@ class Engine:
                 return None
             return fields
 
+        repair.keep = lambda fields: long.update(field["field"] for field in fields)
+
         if (state.get("guidance_selection") or {}).get("source") == "pending":
             self._choose_guidance(record)
         if state.get("evidence_structure") == "pending":
@@ -3251,6 +3295,9 @@ class Engine:
                 # reading is never tried in its place.
                 state["contract_validation"] = {"contract_version": version, "status": "failed",
                                                 "error": str(exc)[:2000]}
+                if state.get("read_windows") and exc.category in ("invalid_response", "malformed_json", "likely_truncation", "response_size", "output_limit"):
+                    raise Stop(f"{str(exc).rstrip('.')}. What RockFlow read is kept. Continue asks for the answer again and "
+                               "starts from those files.", category=exc.category) from exc
             raise
         if "question" not in result:
             self._keep_windows(state, explorer, {path for finding in result["findings"] for path in finding["evidence"]})

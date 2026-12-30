@@ -1162,6 +1162,8 @@ def main():
                 if preset:
                     label(preset.title + " · Read-only review")
                 response_text(summary)
+                if V.long_note(run):
+                    st.caption(V.long_note(run))
                 if V.source_changed(run):
                     st.caption("The source changed since the earlier answer.")
                 st.button("Details", key=f"answer-details-{turn['id']}", type="tertiary",
@@ -1825,6 +1827,8 @@ def main():
             return
         summary, findings, verification = V.answer_text(turn)
         still_open = V.open_items(turn)
+        if V.long_note(run):
+            st.caption(V.long_note(run))
         wording = dict(V.answer_wording(summary, findings, V.option_actions(turn), still_open))
         if findings:
             label("Evidence and findings")

@@ -1,8 +1,9 @@
-"""Precise field diagnostics and the one field-only repair of an analysis report (fictional projects only).
+"""Precise field diagnostics and the field-only repair of an analysis report (fictional projects only).
 
 A report that breaks only the text rule of finding qualifications gets one call that asks for those fields alone. The
 replacements are merged into the reply as returned and the whole is validated again before anything is published.
-Anything else, or a repair that does not give a valid report, publishes nothing and leaves nothing to select.
+Text that is only too long is asked for once more and then shown whole, up to four times its limit. Anything else, or a
+repair that does not give a valid report, publishes nothing and leaves nothing to select.
 """
 import contextlib
 import copy
@@ -17,7 +18,7 @@ from rockflow import items
 from rockflow.__main__ import main
 from rockflow.conversation import project
 from rockflow.core import Settings, Stop, TemporaryFailure, load
-from rockflow.dashboard.view import option_actions
+from rockflow.dashboard.view import long_note, option_actions
 from rockflow.demo import create_demo
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
@@ -32,6 +33,7 @@ from test_workflow import Model
 # Text a model returned inside a field. It must never be repeated by a diagnostic, an event, a record or the bundle.
 SENTINEL = "QUALIFICATION-TEXT-7F3A"
 LONG = (SENTINEL + " ") * 101  # 2424 characters: 424 over the 2000-character limit.
+ENDLESS = (SENTINEL + " ") * 401  # 9624 characters: over four times the limit, so it is never shown whole.
 SHORT = "Read in save_entry() only; callers were not traced."
 
 
@@ -174,7 +176,7 @@ class EngineRepairTests(unittest.TestCase):
 
     # ------------------------------------------------------------------ (a) the precise diagnostic, end to end
     def test_an_unrepairable_qualification_stops_with_the_field_path_rule_and_numbers_only(self):
-        for qualification, cause in ((LONG, "it has 2424 characters, 424 over the limit"), ("", "it is empty")):
+        for qualification, cause in ((ENDLESS, "it has 9624 characters, 7624 over the limit"), ("", "it is empty")):
             with self.subTest(cause=cause):
                 still = {"replacements": {"findings[2].qualification": qualification}}
                 engine, script, state = self.analyze(two_findings(qualification), repairs=[still])
@@ -207,7 +209,7 @@ class EngineRepairTests(unittest.TestCase):
         self.assertEqual(payload, {"field_repair": {
             "fields": [{"field": "findings[2].qualification", "limit": 2000,
                         "error": "findings[2].qualification must be nonempty text of at most 2000 characters; it has "
-                                 "2424 characters, 424 over the limit"}],
+                                 "2424 characters, 424 over the limit", "characters": 2424, "target": 1600}],
             "findings": {"2": {key: original["findings"][1][key] for key in ("claim", "basis", "evidence", "qualification")}}}})
         self.assertEqual(state["field_repair"]["outcome"], "repaired")
         self.assertEqual([event["fields"] for event in self.events(engine, state, "field_repair")],
@@ -248,22 +250,19 @@ class EngineRepairTests(unittest.TestCase):
     # ------------------------------------------------------------------ (c) a repair that fails publishes nothing
     def test_a_repair_that_is_invalid_touches_another_field_or_still_breaks_the_rule_publishes_nothing(self):
         cases = {
-            "not an object of replacements": ({"findings[2].qualification": SHORT}, "The field repair is missing replacements"),
+            "not an object of replacements": ({"findings[2].qualification": "Fine."}, "The field repair is missing replacements"),
             "a whole new report": (two_findings(SHORT), "The field repair is missing replacements"),
             "an inspection": ({"inspect": {"reads": [{"path": "records.py"}]}}, "The field repair is missing replacements"),
             "another field as well": ({"replacements": {"findings[2].qualification": SHORT, "findings[1].claim": "Other."}},
                                       "The field repair's replacements has unknown field(s) findings[1].claim"),
             "a field left out": ({"replacements": {}}, "The field repair's replacements is missing findings[2].qualification"),
-            "still over the limit": ({"replacements": {"findings[2].qualification": LONG}},
-                                     "findings[2].qualification must be nonempty text of at most 2000 characters; it "
-                                     "has 2424 characters, 424 over the limit"),
             "not text": ({"replacements": {"findings[2].qualification": 7}},
                          "findings[2].qualification must be nonempty text of at most 2000 characters; it is a JSON "
                          "number, not text"),
         }
         for name, (answer, words) in cases.items():
             with self.subTest(repair=name):
-                engine, script, state = self.analyze(two_findings(LONG), repairs=[answer])
+                engine, script, state = self.analyze(two_findings(""), repairs=[answer])
                 self.assertEqual(len(script.repair_calls()), 1)
                 self.assertEqual(len(script.calls), 3)  # No second repair and no whole-reply correction after it.
                 self.assertEqual(state["failure_category"], "invalid_response")
@@ -292,21 +291,21 @@ class EngineRepairTests(unittest.TestCase):
 
     def test_the_field_repair_takes_the_place_of_a_correction_and_is_never_a_second_one(self):
         # After a whole-reply correction the correction budget is spent: a reply that then needs a field repair stops.
-        engine, script, state = self.analyze(report(change(support=[True])), two_findings(LONG))
+        engine, script, state = self.analyze(report(change(support=[True])), two_findings(ENDLESS))
         self.assertEqual(state["status"], "blocked")
         self.assertEqual(script.repair_calls(), [])
         self.assertEqual(len(script.calls), 3)
-        self.assertIn("findings[2].qualification must be nonempty text of at most 2000 characters; it has 2424 "
-                      "characters, 424 over the limit", state["error"])
+        self.assertIn("findings[2].qualification must be nonempty text of at most 2000 characters; it has 9624 "
+                      "characters, 7624 over the limit", state["error"])
         self.assert_nothing_selectable(engine, state)
 
     # ------------------------------------------------------------------ (e) budgets
     def test_no_repair_is_made_without_a_model_call_or_correction_left(self):
-        rule = "findings[2].qualification must be nonempty text of at most 2000 characters; it has 2424 characters"
+        rule = "findings[2].qualification must be nonempty text of at most 2000 characters; it has 9624 characters"
         for name, budgets, category in (("role", {"calls_per_role": 2}, "budget"), ("run", {"calls_per_run": 2}, "budget"),
                                         ("corrections", {"invalid_responses": 1}, "invalid_response")):
             with self.subTest(budget=name):
-                engine, script, state = self.analyze(two_findings(LONG), budgets=budgets)
+                engine, script, state = self.analyze(two_findings(ENDLESS), budgets=budgets)
                 self.assertEqual(script.repair_calls(), [])
                 self.assertEqual((len(script.calls), len(self.events(engine, state, "model_call", role="analysis"))), (2, 2))
                 self.assertEqual(state["failure_category"], category)
@@ -362,11 +361,82 @@ class EngineRepairTests(unittest.TestCase):
                 self.assertEqual(state["status"], "analyzed", state.get("error"))
                 self.assertEqual(script.repair_calls(), [])
 
-    def test_a_shortened_field_that_is_still_too_long_publishes_nothing(self):
+    def test_text_that_is_still_too_long_gets_one_more_try_for_that_field_alone(self):
         long, short = self.too_long()
-        engine, script, state = self.analyze(long, repairs=[{"replacements": dict(short, summary="S" * 4001)}])
-        self.assertEqual((state["status"], state["field_repair"]["outcome"]), ("blocked", "failed"))
-        self.assert_nothing_selectable(engine, state)
+        engine, script, state = self.analyze(long, repairs=[{"replacements": dict(short, summary="S" * 4001 + ".")},
+                                                            {"replacements": {"summary": "Short summary."}}])
+        self.assertEqual((state["status"], state["field_repair"]["outcome"]), ("analyzed", "repaired"), state.get("error"))
+        first, second = (call["field_repair"]["fields"] for call in script.repair_calls())
+        self.assertEqual([(f["characters"], f["target"]) for f in first if f["field"] == "summary"], [(4001, 3200)])
+        self.assertEqual([(f["field"], f["characters"], f["target"]) for f in second], [("summary", 4002, 2400)])
+        published = items.checked(state)
+        self.assertEqual((published["summary"], published["items"][0]["title"]), ("Short summary.", "Short title"))
+        self.assertNotIn("long_fields", published["presentation"])
+
+    def over(self):
+        """A description 80 characters over its limit that ends with what a change must respect."""
+        end = " Keep the old rows. Not checked: imports."
+        return "D" * (3080 - len(end)) + end
+
+    def test_a_description_that_stays_too_long_is_shown_whole_and_the_option_keeps_its_rules(self):
+        """The reported case: 80 characters over the limit, and no repair brings it under."""
+        whole = self.over()
+        answer = report(dict(change(), description=whole), dict(change(targets=[]), title="Another", description="E" * 3080))
+        still = {"replacements": {"items[1].description": "D" * 3050, "items[2].description": "E" * 3040}}
+        for name, repairs, calls in (("both tries", [still, {"replacements": {"items[1].description": "D" * 3020, "items[2].description": "E" * 3010}}], 4),
+                                     ("the same text again", [{"replacements": {"items[1].description": whole, "items[2].description": "E" * 3080}}], 3),
+                                     ("no repair at all", [{"replacements": {}}], 3), ("a second reply that is none", [still, {"inspect": {}}], 4)):
+            with self.subTest(name):
+                engine, script, state = self.analyze(answer, repairs=repairs)
+                self.assertEqual((state["status"], state["field_repair"]["outcome"]), ("analyzed", "kept_in_full"), state.get("error"))
+                self.assertEqual(len(script.calls), calls)
+                published = items.checked(state)
+                self.assertEqual([item["description"] for item in published["items"]], [whole, "E" * 3080])
+                self.assertEqual(published["presentation"]["long_fields"], ["items[1].description", "items[2].description"])
+                self.assertIn("2 texts, so it is shown in full. Nothing was left out", long_note(state))
+                # What an option permits is decided as ever, and a change is given the whole text.
+                first, second = option_actions({"run": state, "turn": {}})
+                self.assertEqual((first["button"], second["button"], second["status"]), ("Implement option 1", None, "suppressed"))
+                binding = items.binding(published, 1, "api")
+                self.assertEqual(items.selected_context(published, items.resolve(published, binding), binding)["item"]["description"], whole)
+
+    def test_without_a_call_left_text_that_is_only_too_long_is_shown_whole(self):
+        for budgets in ({"calls_per_role": 2}, {"calls_per_run": 2}, {"invalid_responses": 1}):
+            with self.subTest(budgets):
+                engine, script, state = self.analyze(report(dict(change(), description=self.over()), discuss()), budgets=budgets)
+                self.assertEqual((state["status"], state["field_repair"]["outcome"], len(script.calls)), ("analyzed", "kept_in_full", 2), state.get("error"))
+                self.assertEqual(items.checked(state)["items"][0]["description"], self.over())
+
+    def test_a_limitation_that_stays_too_long_is_kept_beside_what_was_shortened(self):
+        answer = two_findings(LONG)
+        answer["summary"] = "S" * 4001
+        engine, script, state = self.analyze(answer, repairs=[
+            {"replacements": {"findings[2].qualification": LONG[:2100], "summary": "Short summary."}},
+            {"replacements": {"findings[2].qualification": LONG[:2050]}}])
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        published = items.checked(state)
+        self.assertEqual((published["findings"][1]["qualification"], published["summary"]), (LONG, "Short summary."))
+        self.assertEqual(published["presentation"]["long_fields"], ["findings[2].qualification"])
+
+    def test_text_beside_a_wrong_field_is_never_kept(self):
+        for spoil in (lambda r: r["items"][0].update(support=[9]), lambda r: r["findings"][0].update(claim="C" * 2001),
+                      lambda r: r["items"][0]["targets"][0].update(change="C" * 2001), lambda r: r["items"][1].update(title="")):
+            broken = report(dict(change(), description=self.over()), discuss())
+            spoil(broken)
+            engine, script, state = self.analyze(broken, repairs=[{"replacements": {}}] * 2)
+            self.assert_nothing_selectable(engine, state)
+
+    def test_continue_after_an_unusable_answer_starts_from_what_was_read(self):
+        engine, script, state = self.analyze(two_findings(""), repairs=[{"replacements": {"findings[2].qualification": ""}}])
+        self.assertIn("What RockFlow read is kept. Continue asks for the answer again", state["error"])
+        script.replies = [two_findings(SHORT)]
+        before = len(script.calls)
+        with patch.object(Engine, "pause"):
+            state = engine.retry(state["id"])
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        (_, payload), = script.calls[before:]  # One call: the file is there from the start.
+        self.assertEqual([read["path"] for page in payload["observations"] for read in page["reads"]], ["records.py"])
+
 
 REQUEST = "Which tracker rows hide what they wait on? Return the options."
 
@@ -415,7 +485,8 @@ class ConversationRepairTests(unittest.TestCase):
         return GitRepo(self.root / "tracker").output("branch", "--list", "rockflow/*")
 
     def test_a_failed_repair_leaves_no_option_to_implement(self):
-        self.repairs.append({"replacements": {"findings[2].qualification": LONG}})
+        self.answer["findings"][1]["qualification"] = ENDLESS
+        self.repairs.append({"replacements": {"findings[2].qualification": ENDLESS}})
         self.talk(REQUEST, "tracker", code=2)
         state = current(self.root)
         self.assertEqual(state["status"], "blocked")

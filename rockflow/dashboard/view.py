@@ -508,6 +508,13 @@ def answer_text(view):
             analysis["verification"])
 
 
+def long_note(run):
+    """That some text of this answer is longer than usual, and is shown whole. "" otherwise."""
+    fields = ((published(run)[0] or {}).get("presentation") or {}).get("long_fields") or []
+    return ("Longer than usual: the model did not shorten " + ("one text" if len(fields) == 1 else f"{len(fields)} texts")
+            + ", so it is shown in full. Nothing was left out.") if fields else ""
+
+
 def open_items(view):
     """Each open question with its kind. A numbered experiment can be planned, read-only; nothing here is a change."""
     run = view["run"]
