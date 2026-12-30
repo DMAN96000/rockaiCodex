@@ -1,11 +1,54 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `4dfc78eef1c1b9cc01d3cea9b56a50dc10fd57b7`, tree `16dcaf98114ae9ed3af10bb17b3eef92bdb13c7b`. The code is `6c8b32bb05923ef7e35a0a8d53d8c034efeea642`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `14ebf7869818546dfee103e5a0da93176a5cfcdc`, tree `5a0475db9275ff8101316c9a0d3adfb12a635930`. The code is `6a9129bd32d63a083d23ff7eaa64723954b2756b`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: waiting for review.** `c586642`, the version before, was answered with "Partial, no new GO" (comments 8185716349 and 8185830860). `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
+- **Status: waiting for review.** `4dfc78e`, the version before, was held with two follow-ups (comment 8201653492), both fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `4dfc78e`: your two follow-ups, and less sent in long chats and corrections
+
+This answers your comment 8201653492. `4dfc78e` itself is unchanged. `run_checks_after_yes` and `review_before_first_run` stay **off**.
+
+| Before, on `4dfc78e` | Now | Tests |
+| --- | --- | --- |
+| **1.** After the command of a plan had changed and was shown again, the first saved reply approved it | the approval and the button name the digest of the command shown. Any other reply is refused, runs nothing and shows the current command. The approvals of a removed test and of a protected expectation do the same | `tests/test_plan_runs.py`, `OneCommand` |
+| **2.** "Show expected behavior before coding" was dropped when the plan had no behavior row | such a plan is refused, and no implementation call is made before the yes. It holds without a planned test, for a behavior confirmed in another request, for words in a later answer, and with a part already staged | `AskedToSee` in `tests/test_behavior_questions.py` |
+| A question that went on with a whole answer searched for everything again | starts with the files that answer cites, read now | `tests/test_continuity.py` |
+| A correction of a new file carried its text twice, and all passing tests of a failed run | the text once; passing tests as a count, every failure whole | `NewFiles`, `FailedRuns` in `tests/test_context_efficiency.py` |
+| A blank at the end of a line or file stopped a finished change at its last step with "Git diff exited 2" | the lines are named and corrected before anything runs. This is asked once and uses no correction. Windows line endings are named as the cause | `UntidyLines` |
+
+**What it saves** (`example/performance/`, scripted model, bytes, no statement about billing):
+
+| Scenario | Calls before | after | Bytes sent before | after |
+| --- | ---: | ---: | ---: | ---: |
+| B01 Small change in one file | 6 | 6 | 44,461 | 44,200 |
+| B02 Small change in a large repository | 7 | 7 | 84,182 | 83,834 |
+| B03 Investigation and a follow-up | 12 | 12 | 199,017 | 199,017 |
+| B04 Two projects at once | 12 | 12 | 88,915 | 88,393 |
+| B05 Interrupted check | 1 | 1 | 8,377 | 8,377 |
+| B06 Rendered page | 6 | 6 | 46,317 | 46,056 |
+| B07 Context, output, rate and time limits | 31 | 31 | 327,504 | 326,721 |
+| B12 A chat that comes back to its earlier answers (new) | 22 | 14 | 409,324 | 232,643 |
+| B13 Three corrections of a large new file (new) | 8 | 8 | 229,801 | 177,210 |
+
+The first seven scenarios were lean already: what they send is mostly the fixed instructions, and that did not change apart from a shorter text about planned runs. The gain is in the two
+that are new, a chat that comes back to its earlier answers and repeated corrections of a large new file. B13 is wrong when the failure is withheld from the implementer, so a smaller number there
+is not lost evidence.
+
+**Limits.**
+
+- Whether a request asks to see the behavior first is read from its words. Unusual wording can be missed, and one question too many is possible.
+- With `ask_about_tests` off, such words are not held to: the project leaves these questions out.
+- A behavior shown without a planned test is checked by the project's own checks and the review, not by a test of its own. The question says so. The proof that a fix needs is unchanged.
+- An approval typed from an earlier version for a change with a command is refused once, with the reply to send instead.
+- One existing test's fixture lost a blank at the end of a line, because such a line is now corrected earlier. No assertion changed.
+- Scripted model and fictional projects only.
+
+Two reviewers without part in the change read it. One found that a file supplied by RockFlow counted as reading a change that lies outside the supplied part, which would have loosened a check of this branch,
+and nine smaller faults. The other found no way to run a command that was not shown with its approval, and eight faults in the second follow-up, two of high weight. All are fixed, with tests for those that change behavior. The fixes had
+no further review.
 
 ## Since `c586642`: kept work, what a plan cannot run, and a next step at every stop
 
@@ -307,8 +350,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2316 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2104 | 0 | 213 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2342 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2129 | 0 | 214 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -323,7 +366,7 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 143
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 145
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
    purpose. For `ea0fb3f` it was rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
    exactly the tested tree. For this version only its own tests ran. Only the two locally edited files then differ from this branch.
