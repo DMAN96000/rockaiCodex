@@ -1,11 +1,43 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `714d275834a04fbe00bc08e805eea865fac18417`, tree `eb09ab4a7aa237cab16ef78a9b9370b0cc6197e2`. The code is `0d779bf18c56919007c8f0fa00b840a463800204`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `b008c93491b0a005e306edd86d0928a7072e08e0`, tree `e9bb6a878493ef729e06f70ec0b75f6b22746d8a`. The code is `fe9295854545dd21aa0fac05051a079e66296f03`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: waiting for review.** `208fe9c`, the version before, was held for one blocker (comment 8208861923), fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `714d275`: Dot's three findings, a table that moves once it was seen, and an answer that is a little too long
+
+This replaces `714d275` as the version to review. `run_checks_after_yes` and `review_before_first_run` stay **off**.
+
+**One more check is eased, with the owner's approval of 30 December 2026.** A table, or a caption that shows a number, may stand elsewhere on the page and be accepted without a registered probe, only when RockFlow opened the page
+before and after, saw it at another place showing the same, and the independent review agreed. The owner still accepts it, and the first thing to try is to look at the heading and the numbers. This is the first thing to review.
+
+| Before | Now | Tests |
+| --- | --- | --- |
+| A page change could bring a data file that the program reads too. Both versions were given it, so no check showed that a price changed (Dot's first finding on `714d275`) | A page change brings no new files but test modules, with their made-up data written in them. A new test module is held too when the program names it or goes through folders where it could find it. Acceptance reads this again from Git | `test_new_check_data_that_the_program_reads_is_logic` with both of Dot's cases, `test_a_new_file_the_program_could_find_is_logic`. Both failed before |
+| A changed record could make Undo put back another state than the one shown (second finding) | The earlier commit must be the one written down in the run's events when it was accepted, and lie in its history. The confirmation names the commit and the tree that were shown | `test_a_record_that_names_another_earlier_state_is_refused`, `test_only_what_was_written_down_when_it_was_accepted_counts`, `test_what_was_shown_is_what_is_undone` |
+| White text on a white page passed as a new look (third finding) | Colours are compared whatever their spelling. Text that stood out 3:1 from its background must still do so, and other text must not get worse, also under `@media`, for hover and for what stands inside | `test_text_that_can_no_longer_be_read_is_not_a_new_look` |
+| A moved table or number caption was always held | The rule above. The source must show the same value, in the same case, with no step, computed value or unit passed, under its own heading or none, and everything else under the heading it had | `test_a_table_moves_when_rockflow_saw_it_and_the_review_agrees`, `test_a_table_that_moves_without_being_seen_or_agreed_is_held`, `test_a_moved_table_or_caption_that_is_not_the_same_or_in_the_right_place_is_logic` |
+| A read-only answer with one text a little over its length limit was asked to shorten it once. When it was still too long, the whole answer was thrown away (seen in real use) | The request gives the current length and a target of 80% of the limit, then once more 60%. After that the text is shown whole, up to four times its limit, and the answer says that it is longer than usual. Nothing is cut. What decides an option is as strict as before | `test_text_that_is_still_too_long_gets_one_more_try_for_that_field_alone`, `test_a_description_that_stays_too_long_is_shown_whole_and_the_option_keeps_its_rules`, `test_a_limitation_that_stays_too_long_is_kept_beside_what_was_shortened`, `test_without_a_call_left_text_that_is_only_too_long_is_shown_whole` `test_a_repair_that_fails_in_any_way_leaves_the_whole_text` all failed before; `test_text_beside_a_wrong_field_is_never_kept` holds the rest strict |
+| A stop on the format of an answer did not say that its reading was kept | It says so, and Continue starts from the files that were read, as it did | `test_continue_after_an_unusable_answer_starts_from_what_was_read` |
+
+A first version of the data fix judged whether a program could read a new data file. A reviewer without part in it found ordinary programs it missed and ordinary names it held, so data files are now left out altogether. The same reviewer
+found that a record could still name an earlier commit of the same chain of revisions, and colours that dark mode, hover or a surrounding card hid. These are fixed and tested. A second reviewer attacked the move rule: in two rounds it found moves that
+the first form let through, such as a heading in a container that then stood over the next item, a table put between an input and its words, a unit left without its table, and the last heading of a function over what follows its call. All are held now
+and are cases in the tests. It also found ways a program could still reach a new test (its own walk through folders, copying them, starting another program) and text that only the old background made readable. These are fixed too.
+
+**A decision on length limits, for Dot to judge.** The limit of a description, summary, title, tradeoff, question or qualification is about readability. Eligibility never reads its length. So after two tries the text stands, rather than cutting it or losing
+the analysis. Claims, citations, targets, blockers, required results and supports keep their limits and are never repaired or kept this way. An empty field still stops. The second try is one call beyond `invalid_responses`, within the call limits. A third reviewer found that the first wording could reach an option of a later report of the same run, that an unusable repair still lost the answer, and that the note was missing in the terminal; all are fixed, each with a test that failed before. Four tests that expected a stop for text that is only too long now use text over four times the limit.
+
+**Limits.**
+
+- An option with very long text may be too large to implement. RockFlow then says to ask for a shorter answer first.
+- A program that goes through folders whose place RockFlow cannot tell holds a new test beside a page change, even when it would never reach it. The change then needs a registered probe as before.
+- A path put together only while the program runs, and programs that are not Python, are not searched for a new test module.
+- A move that passes a step of the program, or that puts a table under another section's heading, is still held.
+- Colours are judged from the style sheet and the Streamlit theme. What a page puts behind a text in other ways is for the person to see.
 
 ## Since `b72f0c8`: the message box, page changes that bring their own check, and Undo
 
@@ -450,8 +482,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2454 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2227 | 0 | 228 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2479 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2252 | 0 | 228 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -466,9 +498,9 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 157
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 158
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
-   purpose. It also holds the text of these files in the 18 versions before, to find what a checkout is built on. For this version it was rehearsed on
+   purpose. It also holds the text of these files in the 19 versions before, to find what a checkout is built on. For this version it was rehearsed on
    fictional checkouts of `271cc1d` and `ea0fb3f` without the public history and with one own line: both merged without a conflict, and the smoke and
    192 targeted tests passed with none skipped. A real overlap named only its file (`test_copies_of_released_versions_with_local_edits`).
 2. **The test that hung on Python 3.12 and 3.13** (`test_stopping.Places`). The lock of the shared places is now freed however a step is
