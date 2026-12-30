@@ -1,11 +1,40 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `208fe9c6d314c00c9400da28f9fda571dc241303`, tree `d7ab6bf1db29e9a585c9b488321eec1e3311147f`. The code is `3ee393d49269ae131578160d023cac3d70f2aa82`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `b72f0c82a68b11f9c2a1a7e0fb9d1ebf03c9e5a8`, tree `534c4f9b8ea94858ebc7346f0e695b3f421f0bdc`. The code is `1a195ec9cd7b409bdb53d1071df44f11ded650df`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: waiting for review.** `14ebf78`, the version before, was held for one gap (comment 8205140364), fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
+- **Status: waiting for review.** `208fe9c`, the version before, was held for one blocker (comment 8208861923), fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `208fe9c`: a hold in a reply, the text color, and the offline helper
+
+This answers your comment 8208861923 and replaces `208fe9c` as the version to review. `208fe9c` itself is unchanged. `run_checks_after_yes` and `review_before_first_run` stay **off**.
+
+| Before, on `208fe9c` | Now | Tests |
+| --- | --- | --- |
+| "Analysis only." or "Do not change anything." as a reply to "Which total?" still reached plan and implement when sorting said change | the reply decides, before any model is asked. The answer that follows offers no button | `test_a_reply_that_asks_for_no_change_is_kept_whatever_routing_says` |
+| "No changes, please." was no hold | it is, as a sentence of its own. "No other changes", "no changes to page.py" and quoted text are not | `test_no_changes_please_in_the_request_itself_starts_none` |
+| The same reply to a question during a change (plain, expected behavior, added files, runs), or after `continue:`, went to the model | nothing is written, no model is asked, and the question stays | `test_a_hold_in_reply_to_a_question_during_the_change_writes_nothing`, `..._to_what_should_be_expected_plans_nothing`, `..._after_continue_starts_nothing` |
+| The text had the theme's color only | Settings > Appearance has a text color beside the background and the accent, for all text and the copy buttons. It is moved only as far as reading needs, and can be taken back. Without a pick nothing looks different | `AppearanceTests` in `tests/test_settings.py`, `tests/test_dashboard_app.py`, `tests/browser_board.py` |
+| The offline helper merged from the foundation `d821c53` only. A checkout of `ea0fb3f` without its history and with one own line ended in 26 conflicts | it carries every released version, finds the one the checkout is built on, prints it and merges from there | `InstalledVersions` and `test_copies_of_released_versions_with_local_edits` in `tests/test_offline_integration.py` |
+
+**The helper in more detail.** The version comes from the checkout's history and from its files, whichever is newer. It stops when too few files fit any version. A file that is exactly as in another version is
+merged from that one and named. A file nearer to another version, where the two give different results, is named and left to the person. So are local removals, retired files and
+older text put back on purpose. No option changed. The checkout is still only read, and the same smoke and 192 targeted tests run after a merge.
+
+**Limits.**
+
+- A hold is still read from words. "No changes." or "Do not change it." without quotes counts as one, also when it was meant as the text of a label or as the answer to "Should page.py change too?". It costs a reworded reply.
+- A dashboard put back to an earlier version cannot read a saved text color. It then shows its default colors and says why.
+- In an older file, an edit on a line that the public text later removed looks the same as an own added line. It stays, and the helper does not name it.
+- The helper does not follow local renames.
+
+- Quoted text with a hold in it, such as `Show "Saved. No changes." after a save.`, is taken for a hold, as before. So is a correction like "2: Shipping stays 5, do not change it".
+
+A reviewer without part in the change looked at the helper twice and at the rest twice. In the helper they found, among others, a public change dropped without a word where Git writes other line
+endings, and a missing file that a second commit after a resolution let through. In the rest: a hold after `continue:` and in reply to the expected-behavior question reached the model. These are fixed
+with tests. What they left is in the limits. The last wordings added after their report ("until I say so", "Yes but analysis only") had no further review.
 
 ## Since `14ebf78`: the wording you found, requests taken for questions, and the order of the projects
 
@@ -372,8 +401,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2353 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2136 | 0 | 218 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2381 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2162 | 0 | 220 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -390,8 +419,9 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 145
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
-   purpose. For `ea0fb3f` it was rehearsed on fictional local work with edits in two files: 191 targeted tests passed with none skipped, and the patch gave
-   exactly the tested tree. For this version only its own tests ran. Only the two locally edited files then differ from this branch.
+   purpose. It also holds the text of these files in the 17 versions before, to find what a checkout is built on. For this version it was rehearsed on
+   fictional checkouts of `271cc1d` and `ea0fb3f` without the public history and with one own line: both merged without a conflict, and the smoke and
+   192 targeted tests passed with none skipped. A real overlap named only its file (`test_copies_of_released_versions_with_local_edits`).
 2. **The test that hung on Python 3.12 and 3.13** (`test_stopping.Places`). The lock of the shared places is now freed however a step is
    interrupted (`_alone` in `rockflow/capacity.py`). The test interrupts every line and every bytecode step, with bounded waits, and
    nothing is skipped. It passes on 3.9, 3.11, 3.12 and 3.13.
