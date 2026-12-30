@@ -276,7 +276,7 @@ class RegisteredProbe(unittest.TestCase):
             self.skipTest(report["error"])
         self.assertNotIn("error", report)
         rows = {row["id"]: row.get("row") for row in report["elements"]}
-        controls = {"rockflow-title", "projects", "chats", "new-chat", "settings", "reviews"}
+        controls = {"rockflow-title", "projects", "chats", "new-chat", "settings", "reviews", "record"}
         self.assertLessEqual(controls, set(rows))
         self.assertTrue(all(isinstance(row, int) for row in rows.values()), rows)
         offered = ["All projects", "pantry-planner Nothing running", "reading-room Nothing running", "Project notes"]
@@ -286,10 +286,10 @@ class RegisteredProbe(unittest.TestCase):
         self.assertEqual(report["actions"]["rockflow-title"], {"before": {"board": False}, "after": {"board": True}})
         self.assertEqual(set(report["actions"]), controls)
         self.assertTrue(all(seen["before"] != seen["after"] for seen in report["actions"].values()))
-        if rows["reviews"] == rows["rockflow-title"]:
+        if rows["record"] == rows["rockflow-title"]:
             return  # With the sample change applied, its request has nothing left to move.
         asked = ui_requests.resolve(ui_requests.parse(SAMPLE), report)  # The rehearsal's request names what is here.
-        self.assertEqual(([row["id"] for row in asked["controls"]], ui_requests.unchecked(asked)), (["reviews"], ""))
+        self.assertEqual(([row["id"] for row in asked["controls"]], ui_requests.unchecked(asked)), (["record"], ""))
 
 
 @unittest.skipUnless(importlib.util.find_spec("streamlit"), "Streamlit is not installed")

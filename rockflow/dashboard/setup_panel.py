@@ -3,18 +3,35 @@ from ..core import Stop
 from ..setup_examples import scope_text
 from ..regression_setup import RegressionSetup
 
+SETUP, REPAIR = "Set up regression testing", "Repair regression setup"  # As the engine's own sentences name them.
 
-def setup_button(st, ws, project):
-    """The control that opens the setup, beside the message box's other controls. Nothing while the setup is open."""
+
+def setup_button(st, ws, project, said):
+    """The control that opens the setup, as the next step of a task whose own words name it. said: those words.
+
+    Ordinary changes never need it, so nothing offers it elsewhere until it is begun (unfinished_setup). Nothing while the setup is open."""
+    key = "regression-setup-" + project["id"]
+    if st.session_state.get(key) or not any(label in said for label in (SETUP, REPAIR)):
+        return
+    label = REPAIR if ws.evidence_setup(project)["code"] == "not_editable" else SETUP
+    st.button(label, key=key + "-open", icon=":material/fact_check:", on_click=st.session_state.__setitem__, args=(key, True))
+
+
+def unfinished_setup(st, ws, project):
+    """The way back to a setup that waits for its next step, such as registering files already accepted."""
     key = "regression-setup-" + project["id"]
     if st.session_state.get(key):
         return
-    existing = ws.evidence_setup(project)
-    label = "Repair regression setup" if existing["code"] == "not_editable" else (
-        "Regression testing" if existing["ready"] else "Set up regression testing")
-    if st.button(label, key=key + "-open", icon=":material/fact_check:"):
-        st.session_state[key] = True
-        st.rerun()
+    try:
+        service = RegressionSetup(ws, project["id"])
+        state = service.current()
+        waiting = bool(state) and state["status"] in ("needs_input", "ready", "finalizing") and service.preview(state)[0] in (
+            "needs_input", "ready", "finalizing", "accepted")
+    except (Stop, OSError, ValueError, KeyError):
+        return  # The setup itself says what is wrong with it, once a stop names it.
+    if waiting:
+        st.button("Finish regression setup", key=key + "-finish-open", icon=":material/fact_check:",
+                  on_click=st.session_state.__setitem__, args=(key, True))
 
 
 def setup_panel(st, ws, project, md):

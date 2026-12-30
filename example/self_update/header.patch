@@ -1,20 +1,23 @@
 diff --git a/rockflow/dashboard/app.py b/rockflow/dashboard/app.py
 --- a/rockflow/dashboard/app.py
 +++ b/rockflow/dashboard/app.py
-@@ -642,6 +642,7 @@
+@@ -648,6 +648,9 @@
                      for item in projects:
                          st.button(md(item["name"]), key=f"new-chat-in-{item['id']}", width="stretch", type="tertiary",
                                    on_click=new_chat_in, args=(item["id"],), disabled=bool(item["error"]))
-+            st.button("Reviews", key="open-reviews", on_click=open_reviews, disabled=not target or bool(target["error"]))
++            if turns and not current["live"] and not recorded_problem:
++                st.button("Change what you recorded" if recorded.get(turns[-1]["id"]) else "Record how it went", key="record-open",
++                          on_click=open_record, args=(turns[-1]["id"],))
              if not project:
                  with st.container(key="copy-top", gap=None):
                      copy_top()
-@@ -1361,8 +1362,6 @@
-                     st.button("Attach PNG", key="attach-png", icon=":material/image:",
-                               help=V.ATTACH_HELP if target else V.CHOOSE_FIRST,
-                               disabled=disabled or not target or bool(busy), on_click=open_attach)
--                st.button("Reviews", key="open-reviews", icon=":material/rate_review:", on_click=open_reviews,
--                          disabled=broken or not target, help=None if target else V.CHOOSE_FIRST)
-                 if not target:
-                     st.button(SETUP_LABEL, key="regression-setup-off", disabled=True, help=V.CHOOSE_FIRST)
-                 elif not broken:
+@@ -2073,9 +2076,6 @@
+                 f"<div><dt>{name}</dt><dd>{escape(value)}</dd></div>" for name, value in rows) + "</dl>")
+             if recorded_problem:
+                 st.error(md(recorded_problem))
+-            elif not view["live"]:
+-                st.button("Change what you recorded" if mine else "Record how it went", key="record-open", width="stretch",
+-                          on_click=open_record, args=(turn["id"],))
+ 
+     def use_panel():
+         """Whether the project is in use: only what the person wrote, never worked out from what RockFlow did."""

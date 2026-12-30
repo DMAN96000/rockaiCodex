@@ -103,7 +103,7 @@ A manual commit stays in the way of later updates on purpose. Review that commit
 **The one integration check.** Open Settings: the last line names the running release and says whether RockFlow can
 restart itself here. Then send the request in [`example/self_update/request.txt`](example/self_update/request.txt),
 approve its checks and accept it. Expect "Accepted, not released" and an unchanged page. Then review and confirm the
-release. Expect **Reviews** on the title's row and "Deployed" without touching a terminal. If
+release. Expect **Record how it went** on the title's row and "Deployed" without touching a terminal. If
 the page does not come back within a minute, restart the Preview: `status` then shows whether the process loaded it.
 
 ## Rehearsing it

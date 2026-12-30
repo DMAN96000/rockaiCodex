@@ -278,7 +278,8 @@ class SetupDashboardTests(Fixture):
                 button.click().run()
                 self.assertFalse(list(at.exception))
             at.button(key="all-project-" + self.project).click().run()
-            click("Set up regression testing")
+            at.session_state["regression-setup-" + self.project] = True  # What a stop's button does (test_verification_workflow).
+            at.run()
             at.text_input(key="regression-setup-" + self.project + "-behavior").set_value(BEHAVIOR).run()
             click("Prepare setup proposal")
             pending = self.service.current()
@@ -297,9 +298,14 @@ class SetupDashboardTests(Fixture):
             self.assertEqual(self.repo.head("main"), self.base)
             click("Accept verified setup files")
             self.assertEqual(self.repo.head("main"), ready["commit"])
+            # The page is opened again before the registration is activated: the way back is there.
+            at = self.make_app(AppTest).run()
+            at.button(key="all-project-" + self.project).click().run()
+            click("Finish regression setup")
             self.assertEqual(load(self.entry["config"]), self.original)
             click("Activate reviewed registration")
             self.assertIn("Registration active", at.success[0].value)
+            self.assertFalse([b for b in at.button if b.label == "Finish regression setup"])
             # A receipt cannot report active on a checkout carrying an ordinary Git lock.
             lock_path = self.repo.root / ".git/index.lock"
             lock_path.write_bytes(b"synthetic Git owner")

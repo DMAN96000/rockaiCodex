@@ -445,19 +445,24 @@ class WorkflowDashboardTests(unittest.TestCase):
         self.start(AppModel(), harness=False)
         self.open(METRICS)
         self.assertFalse(list(self.at.warning))
-        self.assertIn("Set up regression testing", [b.label for b in self.at.button])
+        offered = lambda: "Set up regression testing" in [b.label for b in self.at.button]  # noqa: E731
+        self.assertFalse(offered())  # Nothing stands on the page for it: an ordinary change never needs it.
         self.say(METRICS["request"])
         self.assertIn("stopped before asking for any approval. What is missing: the project has no registered example "
                       "file", self.text())
         self.assertEqual((self.buttons("test-review-"), self.buttons("continue-")), ([], []))
+        self.assertTrue(offered())  # The stop names it, so its next step is there.
         self.assertIn("what is missing is below", self.at.chat_input(key="composer").placeholder)
+        next(b for b in self.at.button if b.label == "Set up regression testing").click().run()
+        self.assertIn("Prepare setup proposal", [b.label for b in self.at.button])
+        self.assertFalse(offered())  # Open, it is not offered a second time.
         self.assertEqual(self.repo.head("main"), self.base)
 
     def test_ready_setup_is_stated_before_any_request(self):
         self.start(AppModel())
         self.open(METRICS)
         self.assertEqual([kind for kind, _ in self.page() if kind == "warning"], [])
-        self.assertIn("Regression testing", [b.label for b in self.at.button])
+        self.assertFalse([b.label for b in self.at.button if "egression" in b.label])
 
     def test_one_approval_shows_the_assembled_example_then_the_proof_and_acceptance_stays_separate(self):
         self.start(AppModel())

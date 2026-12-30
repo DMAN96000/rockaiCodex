@@ -256,8 +256,8 @@ def evidence_statement(plan):
         elif plan.get("required") and not plan.get("assertion_scopes") and not plan.get("examples") and not plan.get("ui_request"):
             # A request that names a control already said above what shows it: never unittest examples.
             lines.append(OWN_TEST_RULE + " To measure a standalone string example instead, name the "
-                         "function, quoted input and expected return. For fixture-dependent behavior, use Set up regression testing. "
-                         "Numbers and other values need an example check the project owner registered, and a "
+                         "function, quoted input and expected return. For fixture-dependent behavior, Set up regression testing is offered "
+                         "here if this run cannot show the change. Numbers and other values need an example check the project owner registered, and a "
                          "named test that asserts the value directly.")
         return lines
     setup = plan.get("setup") or {}
@@ -279,7 +279,7 @@ def evidence_statement(plan):
 def regression_preflight(settings, repo, revision):
     mandatory = [c for c in settings.checks if c.always]
     if not mandatory:
-        return "Regression setup: use Set up regression testing to detect a mandatory project check."
+        return "Regression setup: no mandatory project check is registered. Set up regression testing is offered on a task that needs one."
     for check in mandatory:
         if check.kind == "behavioral" and pytest_command(check.argv):
             return f"Regression setup: {check.name} uses pytest. Mandatory pytest coverage comparison is unsupported."
@@ -292,7 +292,7 @@ def regression_preflight(settings, repo, revision):
             return f"Regression setup: {check.name} needs a tracked discovery directory at {root}."
     case_files = {c.regression_cases for c in mandatory}
     if len(case_files) != 1 or not all(case_files):
-        return "Regression setup: suite identities are checked. Use Set up regression testing to prepare a named example for this project."
+        return "Regression setup: suite identities are checked. No named example is registered. Ordinary changes do not need one; Set up regression testing is offered on a task that does."
     path = next(iter(case_files))
     if not editable_literal(settings, files, path):
         return "Regression setup: register a tracked, readable and writable case file outside protected test assets."

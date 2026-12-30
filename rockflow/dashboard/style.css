@@ -96,16 +96,19 @@
 .st-key-project-picker [data-testid="stPopoverButton"] { max-width: 280px; font-weight: 600; }
 .st-key-project-picker [data-testid="stPopoverButton"] p { overflow: hidden; text-overflow: ellipsis; }
 .st-key-topnav > :has(> .st-key-copy-top) { margin-left: auto; }
-.st-key-topnav:not(:has(.st-key-copy-top)) > :is(.st-key-open-settings, :has(> .st-key-open-settings)) { margin-left: auto; }
+.st-key-topnav:not(:has(.st-key-copy-top)) > :has(> .st-key-tools) { margin-left: auto; }
+.st-key-topnav:not(:has(.st-key-tools)) > :is(.st-key-open-settings, :has(> .st-key-open-settings)) { margin-left: auto; }
+@media (max-width: 860px) { .st-key-topnav > :has(> .st-key-tools) { margin-left: auto; } }
+.st-key-tools { gap: 2px; } .st-key-tools > * { width: auto; flex: 0 0 auto; }
 /* Read out with the title, which goes back to the main page from everywhere. */
 .st-key-home button p::after { content: " (go to all projects)"; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .st-key-copy-top { width: 186px; position: relative; }
 .st-key-copy-top button { width: 100%; }
-/* The gear shows its icon only. Its name stays for screen readers. */
-.st-key-topnav .st-key-open-settings button { min-width: 44px; }
-.st-key-topnav .st-key-open-settings button [data-testid="stMarkdownContainer"] {
+/* The gear and the message's controls beside it show their icons only. Their names stay for screen readers. */
+.st-key-topnav :is(.st-key-open-settings, .st-key-tools) button { min-width: 44px; }
+.st-key-topnav :is(.st-key-open-settings, .st-key-tools) button [data-testid="stMarkdownContainer"] {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.st-key-topnav .st-key-open-settings button span { margin: 0; }
+.st-key-topnav :is(.st-key-open-settings, .st-key-tools) button span { margin: 0; }
 /* Entries of the menus in the top bar start at the left edge. */
 [data-testid="stPopoverBody"] [class*="st-key-all-project"] button, [data-testid="stPopoverBody"] [class*="st-key-new-chat-in-"] button {
   justify-content: flex-start; }
@@ -120,15 +123,29 @@
 .st-key-message [data-testid="stChatInput"] { border: 1px solid var(--rf-rule2); border-radius: 12px; background: var(--rf-surface);
   box-shadow: 0 8px 22px color-mix(in srgb, var(--rf-shade) 30%, transparent); }
 .st-key-message [data-testid="stChatInput"]:focus-within { border-color: var(--rf-accent); box-shadow: 0 0 0 2px var(--rf-accent); }
-.st-key-message [data-testid="stChatInput"] > div { border: 0; min-height: 62px; align-items: center; background: transparent; }
-.st-key-message [data-testid="stChatInput"] textarea { font-size: 1.05rem; }
+.st-key-message [data-testid="stChatInput"] > div { border: 0; min-height: 44px; padding: 0; align-items: center; background: transparent; }
+/* One line until it is clicked. Open, it lies over the page, so that nothing below it moves (see drafts.py). */
+.st-key-message .st-key-composer { position: relative; height: 46px; }
+.st-key-message .st-key-composer [data-testid="stChatInput"] { position: absolute; inset: 0 0 auto 0; z-index: 1; }
+.st-key-message [data-testid="stChatInput"] textarea { font-size: 1.05rem; height: 23px !important; min-height: 0; padding: 0 14px;
+  white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+body:not([data-rf-writing]) .st-key-message:has(.rf-draft[data-asks="1"]) [data-testid="stChatInput"] { border-color: var(--rf-attn); box-shadow: inset 0 0 0 1px var(--rf-attn); }
+.st-key-message [data-testid="stChatInput"] :is(div, textarea) { max-height: none; }
+.st-key-message [data-testid="stChatInput"] > div > div:has(textarea) { height: auto; min-height: 0; align-self: center; }
+.st-key-message [data-testid="stChatInput"]:has(button:enabled) textarea { padding-right: 58px; }
+body:not([data-rf-writing]) .st-key-message [data-testid="stChatInputSubmitButton"]:disabled { visibility: hidden; }
+[data-rf-writing] .st-key-message [data-testid="stChatInput"] textarea { height: min(46vh, 420px) !important; white-space: pre-wrap; overflow: auto; }
+[data-rf-writing] .st-key-message [data-testid="stChatInput"] > div { align-items: flex-end; padding-top: 10px; }
+[data-rf-writing] .st-key-message .st-key-composer [data-testid="stChatInput"] { right: auto; width: max(100%, min(100cqw, 640px)); }
+[data-rf-writing] .st-key-message [data-testid="stChatInput"] { box-shadow: 0 18px 44px color-mix(in srgb, var(--rf-shade) 80%, transparent), 0 0 0 2px var(--rf-accent); }
 .st-key-message [data-testid="stChatInput"] [data-baseweb="textarea"], .st-key-message [data-testid="stChatInput"] [data-baseweb="base-input"] {
   border-color: transparent !important; box-shadow: none !important; background: transparent; }
-.st-key-message [data-testid="stChatInputSubmitButton"] { min-width: 46px; min-height: 44px; margin: 0 8px 8px 0; border-radius: 8px;
+.st-key-message [data-testid="stChatInputSubmitButton"] { min-width: 46px; min-height: 44px; margin: 0; border-radius: 11px;
   background: var(--rf-accent); color: var(--rf-on-accent); }
-.st-key-message [data-testid="stChatInputSubmitButton"]:disabled { background: transparent; color: var(--rf-ink3); }
-.st-key-composer-row { flex-wrap: wrap; }
+.st-key-message [data-testid="stChatInputSubmitButton"]:disabled { pointer-events: none; background: transparent; color: var(--rf-ink3); }
+.st-key-composer-row { flex-wrap: wrap; container-type: inline-size; position: relative; z-index: 60; }
 .st-key-composer-row > * { flex: 0 0 auto; }
+.st-key-composer-row > :is(.st-key-composer, :has(> .st-key-composer)) { flex: 1 1 260px; min-width: 0; }
 .st-key-composer-row [data-testid="stWidgetLabel"] { position: absolute; clip-path: inset(50%); }
 .st-key-composer-row [data-baseweb="select"] > div { min-height: 44px; align-items: center; }
 .st-key-composer-row button[data-testid="stBaseButton-secondary"] { background: transparent; }
@@ -290,7 +307,10 @@
   .stApp .st-key-task-panel, [class*="st-key-card-"]:not([class*="st-key-card-row-"]), .stApp .st-key-checks-panel, .stApp .st-key-others-panel,
   .stApp .st-key-waiting-panel, .stApp .st-key-results, .stApp .st-key-cost-panel, .stApp .st-key-use-panel, .stApp .st-key-finished { padding: 16px; }
   .st-key-task-panel h2 { font-size: 1.35rem; }
-  .st-key-composer-row > :has([data-testid="stSelectbox"]) { flex: 1 1 100%; }
+  .st-key-composer-row > :is(.st-key-composer, :has(> .st-key-composer)) { flex-basis: 180px; }
+  .st-key-project-picker [data-testid="stPopoverButton"] { max-width: 180px; }
+  .stApp .st-key-composer-row > :has([data-testid="stSelectbox"]) { width: 136px !important; flex: 0 1 136px; min-width: 0; }
+  .stApp .st-key-composer-row > :has(> .st-key-board_pick) { flex: 1 1 136px; }
   .rf-part-word { display: none; }
   .rf-progress li.rf-part-wait .rf-part-word, .rf-progress li.rf-part-stop .rf-part-word, .rf-progress li.rf-part-now .rf-part-word { display: block; }
 }

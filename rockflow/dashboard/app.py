@@ -25,7 +25,7 @@ from rockflow.configure import accepts_screenshot, add_missing_check, appearance
 from rockflow.core import Stop
 from rockflow.dashboard import board, drafts, run_details, settings_page, theme
 from rockflow.dashboard.copy_button import HEIGHT as COPY_HEIGHT, SHORT as COPY_SHORT, copy_button
-from rockflow.dashboard.setup_panel import setup_button, setup_panel
+from rockflow.dashboard.setup_panel import setup_button, setup_panel, unfinished_setup
 from rockflow.dashboard import view as V
 from rockflow.dashboard.preview import preview_frame
 from rockflow.troubleshooting import COMPLETED, bundle, stop_kind, time_spent
@@ -36,7 +36,6 @@ DETAILS = {"answer": "Answer", "question": "Question", "previews": "Previews", "
            "checks": "Checks", "review": "Review", "proof": "Proof", "decision": "Decision", "process": "Process"}
 NAV_TITLE_LIMIT = 64
 BOARD = "board"  # Where a message box, a draft or a screenshot belongs while no project is open.
-SETUP_LABEL = "Set up regression testing"
 
 
 # ------------------------------------------------------------------------- pure helpers
@@ -652,7 +651,9 @@ def main():
             if not project:
                 with st.container(key="copy-top", gap=None):
                     copy_top()
+            tools = st.container(horizontal=True, key="tools", gap="small", vertical_alignment="center")  # The composer's, by name.
             gear()
+        return tools
 
     # --------------------------------------------------------------------- conversation
     def latest_status(view, eligibility=None):
@@ -1256,7 +1257,9 @@ def main():
         if S.get(key) != value or S.get(key + "_options") != options:
             S[key], S[key + "_options"] = value, list(options)
 
-    def composer(view):
+    def composer(view, tools):
+        """The message box, one line until it is clicked (see drafts), with the model beside it. tools: where the top bar
+        shows the message's other controls, as icons beside the gear."""
         labels, default = ws.model_options()
         # Streamlit drops a widget's state on runs where it is not shown, so the choice lives in its own key.
         # Until the operator picks a model in this session, the picker follows the default set in Settings.
@@ -1269,7 +1272,7 @@ def main():
                    and not status.get("abandoned"))
         busy = taken()
         if not project:
-            placeholder = "What would you like to do? Choose the project for it below."
+            placeholder = "What would you like to do?"
             if len(ids) == 1:
                 placeholder = f"What would you like to do in {projects[0]['name']}?"
         elif trashed:
@@ -1345,39 +1348,34 @@ def main():
                 else:
                     st.caption("Sent with your next message only, for read-only feedback. RockFlow does not keep it.")
             st.html(drafts.marker(draft_place(), S.get("sent", {}).get(draft_place(), 0),
-                                  S.get("refused", {}).get(draft_place(), 0)))
+                                  S.get("refused", {}).get(draft_place(), 0), bool(status and status["key"] == "needs_answer" and not (view["live"] or trashed or busy))))
             if not closed:
-                st.chat_input(placeholder, key="composer", disabled=disabled or (attaching and held is None),
-                              on_submit=submit_message)
+                with st.container(horizontal=True, key="composer-row", vertical_alignment="center", gap="small"):
+                    st.chat_input(placeholder, key="composer", disabled=disabled or (attaching and held is None),
+                                  on_submit=submit_message)
+                    if not project:
+                        names = {item["id"]: item["name"] for item in projects}
+                        keep_choice("board_pick", S["board_project"], ready)
+                        st.selectbox("Project for this message", ready, index=None, key="board_pick", width=230,
+                                     format_func=names.get, placeholder="Choose a project", disabled=not ready,
+                                     on_change=lambda: S.update(board_project=S["board_pick"]))
+                    if pending:
+                        st.selectbox("Model", [V.model_used(turn)], disabled=True, width=170)
+                    else:
+                        st.selectbox("Model", labels, key="model_pick", disabled=bool(project and busy), width=170,
+                                     on_change=lambda: S.update(model_saved=S["model_pick"], model_chosen=True))
             problem = S.pop("board_problem", None)
             if problem and not project:
                 st.html(f'<p class="rf-problem" role="alert">{escape(problem)}</p>')
-            with st.container(horizontal=True, key="composer-row", vertical_alignment="center", gap="small"):
-                if not project:
-                    names = {item["id"]: item["name"] for item in projects}
-                    keep_choice("board_pick", S["board_project"], ready)
-                    st.selectbox("Project for this message", ready, index=None, key="board_pick", width=230,
-                                 format_func=names.get, placeholder="Choose a project", disabled=not ready,
-                                 on_change=lambda: S.update(board_project=S["board_pick"]))
-                if closed:
-                    pass
-                elif pending:
-                    st.selectbox("Model", [V.model_used(turn)], disabled=True, width=170)
-                else:
-                    st.selectbox("Model", labels, key="model_pick", disabled=bool(project and busy), width=170,
-                                 on_change=lambda: S.update(model_saved=S["model_pick"], model_chosen=True))
-                if (offered or not target) and not attaching and not closed:
-                    st.button("Attach PNG", key="attach-png", icon=":material/image:",
-                              help=V.ATTACH_HELP if target else V.CHOOSE_FIRST,
-                              disabled=disabled or not target or bool(busy), on_click=open_attach)
-                st.button("Reviews", key="open-reviews", icon=":material/rate_review:", on_click=open_reviews,
-                          disabled=broken or not target, help=None if target else V.CHOOSE_FIRST)
-                if not target:
-                    st.button(SETUP_LABEL, key="regression-setup-off", disabled=True, help=V.CHOOSE_FIRST)
-                elif not broken:
-                    setup_button(st, ws, target)
             if target and not broken:
                 setup_panel(st, ws, target, md)
+        with tools:
+            if (offered or not target) and not attaching and not closed:
+                st.button("Attach PNG", key="attach-png", icon=":material/image:",
+                          help=V.ATTACH_HELP if target else "Attach PNG. " + V.CHOOSE_FIRST,
+                          disabled=disabled or not target or bool(busy), on_click=open_attach)
+            st.button("Reviews", key="open-reviews", icon=":material/rate_review:", on_click=open_reviews,
+                      disabled=broken or not target, help="Reviews" if target else "Reviews. " + V.CHOOSE_FIRST)
 
     def run_review():
         if S.get("sheet") != "reviews":
@@ -2217,6 +2215,12 @@ def main():
                 decision(turn, status)
             elif status["key"] in ("stopped", "review_blocked") and not (view["live"] or trashed):
                 going_on(turn, status)
+            if not (view["live"] or trashed or project["error"]):
+                said = [status.get("detail") or ""]
+                if status.get("approval") and record.get("test_review_tree"):
+                    _, lines, assembled = V.approval_notes(record)
+                    said += [] if assembled else lines  # With a case to show, the setup is no next step.
+                setup_button(st, ws, project, " ".join(said))
             patch = exact_patch(turn) if states else None
             if patch and patch["diff"] and not (asks and status.get("approval")):  # The approval shows it whole.
                 code_excerpt(patch["diff"])
@@ -2317,6 +2321,8 @@ def main():
             with st.container(key="project-grid"):
                 with st.container(key="project-main"):
                     task_panel(view, mine)
+                    if not (project["error"] or mine.get("raw")):
+                        unfinished_setup(st, ws, project)
                     also_waiting(view, mine)
                     if view and view["turns"]:
                         with st.container(key="conversation"):
@@ -2354,12 +2360,12 @@ def main():
         # Older runs can lack the checklist. Use the engine's current assessment without rewriting history.
         selected["run"] = dict(run, manual_preview=eligibility["manual_preview"])
     rows = V.summary_rows(selected, diff, eligibility, patch) if selected else []
-    top_bar()
+    tools = top_bar()
     if S.get("flash"):
         st.toast(S.pop("flash"))
     if S.get("restarting") is not None:
         reopen_after_restart(S["restarting"])
-    composer(current)
+    composer(current, tools)
     if project:
         project_page()
     else:

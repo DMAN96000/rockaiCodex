@@ -316,7 +316,11 @@ that would prevent it is made a little lighter or darker. Settings puts **Add pr
 **Add model** before their respective lists. The composer shows the recorded
 model and step while work is running, once that information is available.
 
-**Reviews**, below the message box, opens four read-only presets. Choose
+The message box is one line beside the model. Click it and it opens over the page, large enough to paste into. A
+click outside, Escape or sending makes it small again and keeps what was not sent. While RockFlow works it says so
+in the same line, and it has a colored edge when RockFlow waits for your reply.
+
+**Reviews**, an icon beside the gear, opens four read-only presets. Choose
 **Simplify**, **Find bugs**, **Review UX** or **Check product fit**, and add
 an optional area, journey or app purpose. **Run review** starts a new review
 chat in the selected project using the composer’s model choice. With Automatic,
@@ -372,7 +376,7 @@ anything", offers no Implement button at all. Details also lists what stays
 open with its kind, the suggested verification, and which specialist
 guidance was used, for example "Methodology review · selected automatically".
 
-With a model connection set up for it, the composer has **Attach PNG**: one
+With a model connection set up for it, **Attach PNG** is an icon beside the gear: one
 PNG screenshot of at most 5 MiB and 16,000,000 pixels, sent with a new request
 for read-only feedback. Attaching shows the chosen file's name and a **Remove
 screenshot** button. While the control is open the message box works only once
@@ -504,8 +508,8 @@ If intake asks which project contains the calls, choose **Use these exact exampl
 RockFlow can reuse a failing direct assertion or propose separate tests. After approval of the
 exact candidate, its comparison measures the actual arguments, returns and equality operands.
 Accept shows the original and corrected values for every example when the independent review passes.
-This path covers self-contained string transformations and direct literal equality. **Set up regression
-testing** remains available for project-owned fixtures. [Supported checks and limits](INTEGRATION.md#observing-explicit-string-examples).
+This path covers self-contained string transformations and direct literal equality. A task that
+stops because it needs a project-owned fixture offers **Set up regression testing** there; ordinary changes do not need it. [Supported checks and limits](INTEGRATION.md#observing-explicit-string-examples).
 
 A chat message never accepts a candidate. Accepting opens a confirmation that
 shows the target branch, the exact commit, tests, review, proof, caveats and

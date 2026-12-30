@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 FIXTURE = "tests/fixtures/dashboard_header.json"
 APP = ROOT / "rockflow" / "dashboard" / "app.py"
-CONTROLS = (("chats", "Chats"), ("new-chat", "New chat"), ("settings", "Settings"), ("reviews", "Reviews"))
+CONTROLS = (("chats", "Chats"), ("new-chat", "New chat"), ("settings", "Settings"), ("reviews", "Reviews"), ("record", "Record how it went"))
 SECTIONS = ("Projects", "Models", "Appearance", "Maintenance")
 PROJECTS = "projects"  # The projects menu. Its label is the open project's name, or this on the board of all projects:
 BOARD = "All projects"
@@ -122,7 +122,7 @@ class Browser:
         except Unavailable:
             self.driver.stop()
             raise
-        self.page = self.browser.new_page(viewport={"width": 1440, "height": 900})
+        self.page = self.browser.new_page(viewport={"width": 1440, "height": 2400})
         self.page.set_default_timeout(20000)
         self.page.goto(self.url)
         self.settle()
@@ -324,6 +324,14 @@ def observe(make, fixture, names):
         page.press("Reviews")
         return dict(before={"reviews": before}, after={"reviews": opened()})
 
+    def record(page):
+        def opened():
+            return page.page.get_by_role("dialog").get_by_text("How did it go?", exact=True).is_visible()
+
+        before = opened()
+        page.press("Record how it went")
+        return dict(before={"recording": before}, after={"recording": opened()})
+
     def fresh(page):
         before = page.chat()
         page.press("New chat")
@@ -333,7 +341,7 @@ def observe(make, fixture, names):
     present = {row["id"] for row in listed}
     actions = {name: on(action) for name, action in (
         (PROJECTS, switch), ("chats", leave), ("new-chat", fresh), ("settings", settings),
-        ("reviews", reviews), ("rockflow-title", home)) if name in present}
+        ("reviews", reviews), ("record", record), ("rockflow-title", home)) if name in present}
     return dict(fixture=FIXTURE, elements=listed, actions=actions)
 
 

@@ -32,8 +32,8 @@ class ReviewsBrowserTest(DashboardBrowserTestCase):
                         page.goto(url)
                         choose_project(page, "reading-room")
                         page.locator(".st-key-new-conversation button").click()
-                        entry = page.locator(".st-key-message .st-key-open-reviews button:visible")
-                        expect(entry).to_contain_text("Reviews")
+                        entry = page.locator(".st-key-topnav .st-key-open-reviews button:visible")
+                        expect(entry).to_have_accessible_name("Reviews")
                         if width == 420:
                             page.locator(".st-key-attach-png button:visible").click()
                             with page.expect_file_chooser() as selected:

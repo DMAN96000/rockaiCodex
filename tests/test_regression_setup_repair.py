@@ -210,7 +210,8 @@ class RepairDashboardTests(RepairFixture):
                 button.click().run()
                 self.assertFalse(list(at.exception))
 
-            click("Repair regression setup")
+            at.session_state["regression-setup-" + APP["id"]] = True  # What a stop's button does (see the next test).
+            at.run()
             click("Prepare repair proposal")
             registration = self.displayed_registration(at)
             self.assertEqual(registration["read"], ["*"])
@@ -241,6 +242,7 @@ class RepairDashboardTests(RepairFixture):
                 return self.ws.view(at.session_state["conversation"])["turns"][-1]["run"]
             at.button(key="all-project-" + APP["id"]).click().run()
             self.assertFalse(list(at.warning))
+            self.assertNotIn("Repair regression setup", [b.label for b in at.button])  # Until a stop names it.
             self.assertEqual(send(APP["question"])["status"], "analyzed")
             at.button(key="new-conversation").click().run()
             unverified = send(APP["request"])

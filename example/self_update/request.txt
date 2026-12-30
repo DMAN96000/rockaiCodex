@@ -1,1 +1,1 @@
-Move Reviews onto the same row as the RockFlow title. Keep New chat and Settings.
+Move the Record how it went button onto the same row as the RockFlow title. Keep New chat and Settings.
