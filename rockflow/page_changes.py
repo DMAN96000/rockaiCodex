@@ -533,18 +533,52 @@ def _noted(page, at):
         at < said["at"] <= until and said["where"] == row["where"] for said in page.sayings)
 
 
+def _handed(value):
+    """The names whose rows this value may hand on without copying them."""
+    if isinstance(value, ast.Name):
+        return {value.id}
+    if isinstance(value, ast.GeneratorExp):
+        return _names(value)
+    parts = (value.elts if isinstance(value, (ast.Tuple, ast.List)) else [value.body, value.orelse] if isinstance(value, ast.IfExp) else
+             value.values if isinstance(value, ast.BoolOp) else value.args if isinstance(value, ast.Call) and getattr(value.func, "id", "") in (
+                 "iter", "map", "filter", "zip", "enumerate", "reversed") else [value.value] if isinstance(value, (ast.NamedExpr, ast.Starred)) else [])
+    return set().union(*map(_handed, parts))
+
+
 def _same_data(page, one, other):
     """Whether these may read the same rows: the same name, or one that the program made of the other without copying it."""
     alike = {name: {name} for name in one | other}
     for *_, step in page.steps * 2:
-        value = getattr(step, "value", None)
-        if isinstance(step, ast.Assign) and (isinstance(value, (ast.Name, ast.GeneratorExp)) or isinstance(value, ast.Call)
-                                             and getattr(value.func, "id", "") in ("iter", "map", "filter", "zip", "enumerate", "reversed")):
-            made = {part.id for target in step.targets for part in ast.walk(target) if isinstance(part, ast.Name)}
-            names = made | _names(value)
+        handed = _handed(step.value) if isinstance(step, (ast.Assign, ast.AnnAssign)) and step.value is not None else set()
+        if handed:
+            names = handed | {part.id for target in getattr(step, "targets", None) or [step.target] for part in ast.walk(target) if isinstance(part, ast.Name)}
             joined = set().union(*(alike.get(name, {name}) for name in names))
             alike.update({name: joined for name in joined})
     return any(alike[a] & alike[b] for a in one for b in other)
+
+
+def _ends(page, path):
+    """The last heading of each block around this place, which stands over whatever the page shows after that block. The one
+    function that is the whole page, called once at its end, has nothing after it."""
+    last = page.module.body[-1]
+    last = last.body[0] if isinstance(last, ast.If) and len(last.body) == 1 and not last.orelse else last
+    called = getattr(getattr(getattr(last, "value", None), "func", None), "id", None)
+    found = []
+    for depth in range(1, len(path) + 1):
+        block = page.steps[path[depth - 1][0] - 1][3]
+        if depth == 1 and isinstance(block, ast.FunctionDef) and block.name == called and not block.decorator_list and sum(
+                isinstance(node, ast.Name) and node.id == called for node in ast.walk(page.module)) == 1:
+            continue
+        found.append(next((row["dump"] for row in reversed(page.flow) if row["heading"] and row["path"][:depth] == path[:depth]), None))
+    return found
+
+
+def _boxed(page, start, end, skip):
+    """Whether a part of the page other than the sidebar lies between these rows and has a heading, which stands over what follows."""
+    between = page.flow[min(start, end) + 1:max(start, end)]
+    boxes = {row["name"] for row in between if row["kind"] == "part"} | {row["where"][-1] for row in between if row["where"]}
+    return any(row["heading"] and n not in skip and row["where"] and row["where"][0][0] != "sidebar" and boxes & set(row["where"])
+               and page.flow[start]["where"][:len(row["where"])] != row["where"] for n, row in enumerate(page.flow))
 
 
 def _moved(old, new, held):
@@ -574,7 +608,7 @@ def _moved(old, new, held):
                 continue
             top = old.flow[pairs[0][0]], new.flow[pairs[0][1]]
             if block and not (top[0].get("rank") and top[0]["dump"] == top[1]["dump"] and top[0]["where"] == one["where"]
-                              and top[1]["where"] == other["where"] and top[0]["path"] == one["path"] == top[1]["path"]
+                              and top[1]["where"] == other["where"] == one["where"] and top[0]["path"] == one["path"] == top[1]["path"]
                               and all(top[0][name] == top[1][name] for name in ("moment", "guards", "calls"))):
                 continue
             gone = frozenset(pair[0] for pair in pairs), frozenset(pair[1] for pair in pairs)
@@ -587,7 +621,12 @@ def _moved(old, new, held):
             # Showing rows can use them up when they can be read only once. Text and figures put together from them do not.
             if any(row["kind"] != "part" and (not row["still"] or row["rows"] and one["rows"] and _same_data(old, row["names"], one["names"])) for row in passed):
                 continue
-            if _noted(old, here) or _noted(new, there[0]):
+            if _noted(old, here) or _noted(new, there[0]) or _ends(old, one["path"]) != _ends(new, one["path"]):
+                continue
+            # What it passed on either version.
+            at = next((n for n in left[1] if n > there[0]), len(new.flow)), next((n for n in left[0] if n > here), len(old.flow))
+            spot = [dict(zip(*left)).get(at[1], len(new.flow)), dict(zip(*reversed(left))).get(at[0], len(old.flow))]
+            if _boxed(new, there[0], spot[0], gone[1]) or _boxed(old, here, spot[1], gone[0]):
                 continue
             above = _over(old, pairs[0][0]), _over(new, pairs[0][1])
             # In a loop or a function what stands before it may be another round's or the caller's.
@@ -661,6 +700,19 @@ def _logic(old, new):
     return _others(old, new)
 
 
+def _words_by(page, entry):
+    """The plain words right before and right after this control in its part of the page. A heading is not one: see _kept_heading."""
+    sides = reversed(page.flow[:entry["at"]]), page.flow[entry["at"]:]
+    near = [next((row for row in side if row["kind"] != "part" and row["where"] == entry["where"]), None) for side in sides]
+    return [row["dump"] if row and row["kind"] == "words" and row.get("rank") is None else None for row in near]
+
+
+def _value_before(page, said):
+    """The value this text stands right after, whose unit or note it may be, or None."""
+    row = next((row for row in reversed(page.flow[:said["at"]]) if row["kind"] != "part" and row["where"] == said["where"]), None)
+    return row["dump"] if row and row["kind"] == "value" else None
+
+
 def _others(old, new):
     """The same for texts with a value in them and for controls, beside what is known to have moved."""
     # Texts that say themselves what their value is.
@@ -677,6 +729,8 @@ def _others(old, new):
         before = next(one for one in old.sayings if key(one) == key(row))
         if row["where"] is not None and (_heading(old, before) != _heading(new, row) or _labelled(old, before, new, row)):
             return row["line"], "a text moves away from the words above it, or under others"
+        if old.moved and _value_before(old, before) != _value_before(new, row):
+            return row["line"], "a text moves away from the value it stands beside, or to another"
 
     # Controls: the program already says that they are the same ones, in the same order.
     names = [[_normal(row["name"] or "") for row in page.controls] for page in (old, new)]
@@ -686,7 +740,7 @@ def _others(old, new):
         places = [(row["where"], sum((shown["kind"] != "part" or shown["name"] in old.layouts) and n not in page.skip for n, shown in enumerate(page.flow[:row["at"]])))
                   for page, row in ((old, one), (new, other))]
         alike = one["name"] is None or not names[0][at] or one["hidden"] or max(names[0].count(names[0][at]), names[1].count(names[1][at])) > 1
-        if (old.moved or places[0] != places[1]) and not _kept_heading(old, one, new, other) or places[0] != places[1] and (
+        if old.moved and _words_by(old, one) != _words_by(new, other) or (old.moved or places[0] != places[1]) and not _kept_heading(old, one, new, other) or places[0] != places[1] and (
                 alike or _labelled(old, one, new, other) or one["kind"] == "input" and (
                     _heading(old, one) != _heading(new, other) or _beside(old, one) or _beside(new, other))):
             return other["line"], "a control moves away from the words that say what it is for"
@@ -744,7 +798,7 @@ def restyled(before, after, dark=False):
     def free(row):
         value = re.sub(r"\s*!important\Z", "", row[2])
         return bool(_STYLES.match(row[1]) and _STYLE_VALUE.match(value) and not re.search(
-            r"transparent|inherit|unset|initial|revert|currentcolor|dings|symbol", value, re.I))
+            r"transparent|inherit|unset|initial|revert|currentcolor|dings|symbol|marlett|barcode|code ?(?:39|128)|dingbat", value, re.I))
 
     colours = {}
     for rule, name, value in new:
@@ -785,15 +839,19 @@ def _colour(value):
 def _painted(rows):
     """{the conditions a rule stands under, such as @media: {selector: {"color" or "background": its colour, or None when it cannot be told}}}."""
     given = {name: value for _, name, value in rows if name.startswith("--")}
-    found = {(): {}}
+    found, stays = {(): {}}, set()
     for rule, name, value in rows:
         if name not in ("color", "background", "background-color", "background-image") or not rule:
             continue
         variable = re.fullmatch(r"var\(\s*(--[\w-]+)\s*\)", value)
         colour = _colour(given.get(variable.group(1), "") or "?" if variable else value)
-        if colour != "":
-            for selector in rule[-1].split(","):
-                found.setdefault(rule[:-1], {}).setdefault(" ".join(selector.split()), {})["color" if name == "color" else "background"] = colour
+        firm, kind = value.endswith("!important"), "color" if name == "color" else "background"
+        for selector in rule[-1].split(",") if colour != "" else ():
+            key = rule[:-1], " ".join(selector.split())
+            if firm or (key, kind) not in stays:
+                found.setdefault(key[0], {}).setdefault(key[1], {})[kind] = colour
+            if firm:
+                stays.add((key, kind))
     return found
 
 
@@ -814,6 +872,15 @@ def _drawn(painted, when, selector, name):
 def _legible(old, new, dark):
     """Whether all text that stood out from its background still does, or does so no less, under every condition of the sheet."""
     before, after = _painted(old), _painted(new)
+    # Text whose own background is not said may stand on one that changes, where it could be read only there.
+    usual = "#000000" if dark else "#ffffff"
+    for when, rules in after.items():
+        for selector, drawn in rules.items():
+            was, now = (painted.get(when, {}).get(selector, {}).get("background") for painted in (before, after))
+            if was and now and was != now and any(
+                    contrast(one["color"], usual) < _SEEN_CONTRAST <= contrast(one["color"], was) and contrast(one["color"], now) < _SEEN_CONTRAST
+                    for texts in after.values() for name, one in texts.items() if one.get("color") and not _drawn(after, when, name, "background")):
+                return False
     for when in after:
         for selector in {selector for rules in (after[when], after[()]) for selector in rules}:
             pairs = [[_drawn(painted, when, selector, name) for name in ("color", "background")] for painted in (before, after)]
@@ -847,8 +914,10 @@ def _legible(old, new, dark):
 
 # ---------------------------------------------------------------------- new files beside the page change
 # What lists files in the folders below one, or runs what it finds there.
-_SCANS = frozenset("walk fwalk rglob glob iglob walk_packages iter_modules discover".split())
+_SCANS = frozenset("walk fwalk rglob glob iglob walk_packages iter_modules discover copytree make_archive".split())
 _LISTS = frozenset("iterdir listdir scandir".split())  # One folder alone.
+_STARTS = frozenset("run call check_call check_output Popen".split())
+_LISTERS = ("find", "ls-files", "unittest", "pytest", "ls", "grep", "rg", "tree")
 _TEST_FOLDER = re.compile(r"(?:^|[/\\\\])tests(?:[/\\\\]|\Z)|^tests\.")
 
 
@@ -883,34 +952,72 @@ def _reaches(source, path, new):
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
             bound.setdefault(node.targets[0].id, []).append(node.value)
 
+    known = {alias.asname: alias.name for node in ast.walk(module) if isinstance(node, ast.ImportFrom) for alias in node.names if alias.asname}
+    joins = frozenset("Path PurePath join joinpath str resolve absolute abspath".split())
+    # Where a text is a path or a part of one: beside "/", or given to what joins, opens or lists paths.
+    placed = {id(part) for node in ast.walk(module) for part in (
+        [node.left, node.right] if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) else
+        [*node.args, *(key.value for key in node.keywords)] if isinstance(node, ast.Call) and _leaf(node.func) in joins | _SCANS | _LISTS | {"open", "chdir", "append", "insert"} else [])}
+    placed |= {id(value) for values in bound.values() for value in values}
+
+    def spelled(value):
+        """The texts this path is put together from. What only leads to one, such as a setting's name, is none."""
+        text = _said(value)
+        if text is not None:
+            return [text]
+        if isinstance(value, ast.Name):
+            return spelled(bound[value.id][0]) if len(bound.get(value.id, ())) == 1 and not any(
+                isinstance(part, ast.Name) and part.id == value.id for part in ast.walk(bound[value.id][0])) else []
+        if isinstance(value, ast.BinOp):
+            return spelled(value.left) + spelled(value.right)
+        if isinstance(value, ast.JoinedStr):
+            return [text for part in value.values for text in spelled(part.value if isinstance(part, ast.FormattedValue) else part)]
+        if isinstance(value, ast.Call) and _leaf(value.func) in joins:
+            return [text for part in [*value.args, *([value.func.value] if isinstance(value.func, ast.Attribute) else [])] for text in spelled(part)]
+        return []
+
     def named(value):
         """Whether this folder is plainly another one: the texts it is put together from name one, and not its."""
-        if isinstance(value, ast.Name) and len(bound.get(value.id, ())) == 1:
-            value = bound[value.id][0]
-        said = [text for text in (_said(part) for part in ast.walk(value)) if text]
-        return any(_elsewhere(text) for text in said) and not any(".." in text or parts & set(re.split(r"[/\\\\]", text)) for text in said)
+        said = [text for text in spelled(value) if text]
+        return any(map(_elsewhere, said)) and not any(".." in text or parts & set(re.split(r"[/\\\\]", text)) for text in said)
 
+    alone = 0
     for node in ast.walk(module):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for name in [alias.name for alias in node.names] + [getattr(node, "module", None) or ""]:
                 if name.split(".")[0] == "tests" or names[1] in name.split("."):
                     return True
         text = None if node in docs else _said(node)
-        if text and (_TEST_FOLDER.search(text) and not re.search(r"\s", text) or re.split(r"[/\\\\]", text)[-1] in names):
+        if text and (_TEST_FOLDER.search(text) and not re.search(r"\s", text) and (text != "tests" or id(node) in placed) or re.split(r"[/\\\\]", text)[-1] in names):
             return True
-        if not isinstance(node, ast.Call) or _leaf(node.func) not in (_SCANS if apart else _SCANS | _LISTS):
+        kind = known.get(_leaf(node.func), _leaf(node.func)) if isinstance(node, ast.Call) else ""
+        if kind in _STARTS and any(_said(part) in _LISTERS for part in ast.walk(node)) or kind in ("system", "popen") and re.search(
+                rf"\b(?:{'|'.join(_LISTERS)})\b", " ".join(filter(None, map(_said, ast.walk(node))))):
+            return True  # Another program goes through the folders, or runs the tests.
+        if kind not in _SCANS | _LISTS:
             continue
-        kind, owner = _leaf(node.func), node.func.value if isinstance(node.func, ast.Attribute) else None
-        if kind == "walk" and owner is not None and not node.args:
+        owner = node.func.value if isinstance(node.func, ast.Attribute) else None
+        given = [*node.args, *(key.value for key in node.keywords)]
+        if kind == "walk" and owner is not None and not (isinstance(owner, ast.Name) and owner.id == "os") and not node.args and not any(
+                isinstance(part, ast.Name) and part.id in ("Path", "__file__") for one in (owner, *bound.get(getattr(owner, "id", ""), ())) for part in ast.walk(one)):
             continue  # The parts of a mail, not the files of a folder.
         if isinstance(owner, ast.Name) and owner.id == "ast":
             continue
+        if kind in ("copytree", "make_archive"):  # What is copied, not where to.
+            given = node.args[:1] if kind == "copytree" else node.args[2:]
+            given += [key.value for key in node.keywords if key.arg in ("src", "root_dir", "base_dir")]
+            owner = None
         pattern = next((_said(arg) for arg in node.args[:1] if kind in ("glob", "iglob", "rglob")), None)
-        if pattern and (_elsewhere(pattern) or kind != "rglob" and apart and not re.search(r"[*?\]][^/]*/|\*\*", pattern)):
-            continue  # Another kind of file, or files right in that folder.
-        if not any(map(named, [*node.args, *([owner] if owner is not None and not (isinstance(owner, ast.Name) and owner.id in ("os", "glob", "pkgutil")) else [])])):
-            return True
-    return False
+        if pattern and _elsewhere(pattern):
+            continue  # Another kind of file.
+        if any(map(named, [*given, *([owner] if owner is not None and not (isinstance(owner, ast.Name) and owner.id in ("os", "glob", "pkgutil")) else [])])):
+            continue
+        if apart and (kind in _LISTS or pattern and kind != "rglob" and not re.search(r"[*?\]][^/]*/|\*\*", pattern)):
+            alone += 1  # What is right in that folder. The new test is in one below it.
+            continue
+        return True
+    # Going on into the folders it found.
+    return alone > 1 or alone == 1 and any(_leaf(node) in ("is_dir", "isdir") for node in ast.walk(module))
 
 
 def _within_reach(repo, old, new, tree):

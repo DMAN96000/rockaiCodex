@@ -416,7 +416,12 @@ class Moved(unittest.TestCase):
                         'X = list(Path(".").rglob("*.py"))\n', 'X = list(os.walk(os.getcwd()))\n', 'X = list(os.fwalk("."))\n',
                         'X = glob.glob("**/*.py", recursive=True)\n', 'X = glob.glob("*/*")\n', "X = list(pkgutil.walk_packages())\n",
                         'X = "tests/%s" % os.name\n', 'X = glob.glob("data/../**/*.py", recursive=True)\n',
-                        "import unittest\nX = unittest.defaultTestLoader.discover('.')\n", "def broken(:\n"):
+                        "import unittest\nX = unittest.defaultTestLoader.discover('.')\n", "def broken(:\n",
+                        "def every(d):\n    for one in d.iterdir():\n        yield one\n        if one.is_dir():\n            yield from every(one)\n",
+                        'X = os.walk(os.environ.get("APP_ROOT", "."))\n', 'def every(cfg):\n    return os.walk(cfg["root"])\n', 'X = os.walk(top=".")\n',
+                        "from os import walk as files\nX = files('.')\n", "X = Path(__file__).parent.walk()\n", 'X = Path("board.cfg").resolve().parent.rglob("*")\n',
+                        'import shutil\nshutil.copytree(".", "out")\n', 'import shutil\nshutil.make_archive("out", "zip", Path(__file__).parent)\n',
+                        'import subprocess\nX = subprocess.check_output(["git", "ls-files"])\n', 'X = os.system("find . -type f")\n'):
             with self.subTest(program):
                 self.assertIn("could find", logic(head + program))
         self.assertIn("could find", logic("import ab_test\n", more={"ab_test.py": "import os\nX = list(os.walk('.'))\n"}))
@@ -427,7 +432,8 @@ class Moved(unittest.TestCase):
         for program in ('DATA = Path(__file__).parent / "data"\nX = list(DATA.rglob("*"))\n', 'X = sorted(Path("data").iterdir())\n', "X = os.listdir('.')\n",
                         'X = list(Path(".").rglob("*.json"))\n', 'X = glob.glob("data/*")\n', '"""Run tests/ first."""\nLABEL = "Run the tests"\n',
                         "import ast\nX = list(ast.walk(ast.parse('1')))\n", "def parts(mail):\n    return list(mail.walk())\n", 'X = list(Path(".").glob("*"))\n',
-                        'X = glob.glob(os.path.join("data", "**"), recursive=True)\n'):
+                        'X = glob.glob(os.path.join("data", "**"), recursive=True)\n',
+                        'def count(row):\n    return row["tests"]\n', 'SKIP = {"tests", ".git"}\n'):
             with self.subTest(program):
                 self.assertEqual(logic(head + program), "")
         self.assertEqual(logic("", more={"pyproject.toml": '[tool.pytest]\ntestpaths = ["tests"]\n', "run.sh": "pytest tests/\n", "ab_test.py": "import os\nX = list(os.walk('.'))\n"}), "")

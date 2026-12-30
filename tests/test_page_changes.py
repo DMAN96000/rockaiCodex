@@ -280,6 +280,16 @@ class Sorting(unittest.TestCase):
             with self.subTest(new=new):
                 self.assertEqual(page_changes.restyled(sheet, sheet.replace(old, new, 1)), page)
 
+    def test_text_that_could_be_read_only_on_the_old_background_holds_the_change(self):
+        for old, new in ((".card { background-color: navy; color: white; }\n.tip { color: white; }\n", ".card { background-color: white; color: black; }\n.tip { color: white; }\n"),
+                         (".tip { background-color: white !important; }\n.tip { background-color: black; }\n.tip { color: black; }\n",
+                          ".tip { background-color: white !important; }\n.tip { background-color: black; }\n.tip { color: white; }\n"),
+                         (".tip { font-family: Arial; }\n", ".tip { font-family: Marlett; }\n")):
+            with self.subTest(new):
+                self.assertFalse(page_changes.restyled(old, new))
+        self.assertTrue(page_changes.restyled(".card { background-color: navy; color: white; }\n.tip { color: green; }\n",
+                                              ".card { background-color: white; color: black; }\n.tip { color: green; }\n"))
+
     LOAD = 'rejected, ready, n = store.rejected(), store.ready(), store.count()\nst.title("Orchard")\n'
     READY, REJECTED = 'st.subheader("Ready")\nst.table(ready)\n', 'st.subheader("Rejected")\nst.table(rejected)\n'
 
@@ -302,6 +312,10 @@ class Sorting(unittest.TestCase):
     def test_a_moved_table_or_caption_that_is_not_the_same_or_in_the_right_place_is_logic(self):
         load, ready, rejected = self.LOAD, self.READY, self.REJECTED
         step = "rejected.append(store.more())\n"
+
+        def block(lines):
+            return "".join(f"    {line}\n" for line in lines.splitlines())
+
         for name, before, after in (
                 ("other rows", load + ready + rejected, load + rejected.replace("(rejected)", "(rejected[1:])") + ready),
                 ("another table's data", load + ready + rejected, load + rejected.replace("(rejected)", "(ready)") + ready.replace("(ready)", "(rejected)")),
@@ -347,12 +361,24 @@ class Sorting(unittest.TestCase):
                  load + 'st.table(rejected)\nst.metric("All", 7)\nst.caption("Rejected trees:")\nst.table(ready)\n'),
                 ("its heading into another case", load + "if not n:\n    st.stop()\n" + ready + rejected, load + 'st.subheader("Rejected")\nif not n:\n    st.stop()\nst.table(rejected)\n' + ready),
                 ("read once under two names", load + "again = iter(rejected)\nst.table(rejected)\nst.dataframe(again)\n", load + "again = iter(rejected)\nst.dataframe(again)\nst.table(rejected)\n"),
+                ("its heading in a part that stands over the next", load + 'st.metric("All", 7)\n' + rejected,
+                 load + 'c = st.container()\nc.subheader("Rejected")\nc.table(rejected)\nst.metric("All", 7)\n'),
+                ("between a control and its words", load + 'st.write("Which tree?")\nq = st.text_input("Tree", label_visibility="collapsed")\nst.metric("All", 7)\nst.table(rejected)\n',
+                 load + 'st.write("Which tree?")\nst.table(rejected)\nq = st.text_input("Tree", label_visibility="collapsed")\nst.metric("All", 7)\n'),
+                ("a unit away from its table", load + 'st.table(ready)\nst.caption(f"prices in {n}")\nst.table(rejected)\n', load + 'st.caption(f"prices in {n}")\nst.table(rejected)\nst.table(ready)\n'),
+                ("another last heading over what follows a call", load + 'def main():\n    part()\n    st.metric("All", 7)\ndef part():\n' + block(ready + rejected) + "main()\n",
+                 load + 'def main():\n    part()\n    st.metric("All", 7)\ndef part():\n' + block(rejected + ready) + "main()\n"),
+                ("another last heading over the next round", load + 'for g in ready:\n    st.metric("All", 7)\n' + block(ready + rejected), load + 'for g in ready:\n    st.metric("All", 7)\n' + block(rejected + ready)),
+                *((f"read once: {again.strip()}", load + again + "st.table(rejected)\nst.dataframe(x)\n", load + again + "st.dataframe(x)\nst.table(rejected)\n")
+                  for again in ("x, y = rejected, ready\n", "x: object = rejected\n", "x = rejected if n else ready\n")),
                 ("a value changed beside it", load + 'st.metric("All", 7)\nst.table(rejected)\n', load + 'st.table(rejected)\nst.metric("All", 8)\n')):
             with self.subTest(name):
                 self.assertNotIn(self.moved(before, after), ("seen", "page"))
 
     def test_a_section_moves_past_one_with_a_button_of_its_own(self):
         pick = 'st.button("Pick")\n'
+        whole = ["def page():\n" + "".join(f"    {line}\n" for line in part.splitlines()) + "page()\n" for part in (self.READY + self.REJECTED, self.REJECTED + self.READY)]
+        self.assertEqual(self.moved(self.LOAD + whole[0], self.LOAD + whole[1]), "seen")
         self.assertEqual(self.moved(self.LOAD + self.READY + pick + self.REJECTED, self.LOAD + self.REJECTED + self.READY + pick), "seen")
 
     def test_only_a_report_that_says_something_shows_a_move(self):
