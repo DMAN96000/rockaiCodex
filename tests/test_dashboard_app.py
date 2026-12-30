@@ -268,6 +268,19 @@ class DashboardAppTests(unittest.TestCase):
         found = [frame.proto.srcdoc for frame in self.at.get("iframe") if 'id="copy-all"' in frame.proto.srcdoc]
         return [json.loads(re.search(r"const text = (.*);\n", source)[1]) for source in found]
 
+    def test_the_copy_button_has_the_picked_text_color(self):
+        """It is a page of its own, which the other styles do not reach."""
+        def drawn():
+            return next(frame.proto.srcdoc for frame in self.at.get("iframe") if 'id="copy-all"' in frame.proto.srcdoc)
+
+        self.say(scripted.ASK)
+        plain, soft = theme.palette()["ink"], "#b4bec8"
+        self.assertIn("color: " + plain, drawn())
+        save(self.home / "appearance.json", {"preset": "rockflow", "accent": "apricot", "text": soft})
+        self.at.run()
+        self.assertIn("color: " + soft, drawn())
+        self.assertNotIn(plain, drawn())
+
     def test_copy_all_holds_the_run_and_its_bundle(self):
         self.assertEqual(self.copied(), [])  # Nothing has run yet.
         self.say(scripted.ASK)

@@ -600,7 +600,7 @@ def main():
         return kept[turn["id"]][1]
 
     def copy_frame(text, name, short=True):
-        st.components.v1.html(copy_button(text, theme.palette(look["preset"], look["accent"]), name, short),
+        st.components.v1.html(copy_button(text, theme.palette(look["preset"], look["accent"], look.get("text")), name, short),
                               height=COPY_SHORT if short else COPY_HEIGHT)
 
     def finished_task(shown):
