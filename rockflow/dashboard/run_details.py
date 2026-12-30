@@ -114,7 +114,7 @@ def _answer(record):
     if problem:
         return problem
     summary, findings, verification = V.answer_text(record)
-    lines = [summary]
+    lines = [summary, *filter(None, [V.long_note(record["run"])])]
     if findings:
         lines += ["Findings:", _list(f"{claim} ({qualification}) {', '.join(evidence)}"
                                      for _, claim, qualification, evidence, _ in findings)]

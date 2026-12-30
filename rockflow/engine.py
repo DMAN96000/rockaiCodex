@@ -901,6 +901,19 @@ class Engine:
         failed_errors = set()  # The same refusal after its correction: asking again would repeat the same call.
         # The field repair of this request: (reply, fields, whether it is the second) until asked, and the reply it began with.
         field_repair, repair_spent, unrepaired = None, False, None
+
+        def in_full(value, fields):
+            """The reply with this text, which is only too long, shown whole, or None. unrepaired is the same reply before its repairs."""
+            keep = getattr(repair, "keep", None)
+            whole = contract.in_full(value, unrepaired or value, fields) if keep else None
+            if whole is None:
+                return None
+            keep(fields)
+            names = [{key: field[key] for key in ("field", "limit", "problems", "characters") if key in field} for field in fields]
+            record.state["field_repair"] = {"role": role, "fields": names, "outcome": "kept_in_full"}
+            record.note("field_repair_kept", role=role, fields=names)
+            return whole
+
         review_mode = record.state.get("review_preset") is not None
         notes = {} if review_mode else {k: v[-6:] for k, v in read_notes(self).items() if v}
         while sum(len(json.dumps(v)) for v in notes.values()) > min(6000, memory_room // 8):
@@ -1121,18 +1134,23 @@ class Engine:
                 record.note("temporary_failure", role=role, operation="model", error=str(exc), will_retry=will_retry,
                             attempt=temporary_tries, cause=cause, **({"wait_seconds": retry_wait} if retry_wait else {}),
                             **timing)
-                if local_deadline:
+                if not will_retry and field_repair and contract.in_full(field_repair[0], unrepaired, field_repair[1]):
+                    # Only a shorter wording is missing: the finished answer is shown as it is, not lost with this call.
+                    reply, temporary_tries, planned = "", 0, None
+                    record.state.pop("retry_at", None)
+                elif local_deadline:
                     stopped = LocalDeadline(str(exc))
                     stopped.inspections = dict(completed, **{key: timing[key] for key in ("deadline_seconds",) if key in timing})
                     raise stopped from exc
-                if later:
+                elif later:
                     raise TemporaryFailure(f"{exc} The provider asked to wait until {reported['retry_at']}, so nothing was sent again. "
                                            "The work so far is kept; use Continue after that time") from exc
-                if not will_retry:
+                elif not will_retry:
                     raise
-                temporary_left -= 1
-                planned = row  # Until the request really goes out again.
-                continue
+                else:
+                    temporary_left -= 1
+                    planned = row  # Until the request really goes out again.
+                    continue
             except Exception as exc:
                 if review_call is not None:
                     review_call["result"] = "adapter error"
@@ -1159,20 +1177,10 @@ class Engine:
             continuation = {}
             repairing, field_repair = field_repair, None  # The repair call came back.
             value, repair_fields = None, None
-
-            def in_full(value, fields):
-                """The reply with this text, which is only too long, as the model first wrote it or else as it is, or None."""
-                keep = getattr(repair, "keep", None)
-                whole = next((one for one in (contract.in_full(value, unrepaired or value, fields), value)
-                              if contract.keepable(one, fields)), None) if keep else None
-                if whole is None:
-                    return None
-                keep(fields)
-                names = [{key: field[key] for key in ("field", "limit", "problems", "characters") if key in field} for field in fields]
-                record.state["field_repair"] = {"role": role, "fields": names, "outcome": "kept_in_full"}
-                record.note("field_repair_kept", role=role, fields=names)
-                return whole
-
+            if not repairing:  # A new reply: nothing of an earlier one stands for its text.
+                unrepaired = None
+                if hasattr(repair, "keep"):
+                    repair.keep(())
             try:
                 longest = getattr(model, "response_limit", 200000)
                 try:
@@ -1205,22 +1213,20 @@ class Engine:
                         if role == "review" and context.get("blocking_findings"):
                             record.state["verify_checkpoint"] = False
                         fields = repair(value) if repair is not None else None
-                        if not fields:
-                            raise
-                        short = all(field["problems"] == ["too_long"] for field in fields)
+                        short = bool(fields) and all(field["problems"] == ["too_long"] for field in fields)
                         again = bool(repairing) and not repairing[2] and short and value != repairing[0]
                         first = not repair_spent and invalid + 1 < budgets.invalid_responses
-                        if short and not ((first or again) and progress["calls_remaining"]
-                                          and left(contract.repair_request(value, fields, again)) >= 0):
+                        whole = None
+                        if repairing and not short:
+                            whole = in_full(*repairing[:2])  # The repair made it worse: the text as it was.
+                        elif short and not ((first or again) and progress["calls_remaining"]
+                                            and left(contract.repair_request(value, fields, again)) >= 0):
                             whole = in_full(value, fields)
-                            if whole is None:
-                                repair_fields = fields if again or not repair_spent else None
-                                raise
-                            value, repairing = whole, None
-                            validated = validate(value)
-                        else:
-                            repair_fields = fields if again or not repair_spent else None
+                        if whole is None:
+                            repair_fields = fields if fields and (again or not repair_spent) else None
                             raise
+                        value, repairing = whole, None
+                        validated = validate(value)
                     if repairing:
                         record.state["field_repair"]["outcome"] = "repaired"
                     # Valid, but it asks for what could still be looked up. It goes back once, as no invalid reply, and only when an
@@ -3261,7 +3267,11 @@ class Engine:
                 return None
             return fields
 
-        repair.keep = lambda fields: long.update(field["field"] for field in fields)
+        def keep(fields):
+            long.clear()
+            long.update(field["field"] for field in fields)
+
+        repair.keep = keep
 
         if (state.get("guidance_selection") or {}).get("source") == "pending":
             self._choose_guidance(record)
@@ -3629,7 +3639,7 @@ class Engine:
             if same_project and analysis["base"] != base:
                 context["note"] += " The target repository has changed since the analysis."
             if len(json.dumps(context, ensure_ascii=True)) > 60000:
-                raise Stop("Analysis is too large to include in the implementation context")
+                raise Stop("Analysis is too large to include in the implementation context. Ask for a shorter answer, then choose the option again")
             trigger = {"prior_analysis": context}
         if from_change:
             previous = self.status(from_change)

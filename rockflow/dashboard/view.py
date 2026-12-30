@@ -510,9 +510,7 @@ def answer_text(view):
 
 def long_note(run):
     """That some text of this answer is longer than usual, and is shown whole. "" otherwise."""
-    fields = ((published(run)[0] or {}).get("presentation") or {}).get("long_fields") or []
-    return ("Longer than usual: the model did not shorten " + ("one text" if len(fields) == 1 else f"{len(fields)} texts")
-            + ", so it is shown in full. Nothing was left out.") if fields else ""
+    return contract.long_note(published(run)[0])
 
 
 def open_items(view):

@@ -15,9 +15,10 @@ import unittest
 from unittest.mock import patch
 
 from rockflow import items
-from rockflow.__main__ import main
+from rockflow.__main__ import inspect_turn, main, show_turn
 from rockflow.conversation import project
 from rockflow.core import Settings, Stop, TemporaryFailure, load
+from rockflow.dashboard import run_details
 from rockflow.dashboard.view import long_note, option_actions
 from rockflow.demo import create_demo
 from rockflow.engine import Engine
@@ -140,12 +141,12 @@ class EngineRepairTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.raw = load(create_demo(self.root, "rockflow.demo:DemoModel"))
 
-    def analyze(self, *replies, repairs=(), budgets=None):
+    def analyze(self, *replies, repairs=(), budgets=None, request="Assess the save flow."):
         raw = dict(self.raw, budgets=budgets) if budgets else self.raw
         script = Scripted(*replies, repairs=repairs)
         engine = Engine(Settings.parse(raw, self.root), script.model)
         with patch.object(Engine, "pause"):
-            state = engine.analyze("Assess the save flow.")
+            state = engine.analyze(request)
         return engine, script, state
 
     def directory(self, engine, state):
@@ -393,7 +394,7 @@ class EngineRepairTests(unittest.TestCase):
                 published = items.checked(state)
                 self.assertEqual([item["description"] for item in published["items"]], [whole, "E" * 3080])
                 self.assertEqual(published["presentation"]["long_fields"], ["items[1].description", "items[2].description"])
-                self.assertIn("2 texts, so it is shown in full. Nothing was left out", long_note(state))
+                self.assertIn("2 texts are over the usual length", long_note(state))
                 # What an option permits is decided as ever, and a change is given the whole text.
                 first, second = option_actions({"run": state, "turn": {}})
                 self.assertEqual((first["button"], second["button"], second["status"]), ("Implement option 1", None, "suppressed"))
@@ -417,6 +418,55 @@ class EngineRepairTests(unittest.TestCase):
         published = items.checked(state)
         self.assertEqual((published["findings"][1]["qualification"], published["summary"]), (LONG, "Short summary."))
         self.assertEqual(published["presentation"]["long_fields"], ["findings[2].qualification"])
+
+    def test_a_later_report_never_gets_the_text_of_an_earlier_one(self):
+        """The first report is repaired, then the helper it relies on is read and a new report comes with another option."""
+        repo = Settings.parse(self.raw, self.root).repo
+        (repo / "records.py").write_text("from rows import update_row\n\ndef save_entry(register, name, username):\n    update_row(register, name, username)\n")
+        (repo / "rows.py").write_text("def update_row(register, name, username):\n    register[name] = username\n")
+        git = GitRepo(repo)
+        git.git("add", "-A")
+        git.git("commit", "-m", "Delegate the save")
+        first = report(dict(change(), description=self.over()), findings=[finding("save_entry forwards the username to update_row without checking it.")])
+        for text, outcome, limit in ((("Strip the spaces, never refuse a name. " * 90)[:3040], "kept_in_full", 3040), ("Strip the spaces.", "repaired", 17)):
+            for repairs in ([{"replacements": {"items[1].description": "Refuse it."}}], [{"replacements": {}}]):
+                with self.subTest(outcome=outcome, repairs=repairs):
+                    second = report(dict(change("Strip spaces", targets=[{"path": "rows.py", "operation": "modify", "change": "Strip the username."}]), description=text),
+                                    findings=[finding("update_row stores the username as it is.", evidence=("records.py", "rows.py"))])
+                    engine, script, state = self.analyze(first, second, repairs=repairs, request="Assess whether an update can save a blank username. Start with save_entry in records.py.")
+                    self.assertEqual(state["status"], "analyzed", state.get("error"))
+                    published = items.checked(state)
+                    self.assertEqual((published["items"][0]["title"], published["items"][0]["description"]), ("Strip spaces", text))
+                    self.assertEqual("long_fields" in published["presentation"], limit > 3000)
+
+    def test_a_repair_that_fails_in_any_way_leaves_the_whole_text(self):
+        answer = report(dict(change(), description=self.over()), discuss())
+        near = {"replacements": {"items[1].description": "D" * 3050}}
+        cases = [(f"first: {bad!r}", [{"replacements": {"items[1].description": bad}}]) for bad in ("", None, 7, "a\ud800")]
+        cases += [(f"second: {bad!r}", [near, {"replacements": {"items[1].description": bad}}]) for bad in ("", None)]
+        cases += [("no answer", [TemporaryFailure("busy")] * 6), ("no second answer", [near] + [TemporaryFailure("busy")] * 6)]
+        for name, repairs in cases:
+            with self.subTest(name):
+                engine, script, state = self.analyze(answer, repairs=repairs)
+                self.assertEqual((state["status"], state["field_repair"]["outcome"]), ("analyzed", "kept_in_full"), state.get("error"))
+                self.assertEqual(items.checked(state)["items"][0]["description"], self.over())
+
+    def test_each_text_is_the_first_wording_whenever_that_can_be_shown(self):
+        answer = report(dict(change(), title="T" * 230, description="D" * 12600), discuss())
+        engine, script, state = self.analyze(answer, repairs=[{"replacements": {"items[1].title": "U" * 220, "items[1].description": "E" * 3100}},
+                                                              {"replacements": {"items[1].title": "U" * 210, "items[1].description": "E" * 3050}}])
+        self.assertEqual(state["status"], "analyzed", state.get("error"))
+        option = items.checked(state)["items"][0]
+        self.assertEqual((option["title"], option["description"]), ("T" * 230, "E" * 3050))
+
+    def test_the_note_stands_wherever_the_answer_is_shown(self):
+        engine, script, state = self.analyze(report(dict(change(), description=self.over()), discuss()), repairs=[{"replacements": {}}])
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            show_turn(engine, state)
+            inspect_turn(engine, state)
+        self.assertEqual(printed.getvalue().count("Longer than usual: one text is over the usual length."), 2)
+        self.assertIn("Longer than usual: one text", run_details._answer({"run": state, "turn": {}}))
 
     def test_text_beside_a_wrong_field_is_never_kept(self):
         for spoil in (lambda r: r["items"][0].update(support=[9]), lambda r: r["findings"][0].update(claim="C" * 2001),

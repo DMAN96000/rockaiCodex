@@ -444,18 +444,24 @@ def provisional(value, fields):
     return copy
 
 
-def keepable(value, fields):
-    """Whether these fields are merely too long, and not by so much that the text cannot be shown whole."""
-    return all(field["problems"] == ["too_long"] and len(_at(value, field["at"])) <= LONG * field["limit"] for field in fields)
-
-
 def in_full(value, original, fields):
-    """value with each named field as the model first wrote it, when that was text that was only too long."""
-    copy, before = deepcopy(value), {field["field"]: field for field in repairable(original)}
+    """value with the whole text of each named field, which is merely too long: as the model first wrote it, or as value has it
+    when that was longer than can be shown. None when neither can be shown whole."""
+    copy = deepcopy(value)
     for field in fields:
-        if before.get(field["field"], {}).get("problems") == ["too_long"]:
-            _at(copy, field["at"][:-1])[field["at"][-1]] = _at(original, field["at"])
+        whole = next((text for text in (_at(original, field["at"]), _at(value, field["at"]))
+                      if [code for code, _ in text_problems(text, field["limit"])] == ["too_long"] and len(text) <= LONG * field["limit"]), None)
+        if whole is None:
+            return None
+        _at(copy, field["at"][:-1])[field["at"][-1]] = whole
     return copy
+
+
+def long_note(published):
+    """That some text of this answer is longer than usual, and is shown whole. "" otherwise."""
+    fields = ((published or {}).get("presentation") or {}).get("long_fields") or []
+    return ("Longer than usual: " + ("one text is" if len(fields) == 1 else f"{len(fields)} texts are")
+            + " over the usual length. RockFlow shows this in full and cut nothing.") if fields else ""
 
 
 def repair_request(value, fields, again=False):

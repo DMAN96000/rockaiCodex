@@ -14,6 +14,7 @@ from .core import Settings, Stop, load
 from .conversation import Conversation, options, project, smaller_step
 from .demo import REQUEST, create_demo
 from .guidance import summary as guidance_summary
+from .items import long_note
 
 
 def setup(path, *, require_model=True):
@@ -187,6 +188,8 @@ def show_turn(engine, result):
     if result["status"] == "analyzed":
         report = result["analysis"]
         print(report["summary"])
+        if long_note(result.get("published")):
+            print(long_note(result["published"]))
         for number, finding in enumerate(report["findings"], 1):  # Numbered as a follow-up refers to them.
             print(f"Finding {number}: {finding['claim']} [{', '.join(finding['evidence'])}] {finding['qualification']}")
         for index, recommendation in enumerate(options(report), 1):
@@ -263,6 +266,8 @@ def inspect_turn(engine, state):
     show_proof(state)
     if state.get("kind") == "analysis" and state.get("analysis"):
         print(state["analysis"]["summary"])
+        if long_note(state.get("published")):
+            print(long_note(state["published"]))
     directory = engine.status_path(state["id"]).parent
     if (directory / "candidate.diff").is_file():
         print(f"Candidate diff: {directory / 'candidate.diff'}")

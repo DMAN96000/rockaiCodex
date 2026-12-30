@@ -140,10 +140,12 @@ temporary failure of it is retried like any call. `field_repair` in `run.json` r
 The same call shortens a report's other prose that is merely too long: its summary and report-wide
 check, an item's title, description and tradeoffs, an open question. For text that is too long it gives the
 current length and a target of 80% of the limit. When the text comes back changed but still too long, it is asked
-once more with a target of 60%. After that, or when no call is left for it, the whole text as the model first wrote it is
-published, up to four times the limit: the outcome is `kept_in_full`, `presentation.long_fields` names
-the fields, and the dashboard says that the answer is longer than usual. Nothing is cut, so no requirement,
-limitation or uncertainty is missing from a later change. No claim, citation, target, blocker, required result or
+once more with a target of 60%. That is one call beyond `invalid_responses`, within the per-role and per-run call
+budgets. After that, or when a repair is unusable, unanswered or has no call left, the whole text as the model first
+wrote it is published, up to four times the limit (or its shorter wording, when only that fits). The outcome is
+`kept_in_full`, `presentation.long_fields` names the fields, and the answer says that it is longer than usual.
+Nothing is cut, so no requirement, limitation or uncertainty is missing from a later change.
+No claim, citation, target, blocker, required result or
 support is ever repaired or kept this way, and every other check stays the same. A field that is empty or not text,
 or that is longer still, stops the analysis with the precise diagnostic when its repair fails: nothing is
 published and no option can be selected. The files read are kept, so Continue asks for the answer again and starts
