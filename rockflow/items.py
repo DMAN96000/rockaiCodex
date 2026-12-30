@@ -119,15 +119,19 @@ REASONS = {
 # records it in its presentation policy, so the conversation and Details offer no Implement for it.
 # A hold ends its clause, or is followed by what to do instead ("..., just list options."): "Don't change it, but make
 # saving faster" and "Don't change the API" are change requests, not holds.
-_HOLD_END = r"\s*(?:[.!?;:]|$|,\s*(?:just|only|please|first|instead)\b)"
-_NOW = r"(?: (?:yet|for now|right now|now))?"
-HELD = re.compile(r"(?:^|[.!?;]\s*)(?:analysis[ -]only|read[ -]only assessment)\b"
+_HOLD_END = (r"[*_]*(?:\s*(?:[.!?;:]|$|,\s*(?:just|only|please|first|instead|i (?:just|only) want to (?:understand|know|see|learn))\b)"
+             r"|[ \t]*\n[ \t\n]*(?-i:[A-Z]))")
+_NOW = r"(?: at all)?(?: (?:yet|for now|right now|now))?"
+_NONE = r"(?:please,?\s+)?(?:make\s+)?no (?:code )?(?:changes|edits)"
+HELD = re.compile(r"(?:^|[.!?;]\s*|\n[ \t]*[-*•]\s+)[*_]*(?:analysis[ -]only|read[ -]only assessment)\b"
                   r"|\b(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?(?:code )?changes|modify|change|touch)"
                   r"(?: (?:it|this|that|them|these|anything|any of (?:it|them|these)|any files|any code|the code))?"
                   + _NOW + _HOLD_END +
                   r"|\bno implementation" + _NOW + r"(?:,?\s*please)?" + _HOLD_END +
-                  # "No changes, please." is a sentence of its own: "with no changes" and "no other changes" describe the change.
-                  r"|(?:^|[.!?;,\n]\s*)(?:please,?\s+)?(?:make\s+)?no (?:code )?(?:changes|edits)" + _NOW + r"(?:,?\s*please)?" + _HOLD_END, re.I)
+                  # "No changes, please." is a sentence of its own. "with no changes", "no other changes" and a line that only happens to
+                  # break before "no changes." describe the change.
+                  r"|(?:^|[.!?;]\s*|\n[ \t]*[-*•]\s+)[*_]*" + _NONE + _NOW + r"(?:,?\s*please)?" + _HOLD_END +
+                  r"|\n[ \t]*(?:(?:please,?\s+)?make\s+no (?:code )?(?:changes|edits)" + _NOW + "|" + _NONE + _NOW + r",?\s*please)" + _HOLD_END, re.I)
 # Wording that asks only for an explanation. "Make the export read-only." is a change request; "Read-only." and
 # "Just investigate the crash and fix it." are not holds of the same kind, so neither matches.
 _THEN_CHANGE = r"(?![^.!?]*\b(?:and|then)\s+(?:fix|change|implement|update|edit|modify|patch|add|remove|make)\b)"
@@ -141,6 +145,29 @@ def held(request):
     """True when the request asked for an answer and no implementation in this turn. The router (which then answers
     the request as an analysis, without intake) and the published answer's presentation policy both use this."""
     return bool(HELD.search(request or "") or DISPLAY_ONLY.search(request or ""))
+
+
+# The same in a reply to a question, where it is often a few words between others: "Yes, analysis only."
+_REPLY = re.compile(r"(?:(?:yes|yeah|no|nope|ok|okay|sure|actually|please|sorry|wait|stop|thanks|just|this is|it is|it's)\s+)*"
+                    r"(?:analysis[ -]only|read[ -]only|explain only|change nothing|leave (?:it|everything) (?:as (?:it )?is|alone)|" + _NONE +
+                    r"|no implementation|(?:do not|don’t|don't|dont) (?:edit|implement|make (?:any )?(?:code )?changes|modify|change|touch|write|code|start|do)"
+                    r"(?: (?:it|this|that|them|these|anything|any of (?:it|them|these)|any files|any code|the code))?)"
+                    + _NOW + r"(?: please)?", re.I)
+_YET = re.compile(r"\s*(?:but|except|only|other than|apart from|besides|unless|until)\b", re.I)
+WAITS = ("Your reply asks for no changes, so nothing was written and no model was asked. This change waits as it is. Reply in other words "
+         "to go on, or start your next message with --new to leave it and ask something else.")
+
+
+def reply_held(reply):
+    """held for a reply to a question. What it says between quotes is a text, not a hold."""
+    if held(reply):
+        return True
+    for sentence in re.split(r"[.!?;:\n]+", reply or ""):
+        parts = sentence.split(",")
+        for part, after in zip(parts, parts[1:] + [""]):
+            if _REPLY.fullmatch(part.strip(" \t\r*_-–—•>()")) and not _YET.match(after):
+                return True
+    return False
 
 
 # ------------------------------------------------------------------ strict validation of the model's reply
@@ -699,7 +726,7 @@ def publish(reply, scope, *, run, project, source_commit, origin=None, request="
         "turn": origin.get("turn"), "run": run, "source_commit": source_commit,
         "summary": reply["summary"], "verification": reply.get("verification", ""),
         "findings": findings, "items": items, "display": display, "open_questions": questions,
-        "presentation": {"recommended": items[0]["id"], "implementation_held": any(map(held, (request, *answers))) or bool(screenshot) or review is not None,
+        "presentation": {"recommended": items[0]["id"], "implementation_held": (held(request) or any(map(reply_held, answers))) or bool(screenshot) or review is not None,
                          **({"screenshot": True} if screenshot else {}),
                          **({"review_preset": review} if review is not None else {})},
     }

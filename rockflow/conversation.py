@@ -245,7 +245,8 @@ def route(engine, record, assessment):
     state = record.state
     # A hold counts in the request and in every reply to a question about it, before any model decides anything.
     # A request with a screenshot is read-only feedback, like an explicit hold.
-    if any(map(analysis_only, (state["message"], *(answer["answer"] for answer in state["answers"])))) or screenshots.attached(state):
+    if (analysis_only(state["message"]) or any(contract.reply_held(answer["answer"]) for answer in state["answers"])
+            or screenshots.attached(state)):
         return {"action": "analysis"}
     if state.get("confirm_example"):
         # The operator asked for this question and typed a change made only of exact calls: there is nothing for a
@@ -813,6 +814,8 @@ class Conversation:
                        "continue: and a decision goes to a stopped change whose work is still in place."
                        " Send continue alone, or revise: and "
                        "the request as it should be now."), category="selection")
+        if contract.reply_held(said):
+            raise Stop(contract.WAITS, category="selection")
         engine, run = stopped
         requested_checks.keep_examples(run, said)
         require_recoverable_evidence(run)

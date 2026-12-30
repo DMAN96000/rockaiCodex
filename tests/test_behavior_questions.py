@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from rockflow import behaviors, requested_checks
+from rockflow import behaviors, items as contract, requested_checks
 from rockflow.conversation import Conversation
 from rockflow.core import Stop, load, save
 from rockflow.dashboard import view
@@ -332,7 +332,9 @@ class AskedToSee(Asked):
         """The router answers with a change after it. No model decides about a hold."""
         ask, change = {"question": "Which total?"}, {"action": "change", "target": "shop"}
         for request in ("Rename the total argument.", "Rename the total argument. Show expected behavior first."):
-            for reply in ("Analysis only.", "Do not change anything.", "No changes, please.", "The order total. No changes, please."):
+            for reply in ("Analysis only.", "Do not change anything.", "No changes, please.", "The order total. No changes, please.",
+                          "Yes, analysis only.", "Do not change anything at all.", "**Analysis only.**", "- No changes at all, please.",
+                          "Do not change anything, I only want to understand it.", "Do not change anything\nHow is it computed?"):
                 with self.subTest(request=request, reply=reply):
                     self.routed(request, ask, change)
                     run = self.say(reply)
@@ -353,7 +355,10 @@ class AskedToSee(Asked):
             with self.subTest(words):
                 self.routed(words, {"action": "change", "target": "shop"})
                 self.assertFalse({"plan", "implement"} & {role for role, _ in self.model.asked})
-        for words in ("Rename the total argument. No other changes, please.", "Rename the total argument. No changes to page.py.",
+        for words in ("Rename the total argument. Show a banner when there are\nno changes.",
+                      "Rename the total argument. Show 'Saved, no changes.' after a save.", "Rename the total argument. In the footer, no changes.",
+                      "Rename the total argument. If the form is unchanged, no edits; otherwise save.",
+                      "Rename the total argument. No other changes, please.", "Rename the total argument. No changes to page.py.",
                       "Rename the total argument with no changes in what it returns."):
             with self.subTest(words):
                 self.routed(words, {"action": "change", "target": "shop"})
@@ -377,6 +382,38 @@ class AskedToSee(Asked):
                 self.assertEqual((after["status"], after["question"], after["answers"]), ("needs_input", "And the page?", run["answers"]))
                 self.say("Only the total.")  # The question still takes an answer.
                 self.assertGreater(len(self.model.asked), before)
+
+    def test_a_hold_in_reply_to_what_should_be_expected_plans_nothing(self):
+        run = self.say(REQUEST, Asker([FIX, SHOWN]))
+        self.assertIn("behavior_review", run)
+        before = len(self.model.asked)
+        for reply in ("Do not change anything.", "Analysis only.", "Stop, no changes please."):
+            with self.assertRaisesRegex(Stop, "waits as it is"):
+                self.say(reply)
+        self.assertEqual(len(self.model.asked), before)
+        self.assertEqual(self.ws.engine("shop").status(run["id"])["question"], run["question"])
+        self.assertIn("test_review_tree", self.say("yes"))
+
+    def test_a_hold_after_continue_starts_nothing(self):
+        self.configure(corrections=0)
+        run = self.say("Rename the total's argument.", Asker([edit("orders.py", "return sum(", "return 0 * sum(")], rows=[]))
+        while run["status"] == "needs_input":
+            run = self.say(approval(run))
+        self.assertEqual(run["status"], "blocked", run.get("error"))
+        before = len(self.model.asked)
+        with self.assertRaisesRegex(Stop, "asks for no changes"):
+            self.say("continue: Do not change anything.")
+        self.assertEqual(len(self.model.asked), before)
+
+    def test_ordinary_replies_are_no_hold(self):
+        for reply in ("The order total.", "Do not change anything, but fix the label.", "No changes to page.py.", "No other changes.", "yes", "no",
+                      "Do not change the API.", '"No changes"', "Show “No changes” there.", "The total, with no changes in what it returns.",
+                      "Do not write to the file when it is empty.", "It should start with a capital."):
+            self.assertFalse(contract.reply_held(reply), reply)
+        started = time.monotonic()
+        for words in ("please ", "*", ", ", "no changes at all ", "do not ", "\n"):
+            contract.reply_held(words * (20000 // len(words)))
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_without_such_questions_in_the_project_an_answer_stays_an_answer(self):
         self.configure(ask_about_tests=False)

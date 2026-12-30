@@ -3976,6 +3976,8 @@ class Engine:
                     raise Stop(behaviors.OTHER_QUESTION)
                 reply = pressed["said"].lower()
             pending = state.get("test_review_tree")
+            if not pending and state.get("kind") != "analysis" and contract.reply_held(reply):
+                raise Stop(contract.WAITS)  # Whatever was asked: this is no answer that a change goes on from.
             if pending:
                 approval = f"Run reviewed tests {state['id']} {pending}"
                 exact = plan_runs.bound("", state)  # Which command was shown with it, if any.
@@ -4048,10 +4050,6 @@ class Engine:
                     return state
                 scoped = True  # Nothing was clarified: the added files are checked as they are, by the same plan.
             else:
-                if state.get("kind") != "analysis" and contract.held(reply):
-                    raise Stop("Your reply asks for no changes, so nothing was written and no model was asked. This change waits "
-                               "at its question. Answer it in other words to go on, or start your next message with --new to "
-                               "leave it and ask something else.")
                 state["answers"].append({"question": state.pop("question"), "answer": reply})
             if state.get("pending_test_conflicts"):
                 conflicts = state.pop("pending_test_conflicts")
