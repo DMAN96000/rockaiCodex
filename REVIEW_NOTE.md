@@ -1,11 +1,43 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `6f5ef11d26fb4076b9c6f7dad6d4f05a5ce4d8ca`, tree `440aee57d3258816ff3f12b6d51093f884fd8151`. The code is `c38f621f710a4a3d37b180170ce9706f41caf512`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `e3ad44c2ebb9c19e6d7c17b4e18703e3ec1adefc`, tree `53470d26a24f1aca40f713e172f10b91aef4acf0`. The code is `af7fb31c3fbe2fc00a04f6b40ca419baa72a8457`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: waiting for review.** `208fe9c`, the version before, was held for one blocker (comment 8208861923), fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
-  copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
+- **Status: waiting for review.** `6f5ef11d26fb4076b9c6f7dad6d4f05a5ce4d8ca`, the version before, has a GO for a bounded, disposable Studio
+  copy only (your comment 8240508933), with both options off. That GO does not cover this version. No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `6f5ef11`: a new feature brings its own regression test
+
+This replaces `6f5ef11` as the version to review. `run_checks_after_yes` and `review_before_first_run` stay **off**. No check, approval or review is eased.
+The project owner asked for this: a project grows change by change, and each feature should leave a test that a later change can break.
+
+Part of it was there: a fix already needed a test that fails before and passes after, new test files already joined the suite with Accept, and with `ask_about_tests` the owner was already asked what a test should expect.
+A feature could still become ready with no test and without a word about it.
+
+| Before | Now | Tests |
+| --- | --- | --- |
+| Nothing asked for a test of a feature | The planner and the implementer are told to bring one, to look first at the existing tests that name the changed modules, and to assert what was asked for. Existing test files open only through the project's own settings, as before | `test_an_early_feature_that_a_later_change_breaks_is_caught_by_its_own_test`: a made-up library app grows by two features, the third breaks the first, and only the first one's own test says so |
+| A feature without a test was ready, silently | RockFlow asks for the missing test once, before the approval. It takes only new unittest modules that the project's discovery finds, that no check protects and that state the values the owner confirmed. It uses none of the corrections, and a reply that cannot be used leaves the change exactly as it was | `AskedOnce`: eleven kinds of unusable replies, a protected folder, few model calls left |
+| | The page and the terminal have a line **Regression test** with each new test in plain words, or the sentence that the change brought none. That is no new stop | `test_growing_project.py` |
+| | The reviewer says for each new test whether it would notice if the behavior broke. A test that passes on the original as well is not called a guard | the same file |
+
+**Choices.**
+
+- With `ask_about_tests` on, the missing test is asked for at the plan, so there is one question and it comes before any edit. Of the second plan only the test and its expected behavior are taken, and none of the first plan's behaviors may be missing from it.
+- A confirmed behavior still has to be checked by the test. Only when nobody could write the test RockFlow itself had asked for, the change goes on, with the line and with the approval of the exact candidate.
+- Changes of only looks, comments, docstrings, settings or prose are not asked for a test.
+
+**Review.** A reviewer without part in the work attacked this twice, with 10 findings and then 7. The main ones: the extra request could turn a ready change into a blocked one, and could end in a protected folder with no way on. All are fixed with a test that failed before, except the limits below.
+
+**Limits.**
+
+- One browser test, `tests/browser_continuity.py`, failed in the full run of this version: a click on Details right after a saved chat was opened showed no drawer. Repeated, it passed 35 of 36 times here and 35 of 36 times on
+  `6f5ef11`, where the same line failed. So it is older than this version (VERIFICATION.md lists it for earlier ones), and its cause is still open. The other seven browser scripts passed.
+- A new test that runs and does not pass, with a wrong expected value or a mistake of its own, stops the change like any failing test. It may be the feature that is wrong. Corrections and Continue work as before.
+- Whether a test would notice a break is the reviewer's judgment, not proof.
+- An existing test that already covers the feature but cannot even run on the original is not recognized. RockFlow then asks once for a test, and the line says that this change brought none.
+- A project without a visible, mandatory unittest discovery is not asked for a test.
 
 ## Since `635c89e`: ready work from a long answer, and no lighter proof for captions
 
@@ -528,8 +560,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2490 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2262 | 0 | 229 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2515 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2287 | 0 | 229 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -544,9 +576,9 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 158
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 160
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
-   purpose. It also holds the text of these files in the 21 versions before, to find what a checkout is built on. For this version it was rehearsed on
+   purpose. It also holds the text of these files in the 22 versions before, to find what a checkout is built on. For this version it was rehearsed on
    fictional checkouts of `271cc1d` and `ea0fb3f` without the public history and with one own line: both merged without a conflict, and the smoke and
    192 targeted tests passed with none skipped. A real overlap named only its file (`test_copies_of_released_versions_with_local_edits`).
 2. **The test that hung on Python 3.12 and 3.13** (`test_stopping.Places`). The lock of the shared places is now freed however a step is
