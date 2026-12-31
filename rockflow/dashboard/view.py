@@ -660,7 +660,22 @@ def evidence_lines(run):
     copy = proof_copy(run)
     if copy:
         lines.append(("Proof", copy[0], copy[1]))
+    guard = guarded_by(run)
+    if guard:
+        lines.append(("Regression test", *guard))
     return lines
+
+
+def guarded_by(run):
+    """(what the tests that came with this change check, or that none guards it; tone), or None when there is nothing to say."""
+    record = (run or {}).get("regression_tests") or {}
+    rows = record.get("tests") or []
+    said = " ".join(row["checks"].rstrip(". ") + "." for row in rows[:3]) + (f" And {len(rows) - 3} more." if len(rows) > 3 else "")
+    if record.get("unguarded"):
+        return " ".join(filter(None, (record["unguarded"], said))), "orange"
+    if rows and record.get("due") and not any(row["guards"] for row in rows):
+        said += " The review did not say whether it would notice this feature breaking."
+    return (said, None) if rows else None
 
 
 def expectation_edit(edit):

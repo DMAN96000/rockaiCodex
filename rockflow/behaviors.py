@@ -558,14 +558,36 @@ def untested(rows, repo, base, tree, cases, data=()):
                 sources[path] = bounded_parse(repo.git("cat-file", "blob", tree + ":" + path, max_stdout=300001))
             except (SyntaxError, UnicodeError, ValueError, RecursionError, MemoryError):
                 continue
-        for node in sources[path].body:
-            if isinstance(node, ast.ClassDef) and node.name == owner:
-                for function in node.body:
-                    if getattr(function, "name", "") == method:
-                        values += asserted(function, sources[path]) + _displayed(sources[path], owner + "." + method)
+        values += _stated(sources[path], owner, method)
     for path in data:
         old, new = (_examples(repo, side, path) for side in (base, tree))
         values += [row.get("expected") for row in new if isinstance(row, dict) and row not in old]
+    return _missing(wanted, values)
+
+
+def untold(rows, sources):
+    """The same for whole new test modules that are not staged yet. sources: their texts."""
+    values = []
+    for module in map(bounded_parse, sources):
+        for node in module.body:
+            if isinstance(node, ast.ClassDef):
+                for name in {getattr(part, "name", "") for part in node.body}:
+                    if name.startswith("test"):
+                        values += _stated(module, node.name, name)
+    return _missing([row for row in rows if "value" in row], values)
+
+
+def _stated(module, owner, method):
+    values = []
+    for node in module.body:
+        if isinstance(node, ast.ClassDef) and node.name == owner:
+            for function in node.body:
+                if getattr(function, "name", "") == method:
+                    values += asserted(function, module) + _displayed(module, owner + "." + method)
+    return values
+
+
+def _missing(wanted, values):
     missing = [row for row in wanted if not any(same(value, row["value"]) for value in values)]
     return "; ".join(f"no changed test asserts {json.dumps(row['value'])} for: {row['situation']}" for row in missing)
 

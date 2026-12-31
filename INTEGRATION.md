@@ -1382,6 +1382,24 @@ change what is displayed on both versions, and the result must be the same on
 both. A declared moved check is evidence about the control it operates; it never
 decides a request by itself (see the next section).
 
+### Regression tests of new features
+
+A request that adds or changes behavior, and is neither a fix (which has a stricter rule) nor a refactoring, brings its test
+(`rockflow/regression_tests.py`). This applies to projects with a mandatory, visible unittest discovery.
+
+- The planner and the implementer get `regression_tests`: look first for a test that already checks it, then add to the test file of that area
+  where `project_tests` opens it, otherwise a new file; assert the literal result. The existing tests that name the changed modules are listed.
+- A first try without one is asked for a test once. With `ask_about_tests` on, that is done while planning, so the one question about what the
+  test should expect comes before any edit; of that second plan only the new test and its behaviors are taken. A test missing from the finished
+  candidate is asked for before the approval: only new modules that discovery finds, that no check protects and that state the confirmed values are taken,
+  it uses up no correction, and a reply that cannot be used leaves the candidate as it was. It needs six model calls left in the run. With `corrections` at 0 it is not asked for. A test of the feature that then fails stops the change like any failing test.
+- The review gets `new_tests` and may return `regression_findings`: what each test checks and whether it would notice the feature breaking.
+  A missing or malformed account refuses nothing. A test that also passes on the original does not count as a guard.
+- `regression_tests` in the run record holds the result, and the page shows it as **Regression test**. A feature that brought no test, or only one
+  that would not notice, is not stopped, and the line says so. Accepted tests belong to the suite that every later change runs.
+
+Not asked for: changes of only prose, comments, docstrings, settings, styles or what `page_changes` calls the page alone, weekly repairs, reproductions, setups and requests for tests only.
+
 ### Requested controls and the project's UI probe
 
 A request that moves, places or replaces a control decides what counts as
