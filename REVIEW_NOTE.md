@@ -1,11 +1,32 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `635c89e2bb48f4fcc0bab3197f3eb940c8e929e0`, tree `c13f954196160736d3f71f82f3fd36245ea7dc37`. The code is `ceda0f7887c4d4dc8f321e7bae741a9b4009ad4d`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `6f5ef11d26fb4076b9c6f7dad6d4f05a5ce4d8ca`, tree `440aee57d3258816ff3f12b6d51093f884fd8151`. The code is `c38f621f710a4a3d37b180170ce9706f41caf512`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
 - **Status: waiting for review.** `208fe9c`, the version before, was held for one blocker (comment 8208861923), fixed here. `ea0fb3f5550f0d53035b202d4502925d9c42d9a8`, has a GO for a bounded, disposable Studio
   copy only (your comment 8149832915), with `run_checks_after_yes` off, and the owner has the steps pinned to it (comment 8150044088). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `635c89e`: ready work from a long answer, and no lighter proof for captions
+
+This replaces `635c89e` as the version to review. `run_checks_after_yes` and `review_before_first_run` stay **off**. Nothing is eased here. Both rules are stricter, and one lighter proof is taken out.
+
+| Before | Now | Tests |
+| --- | --- | --- |
+| A change that an earlier version had already made ready from an answer over a length limit could still be accepted (Dot's first finding on `635c89e`) | The preview and Accept apply the same rule as every other route, to the change and to every change it stands on. The reason is shown, and patch, branch and record stay as they are. A fresh answer within the limits, with a new change and review of its own, is the way on. What was already accepted is left alone | `test_a_ready_option_of_an_answer_over_a_limit_is_not_accepted` is Dot's case; `test_a_ready_change_an_earlier_version_made_after_an_answer_over_a_limit_is_not_accepted` also has a revision on top. Both failed before. `test_what_was_already_accepted_from_such_an_answer_stays_accepted` |
+| A caption with a number that is used only there could be moved, opened or not (second finding) | **Taken out:** the lighter proof for moving a caption with a value, into a tooltip too. Every such move needs the ordinary proof, times such as "Last refresh 10:40" included | `test_a_count_that_moves_needs_the_ordinary_proof_opened_or_not` runs Dot's case with Streamlit itself, opened and skipped, and failed before; `test_no_caption_with_a_value_moves` |
+| A line across the page (`st.divider()`) was not looked at, so a caption, a table or a control could end up in another section | **Taken out as well:** anything that crosses a line, and a line that is added, moved or removed, needs the ordinary proof | `test_nothing_crosses_a_divider` |
+
+A narrower rule, for captions that plainly show a time, was tried first. A reviewer without part in the work kept finding ways a number could pass through it, so the exception went instead of getting another patch.
+The same reviewer found that work carried into another project was still accepted, as was work whose answer is damaged or gone. Both were there before this version and are fixed: `test_an_answer_that_cannot_be_read_again_counts_only_when_its_length_was_recorded`.
+The tests in `tests/test_page_evidence.py` that moved a time into a tooltip now move a button into the sidebar. What they check is the same.
+
+**Limits.**
+
+- Moving a "Last refresh" text into a tooltip, an earlier example of a page change, is held again without a registered page check.
+- Work that an earlier version carried over from another project is held even when its answer was short, because that version did not record the length. The request has to be sent again.
+- An input, or a button whose press is not a step of its own, may still be moved past a caption with a number on the same side of a line.
+- The last limit of the section below, on work an earlier version finished from a long answer, no longer holds.
 
 ## Since `b008c93`: tests the program could find, moved tables taken out, and long answers for reading only
 
@@ -507,8 +528,8 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2485 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2258 | 0 | 228 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2490 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2262 | 0 | 229 |
 | seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
@@ -525,7 +546,7 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 158
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
-   purpose. It also holds the text of these files in the 20 versions before, to find what a checkout is built on. For this version it was rehearsed on
+   purpose. It also holds the text of these files in the 21 versions before, to find what a checkout is built on. For this version it was rehearsed on
    fictional checkouts of `271cc1d` and `ea0fb3f` without the public history and with one own line: both merged without a conflict, and the smoke and
    192 targeted tests passed with none skipped. A real overlap named only its file (`test_copies_of_released_versions_with_local_edits`).
 2. **The test that hung on Python 3.12 and 3.13** (`test_stopping.Places`). The lock of the shared places is now freed however a step is
