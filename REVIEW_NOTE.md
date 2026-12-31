@@ -1,11 +1,42 @@
 # Review note: one combined release
 
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
-- **Tested commit:** `e3ad44c2ebb9c19e6d7c17b4e18703e3ec1adefc`, tree `53470d26a24f1aca40f713e172f10b91aef4acf0`. The code is `af7fb31c3fbe2fc00a04f6b40ca419baa72a8457`; the tested commit adds only the offline helper made from it.
+- **Tested commit:** `6739ac08e84526dd28da247561c27667fc329911`, tree `fd51b8341050d7e72b74031de5b0c005fe8f5796`. The code is `b2297f7675a8c1eadef38512b2f406938f973427`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: GO for a bounded, disposable Studio trial only** (comment 8243289567), with `run_checks_after_yes` and `review_before_first_run` off. `6f5ef11d26fb4076b9c6f7dad6d4f05a5ce4d8ca`,
-  the version before, has the same GO (comment 8240508933). No GO for a
+- **Status: waiting for review.** `e3ad44c2ebb9c19e6d7c17b4e18703e3ec1adefc`, the version before, has a GO for a bounded, disposable Studio
+  trial only (comment 8243289567), with both options off, and stays the version for that trial. That GO does not cover this version. No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
+
+## Since `e3ad44c`: each project shows its state, and work in progress moves
+
+This replaces `e3ad44c` as the version to review. It changes only how the dashboard looks. No check, approval, review or record is touched, and `run_checks_after_yes` and `review_before_first_run` stay **off**.
+The project owner asked for colors in the projects menu, and for something that moves while RockFlow works.
+
+| Before | Now | Tests |
+| --- | --- | --- |
+| In the projects menu the name and the state ran together in one color | A mark, the name, and the state in smaller text at the end of the row. Green: ready to review or done. Yellow: needs you. Red: stopped or cannot start. A light ring that turns: working. An outline: nothing running, or waiting its turn. The cards, a project's title and the list beside it use the same marks | `test_every_state_has_its_mark_and_what_waits_for_the_person_comes_first`, `test_the_marks_of_real_records` |
+| "Working", or a colored dot, stood still | A larger ring turns beside the current step. It stops with the work, and stands still when the page has lost RockFlow or when the computer is set to reduced motion | `tests/browser_marks.py`: the ring goes on through refreshes with the menu open, ends with a question, and is still in both other cases |
+| (Found before publishing.) When the first record of a message arrived, the browser drew the ring anew and it jumped back once | The line above the ring has its own place, filled or not, so the ring stays the same one | `test_the_ring_goes_on_when_the_first_record_of_a_message_arrives`, for a new chat and for a follow-up. It failed before |
+
+**Choices.**
+
+- Working is not red, because red reads as broken, and not in the accent color, which can be close to yellow or red.
+- A project that works while another of its tasks waits for an answer shows yellow, and says "Needs you, working".
+- A project that works again after a stop shows the ring, not red. The new work is the answer to the stop, and red would hide that it goes on.
+- "Done" is new: the newest chat has been answered or accepted. Before, it said "Nothing running".
+
+**Review.** A reviewer without part in the work found that the ring was missing until the first record of a new chat, and stood beside the answer of the message before for up to two seconds after a follow-up. Both are fixed, with
+`test_the_ring_is_there_from_the_moment_a_message_is_sent_and_never_beside_the_last_answer`, which failed before. A long state no longer squeezes a project's name.
+
+**Limits.**
+
+- The menu is drawn with the page. When another program changes a project's records while nothing runs here, the cards follow after a few seconds and the menu with the next click. That was so before.
+- The colors are each theme's own readable ones. On light themes the yellow is a dark ocher.
+- The page can tell that the connection is gone, not that a connected server hangs.
+
+**The lost click on Details is explained.** `browser_continuity` failed about once in 36 runs. The test chose an older chat and pressed Details at once. The page still showed the newer chat, whose answer reads the same, so it pressed the
+button of the chat that was being left. When the new page arrived before the browser had sent that press, the button was gone and the press with it. Recorded twice: the button pressed belonged to the other chat. A press on the page that is shown is not lost.
+The test now waits until the chosen chat is shown and the other one is gone. What it checks is the same.
 
 ## Since `6f5ef11`: a new feature brings its own regression test
 
@@ -33,7 +64,7 @@ A feature could still become ready with no test and without a word about it.
 **Limits.**
 
 - One browser test, `tests/browser_continuity.py`, failed in the full run of this version: a click on Details right after a saved chat was opened showed no drawer. Repeated, it passed 35 of 36 times here and 35 of 36 times on
-  `6f5ef11`, where the same line failed. So it is older than this version (VERIFICATION.md lists it for earlier ones), and its cause is still open. The other seven browser scripts passed.
+  `6f5ef11`, where the same line failed. So it is older than this version (VERIFICATION.md lists it for earlier ones), and its cause is explained above. The other seven browser scripts passed.
 - A new test that runs and does not pass, with a wrong expected value or a mistake of its own, stops the change like any failing test. It may be the feature that is wrong. Corrections and Continue work as before.
 - Whether a test would notice a break is the reviewer's judgment, not proof.
 - An existing test that already covers the feature but cannot even run on the original is not recognized. RockFlow then asks once for a test, and the line says that this change brought none.
@@ -560,9 +591,9 @@ The part notes keep the results of their own versions. For this version only the
 
 | Command | Environment | Passed | Failed | Skipped |
 | --- | --- | ---: | ---: | ---: |
-| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2515 | 0 | 1 |
-| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2287 | 0 | 229 |
-| eight `tests/browser_*.py` scripts in Chromium, one failure (below) | Python 3.9.25, Git 2.25.1 | 18 | 1 | 0 |
+| every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2518 | 0 | 1 |
+| same | Python 3.13.18, Git 2.43.0, no Streamlit | 2289 | 0 | 230 |
+| nine `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 22 | 0 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
 
@@ -576,9 +607,9 @@ or `reuse_baseline`; without them the gain is modest. The suites sleep, so this 
 
 ## The two points left open on issue 1
 
-1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 160
+1. **The offline helper** `rockflow_offline_integration.py` is built from the final code of this branch, dashboard files included. Its 161
    files equal the code commit in content and mode; the review notes, the verification record, the helper and its test are left out on
-   purpose. It also holds the text of these files in the 22 versions before, to find what a checkout is built on. For this version it was rehearsed on
+   purpose. It also holds the text of these files in the 23 versions before, to find what a checkout is built on. For this version it was rehearsed on
    fictional checkouts of `271cc1d` and `ea0fb3f` without the public history and with one own line: both merged without a conflict, and the smoke and
    192 targeted tests passed with none skipped. A real overlap named only its file (`test_copies_of_released_versions_with_local_edits`).
 2. **The test that hung on Python 3.12 and 3.13** (`test_stopping.Places`). The lock of the shared places is now freed however a step is
