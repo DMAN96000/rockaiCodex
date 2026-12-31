@@ -2244,6 +2244,7 @@ def main():
                 job = (view or {}).get("job")
                 st.html(f"<h2>{escape(nav_title(job['message'] or 'Review', 160))}</h2>" if job else
                         "<h2>This project cannot start</h2>" if project["error"] else "<h2>What would you like to do?</h2>")
+                st.empty()  # The place of the header below. Without it the first record would move the ring, and start it anew.
                 if view and view["live"]:
                     at_work(shown["line"])
                 elif job:
@@ -2254,8 +2255,10 @@ def main():
                 return
             record, status = turn.get("run") or {}, view["header_status"]
             st.html(f"<h2>{escape(nav_title(turn['title'], 160))}</h2>")
+            head = st.empty()  # Always there, so that the ring below keeps its place when the header comes.
             if status["live"] or not view["live"]:  # Otherwise it is still the state of the message before.
-                header(view)
+                with head.container():
+                    header(view)
             job = view["job"]
             if view["live"]:
                 at_work(board.at_work(dict(turn, status=status), 900))

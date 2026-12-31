@@ -102,6 +102,39 @@ class MarksTest(DashboardBrowserTestCase):
             self.capture(page, "marks-board")
             browser.close()
 
+    def test_the_ring_goes_on_when_the_first_record_of_a_message_arrives(self):
+        """The panel gains a line above the ring then. A ring that is drawn anew for it visibly jumps back."""
+        start = self.hold.with_name("start")
+        with sync_playwright() as driver:
+            browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.set_default_timeout(20000)
+            page.goto(self.url)
+            start.touch()
+            ring = self.work(page)
+            for again in (False, True):
+                if again:  # The next message of the same chat. Until its record exists, the panel shows the message before.
+                    self.hold.unlink()
+                    expect(ring).to_have_count(0)
+                    self.idle(page)
+                    start.touch()
+                    self.hold.touch()
+                    box = page.locator(".st-key-composer textarea")
+                    box.fill("And now?")
+                    box.press("Enter")
+                    expect(ring).to_be_visible()
+                expect(page.locator(".st-key-task-head")).to_have_count(0)
+                page.wait_for_timeout(1000)
+                ring.evaluate("node => { node.same = true; }")
+                before = ring.evaluate(MARK)["at"]
+                start.unlink()
+                expect(page.locator(".st-key-task-head")).to_be_visible()
+                self.assertTrue(ring.evaluate("node => node.same === true"), again)
+                self.assertGreater(ring.evaluate(MARK)["at"], before)
+            self.hold.unlink()
+            expect(ring).to_have_count(0)
+            browser.close()
+
     def test_the_ring_is_still_with_reduced_motion_and_when_rockflow_is_gone(self):
         with sync_playwright() as driver:
             browser = driver.chromium.launch(executable_path=shutil.which("chromium"))
