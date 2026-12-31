@@ -279,7 +279,7 @@ class RegisteredProbe(unittest.TestCase):
         controls = {"rockflow-title", "projects", "chats", "new-chat", "settings", "reviews", "model"}
         self.assertLessEqual(controls, set(rows))
         self.assertTrue(all(isinstance(row, int) for row in rows.values()), rows)
-        offered = ["All projects", "pantry-planner Nothing running", "reading-room Nothing running", "Project notes"]
+        offered = ["All projects", "pantry-planner Done", "reading-room Nothing running", "Project notes"]
         self.assertEqual(report["actions"]["projects"], {
             "before": {"current": "pantry-planner", "offered": offered},
             "after": {"current": "reading-room", "offered": offered}})

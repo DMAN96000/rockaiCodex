@@ -34,6 +34,7 @@ class DashboardBrowserTestCase(unittest.TestCase):
         url = f"http://127.0.0.1:{port}"
         argv = streamlit_argv(script, port, "127.0.0.1")
         server = subprocess.Popen(argv, cwd=ROOT, env=dict(os.environ, ROCKFLOW_DASHBOARD_HOME=str(home), **environment))
+        self.server = server
         self.addCleanup(server.wait, 20)
         self.addCleanup(server.terminate)
         for _ in range(200):

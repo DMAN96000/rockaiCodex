@@ -259,6 +259,31 @@ class Records(Cards):
                 ([card("stopped", self.view), card("error")], "1 task stopped, 1 project cannot start")):
             self.assertEqual(board.headline(cards), said)
 
+    def test_every_state_has_its_mark_and_what_waits_for_the_person_comes_first(self):
+        def mark(state, waits=(), key=None, **status):
+            task = {"status": dict(status, key=key)} if key else None
+            return board.mark({"state": state, "task": task, "waiting": [{"state": item} for item in waits]})
+
+        self.assertEqual(set(board.MARKS), set(board.STATES))
+        for state, kind in (("error", "stopped"), ("stopped", "stopped"), ("needs", "needs"), ("ready", "done"), ("working", "working"),
+                            ("stopping", "working"), ("waiting", "idle"), ("idle", "idle")):
+            self.assertEqual(mark(state), (kind, board.STATES[state][0]))
+        self.assertEqual(mark("working", ["ready"]), ("working", "Working"))  # Only an unanswered question comes before the ring.
+        self.assertEqual(mark("working", ["ready", "needs"]), ("needs", "Needs you, working"))
+        self.assertEqual(mark("waiting", ["needs"]), ("needs", "Needs you"))
+        self.assertEqual(mark("ready", ["ready", "needs"]), ("needs", "Needs you"))
+        self.assertEqual(mark("stopped", ["needs"])[0], "stopped")
+        for key in ("answered", "accepted", "no_change"):
+            self.assertEqual(mark("idle", key=key), ("done", "Done"))
+        self.assertEqual(mark("idle", key="accepted", undone=True), ("idle", "Nothing running"))
+        self.assertEqual(mark("idle", key="stopped", abandoned=True), ("idle", "Nothing running"))
+
+    def test_the_marks_of_real_records(self):
+        self.assertEqual(board.mark(self.card())[0], {"ready": "done", "needs": "needs"}[self.card()["state"]])
+        self.assertEqual(board.mark(self.card("reading-room")), ("idle", "Nothing running"))
+        self.ws.send(self.ws.create_conversation("reading-room")["id"], "Look?")
+        self.assertEqual(board.mark(self.card("reading-room")), ("done", "Done"))
+
     def test_time_is_said_as_a_person_says_it(self):
         start = "2024-03-01T10:00:00+00:00"
         for end, said in (("2024-03-01T10:00:42+00:00", "42s"), ("2024-03-01T10:03:05+00:00", "3m 5s"),
@@ -466,6 +491,25 @@ class Pages(Page):
         accept, = self.keys("accept-open-")
         self.press(accept)
         self.assertEqual(self.at.session_state["accepting"], run["id"])
+
+    def test_the_ring_is_there_from_the_moment_a_message_is_sent_and_never_beside_the_last_answer(self):
+        """Until the first record of a message is written, the chat has no turn, or still the one before."""
+        held = patch.object(type(self.ws), "send", lambda *_, **__: self.gate.wait(60))
+        answered = self.chat("reading-room")
+        self.ws.send(answered, "Look?")
+        for key, said in ((self.chat(), "Reading your request."), (answered, "Working on your message.")):
+            self.gate.clear()
+            with held:
+                RUNNER.start(self.ws, key, "And now?")
+                self.at = type(self.at).from_file(str(Path(release.__file__).parent / "dashboard/app.py"), default_timeout=60)
+                self.at.query_params["chat"] = key
+                self.show()
+                rings = [item.proto.body for item in self.at.get("html") if "rf-now" in item.proto.body]
+                self.assertEqual(rings, [f'<p class="rf-now">{said}</p>'])
+                self.assertNotIn("Answered. It changed nothing.", self.written())
+                self.assertFalse([item.value for item in self.at.markdown if "**Answered**" in item.value])
+                self.gate.set()
+                RUNNER.wait(60)
 
     # ------------------------------------------------------------------ the board
     def test_the_board_is_the_first_page_with_one_card_for_each_project(self):

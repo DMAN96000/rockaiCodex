@@ -627,8 +627,9 @@ def main():
             st.button("Copy all for Copilot", key="copy-off", disabled=True,
                       help="Copying is offered when a task has stopped or finished." if working else "Nothing to copy yet.")
 
-    def state_words(shown):
-        return board.STATES[shown["state"]][0]
+    def marked(shown, place):
+        """Around one project's button in a list: its mark. Only the style sheet draws it, so a refresh leaves it turning."""
+        return st.container(key=f"mark-{board.mark(shown)[0]}-{place}-{shown['id']}", gap=None)
 
     def top_bar():
         with st.container(horizontal=True, key="topnav", vertical_alignment="center", gap="small"):
@@ -638,9 +639,10 @@ def main():
                     st.button("All projects", key="all-projects", width="stretch",
                               type="tertiary" if project else "secondary", on_click=open_board)
                     for item, shown in zip(projects, cards):
-                        st.button(f"{md(item['name'])}  :gray[{state_words(shown)}]", key=f"all-project-{item['id']}",
-                                  width="stretch", type="secondary" if item == project else "tertiary",
-                                  on_click=select_project, args=(item["id"],))
+                        with marked(shown, "menu"):
+                            st.button(f"{md(item['name'])}  :gray[{board.mark(shown)[1]}]", key=f"all-project-{item['id']}",
+                                      width="stretch", type="secondary" if item == project else "tertiary",
+                                      on_click=select_project, args=(item["id"],))
                     if project:
                         st.button("Project notes", key="open-notes", icon=":material/notes:", type="tertiary",
                                   on_click=open_sheet, args=("notes",))
@@ -684,7 +686,7 @@ def main():
                 model = (run.get("model_selection") or {}).get("name") or run.get("model")
                 prefix = f"**{md(model)}** · " if model else ""
                 help_text = " · ".join(md(value) for value in (model, status["label"], status["detail"]) if value)
-                st.markdown(prefix + status_line(dict(status, detail="")), help=help_text)
+                st.markdown(f"{prefix}**{status['label']}**", help=help_text)  # Without a mark: the ring below says that it works.
             else:
                 st.markdown(status_line(dict(status, detail="")) + f" · :gray[Model: {md(V.model_used(turn))}]")
 
@@ -1994,8 +1996,8 @@ def main():
             f'<span class="rf-part-word">{board.PART_WORDS[state]}</span></li>' for part, state in states) + "</ol>")
 
     def state_chip(shown):
-        words, tone = board.STATES[shown["state"]]
-        return f'<span class="rf-state rf-tone-{tone}">{escape(words)}</span>'
+        kind, words = board.mark(shown)
+        return f'<span class="rf-state rf-is-{kind}">{escape(words)}</span>'
 
     def project_card(item, shown):
         task = shown["task"]
@@ -2223,6 +2225,11 @@ def main():
             S["panel_patch"] = (stamp, ws.candidate_patch(project["id"], record["id"]))
         return S["panel_patch"][1]
 
+    def at_work(line):
+        """The ring that turns while RockFlow works, and the step beside it. The ring stays as it is while the step changes."""
+        with st.container(key="mark-working-now", gap=None):
+            st.html(f'<p class="rf-now">{escape(line)}</p>')
+
     def task_panel(view, shown):
         """The large panel: the chat's latest task, how far it is, and what can be done with it now."""
         turn = view["turns"][-1] if view and view["turns"] else None
@@ -2237,7 +2244,9 @@ def main():
                 job = (view or {}).get("job")
                 st.html(f"<h2>{escape(nav_title(job['message'] or 'Review', 160))}</h2>" if job else
                         "<h2>This project cannot start</h2>" if project["error"] else "<h2>What would you like to do?</h2>")
-                if job:
+                if view and view["live"]:
+                    at_work(shown["line"])
+                elif job:
                     st.html(f'<p class="rf-line">{escape(shown["line"])}</p>')
                 else:
                     st.markdown("You can work here again once that is put right." if project["error"] else
@@ -2245,9 +2254,11 @@ def main():
                 return
             record, status = turn.get("run") or {}, view["header_status"]
             st.html(f"<h2>{escape(nav_title(turn['title'], 160))}</h2>")
-            header(view)
+            if status["live"] or not view["live"]:  # Otherwise it is still the state of the message before.
+                header(view)
             job = view["job"]
             if view["live"]:
+                at_work(board.at_work(dict(turn, status=status), 900))
                 st.html(f'<p class="rf-time">Time so far: {escape(board.elapsed(job["started"]))}</p>')
             elif turn["run_directory"]:
                 spent = time_spent(turn["run_directory"], record.get("base"))
@@ -2258,7 +2269,7 @@ def main():
                 progress_bar(states)
             stopping = bool(job and job.get("stopping"))
             asks = status["key"] == "needs_answer" and not (view["live"] or trashed)
-            if not asks or status.get("approval"):  # A question is shown whole below instead.
+            if not view["live"] and (not asks or status.get("approval")):  # A question is shown whole below instead.
                 st.html(f'<p class="rf-line">'
                         f'{escape(board.explanation(dict(turn, status=status), project["base"] or "", 900))}</p>')
             if asks:
@@ -2348,11 +2359,10 @@ def main():
         with st.container(key="others-panel", gap="small"):
             st.html("<h2>Other projects</h2>")
             for item, found in others:
-                tone = {"accent": "blue", "attn": "orange", "ok": "green", "stop": "red"}.get(board.STATES[found["state"]][1], "gray")
-                st.button(f"**{md(item['name'])}**  \n:{tone}[{state_words(found)}]", key=f"other-project-{item['id']}",
-                          icon=":material/folder:", width="stretch",
-                          on_click=open_task if found["conversation"] else select_project,
-                          args=(item["id"], found["conversation"]) if found["conversation"] else (item["id"],))
+                with marked(found, "side"):
+                    st.button(f"**{md(item['name'])}**  \n:gray[{board.mark(found)[1]}]", key=f"other-project-{item['id']}",
+                              width="stretch", on_click=open_task if found["conversation"] else select_project,
+                              args=(item["id"], found["conversation"]) if found["conversation"] else (item["id"],))
 
     def project_page():
         def body(first):

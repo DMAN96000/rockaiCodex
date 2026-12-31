@@ -208,8 +208,9 @@ body:not([data-rf-writing]) .st-key-message [data-testid="stChatInputSubmitButto
 .st-key-cards > * { width: auto; min-width: 0; height: 100%; }
 [class*="st-key-card-"]:not([class*="st-key-card-row-"]) { height: 100%; }
 [class*="st-key-card-"]:not([class*="st-key-card-row-"]) > :last-child { margin-top: auto; }
-.rf-card-head { display: flex; align-items: center; gap: 10px; }
-.rf-card-head h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* A long name keeps its width: the state then goes to a line of its own. */
+.rf-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.rf-card-head h2 { flex: 1 1 45%; min-width: 0; overflow-wrap: anywhere; }
 .rf-folder { flex: none; width: 22px; height: 22px; background: var(--rf-accent);
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8z'/%3E%3C/svg%3E") center / contain no-repeat; }
 .rf-task { margin: 10px 0 0; font-size: 1.03rem; font-weight: 600; line-height: 1.4; color: var(--rf-ink); }
@@ -221,9 +222,32 @@ body:not([data-rf-writing]) .st-key-message [data-testid="stChatInputSubmitButto
 /* A state in words, in its own color. */
 .rf-state { flex: none; display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 999px;
   font-size: .86rem; font-weight: 600; white-space: nowrap; color: var(--tone); background: var(--rf-paper); border: 1px solid var(--rf-rule); }
-.rf-state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); }
-.rf-tone-ok { --tone: var(--rf-ok); } .rf-tone-attn { --tone: var(--rf-attn); } .rf-tone-stop { --tone: var(--rf-stop); }
-.rf-tone-accent { --tone: var(--rf-accent); } .rf-tone-ink2 { --tone: var(--rf-ink2); }
+/* The mark of a project before its name: a dot in the color of its state, an outline while nothing runs, a ring that turns while it works. */
+:is(.rf-state, [class*="st-key-mark-"] button, .st-key-mark-working-now)::before { content: ""; flex: none; box-sizing: border-box;
+  width: 12px; height: 12px; margin: 0 1.5px; border-radius: 50%; background: var(--tone); }
+:is(.rf-is-needs, [class*="st-key-mark-needs-"]) { --tone: var(--rf-attn); }
+:is(.rf-is-stopped, [class*="st-key-mark-stopped-"]) { --tone: var(--rf-stop); }
+:is(.rf-is-done, [class*="st-key-mark-done-"]) { --tone: var(--rf-ok); }
+:is(.rf-is-working, [class*="st-key-mark-working-"]) { --tone: var(--rf-ink); }
+:is(.rf-is-idle, [class*="st-key-mark-idle-"]) { --tone: var(--rf-ink2); }
+:is(.rf-is-idle, [class*="st-key-mark-idle-"] button)::before { background: none; border: 1.5px solid var(--rf-ink3); }
+:is(.rf-is-working, [class*="st-key-mark-working-"] button, .st-key-mark-working-now)::before { width: 15px; height: 15px; margin: 0; background: none;
+  border: 2.5px solid color-mix(in srgb, var(--tone) 28%, transparent); border-top-color: var(--tone); border-right-color: var(--tone); }
+@media (prefers-reduced-motion: no-preference) {
+  :is(.rf-is-working, [class*="st-key-mark-working-"] button, .st-key-mark-working-now)::before { animation: rf-turn 1.1s linear infinite paused; }
+  /* Only while the page hears from RockFlow. When the server is gone, nothing here may look as if it still worked. */
+  body:has([data-testid="stApp"][data-test-connection-state="CONNECTED"]) :is(.rf-is-working, [class*="st-key-mark-working-"] button,
+    .st-key-mark-working-now)::before { animation-play-state: running; }
+  @keyframes rf-turn { to { transform: rotate(360deg); } }
+}
+.st-key-mark-working-now { flex-direction: row; align-items: center; gap: 12px; }
+.stApp .st-key-mark-working-now::before { width: 24px; height: 24px; border-width: 3px; }
+.rf-now { margin: 0; font-size: 1.05rem; font-weight: 600; line-height: 1.4; color: var(--rf-ink); }
+/* In a list the name comes first and its state after it, smaller and at the end of the row. */
+[class*="st-key-mark-"] button { gap: 12px; }
+[data-testid="stPopoverBody"] [class*="st-key-mark-"] button > div { flex: 1; min-width: 0; }
+[data-testid="stPopoverBody"] [class*="st-key-mark-"] button p { display: flex; align-items: baseline; gap: 20px; width: 100%; text-align: left; }
+[data-testid="stPopoverBody"] [class*="st-key-mark-"] button p > span { margin-left: auto; font-size: .86rem; white-space: nowrap; }
 
 /* The five parts of a change, in order. */
 .rf-progress { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; list-style: none; margin: 4px 0; padding: 0; }

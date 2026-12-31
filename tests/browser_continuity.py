@@ -25,6 +25,7 @@ class ContinuingAnswerBrowserTest(DashboardBrowserTestCase):
             example.prepare(runner, log, example.FIRST)
             ws.send(legacy_chat, example.FIRST)
             legacy_record, legacy_bytes = example.legacy(ws, legacy_chat)
+            legacy_turn = ws.view(legacy_chat)["turns"][-1]["id"]
             url = self.start_dashboard(ws.home)
 
             with sync_playwright() as driver:
@@ -58,6 +59,10 @@ class ContinuingAnswerBrowserTest(DashboardBrowserTestCase):
                         # A legacy reply is viewed from its existing bytes.
                         page.get_by_role("button", name="Chats").click()
                         page.locator(f".st-key-conv-{legacy_chat} button").click()
+                        if not baseline:
+                            # Until then the page still shows the newer chat, whose answer reads the same, or both for a moment.
+                            page.locator(f".st-key-answer-details-{legacy_turn}").wait_for()
+                            expect(page.locator('[class*="st-key-analysis-summary-"]').filter(has_text=example.ORIGINAL)).to_have_count(1)
                         details(example.ORIGINAL)
                         expect(panel.get_by_text(example.UNIQUE, exact=False)).to_be_visible()
                         expect(panel.get_by_role("button", name="Implement option 2")).to_have_count(0)

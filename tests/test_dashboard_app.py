@@ -117,8 +117,8 @@ class DashboardAppTests(unittest.TestCase):
     def header(self):
         """The panel's status line and the sentence below it that says what is happening."""
         heads = self.keyed("task-head")
-        line = next((m.value for h in heads for m in self.blocks(h) if m.type == "markdown" and "●" in m.value), "")
-        said = [b.proto.body for p in self.keyed("task-panel") for b in self.blocks(p) if b.type == "html" and "rf-line" in b.proto.body]
+        line = next((m.value for h in heads for m in self.blocks(h) if m.type == "markdown"), "")
+        said = [b.proto.body for p in self.keyed("task-panel") for b in self.blocks(p) if b.type == "html" and re.search("rf-(line|now)", b.proto.body)]
         return "\n".join([line, *(html.unescape(re.sub(r"<[^>]+>", "", body)) for body in said)]) if line else ""
 
     def blocks(self, node=None):

@@ -23,6 +23,9 @@ FINISHED = 6
 STATES = {"error": ("Cannot start", "stop"), "working": ("Working", "accent"), "waiting": ("Waiting its turn", "ink2"),
           "stopping": ("Stopping", "attn"), "needs": ("Needs you", "attn"), "ready": ("Ready to review", "ok"),
           "stopped": ("Stopped", "stop"), "idle": ("Nothing running", "ink2")}
+# How a project's state is marked in every list: the color and the shape. The words always stand beside it.
+MARKS = {"error": "stopped", "working": "working", "waiting": "idle", "stopping": "working", "needs": "needs", "ready": "done",
+         "stopped": "stopped", "idle": "idle"}
 CHECK_WORDS = {"pass": "Done", "warn": "Done, with a note", "fail": "Failed", "todo": "Not run yet", "none": "Not needed"}
 
 
@@ -242,6 +245,13 @@ def explanation(view, target="", limit=240):
     return V.clip(status["detail"], limit)
 
 
+def at_work(task, limit=240):
+    """The step of a running task. Until its first record is written, the chat's last turn is still the one before, or none."""
+    if not task:
+        return "Reading your request."
+    return explanation(task, limit=limit) if task["status"].get("live") else "Working on your message."
+
+
 # The parts of a project's settings that must be there, as the person knows them.
 NEEDED = {"repo": "where its code is", "storage": "where RockFlow keeps its work", "base": "which branch to start from",
           "write": "which files may be changed", "checks": "which checks to run"}
@@ -424,7 +434,7 @@ class Reader:
                         job=job, conversation=job["conversation"], task=task,
                         line="It starts when another project finishes, while RockFlow stays open." if job["waiting"] else
                         "Stopping. The step under way ends first." if job.get("stopping") else
-                        explanation(task) if task else "Reading your request.")
+                        at_work(task))
             return card
         # A message that stopped before anything was recorded has only the runner's word for it.
         failed = next(((conversation, error) for conversation, latest, _, error in found if error and (
@@ -477,6 +487,17 @@ def project_state(task):
     if status["key"] == "stopped" and not status.get("abandoned"):
         return "stopped"
     return "idle"
+
+
+def mark(card):
+    """(mark, words) of a project: needs, stopped, working, done or idle. What waits for the person's answer comes before work that goes on."""
+    state = card["state"]
+    if state in ("working", "waiting", "stopping", "ready") and any(row["state"] == "needs" for row in card["waiting"]):
+        return "needs", "Needs you, working" if state == "working" else "Needs you"
+    status = (card["task"] or {}).get("status") or {}
+    if state == "idle" and status.get("key") in ("answered", "accepted", "no_change") and not status.get("undone"):
+        return "done", "Done"
+    return MARKS[state], STATES[state][0]
 
 
 def headline(cards):
