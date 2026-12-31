@@ -2927,13 +2927,28 @@ class Engine:
     def _within_limits(self, prior):
         """Stops work from an answer over a length limit, by what was saved of it and as this project recorded it: an earlier
         version started such work."""
+        if not prior:
+            return
         contract.within_limits(prior)
         try:
-            published = self.recorded_run(prior["run_id"]).get("published") if prior else None
-        except (Stop, OSError, ValueError, LookupError, TypeError):
-            published = None  # Another project's answer, or one no longer there.
+            answer = self.recorded_run(prior["run_id"])
+            published = answer.get("published")
+            known = published is None or isinstance(published, dict)
+            if known and not contract.overlength(published):
+                self.completed_analysis(answer)  # A damaged one does not say how long it was.
+        except (Stop, OSError, ValueError, LookupError, TypeError, AttributeError):
+            published, known = None, False  # Another project's answer, or one no longer there or damaged.
         if contract.overlength(published):
             raise Stop(contract.WORK_TOO_LONG, category="unsupported")
+        if not known and prior.get("within_limits") is not True:
+            raise Stop(contract.UNKNOWN_LENGTH, category="unsupported")
+
+    def _accept_within_limits(self, trigger):
+        """The same for a change that an earlier version already made ready: it and what stands on it are not accepted."""
+        try:
+            self._within_limits(trigger.get("prior_analysis"))
+        except Stop as exc:
+            raise Stop(str(exc) + " Its patch, branch and record stay as they are.", category="unsupported") from exc
 
     def _usable(self, prior):
         """The targets of the option a candidate saved (see items.check_selected), when work may still go on from its answer."""
@@ -3400,6 +3415,7 @@ class Engine:
         permitted = {state["base"]}
         items = {item["test"]: item for item in ui_observations.pending_items(state)}
         previous = state.get("trigger") or {}
+        self._accept_within_limits(previous)
         while previous.get("prior_change"):
             parent = self.status(previous["prior_change"]["id"])
             self._check_proof_policy(parent)
@@ -3408,6 +3424,7 @@ class Engine:
             for item in ui_observations.pending_items(parent):
                 items.setdefault(item["test"], dict(item, earlier=parent["id"]))
             previous = parent.get("trigger") or {}
+            self._accept_within_limits(previous)
         if not items:
             return permitted, None
         owed = dict(status="needed", items=list(items.values()), tree=state.get("candidate_tree"),
@@ -3599,7 +3616,7 @@ class Engine:
                 "run_id": analysis["id"], "source_repo": str(source.cfg.repo),
                 "source_commit": analysis["base"], "request": analysis["request"],
                 "answers": analysis.get("answers", []),
-                "findings": findings,
+                "findings": findings, "within_limits": True,  # Measured above, for when the answer cannot be read any more.
                 "note": "Prior model analysis based on source inspection. Reinspect and verify applicability.",
             }
             if analysis.get("local_references"):
@@ -4823,7 +4840,8 @@ class Engine:
         if "prior_change" in trigger:
             shared["prior_change"] = trigger["prior_change"]
         if "prior_analysis" in trigger:
-            shared["prior_analysis"] = trigger["prior_analysis"]
+            # That its lengths were measured is for the record alone.
+            shared["prior_analysis"] = {key: value for key, value in trigger["prior_analysis"].items() if key != "within_limits"}
         stated_examples = requested_checks.direct_examples(state)
         literal_request = stated_examples if requested_checks.answers_keep_examples(state) else []
         self.expectation_paths, pinned = set(), None

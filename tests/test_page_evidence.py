@@ -1,7 +1,6 @@
 """A page change in a project with no registered UI check.
 
-The fictional orchard's page shows when its trees were last checked. The request moves that text into the Refresh button's
-tooltip. RockFlow has the change bring its own check of the page, runs it on both versions, and the independent review
+The request moves the Refresh button of a fictional orchard's page into the sidebar. RockFlow has the change bring its own check of the page, runs it on both versions, and the independent review
 confirms it. Where the page cannot be opened, passing tests and the review are enough for what a person sees and
 clicks, and never for logic (the project owner's decision, see REVIEW_NOTE.md). Model replies are scripted; Git, the
 test runs, approvals and acceptance are real.
@@ -14,7 +13,7 @@ from unittest.mock import patch
 from rockflow import page_changes
 from rockflow.core import Stop, load, save
 
-from test_layout_and_additive import ADDED, Board, DRIVER, EXISTING, Model, added, approval, edit
+from test_layout_and_additive import ADDED, Board, DRIVER, EXISTING, Model, SOURCE, added, approval, edit
 
 STUB = '''"""A stand-in for the few Streamlit calls the orchard page makes."""
 shown = []
@@ -35,6 +34,13 @@ def table(rows):
 def button(label, key=None, help=""):
     shown.append(("button", label, help))
     return False
+
+
+class sidebar:
+    @staticmethod
+    def button(label, key=None):
+        shown.append(("button", label, "in the sidebar"))
+        return False
 '''
 APP = '''"""The page of a fictional orchard."""
 import streamlit as st
@@ -51,11 +57,10 @@ def page(trees, checked, reload):
     st.caption(f"Last refresh {checked}")
     st.table(ripe(trees))
 '''
-MOVED = APP.replace('    st.caption(f"Last refresh {checked}")\n', "").replace(
-    'key="refresh")', 'key="refresh", help=f"Last refresh {checked}")')
+MOVED = APP.replace("st.button(", "st.sidebar.button(")
 # The same move, with a change to which trees are counted as ripe hidden beside it.
 MIXED = MOVED.replace('if tree["ripe"]]', 'if not tree["ripe"]]')
-REQUEST = "Move the last refresh text into the Refresh button's tooltip."
+REQUEST = "Move the Refresh button into the sidebar."
 DATA = "tests/fixtures/orchard_page.json"
 TESTS = '''import unittest
 
@@ -80,8 +85,8 @@ import streamlit
 
 DATA = {"trees": [{"ripe": True}], "checked": "10:40"}
 ROCKFLOW_UI_OBSERVATIONS = {"Tooltip.test_the_tooltip": {
-    "fixture": "tests/test_export.py", "control": "last refresh text",
-    "action": "read the tooltip of the Refresh button", "expected": "Last refresh 10:40"}}
+    "fixture": "tests/test_export.py", "control": "Refresh button",
+    "action": "find it on the page", "expected": "in the sidebar"}}
 
 
 def report(value):
@@ -96,13 +101,13 @@ class Tooltip(unittest.TestCase):
         board.page(data["trees"], data["checked"], None)
         shown = next(tip for kind, label, tip in streamlit.shown if label == "Refresh")
         report(shown)
-        self.assertEqual(shown, "Last refresh 10:40")
+        self.assertEqual(shown, "in the sidebar")
 '''
 SKIPPED = CHECK.replace("class Tooltip", '@unittest.skip("no page driver on this host")\nclass Tooltip')
 # Observes the title, which never changes, instead of the tooltip.
 WRONG = CHECK.replace("tip for kind, label, tip in streamlit.shown if label", "label for kind, label, tip in streamlit.shown if kind").replace(
-    '== "Refresh"', '== "title"').replace('"expected": "Last refresh 10:40"', '"expected": "Orchard"').replace(
-    'shown, "Last refresh 10:40"', 'shown, "Orchard"')
+    '== "Refresh"', '== "title"').replace('"expected": "in the sidebar"', '"expected": "Orchard"').replace(
+    'shown, "in the sidebar"', 'shown, "Orchard"')
 ORDINARY = '''import unittest
 
 import board
@@ -113,7 +118,7 @@ class Tip(unittest.TestCase):
     def test_the_tip(self):
         streamlit.shown.clear()
         board.page([], "10:40", None)
-        self.assertIn(("button", "Refresh", "Last refresh 10:40"), streamlit.shown)
+        self.assertIn(("button", "Refresh", "in the sidebar"), streamlit.shown)
 '''
 RIPE_TEST = '''import unittest
 
@@ -125,7 +130,7 @@ class Ripe(unittest.TestCase):
         self.assertEqual(board.ripe([{"ripe": True}, {"ripe": False}]), [{"ripe": False}])
 '''
 FIXTURE_FILE = dict(path=DATA, old="", new=json.dumps({"trees": [{"ripe": True}], "checked": "10:40"}) + "\n")  # Not for a page change.
-STEPS = [dict(do="Hover over Refresh", expect="Last refresh and the time appear"),
+STEPS = [dict(do="Open the page", expect="Refresh stands in the sidebar"),
          dict(do="Click Refresh", expect="the page reloads as before")]
 
 
@@ -140,7 +145,7 @@ class Reviewed(Model):
         reply = super().complete(role, system, ctx)
         if role == "review" and "page_change" in ctx and self.findings is not None:
             reply["page_findings"] = dict(dict(shows_request=True, page_only=True, steps=STEPS, evidence=(
-                "The caption moved into help= of Refresh and nothing else changed.")), **self.findings)
+                "Refresh is now drawn in the sidebar and nothing else changed.")), **self.findings)
         if role == "review" and "request_tests" in ctx:
             reply["request_findings"] = [dict(test=name, shows_request=True, evidence="It asserts exactly what the request asks for.")
                                          for name in ctx["request_tests"]["tests"]]
@@ -200,7 +205,7 @@ class PageChange(Board):
                 proof = run["proof_of_fix"]
                 self.assertEqual((run["status"], proof["status"]), ("ready", page_changes.NOT_OPENED), run.get("error"))
                 self.assertIn("RockFlow did not open the page", proof["reason"])
-                self.assertEqual(proof["page_change"]["steps"][0], "Hover over Refresh. Expect: Last refresh and the time appear")
+                self.assertEqual(proof["page_change"]["steps"][0], "Open the page. Expect: Refresh stands in the sidebar")
                 self.assertTrue(self.ws.acceptance("board", run["id"])["eligible"], self.ws.acceptance("board", run["id"]))
                 self.assertIn("try it yourself", self.ws.view(self.chat)["turns"][-1]["status"]["detail"])
         self.assert_accepted(run, MOVED)
@@ -228,8 +233,8 @@ class PageChange(Board):
     def test_the_title_changes_when_a_check_opened_both_versions(self):
         renamed = APP.replace('"Orchard"', '"Our orchard"')
         check = CHECK.replace("tip for kind, label, tip in streamlit.shown if label", "label for kind, label, tip in streamlit.shown if kind").replace(
-            '== "Refresh"', '== "title"').replace("Last refresh 10:40", "Our orchard").replace("last refresh text", "page title").replace(
-            "read the tooltip of the Refresh button", "read the page title")
+            '== "Refresh"', '== "title"').replace("in the sidebar", "Our orchard").replace("Refresh button", "page title").replace(
+            "find it on the page", "read the page title")
         plain = TESTS.replace('("title", "Orchard", "")', '("title", board_title(), "")') + "\n\ndef board_title():\n    return streamlit.shown[0][1]\n"
         self.files = dict(self.files, **{EXISTING: plain})
         for made, status in ((check, "ui_behavior_demonstrated"), (check.replace("class Tooltip", '@unittest.skip("no page here")\nclass Tooltip'), None)):
@@ -268,7 +273,7 @@ class PageChange(Board):
         """The check opens the original's page. On the candidate it says it cannot, which may be the candidate's doing."""
         for sign in ("in", "not in"):
             with self.subTest(sign):
-                skipped = CHECK.replace("        data = DATA", '        if "help=" ' + sign + ' Path(board.__file__).read_text():\n'
+                skipped = CHECK.replace("        data = DATA", '        if "sidebar" ' + sign + ' Path(board.__file__).read_text():\n'
                                         '            self.skipTest("the page did not open")\n        data = DATA', 1)
                 self.held(self.ask([edit(APP, MOVED), added(skipped)], []))
 
@@ -595,8 +600,7 @@ if st.button("Refresh", key="refresh"):
 st.caption(f"Last refresh {checked}")
 st.table(trees)
 '''
-SCRIPT_MOVED = SCRIPT.replace('st.caption(f"Last refresh {checked}")\n', "").replace(
-    'key="refresh")', 'key="refresh", help=f"Last refresh {checked}")')
+SCRIPT_MOVED = SCRIPT.replace("st.button(", "st.sidebar.button(")
 STORE = '''def load():
     raise RuntimeError("the real records were read")
 
@@ -616,7 +620,7 @@ SCRIPT_CHECK = CHECK.replace("import board\nimport streamlit\n", "from streamlit
                 store, "checked_at", return_value=data["checked"]):
             page = AppTest.from_file(str(Path("board.py").resolve()), default_timeout=30).run()
         self.assertFalse(page.exception)
-        shown = page.button(key="refresh").help
+        shown = "in the sidebar" if page.sidebar.button else ""
 ''')
 
 
@@ -631,9 +635,42 @@ class RealStreamlit(PageChange):
         run = self.ask([edit(SCRIPT, SCRIPT_MOVED), added(SCRIPT_CHECK)])
         self.assertIn("proof_of_fix", run, run.get("error"))
         row, = run["proof_of_fix"]["ui_behavior"]["observations"].values()
-        self.assertEqual((row["baseline"]["displayed"], row["candidate"]["displayed"]), ("", "Last refresh 10:40"))
+        self.assertEqual((row["baseline"]["displayed"], row["candidate"]["displayed"]), ("", "in the sidebar"))
         self.assertEqual(run["proof_of_fix"]["reason_code"], "ui_check_reviewed")
         self.assert_accepted(run, SCRIPT_MOVED)
+
+    def test_a_count_that_moves_needs_the_ordinary_proof_opened_or_not(self):
+        """The count is used in this caption alone, and the words beside it would let anybody read it. It is held all the same."""
+        page = SCRIPT.replace("trees = store.load()", "trees, rejected = store.load()").replace(
+            'st.table(trees)\n', 'st.metric("All", trees)\nst.caption(f"{rejected} rejected trees")\n')
+        moved = page.replace('st.metric("All", trees)\nst.caption(f"{rejected} rejected trees")\n', 'st.caption(f"{rejected} rejected trees")\nst.metric("All", trees)\n')
+        self.assertNotEqual(page, moved)
+        opened = '''from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+from streamlit.testing.v1 import AppTest
+
+import store
+
+
+class Order(unittest.TestCase):
+    def test_the_count_stands_first(self):
+        with patch.object(store, "load", return_value=(2, 0)), patch.object(store, "checked_at", return_value="10:40"):
+            page = AppTest.from_file(str(Path("board.py").resolve()), default_timeout=30).run()
+        kinds = [part.type for part in page.main if part.type in ("metric", "caption")]
+        self.assertEqual(kinds[-2:], ["caption", "metric"])
+'''
+        unopened = opened.replace("    def test_the_count", '    @unittest.skip("no page driver on this host")\n    def test_the_count')
+        for check in (opened, unopened):
+            with self.subTest(skipped=check is unopened):
+                self.setUp()
+                (self.repo.root / SOURCE).write_text(page)
+                self.repo.git("commit", "-qam", "Show how many trees were rejected")
+                self.base = self.repo.head("main")
+                run = self.ask([edit(page, moved), added(check)], [], request="Show the rejected trees caption above the All metric.")
+                self.assertFalse(self.ws.acceptance("board", run["id"])["eligible"], run.get("proof_of_fix"))
+                self.assertEqual(self.repo.head("main"), self.base)
 
 
 for _name in [name for name in dir(PageChange) if name.startswith("test_")]:

@@ -144,7 +144,9 @@ once more with a target of 60%. That is one call beyond `invalid_responses`, wit
 budgets. After that, or when a repair is unusable, has no call left or gets no answer (a temporary failure, a rate limit
 or an unavailable model), the whole text as the model first
 wrote it is published, up to four times the limit (or its shorter wording, when only that fits). The outcome is
-`kept_in_full`, `presentation.long_fields` names the fields, and `contract_validation.status` is `over_length`. The limits, and the four times, are RockFlow's own.
+`kept_in_full`, `presentation.long_fields` names the fields, and `contract_validation.status` is `over_length`. The limits, and the four times, are RockFlow's own. A change that an earlier
+version already made ready from such an answer, or on top of one, is not accepted either: `acceptance_status` says why, and its patch, branch and record stay. What was already accepted is left alone.
+A change records that its answer was measured (`prior_analysis.within_limits`). Without that, an answer that is gone, damaged or another project's holds the work too.
 Such an answer is there to be read: nothing of it is cut, its changes are `suppressed` (`text_too_long`), and no option, typed message,
 button, hand-off to another project, retry or resume starts a change from it. The length is measured on the published text, so an answer that an earlier version
 recorded as eligible is held too. The answer says so and what comes next: `refresh` asks again for one within the limits.
@@ -1497,9 +1499,7 @@ that uses Streamlit directly, and every step of its program must be the same, in
 
 - a button's name, tooltip, icon or emphasis, unless it takes the name or a word of another control;
 - the place of a button, or of an input whose name tells it apart, under the same words (a button also under none), and not into, out of or
-  within a column that shows something of its own;
-- the place of a caption that says itself what its value is (`f"Last refresh {time}"`), likewise, or into a button's tooltip, but never past
-  a step that ends the page early, calls something that could, or may change a value kept between visits;
+  within a column that shows something of its own, or across a line (`st.divider()`);
 - new columns and containers for these;
 - in a style sheet, other plain values of `color`, `background-color`, `font-weight`, `font-family`, `padding` and `border`. Colours are
   compared as `#rrggbb` whatever their spelling. Text that had a contrast of 3:1 with its background must keep it, and other text must not
@@ -1520,7 +1520,7 @@ modules are therefore read, and the new test counts only when none of them could
 A project's own tests are left out, unless the program loads one: then it is read as part of the program, and so is what it loads. A module in
 `pages/` is always part of it. The same holds at acceptance. A name put together only while the program runs, a listing made inside another library, or a program that is not Python, is not seen.
 
-A table that stands elsewhere is logic in this version, whatever a check reports about it, and so is a caption with a value but for the case above.
+A table that stands elsewhere is logic in this version, whatever a check reports about it, and so is a caption with any value, a time among them, also when the value is used only there: nothing in the source tells a number from a text. Lines that divide the page stay as they are, and nothing crosses one.
 
 Everything else is logic, and so is whatever RockFlow cannot read: any value, message or words, where they stand and when they show.
 That a check opened the page does not widen the list. It shows that the requested part changed, not that nothing else did.

@@ -480,6 +480,10 @@ WORK_TOO_LONG = ("This work started from an answer with text over the length lim
                  "it was given in, or start a new chat and describe the change.")
 
 
+UNKNOWN_LENGTH = ("The answer this work started from cannot be read here, and nothing recorded says that its text was within the length limits, so it "
+                  "goes on no further. Choose the option again from a fresh answer, or start a new chat and describe the change.")
+
+
 def refreshable(run):
     """Whether refresh can ask this answer's question again: not for a review, nor when it needs a screenshot that was not kept."""
     return "review_preset" not in run and not screenshots.attached(run)

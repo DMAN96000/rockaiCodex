@@ -20,7 +20,7 @@ from rockflow.conversation import project
 from rockflow.core import Settings, Stop, TemporaryFailure, load
 from rockflow.dashboard import run_details
 from rockflow.dashboard.view import long_note, needs_refresh, option_actions, options_hint
-from rockflow.demo import create_demo
+from rockflow.demo import REQUEST as REQUEST_NAME, create_demo
 from rockflow.engine import Engine
 from rockflow.git import GitRepo
 from rockflow.troubleshooting import bundle
@@ -43,6 +43,15 @@ def two_findings(qualification):
     first = finding()
     second = dict(finding(claim="save_entry() writes before it validates."), qualification=qualification)
     return report(change(support=[1, 2]), discuss(), findings=[first, second])
+
+
+@contextlib.contextmanager
+def earlier_version():
+    """An answer over a limit was recorded and used like any other."""
+    evaluate = items.evaluate
+    with patch.object(items, "evaluate", lambda item, findings, scope, long=False: evaluate(item, findings, scope)), patch.object(
+            items, "overlength", lambda published: False):
+        yield
 
 
 class PreciseDiagnosticTests(unittest.TestCase):
@@ -169,6 +178,83 @@ class EngineRepairTests(unittest.TestCase):
         for name in ("run.json", "events.jsonl"):
             self.assertNotIn(SENTINEL, (directory / name).read_text(encoding="utf-8"), name)
         self.assertNotIn(SENTINEL, bundle(load(directory / "run.json"), run_directory=directory))
+
+    def ready_option_of_an_earlier_version(self):
+        """Dot's case on the demo: a description of 3,080 characters, not shortened, and its option implemented and reviewed."""
+        approve_scripted_candidates(self, self.root)
+        answer = report(dict(change(), description="d" * 3080))
+        engine, script, analysed = self.analyze(answer, repairs=[{"replacements": {}}, {"replacements": {}}], request=REQUEST_NAME)
+        actual = script.model.complete
+
+        def complete(role, system, context):
+            reply = actual(role, system, context)
+            if role == "review" and "verdict" in reply:
+                chosen = context["selected_option"]
+                reply = dict(reply, selection={"item_id": chosen["item_id"], "implements_selected": True, "unselected": [], "verification": [
+                    {"expectation": words, "met": True, "evidence": "The check shows it."} for words in chosen["required_verification"]]})
+            return reply
+
+        script.model.complete = complete
+        run = engine.change(REQUEST_NAME, from_analysis=analysed["id"], recommendation=1)
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        return engine, run
+
+    def test_a_ready_option_of_an_answer_over_a_limit_is_not_accepted(self):
+        with earlier_version():
+            engine, run = self.ready_option_of_an_earlier_version()
+            shown = engine.acceptance_status(run["id"], include_diff=True)
+            self.assertTrue(shown["eligible"], shown["reason"])
+        repo, record = GitRepo(engine.cfg.repo), engine.status_path(run["id"]).read_bytes()
+        before, branches = repo.head("main"), repo.output("branch", "--list", "rockflow/*")
+        engine = Engine(engine.cfg, engine.model)  # Opened again by this version.
+        found = engine.acceptance_status(run["id"], include_diff=True)
+        self.assertEqual((found["eligible"], found["state"]), (False, "unavailable"))
+        self.assertIn("over the length limit", found["reason"])
+        for given in ({}, {"preview_id": shown["preview_id"]}):
+            with self.assertRaises(Stop):
+                engine.accept(run["id"], run["commit"], **given)
+        with self.assertRaisesRegex(Stop, "over the length limit"):
+            engine.revalidate(run["id"])
+        self.assertEqual((repo.head("main"), repo.output("branch", "--list", "rockflow/*")), (before, branches))
+        self.assertEqual(engine.status_path(run["id"]).read_bytes(), record)
+        self.assertTrue(repo.output("diff", before, run["commit"]))
+
+    def test_an_answer_that_cannot_be_read_again_counts_only_when_its_length_was_recorded(self):
+        """Its record is gone, damaged or another project's. Work of an earlier version says nothing about the length."""
+        approve_scripted_candidates(self, self.root)
+        engine, script, analysed = self.analyze(report(), request=REQUEST_NAME)
+        other = Settings.parse(dict(self.raw, storage=str(self.root / "other-runs")), self.root)
+        elsewhere = Engine(other, script.model)
+        runs = [(engine, engine.change(REQUEST_NAME, from_analysis=analysed["id"])),
+                (elsewhere, elsewhere.change(REQUEST_NAME, from_analysis=analysed["id"], source_settings=engine.cfg))]
+        source, whole = engine.status_path(analysed["id"]), engine.status_path(analysed["id"]).read_bytes()
+        for place, run in runs:
+            self.assertEqual(run["status"], "ready", run.get("error"))
+            path = place.status_path(run["id"])
+            kept = path.read_text()
+            state = json.loads(kept)
+            self.assertIs(state["trigger"]["prior_analysis"].pop("within_limits"), True)
+            for damage in (b"[]", b"\xff", json.dumps(dict(json.loads(whole), published="x")).encode(),
+                           json.dumps(dict(json.loads(whole), published=None)).encode(), json.dumps(dict(json.loads(whole), published={})).encode(), None):
+                with self.subTest(other=place is elsewhere, damage=damage):
+                    source.write_bytes(damage) if damage else source.unlink()
+                    self.assertTrue(place.acceptance_status(run["id"])["eligible"], place.acceptance_status(run["id"])["reason"])
+                    path.write_text(json.dumps(state))
+                    found = place.acceptance_status(run["id"])
+                    self.assertFalse(found["eligible"])
+                    self.assertIn("cannot be read here", found["reason"])
+                    with self.assertRaisesRegex(Stop, "cannot be read here"):
+                        place.accept(run["id"], run["commit"])
+                    path.write_text(kept)
+                    source.write_bytes(whole)
+
+    def test_what_was_already_accepted_from_such_an_answer_stays_accepted(self):
+        with earlier_version():
+            engine, run = self.ready_option_of_an_earlier_version()
+            engine.accept(run["id"], run["commit"])
+        engine = Engine(engine.cfg, engine.model)
+        self.assertEqual(engine.acceptance_status(run["id"])["state"], "accepted")
+        self.assertIn("Already accepted", engine.accept(run["id"], run["commit"]))
 
     def assert_nothing_selectable(self, engine, state):
         self.assertEqual(state["status"], "blocked")
@@ -624,14 +710,6 @@ class ConversationRepairTests(unittest.TestCase):
         self.talk("Implement option 1")
         self.assertEqual(current(self.root)["status"], "ready", current(self.root).get("error"))
 
-    @contextlib.contextmanager
-    def earlier_version(self):
-        """An answer over a limit was recorded and used like any other."""
-        evaluate = items.evaluate
-        with patch.object(items, "evaluate", lambda item, findings, scope, long=False: evaluate(item, findings, scope)), patch.object(
-                items, "overlength", lambda published: False):
-            yield
-
     def test_work_an_earlier_version_started_from_an_answer_over_a_limit_goes_on_no_further(self):
         """The text over the limit need not be in the option: the whole answer went into the implementation context."""
         def summary(answer):
@@ -647,7 +725,7 @@ class ConversationRepairTests(unittest.TestCase):
                     self.answer = mixed_answer()
                     change_it(self.answer)
                     self.repairs.append({"replacements": {}})
-                    with self.earlier_version():
+                    with earlier_version():
                         self.talk(REQUEST, "tracker")
                         with patch.object(JourneyModel, "complete", self.stop_at_plan()):
                             self.talk(message, code=2)
@@ -665,11 +743,48 @@ class ConversationRepairTests(unittest.TestCase):
                     self.assertIn("over the length limit", self.talk("continue", code=1))
                     self.assertEqual(self.branches(), before)
 
+    def ready_from_a_long_answer(self, message):
+        """Neither the change itself nor one that was made on top of it is accepted. What was made stays there to read."""
+        self.answer = mixed_answer()
+        self.answer["summary"] = LONG * 3
+        self.repairs.append({"replacements": {}})
+        with earlier_version():
+            self.talk(REQUEST, "tracker")
+            self.talk(message)
+            run = current(self.root)
+            engine = project(self.configs["tracker"], model=True)
+            self.assertTrue(engine.acceptance_status(run["id"], include_diff=True)["eligible"], run.get("error"))
+            shown = engine.acceptance_status(run["id"], include_diff=True)["preview_id"]
+            later = engine.change("Also say it in the note.", from_change=run["id"])
+        repo, record = GitRepo(engine.cfg.repo), engine.status_path(run["id"]).read_bytes()
+        before, branches = repo.head("main"), self.branches()
+        for made in filter(None, (run, later if later["status"] == "ready" else None)):
+            report = engine.acceptance_status(made["id"], include_diff=True)
+            self.assertFalse(report["eligible"])
+            self.assertIn("over the length limit", report["reason"])
+            with self.assertRaises(Stop):
+                engine.accept(made["id"], made["commit"], preview_id=shown)
+            with self.assertRaisesRegex(Stop, "over the length limit"):
+                engine.accept(made["id"], made["commit"])
+        with self.assertRaisesRegex(Stop, "over the length limit"):
+            engine.revalidate(run["id"])
+        self.assertEqual((repo.head("main"), self.branches()), (before, branches))
+        self.assertEqual(engine.status_path(run["id"]).read_bytes(), record)
+        self.assertTrue(repo.output("diff", before, run["commit"]))
+
+    def test_a_ready_change_an_earlier_version_made_after_an_answer_over_a_limit_is_not_accepted(self):
+        self.ready_from_a_long_answer("Go ahead with that.")
+
     def test_work_from_an_answer_recorded_before_published_options_keeps_its_own_limits(self):
         engine = project(self.configs["tracker"], model=True)
-        items.within_limits({"run_id": "gone", "findings": {"summary": "s", "findings": [], "support": [[1]], "verification": "v" * 3000,
+        items.within_limits({"run_id": "old", "findings": {"summary": "s", "findings": [], "support": [[1]], "verification": "v" * 3000,
                                                             "open_questions": ["q" * 2500]}})
-        engine._within_limits({"run_id": "gone", "findings": {"summary": "s" * 5000, "findings": [], "support": [[1]]}})
+        prior = {"run_id": "old", "findings": {"summary": "s" * 5000, "findings": [], "support": [[1]]}}
+        with patch.object(Engine, "recorded_run", return_value={"kind": "analysis", "status": "analyzed"}), patch.object(
+                Engine, "_analysis"):
+            engine._within_limits(prior)
+        with self.assertRaisesRegex(Stop, "cannot be read here"):
+            engine._within_limits(prior)
 
     def stop_at_plan(self):
         actual = JourneyModel.complete

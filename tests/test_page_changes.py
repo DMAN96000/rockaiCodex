@@ -60,13 +60,7 @@ class Sorting(unittest.TestCase):
         self.page_only(('left.button("Refresh"', 'left.button("Reload"'))
         self.page_only(('key="refresh")', 'key="refresh", type="primary", icon=":material/refresh:")'))
         self.page_only(('st.columns(2)', 'st.columns([3, 1])'))
-        self.page_only(('    st.title("Orchard")\n', '    st.title("Orchard")\n    st.divider()\n'))
         self.page_only(('left.button(', 'st.sidebar.button('))
-
-    def test_a_shown_value_can_move_into_a_tooltip_with_its_words(self):
-        touched = self.page_only(('    st.caption(f"Last checked {checked}")\n', ''),
-                                 ('key="refresh")', 'key="refresh", help=f"Last checked {checked}")'))
-        self.assertLessEqual({"last", "checked", "refresh"}, touched)
 
     def test_a_control_moves_past_what_is_only_shown(self):
         select = '    kind = st.selectbox("Kind", list(NAMES), key="kind")\n'
@@ -187,16 +181,37 @@ class Sorting(unittest.TestCase):
             for shown in ('st.caption(f"Secret key {key}")\n', 'st.subheader("Payment received")\n', "st.table(key)\n"):
                 with self.subTest(guard=guard, shown=shown):
                     self.assertTrue(self.between("key = store.key()\n" + guard + shown, "key = store.key()\n" + shown + guard))
-        pressed = 'key = store.key()\nif st.button("Refresh"{}):\n    store.reload()\n    st.rerun()\n'
-        self.assertFalse(self.between(pressed.format("") + 'st.caption(f"Last refresh {key}")\n',
-                                      pressed.format(', help=f"Last refresh {key}"')))
 
-    def test_a_value_kept_between_visits_passes_only_what_cannot_change_it(self):
-        text = 'f"Last refresh {st.session_state.when}"'
+    def test_no_caption_with_a_value_moves(self):
+        """Not the count that is used only there (Dot's case), and not a time either: the source does not tell one from the other."""
+        load = "trees, rejected, checked = store.load()\n"
         button = 'if st.button("Refresh"{}):\n    store.reload()\n    st.rerun()\n'
-        self.assertFalse(self.between(button.format("") + f"st.caption({text})\n", button.format(f", help={text}")))
-        load = "rows = store.load()\n"
-        self.assertTrue(self.between(button.format("") + load + f"st.caption({text})\n", button.format(f", help={text}") + load))
+        for text in ("{rejected} rejected trees", "Rejected trees {rejected}", "Last refresh {rejected}", "Last refresh {checked}", "Updated at {checked:%H:%M}",
+                     "Last refresh {st.session_state.when}", "Last refresh {checked.isoformat()}", "Last {trees} of {rejected}"):
+            for call in ("caption", "text", "write", "markdown"):
+                with self.subTest(text=text, call=call):
+                    said = f'st.{call}(f"{text}")\n'
+                    self.assertTrue(self.between(load + 'st.metric("All", trees)\n' + said, load + said + 'st.metric("All", trees)\n'))
+                    self.assertTrue(self.between(load + button.format("") + said, load + said + button.format("")))
+                    self.assertTrue(self.between(load + button.format("") + said, load + button.format(f', help=f"{text}"')))
+                    self.assertTrue(self.between(load + said, load + "with st.sidebar:\n    " + said))
+                    self.assertTrue(self.between(load + said, load))
+                    self.assertFalse(self.between(load + button.format("") + said, load + button.format(', type="primary"') + said))
+
+    def test_nothing_crosses_a_divider(self):
+        load, line, first = "rows, checked = store.load()\n", "st.divider()\n", 'st.metric("All", rows)\n'
+        for shown, rest in (('st.caption(f"{rows} rejected")\n', ""), ("st.table(rows)\n", ""), ('st.caption(f"Last refresh {checked}")\n', ""), ('st.caption("Welcome")\n', ""),
+                            ("c = st.container()\n", 'c.caption(f"{rows} rejected")\n'), ("a, b = st.columns(2)\n", 'a.metric("X", rows)\n'), ('st.html(f"{rows} rejected")\n', ""),
+                            ("rows\n", ""), ("st.bar_chart(rows)\n", ""), ("store.show(rows)\n", ""), ('if st.button("Refresh"):\n    store.reload()\n', ""),
+                            ('go = st.button("Refresh")\n', ""), ('kind = st.selectbox("Kind", KINDS)\n', "")):
+            above, below, none = (load + first + part + rest for part in (shown + line, line + shown, shown))
+            with self.subTest(shown):
+                self.assertTrue(self.between(above, below))
+                self.assertTrue(self.between(below, above))
+                self.assertTrue(self.between(none, above))  # A line that comes or goes puts something else beside the values too.
+                self.assertTrue(self.between(below, none))
+        control = 'kind = st.selectbox("Kind", KINDS)\n'
+        self.assertFalse(self.between(load + line + first + control, load + line + control + first))  # On its own side it may move.
 
     def test_words_exchanged_between_cases_are_logic(self):
         said = 'def done():\n    st.caption("Saved")\ndef failed():\n    st.caption("Failed")\nif store.save():\n    done()\nelse:\n    failed()\n'

@@ -6,8 +6,8 @@ the request's words and the model's opinion do not decide it, and whatever is no
 keeps every rule of proof it had.
 
 Every step of the page's program must be the same, in the same order. Only this may differ: a button's name, tooltip and
-look; the place of a button, or of an input whose name tells it apart, under the same words; the place of a caption that
-says itself what its value is, also in a button's tooltip; new columns or containers for these; and in a style sheet the
+look; the place of a button, or of an input whose name tells it apart, under the same words, on the same side of a
+divider; new columns or containers for these; and in a style sheet the
 values of _STYLES, while the text can still be read. New test files count as nothing only while no part of the program could
 read them. That a check opened the page does not widen this: it shows that something changed, not all that did.
 """
@@ -96,9 +96,8 @@ class _Page:
         self.alias = self._streamlit()
         self.program = []  # Every step in order, without the names and tooltips of buttons and the places of controls.
         self.steps = []  # Of each step: (line, the names in it, whether it is a control that does nothing by itself, the statement).
-        self.ends = []  # Of each step: whether it may end the page early: (it says so, it calls something that could).
+        self.ends = []  # Of each step: whether it says that it may end the page early.
         self.flow = []  # What is shown and the parts made for it, in order: dicts of kind, path, dump, where, at, moment, guards, line.
-        self.sayings = []  # Texts that say themselves what their value is.
         self.controls = []  # Buttons and inputs, with their names and places.
         self.shown = []  # What the request's words are compared with.
         self.layouts = {}
@@ -106,7 +105,6 @@ class _Page:
         if not self.alias:
             return
         self.bound = Counter(name for node in ast.walk(self.module) for name in _binds(node))
-        self.arguments = {node.arg for node in ast.walk(self.module) if isinstance(node, ast.arg)}
         self.containers = self._containers()
         self.read = self._read()
         self._block(self.module.body, (), ())
@@ -230,70 +228,26 @@ class _Page:
         words = {part.value for value in parts for part in ast.walk(value) if _worded(part)}
         self.shown.append((kind, where, ast.dump(node), frozenset({kind, *words})))
 
-    def _saying(self, node, path, line, where=None):
-        """Keep a text that says itself what its value is, when it can be shown at another moment and still be the same."""
-        if not isinstance(node, ast.JoinedStr) or not any(isinstance(part, ast.FormattedValue) for part in node.values):
-            return False
-        fixed = " ".join(str(part.value) for part in node.values if isinstance(part, ast.Constant))
-        kept = [part for part in ast.walk(node) if isinstance(part, ast.Attribute) and self._session(part)]
-        inner = {id(part) for item in kept for part in ast.walk(item)}
-        bare = _swap(node, {id(item) for item in kept})
-        names = {part.id for part in ast.walk(node) if isinstance(part, ast.Name) and id(part) not in inner} - _CALLS
-        if (not re.search(r"[^\W\d_]{3}", fixed) or re.match(r"\s*(?:#|\*\*|__)", fixed) or _LINK.search(fixed) or not _plain(bare)
-                or any(self.bound[name] != 1 or name in self.read or name in self.containers for name in names)):
-            return False
-        there = tuple(any(name in used for _, used, _, _ in self.steps) or name in self.arguments for name in sorted(names))
-        # A value kept between two visits may be changed by any step that calls something.
-        moment = sum(map(self._may_change, self._before(path))) if kept else 0
-        self.sayings.append(dict(path=path, dump=ast.dump(node), there=there, moment=moment, words=_normal(fixed), line=line,
-                                 where=where, at=len(self.flow), guards=self._guards(path), calls=self._guards(path, 1)))
-        return True
-
-    def _session(self, node):
-        return (isinstance(node.value, ast.Attribute) and node.value.attr == "session_state"
-                and isinstance(node.value.value, ast.Name) and node.value.value.id == self.alias)
-
     def _pressed(self, step):
         """Whether this step runs only in the moment a button is pressed."""
         return isinstance(step, ast.If) and not step.orelse and self._call(step.test)[0] == "button"
 
-    def _restarts(self, step):
-        last = step.body[-1] if self._pressed(step) and step.body else None
-        return isinstance(last, ast.Expr) and self._call(last.value)[0] == "rerun"
-
-    def _may_change(self, step):
-        """Whether this step may change a value kept between visits: it calls something, or stores in more than a plain name."""
-        if not self._restarts(step) and any(isinstance(part, (ast.Attribute, ast.Subscript)) and not isinstance(part.ctx, ast.Load)
-                                            for part in ast.walk(step)):
-            return True
-        return not self._restarts(step) and any(
-            isinstance(part, ast.Call) and not (self._call(part)[0] in _BUTTONS or isinstance(part.func, ast.Name) and part.func.id in _CALLS)
-            for part in ast.walk(step) if not isinstance(step, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
-
-    def _guards(self, path, calls=0):
-        """How many steps on the way here may end the page early, so that what follows shows only in some case. calls: also
-        those that call something of the program's own, which may do so."""
-        return sum(ends[calls] for (there, _), ends in zip(self.program, self.ends) if there == path[:len(there)])
-
-    def _before(self, path):
-        """The steps that ran before this place, without what is inside another branch or function."""
-        return [step[3] for (there, _), step in zip(self.program, self.steps) if there == path[:len(there)]]
+    def _guards(self, path):
+        """How many steps on the way here say that they may end the page early, so that what follows shows only in some case."""
+        return sum(ends for (there, _), ends in zip(self.program, self.ends) if there == path[:len(there)])
 
     def _guard(self, step):
-        """(whether this step says that it may end the page early, whether it calls something that could)."""
+        """Whether this step says that it may end the page early."""
         if isinstance(step, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Import, ast.ImportFrom)) or self._pressed(step):
-            return False, False
-        said = isinstance(step, ast.Expr) and isinstance(step.value, ast.Call) and not self._call(step.value)[0]
-        calls = said or isinstance(step, (ast.With, ast.AsyncWith, ast.AsyncFor)) and not all(self._call(item.context_expr)[0] for item in getattr(step, "items", ()))
+            return False
         for part in ast.walk(step):
             if isinstance(part, (*_EXITS, ast.Await)):
-                return True, True
+                return True
             if isinstance(part, ast.Call):
                 name = part.func.attr if isinstance(part.func, ast.Attribute) else getattr(part.func, "id", "")
                 if _GUARDS & set(name.lower().split("_")):
-                    return True, True
-                calls = calls or not (self._call(part)[0] or name in _CALLS and isinstance(part.func, ast.Name))
-        return said, calls
+                    return True
+        return isinstance(step, ast.Expr) and isinstance(step.value, ast.Call) and not self._call(step.value)[0]
 
     def _fix(self, node, dump, path, where, line, **more):
         """Something that must be shown the same. A control beside it that it does not read makes no difference to it."""
@@ -304,14 +258,10 @@ class _Page:
     def _output(self, node, kind, path, where):
         self._show(kind, node, where, [*node.args, *(key.value for key in node.keywords)])
         looks = all(key.arg in _LOOKS and _constant(key.value) for key in node.keywords)
-        if kind == "divider" and not node.args and looks:
-            return
         if kind in _WORDS and looks and len(node.args) == 1:
             said = node.args[0]
             if _worded(said) and said.value.strip() and not _LINK.search(said.value):
                 return self._fix(node, kind + ast.dump(said), path, where, node.lineno, kind="words", heading=True, title=kind == "title")
-            if kind in ("caption", "text", "write") and self._saying(said, path, node.lineno, where):
-                return
         said = ast.Call(func=ast.Name(id=kind, ctx=ast.Load()), args=node.args, keywords=node.keywords)  # Its place is kept beside it.
         self._fix(node, ast.dump(said), path, where, node.lineno, heading=kind in _HEADINGS or kind in ("markdown", "write") and isinstance(
             node.args[0] if node.args else None, ast.JoinedStr))
@@ -343,8 +293,6 @@ class _Page:
                         continue
                     if key.arg == "help" and button and (_worded(key.value) and not _LINK.search(key.value.value)):
                         entry["tip"] = key.value.value
-                        continue
-                    if key.arg == "help" and button and page._saying(key.value, path, call.lineno):
                         continue
                     if _constant(key.value) and (key.arg == "use_container_width" or button and key.arg in ("type", "icon")):
                         continue
@@ -525,22 +473,6 @@ def _logic(old, new):
             return other[-1], "a value, a message or words change or move"
     if len(was) != len(now):
         return 0, "a value, a message or words are added or taken away"
-
-    # Texts that say themselves what their value is.
-    def key(row):
-        return row["path"], row["dump"], row["there"], row["moment"], row["calls"]
-
-    keys = [Counter(map(key, page.sayings)) for page in (old, new)]
-    if keys[0] != keys[1]:
-        return 0, "a text with a value in it changes, or is shown at another moment"
-    if list(map(key, old.sayings)) != list(map(key, new.sayings)) or [row["where"] for row in old.sayings] != [row["where"] for row in new.sayings]:
-        if max(Counter(row["words"] for row in old.sayings).values(), default=0) > 1:
-            return 0, "two texts use the same words for different values"
-    for row in new.sayings:
-        before = next(one for one in old.sayings if key(one) == key(row))
-        if row["where"] is not None and (_heading(old, before) != _heading(new, row) or _labelled(old, before, new, row)):
-            return row["line"], "a text moves away from the words above it, or under others"
-
     # Controls: the program already says that they are the same ones, in the same order.
     names = [[_normal(row["name"] or "") for row in page.controls] for page in (old, new)]
     if len(names[0]) != len(names[1]):
@@ -549,6 +481,8 @@ def _logic(old, new):
         places = [(row["where"], sum(shown["kind"] != "part" or shown["name"] in old.layouts for shown in page.flow[:row["at"]]))
                   for page, row in ((old, one), (new, other))]
         alike = one["name"] is None or not names[0][at] or one["hidden"] or max(names[0].count(names[0][at]), names[1].count(names[1][at])) > 1
+        if len({sum(shown["dump"].startswith("Call(func=Name(id='divider'") for shown in page.flow[:row["at"]]) for page, row in ((old, one), (new, other))}) > 1:
+            return other["line"], "a control moves across a line that divides the page"
         if places[0] != places[1] and (
                 alike or _labelled(old, one, new, other) or not _kept_heading(old, one, new, other) or one["kind"] == "input" and (
                     _heading(old, one) != _heading(new, other) or _beside(old, one) or _beside(new, other))):
