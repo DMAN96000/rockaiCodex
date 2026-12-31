@@ -2,7 +2,7 @@
 
 ## One combined release
 
-**Waiting for independent review. Not merged, not deployed, no live model, private runner or notebook host used.** Base
+**GO for a bounded, disposable trial only. Not merged, not deployed, no live model, private runner or notebook host used.** Base
 `00a20abbde09267069664699b89eb180b149e64f`. Branch `review/rockflow-combined-dec27`. Tested commit
 `e3ad44c2ebb9c19e6d7c17b4e18703e3ec1adefc`, tree `53470d26a24f1aca40f713e172f10b91aef4acf0`; later commits change only documentation. Model
 replies are scripted, projects fictional. The sections below it are of the parts and of earlier versions.
@@ -11,12 +11,14 @@ replies are scripted, projects fictional. The sections below it are of the parts
 | --- | --- | ---: | ---: | ---: |
 | every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2515 | 0 | 1 |
 | same | Python 3.13.18, Git 2.43.0, no Streamlit | 2287 | 0 | 229 |
-| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
+| eight `tests/browser_*.py` scripts in Chromium, one failure (below) | Python 3.9.25, Git 2.25.1 | 18 | 1 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
 
 All from fresh clones of the tested commit. The skipped tests on 3.13 need Streamlit, setuptools or pytest; the one on 3.9 needs pytest. The offline smoke and its check exit 0.
 The two demos and the conversation replay exit 2, as on the base: they stop at an approval or for want of a before-and-after case.
+`browser_continuity` failed in that run: at the second screen width a click on Details, right after a saved chat was opened, showed no drawer.
+Repeated, it passed 35 of 36 times here and 35 of 36 times on `6f5ef11`, where the same line failed. The cause is open.
 
 One CPU and 2 GB for all processes, `python example/performance/benchmark.py --only B08,B09,B10,B11`, seconds in all, `00a20ab` (measured
 earlier the same day) → the earlier candidate `446dacd`; not repeated since: 40-second suite 141.6 → 131.7; suite longer than its limit 230.9 (blocked) → 126.3 (correct, four

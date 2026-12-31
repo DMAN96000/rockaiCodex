@@ -3,8 +3,8 @@
 - **Branch:** `review/rockflow-combined-dec27`, from `00a20abbde09267069664699b89eb180b149e64f`. The one candidate to review.
 - **Tested commit:** `e3ad44c2ebb9c19e6d7c17b4e18703e3ec1adefc`, tree `53470d26a24f1aca40f713e172f10b91aef4acf0`. The code is `af7fb31c3fbe2fc00a04f6b40ca419baa72a8457`; the tested commit adds only the offline helper made from it.
   Later commits change only documentation.
-- **Status: waiting for review.** `6f5ef11d26fb4076b9c6f7dad6d4f05a5ce4d8ca`, the version before, has a GO for a bounded, disposable Studio
-  copy only (your comment 8240508933), with both options off. That GO does not cover this version. No GO for a
+- **Status: GO for a bounded, disposable Studio trial only** (comment 8243289567), with `run_checks_after_yes` and `review_before_first_run` off. `6f5ef11d26fb4076b9c6f7dad6d4f05a5ce4d8ca`,
+  the version before, has the same GO (comment 8240508933). No GO for a
   merge, a deployment or Live. Not merged, not deployed. Scripted model and fictional projects only. No live model, private runner or notebook host.
 
 ## Since `6f5ef11`: a new feature brings its own regression test
@@ -562,7 +562,7 @@ The part notes keep the results of their own versions. For this version only the
 | --- | --- | ---: | ---: | ---: |
 | every test `unittest discover -s tests` finds, one process per class | Python 3.9.25, Git 2.25.1, Streamlit 1.50.0 | 2515 | 0 | 1 |
 | same | Python 3.13.18, Git 2.43.0, no Streamlit | 2287 | 0 | 229 |
-| seven `tests/browser_*.py` scripts in Chromium | Python 3.9.25, Git 2.25.1 | 15 | 0 | 0 |
+| eight `tests/browser_*.py` scripts in Chromium, one failure (below) | Python 3.9.25, Git 2.25.1 | 18 | 1 | 0 |
 | `test_stopping` | Python 3.11 and 3.12 | 15 each | 0 | 0 |
 | `test_unrun_tests` with a real pytest | Python 3.13.18 | 19 | 0 | 1 |
 
