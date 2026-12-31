@@ -233,7 +233,9 @@ class AskedOnce(Library):
 
     def test_an_unusable_reply_leaves_the_change_ready(self):
         for answer in ({"nonsense": 1}, {"question": "Which date is late?"}, {"replan": "Another file is needed."}, [PYTEST_STYLE], [CLOSED],
-                       [dict(LATE_TEST, path="test_late.py")], [LATE_TEST, edit("greet.py", "", "X = 1\n")], [dict(LATE_TEST, new="def broken(:\n")]):
+                       [dict(LATE_TEST, path="test_late.py")], [LATE_TEST, edit("greet.py", "", "X = 1\n")], [dict(LATE_TEST, new="def broken(:\n")],
+                       [dict(LATE_TEST, new=LATE_TEST["new"].replace("unittest.TestCase", "object"))], [dict(LATE_TEST, path="tests/area/test_late.py")],
+                       [dict(LATE_TEST, new=LATE_TEST["new"].replace("    def test_", '    @unittest.skip("later")\n    def test_'))]):
             with self.subTest(str(answer)[:120]):
                 self.setUp()
                 run = self.reply(answer)
@@ -241,6 +243,31 @@ class AskedOnce(Library):
                 self.assertEqual(run["files_modified"], ["loans.py"])
                 self.assertIn(regression_tests.UNGUARDED, self.said(run))
                 self.accept(run)
+
+    def test_a_protected_folder_takes_no_test_and_is_no_dead_end(self):
+        for protected, asked in (["tests/*"], 0), (["tests/test_l*"], 2):
+            with self.subTest(protected):
+                self.setUp()
+                config = Path(self.ws.home).parent / "library.json"
+                raw = load(config)
+                raw["checks"][0]["protected_paths"] = protected
+                save(config, raw)
+                run = self.reply([LATE_TEST])
+                self.assertEqual((run["status"], self.replies, self.asked), ("ready", 1, asked), run.get("error"))
+                self.assertEqual(run["files_modified"], ["loans.py"])
+                self.assertIn(regression_tests.UNGUARDED, self.said(run))
+                self.accept(run)
+
+    def test_the_reviewer_is_told_that_the_file_was_added(self):
+        run = self.reply([LATE_TEST])
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(self.team.contexts["review"][-1]["added_files"]["paths"], ["tests/test_late.py"])
+
+    def test_a_change_with_few_model_calls_left_keeps_them(self):
+        config = Path(self.ws.home).parent / "library.json"
+        save(config, dict(load(config), budgets={"calls_per_run": 7}))
+        run = self.reply([LATE_TEST])
+        self.assertEqual((run["status"], self.asked), ("ready", 0), run.get("error"))
 
     def test_it_uses_up_no_correction_of_the_change(self):
         config = Path(self.ws.home).parent / "library.json"
@@ -307,6 +334,44 @@ class Asking(Library):
         self.assertEqual((run["status"], self.replies), ("ready", 2), run.get("error"))
         self.assertIn(regression_tests.UNGUARDED, self.said(run))
         self.accept(run)
+
+    TODAY = dict(situation="A loan is due today", expected="It is not in the list", example="due 5, today 5", value=[], today="")
+    TWICE = [["loans.py"], ["loans.py", "tests/test_late.py"]]
+
+    def test_a_test_in_another_file_than_planned_counts(self):
+        run = self.ask("Add a list of late loans.", [LATE], [dict(LATE_TEST, path="tests/test_overdue.py")], plans=self.TWICE, behaviors=self.BEHAVIOR)
+        self.assertEqual(run["status"], "ready", run.get("error"))
+        self.assertEqual(sorted(run["files_modified"]), ["loans.py", "tests/test_overdue.py"])
+
+    def test_a_later_test_that_misses_the_confirmed_value_is_not_taken(self):
+        other = tested("late", "loans", 'self.assertEqual(len(loans.late([{"due": 3}], 5)), 1)')
+        run = self.ask("Add a list of late loans.", [LATE], [other], plans=self.TWICE, behaviors=self.BEHAVIOR)
+        self.assertEqual((run["status"], run["files_modified"]), ("ready", ["loans.py"]), run.get("error"))
+        self.assertIn(regression_tests.UNGUARDED, self.said(run))
+
+    def test_a_yes_to_a_test_that_never_came_starts_no_checks(self):
+        config = Path(self.ws.home).parent / "library.json"
+        save(config, dict(load(config), run_checks_after_yes=True))
+        run = self.ask("Add a list of late loans.", [LATE], [], plans=self.TWICE, behaviors=self.BEHAVIOR)
+        self.assertEqual((run["status"], self.replies), ("ready", 2), run.get("error"))
+
+    def test_the_second_plan_hides_no_behavior_the_owner_asked_to_see(self):
+        rows = [self.BEHAVIOR + [self.TODAY], self.BEHAVIOR]
+
+        class Scripted(Team):
+            def complete(self, role, system, ctx):
+                reply = super().complete(role, system, ctx)
+                return dict(reply, behaviors=rows[min(len(self.contexts["plan"]), 2) - 1]) if role == "plan" and "inspect" not in reply else reply
+        questions, send = [], self.ws.send
+
+        def sent(*args):
+            run = send(*args)
+            questions.append(run.get("question") or "")
+            return run
+        with patch(__name__ + ".Team", Scripted), patch.object(self.ws, "send", sent):
+            self.ask("Add a list of late loans. Show me the expected behavior before any code.", [LATE], [], plans=self.TWICE)
+        self.assertIn("A loan was due before today", questions[0])
+        self.assertIn("A loan is due today", questions[0])
 
     def test_the_second_plan_adds_a_test_and_changes_nothing_else(self):
         """A question, or a plan of other files or without a check, is not taken over, and nobody is asked."""

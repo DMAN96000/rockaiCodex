@@ -36,7 +36,7 @@ REVIEW = (
     "test fails\",\"guards\":true or false}. guards is true only when the test asserts the behavior the request asks for and "
     "would fail if that behavior were missing or plausibly wrong, not when it only shows that the code runs. guards false alone does not block.")
 UNGUARDED = "This change brought no regression test of its own."
-UNNOTICED = "A later change could break it unnoticed."
+UNNOTICED = "Unless another test checks it, a later change could break it unnoticed."
 WEAK = "The tests that came with this change would not notice if it broke, so a later change could break it unnoticed."
 
 
@@ -101,7 +101,7 @@ def usable(edits, there, checks, allowed):
         if not isinstance(path, str) or not isinstance(new, str) or item.get("old") != "":
             raise Stop("Return only new test modules here: a path that does not exist yet, an empty old value and the whole text")
         if path in there or not test_module(path) or not allowed(path) or not any(
-                measures_inventory(check) and discovered_module(check, path) for check in checks):
+                measures_inventory(check) and _found(check, path, there) for check in checks):
             raise Stop(f"{path[:200]} is no new test module that the project's unittest discovery finds and this change may add")
         if not new.endswith("\n") or new.endswith("\n\n") or any(line != line.rstrip() for line in new.split("\n")):
             raise Stop(f"{path[:200]} has trailing blanks or no single line end at its end")
@@ -109,9 +109,19 @@ def usable(edits, there, checks, allowed):
             module = bounded_parse(new)
         except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
             raise Stop(f"{path[:200]} is not Python that can be read") from exc
-        if not any(isinstance(node, ast.ClassDef) and node.bases and any(
+        if any(isinstance(node, (ast.Name, ast.Attribute)) and re.match(
+                r"(?:skip|SkipTest|expectedFailure)", getattr(node, "id", "") or getattr(node, "attr", "")) for node in ast.walk(module)):
+            raise Stop(f"{path[:200]} skips a test or expects it to fail, so it checks nothing")
+        if not any(isinstance(node, ast.ClassDef) and any(getattr(base, "id", "") != "object" for base in node.bases) and any(
                 isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef)) and part.name.startswith("test") for part in node.body) for node in module.body):
             raise Stop(f"{path[:200]} has no unittest test: write a method of a unittest.TestCase class")
+
+
+def _found(check, path, there):
+    """Whether this check's discovery reaches the file. It enters a folder below its start only when that is a package."""
+    module = discovered_module(check, path)
+    folders = path.split("/")[:-1]
+    return bool(module) and all("/".join([*folders[:len(folders) - up], "__init__.py"]) in there for up in range(module.count(".")))
 
 
 def read(rows, labels):

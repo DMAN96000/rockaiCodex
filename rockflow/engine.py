@@ -1745,6 +1745,7 @@ class Engine:
                 state["option_files"] = {**(state.get("option_files") or {}), **asked["files"]}
             record.note("behavior_confirmed", digest=asked["digest"], kept=kept, files=sorted(asked["files"]))
             return
+        state.pop("planned_guard", None)  # What the owner says in their own words is theirs, and a test of it is not optional.
         if asked["files"] and behaviors.no(reply, alone=not asked["rows"]):
             state["refused_files"] = sorted({*state.get("refused_files", ()), *asked["files"]})
         state["answers"].append({"question": question, "answer": reply, "about": "tests"})
@@ -5413,11 +5414,9 @@ class Engine:
                     # A revised or retired expectation is a claim about both versions, whatever the wording suggested.
                     needs_comparison, intent = True, "fix" if intent in (None, "refactor") else intent
             if self.asking and not unconfirmed:
-                meant = {row["id"] for row in plan.get("behaviors") or ()}
                 # Shown without a test because the owner asked to see it, and told so: it asks for none while the plan has none.
                 bare = not cases and not self._states_tests([*plan["paths"], *paths])
-                unconfirmed = behaviors.untested([row for row in state.get("confirmed_behaviors") or () if (
-                    row["id"] in meant or not row.get("earlier")) and not (bare and row.get("no_test"))], repo, state["base"], tree, cases, [
+                unconfirmed = behaviors.untested([row for row in self._meant_behaviors(state, plan) if not (bare and row.get("no_test"))], repo, state["base"], tree, cases, [
                     path for path in self._states_tests(paths) if not test_module(path)])
                 if state.get("planned_guard") and not cases:
                     unconfirmed = ""  # Its test was RockFlow's idea. It is asked for below, and the result says when there is none.
@@ -5582,8 +5581,9 @@ class Engine:
                          and regression_tests.wanted(intent, paths, selected) and not (additions or probed or any(prior_assertions.values()) or evolved and evolved.rows)
                          and not regression_tests.without_effect(repo, state["base"], tree, paths))
             if (guard_due and not guards and state.get("approved_test_tree") != tree and not state.get("written_guard")
-                    and not state.get("requested_regression_evidence") and self.cfg.corrections and self._new_test_module(selected, base_files)
-                    and (not self.asking or self._states_tests(plan["paths"]))):
+                    and not state.get("requested_regression_evidence") and self.cfg.corrections and self._open_test_module(selected, base_files)
+                    and (not self.asking or self._states_tests(plan["paths"]))
+                    and self.cfg.budgets.calls_per_run - state.get("model_calls", 0) >= 6):  # The review and a correction keep the calls they need.
                 # Once, before any approval, and beside the corrections of the change itself. Without a useful test the change goes on as it is.
                 state["written_guard"] = True
                 if self._write_a_test(record, repo, checkout, shared, check_catalog, plan, selected, tree):
@@ -5595,9 +5595,13 @@ class Engine:
                     state.update(verify_checkpoint=True, test_review_summary=reply["summary"])
                     plan = state["plan"]
                     continue
-                unwritten = set(state.get("planned_guard") or ()).difference(paths)
-                if unwritten:  # RockFlow asked for them, not the owner: a plan no longer waits for a test that nobody could write.
+            if state.get("planned_guard"):
+                # RockFlow asked for these, not the owner: a plan does not wait for a test that nobody could write or that has another name.
+                unwritten = set(state["planned_guard"]).difference(paths)
+                if unwritten:
                     plan = state["plan"] = dict(plan, paths=type(plan["paths"])(path for path in plan["paths"] if path not in unwritten))
+                if not cases:
+                    state.pop("behavior_consent", None)  # That yes was to a test, and there is none. The owner approves the exact candidate.
             # Known before anything runs: assertion_evidence credits no ordinary assertion where a comparison is needed.
             display = needs_comparison and about_display(wording)
             if (display and needs_approval and cases and not (bindings or examples or ui_declared or ui_required or expectation)
@@ -7009,6 +7013,9 @@ class Engine:
         tests = self._states_tests(found.get("paths", ()))
         if not tests or not found.get("behaviors") or set(tests).intersection(self.originals):
             return plan
+        shown = {(row["situation"], row["expected"]) for row in found["behaviors"]}
+        if any((row["situation"], row["expected"]) not in shown for row in plan.get("behaviors") or ()):
+            return plan  # The owner sees every behavior of the first plan, not a selection of them.
         extended = dict(plan, paths=type(plan["paths"])((*plan["paths"], *tests)), behaviors=found["behaviors"])
         state.setdefault("plan_history", []).append({"previous": plan, "reason": "A regression test of the new behavior", "replacement": extended})
         state.update(plan=extended, planned_guard=list(tests))
@@ -7026,7 +7033,12 @@ class Engine:
 
         def validate(value):
             reply = self._implementation(value)
-            regression_tests.usable(reply.get("edits", ()), there, selected, allowed)
+            edits = reply.get("edits", ())
+            regression_tests.usable(edits, there, selected, allowed)
+            problem = self._added_files(state, edits)[1] or edits and self.asking and behaviors.untold(
+                self._meant_behaviors(state, plan), [item["new"] for item in edits])
+            if problem:
+                raise Stop(problem)
             return reply
 
         reply = self._asked_beside(record, "implement", {
@@ -7045,9 +7057,19 @@ class Engine:
                 raise
             record.note("regression_test_not_written", role="implement", reason=str(exc)[:400])
             return False
-        state["plan"] = extended
+        state.update(plan=extended, plan_additions=[*state.get("plan_additions", ()), *added])
         record.note("regression_test_written", paths=[item["path"] for item in reply["edits"]], summary=reply["summary"])
         return True
+
+    @staticmethod
+    def _meant_behaviors(state, plan):
+        """The confirmed behaviors that the tests of this candidate have to check."""
+        meant = {row["id"] for row in plan.get("behaviors") or ()}
+        return [row for row in state.get("confirmed_behaviors") or () if row["id"] in meant or not row.get("earlier")]
+
+    def _open_test_module(self, selected, base_files):
+        path = self._new_test_module(selected, base_files)
+        return path and not any(matches(path, check.protected_paths) for check in self.checks.values())
 
     def _new_test_module(self, selected, base_files):
         """A path for a new test module that a selected unittest check discovers and the write scope allows, or None.
