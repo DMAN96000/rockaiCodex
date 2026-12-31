@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from example.dashboard.fixture import MODELS
 from rockflow import regression_tests
-from rockflow.core import save
+from rockflow.core import load, save
 from rockflow.dashboard import view
 from rockflow.git import GitRepo
 from rockflow.onboarding import regression_check
@@ -165,7 +165,7 @@ class Growing(Library):
     def test_a_feature_that_gets_no_useful_test_is_ready_and_says_so(self):
         run = self.ask("Add a list of late loans.", [LATE], [])
         self.assertEqual(len(self.team.contexts["implement"]), 2)  # Asked once, not again.
-        self.assertIn(regression_tests.UNGUARDED, self.said(run))
+        self.assertIn(regression_tests.UNGUARDED + " The model says: ", self.said(run))
         self.assertIn("no test here is useful", self.said(run))
         self.accept(run)
 
@@ -205,6 +205,79 @@ class Growing(Library):
         self.assertEqual(self.said(run), "")
 
 
+PYTEST_STYLE = edit("tests/test_late.py", "", 'import loans\n\n\ndef test_late():\n    assert loans.late([{"due": 3}], 5)\n')
+CLOSED = edit("tests/test_loans.py", '["Moss"])\n', '["Moss"])\n\n    def test_late(self):\n        self.assertEqual(loans.late([], 5), [])\n')
+
+
+class AskedOnce(Library):
+    """Asking for the missing test never costs the change anything: a reply that cannot be used leaves it as it was."""
+
+    def reply(self, answer, first=(LATE,), then=(), request="Add a list of late loans."):
+        """answer: the reply to the request for a test. then: the edits of a correction."""
+        team = self
+
+        class Scripted(Team):
+            def complete(self, role, system, ctx):
+                feedback = ctx.get("feedback") or {}
+                if role != "implement" or not ctx["observations"]:
+                    return super().complete(role, system, ctx)
+                self.contexts[role].append(ctx)
+                if "regression_tests" in feedback:
+                    team.asked += 1
+                    return answer if isinstance(answer, dict) else dict(summary="A test of late loans", edits=[dict(e) for e in answer])
+                return dict(summary="Do what is asked", edits=[dict(e) for e in (then if feedback else first)])
+
+        self.asked = 0
+        with patch(__name__ + ".Team", Scripted):
+            return self.ask(request, list(first))
+
+    def test_an_unusable_reply_leaves_the_change_ready(self):
+        for answer in ({"nonsense": 1}, {"question": "Which date is late?"}, {"replan": "Another file is needed."}, [PYTEST_STYLE], [CLOSED],
+                       [dict(LATE_TEST, path="test_late.py")], [LATE_TEST, edit("greet.py", "", "X = 1\n")], [dict(LATE_TEST, new="def broken(:\n")]):
+            with self.subTest(str(answer)[:120]):
+                self.setUp()
+                run = self.reply(answer)
+                self.assertEqual((run["status"], self.replies), ("ready", 1), run.get("error"))
+                self.assertEqual(run["files_modified"], ["loans.py"])
+                self.assertIn(regression_tests.UNGUARDED, self.said(run))
+                self.accept(run)
+
+    def test_it_uses_up_no_correction_of_the_change(self):
+        config = Path(self.ws.home).parent / "library.json"
+        broken = edit("loans.py", LATE["old"], "import calender_of_loans\n\n\n" + LATE["new"])
+        save(config, dict(load(config), corrections=1))
+        run = self.reply([LATE_TEST], first=[broken], then=[edit("loans.py", "import calender_of_loans\n\n\n", "")])
+        self.assertEqual((run["status"], self.asked), ("ready", 1), run.get("error"))
+        self.assertEqual(sorted(run["files_modified"]), ["loans.py", "tests/test_late.py"])
+
+    def test_a_test_of_the_feature_that_fails_is_not_put_aside(self):
+        """It may be the feature that is wrong. The change stops as with any failing test, and is kept."""
+        wrong = dict(LATE_TEST, new=LATE_TEST["new"].replace('5), [{"due": 3}]', '5), [{"due": 4}]'))
+        self.assertNotEqual(wrong, LATE_TEST)
+        run = self.reply([wrong])
+        self.assertEqual(run["status"], "blocked")
+        self.assertFalse(self.ws.acceptance("library", run["id"])["eligible"])
+
+    def test_words_about_the_code_need_none(self):
+        for request, change in (("Add a docstring to titles.", '    """The titles."""\n'), ("Add a comment that explains titles.", "    # The titles.\n")):
+            with self.subTest(request):
+                self.setUp()
+                run = self.reply([LATE_TEST], first=[edit("loans.py", "def titles(loans):\n", "def titles(loans):\n" + change)], request=request)
+                self.assertEqual((run["status"], self.asked, self.said(run)), ("ready", 0, ""), run.get("error"))
+
+    def test_hidden_tests_are_not_named(self):
+        (self.repo.root / "tests/test_secret.py").write_text("import unittest\nimport loans\n")
+        self.repo.git("add", ".")
+        self.repo.git("commit", "-m", "A hidden test")
+        config = Path(self.ws.home).parent / "library.json"
+        raw = load(config)
+        raw["checks"].append(dict(name="secret", kind="behavioral", always=True, argv=[sys.executable, "-m", "unittest", "tests/test_secret.py"],
+                                  visibility="hidden", protected_paths=["tests/test_secret.py"]))
+        save(config, raw)
+        self.ask("Add a list of late loans.", [LATE, LATE_TEST])
+        self.assertEqual(self.team.contexts["implement"][0]["regression_tests"]["tests_that_name_the_changed_modules"], ["tests/test_loans.py"])
+
+
 class Extending(Library):
     """The owner's settings let a change add to this existing test file."""
     opened = ["tests/test_loans.py"]
@@ -228,6 +301,31 @@ class Asking(Library):
         self.assertEqual(run["status"], "ready", run.get("error"))
         self.assertEqual((len(self.team.contexts["plan"]), len(self.team.contexts["implement"])), (2, 1))
         self.assertEqual(self.replies, 2)  # What the test should expect, and the exact candidate.
+
+    def test_a_planned_test_that_nobody_could_write_does_not_hold_the_change(self):
+        run = self.ask("Add a list of late loans.", [LATE], [], plans=[["loans.py"], ["loans.py", "tests/test_late.py"]], behaviors=self.BEHAVIOR)
+        self.assertEqual((run["status"], self.replies), ("ready", 2), run.get("error"))
+        self.assertIn(regression_tests.UNGUARDED, self.said(run))
+        self.accept(run)
+
+    def test_the_second_plan_adds_a_test_and_changes_nothing_else(self):
+        """A question, or a plan of other files or without a check, is not taken over, and nobody is asked."""
+        config = Path(self.ws.home).parent / "library.json"
+        raw = load(config)
+        raw["checks"].append(dict(name="lint", kind="static", always=False, argv=[sys.executable, "-c", "import loans"], purpose="It loads.", applies_when="Asked for."))
+        save(config, raw)
+        for second in ({"question": "What is late?"}, {"no_change": "It is there."}, dict(summary="s", steps=["a"], paths=["other.py"], checks=[], behaviors=[])):
+            with self.subTest(second=str(second)):
+                class Scripted(Team):
+                    def complete(self, role, system, ctx):
+                        reply = super().complete(role, system, ctx)
+                        if role != "plan" or "inspect" in reply:
+                            return reply
+                        return second if ctx.get("revision_reason") else dict(reply, checks=["lint"])
+                with patch(__name__ + ".Team", Scripted):
+                    run = self.ask("Add a list of late loans.", [LATE])
+                self.assertEqual((run["status"], self.replies), ("ready", 1), run.get("error"))
+                self.assertIn("lint", [row["name"] for row in run["attempts"][-1]["checks"]])
 
     def test_a_planner_that_sees_no_useful_test_is_not_asked_again(self):
         run = self.ask("Add a list of late loans.", [LATE], plans=[["loans.py"]])

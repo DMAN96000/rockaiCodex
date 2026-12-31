@@ -4967,15 +4967,13 @@ class Engine:
             self._keep_windows(state, explorer)
             state["size_note"] = self._size_note(repo, state["base"], plan["paths"])
             record.note("planned", plan=plan)
-            if (guarded and self.asking and not requirement and not (about_display(request) or presentation_wording(request))
+            if (guarded and self.asking and not requirement and not state.get("requested_guard")
+                    and not (about_display(request) or presentation_wording(request) or regression_tests.about_words(request))
                     and regression_tests.wanted(change_intent(request), plan["paths"], self.checks.values()) and not self._states_tests(plan["paths"])):
                 # What a test should expect is asked about before any edit, so a missing one is asked for here and not later.
                 state["requested_guard"] = True
                 record.note("plan_without_test")
                 plan = self._plan_a_test(record, repo, checkout, shared, check_catalog, plan)
-                if "question" in plan:
-                    del state["plan"]
-                    return self._question(record, plan["question"])
         waiting = self._confirm_runs(record, repo, plan) or self._confirm_behaviors(record, plan)
         if waiting:
             return waiting
@@ -5026,7 +5024,8 @@ class Engine:
                 self._require_original(record, repo, selected)
             shared["baseline_checks"] = self._check_context([baseline[c.name] for c in selected if c.name in baseline])
             if guarded:
-                shared["regression_tests"]["tests_that_name_the_changed_modules"] = regression_tests.near(repo, state["base"], plan["paths"])
+                shared["regression_tests"]["tests_that_name_the_changed_modules"] = regression_tests.near(
+                    repo, state["base"], plan["paths"], lambda path: scoped(path, self.cfg.read) and not matches(path, self.hidden_paths))
             shared.pop("original_checks_running", None)
             if self.observing:
                 shared["original_checks_running"] = {"names": [check.name for check, _ in needed], "note": (
@@ -5420,6 +5419,8 @@ class Engine:
                 unconfirmed = behaviors.untested([row for row in state.get("confirmed_behaviors") or () if (
                     row["id"] in meant or not row.get("earlier")) and not (bare and row.get("no_test"))], repo, state["base"], tree, cases, [
                     path for path in self._states_tests(paths) if not test_module(path)])
+                if state.get("planned_guard") and not cases:
+                    unconfirmed = ""  # Its test was RockFlow's idea. It is asked for below, and the result says when there is none.
             if unconfirmed:
                 correction = {"confirmed_behavior": {"problem": unconfirmed, "instruction": behaviors.HOLD}}
                 if self._may_correct(state) and not state.get("requested_confirmed_test"):
@@ -5576,21 +5577,27 @@ class Engine:
                     raise Stop(self._replaced_code(repo, state["base"], tree, paths) + " No check in this candidate "
                                "compares the two versions, so RockFlow stopped before asking for any approval. What is "
                                "missing: " + blocker["missing"] + ". Candidate checks have not run.", category="verification")
-            guards = regression_tests.tests(cases, paths, repo.entries(tree))
+            guards = sorted(cases)
             guard_due = (guarded and not (needs_comparison or characterizing or page_only or ui_required or expectation or self.retired or self.tests_only)
-                         and regression_tests.wanted(intent, paths, selected) and not (additions or probed or evolved and evolved.rows)
-                         and not regression_tests.looks_only(repo, state["base"], tree, paths))
-            if (guard_due and not guards and state.get("approved_test_tree") != tree and not state.get("requested_guard")
-                    and not state.get("requested_regression_evidence") and self._may_correct(state) and self._new_test_module(selected, base_files)
+                         and regression_tests.wanted(intent, paths, selected) and not (additions or probed or any(prior_assertions.values()) or evolved and evolved.rows)
+                         and not regression_tests.without_effect(repo, state["base"], tree, paths))
+            if (guard_due and not guards and state.get("approved_test_tree") != tree and not state.get("written_guard")
+                    and not state.get("requested_regression_evidence") and self.cfg.corrections and self._new_test_module(selected, base_files)
                     and (not self.asking or self._states_tests(plan["paths"]))):
-                # Once, before any approval. Without a useful test the change goes on, and its result says so.
-                state.update(verify_checkpoint=False, requested_guard=True, feedback={"regression_tests": regression_tests.IMPLEMENT_AGAIN})
-                record.note("verification_incomplete", reason="missing_regression_test")
-                if attempt["edited"]:
-                    state.setdefault("staged_summaries", []).append(reply["summary"])
-                continue
-            if (state.get("feedback") or {}).get("regression_tests") and not guards and implemented:
-                state["guard_declined"] = reply["summary"]
+                # Once, before any approval, and beside the corrections of the change itself. Without a useful test the change goes on as it is.
+                state["written_guard"] = True
+                if self._write_a_test(record, repo, checkout, shared, check_catalog, plan, selected, tree):
+                    state["attempts"].pop()
+                    if clarified:
+                        state["clarified_correction"] = clarified
+                    if attempt["edited"]:
+                        state.setdefault("staged_summaries", []).append(reply["summary"])
+                    state.update(verify_checkpoint=True, test_review_summary=reply["summary"])
+                    plan = state["plan"]
+                    continue
+                unwritten = set(state.get("planned_guard") or ()).difference(paths)
+                if unwritten:  # RockFlow asked for them, not the owner: a plan no longer waits for a test that nobody could write.
+                    plan = state["plan"] = dict(plan, paths=type(plan["paths"])(path for path in plan["paths"] if path not in unwritten))
             # Known before anything runs: assertion_evidence credits no ordinary assertion where a comparison is needed.
             display = needs_comparison and about_display(wording)
             if (display and needs_approval and cases and not (bindings or examples or ui_declared or ui_required or expectation)
@@ -6980,29 +6987,67 @@ class Engine:
         record.note("verification_incomplete", reason="missing_regression_example", eligible_files=files)
         return True
 
+    def _asked_beside(self, record, role, context, explorer, validate):
+        """The reply to a request that the change can do without, or None when there is no usable one. It never stops the change."""
+        try:
+            return self._ask(role, context, explorer, record, validate, look=self._looked(explorer), inspect=True)
+        except Stop as exc:
+            if exc.category in ("integrity", "git_tool", "abandoned"):
+                raise
+            record.state.pop("retry_at", None)  # Its wait is not one of the change itself.
+            record.note("regression_test_not_written", role=role, reason=str(exc)[:400])
+            return None
+
     def _plan_a_test(self, record, repo, checkout, shared, catalog, plan):
-        """The plan with a regression test, asked for once. A reply that cannot be used leaves the plan as it was."""
+        """The same plan with a regression test and what it should expect, asked for once. Nothing else of the second plan is taken."""
         state = record.state
         explorer = self._explorer(repo, record, state["request"], cwd=checkout)
+        found = self._asked_beside(record, "plan", {
+            **shared, **self._behavior_context(), "repository": explorer.overview(), "write_scope": self.cfg.write, "checks": catalog,
+            "required_checks": state["forced_checks"], "previous_plan": plan, "revision_reason": regression_tests.PLAN_AGAIN,
+        }, explorer, lambda value: self._plan(value, state["forced_checks"])) or {}
+        tests = self._states_tests(found.get("paths", ()))
+        if not tests or not found.get("behaviors") or set(tests).intersection(self.originals):
+            return plan
+        extended = dict(plan, paths=type(plan["paths"])((*plan["paths"], *tests)), behaviors=found["behaviors"])
+        state.setdefault("plan_history", []).append({"previous": plan, "reason": "A regression test of the new behavior", "replacement": extended})
+        state.update(plan=extended, planned_guard=list(tests))
+        record.note("planned", plan=extended)
+        return extended
+
+    def _write_a_test(self, record, repo, checkout, shared, catalog, plan, selected, tree):
+        """Stage a regression test beside this finished candidate. Whether there is one. Anything unusable leaves the candidate as it was."""
+        state = record.state
+        explorer = self._explorer(repo, record, state["request"], cwd=checkout)
+        there = repo.entries(tree)
+
+        def allowed(path):
+            return scoped(path, self.cfg.write) and scoped(path, self.cfg.read) and not matches(path, self.hidden_paths)
+
+        def validate(value):
+            reply = self._implementation(value)
+            regression_tests.usable(reply.get("edits", ()), there, selected, allowed)
+            return reply
+
+        reply = self._asked_beside(record, "implement", {
+            **shared, "check_contracts": catalog, "plan": plan, "repository": explorer.overview(), "staged_paths": sorted(set(plan["paths"]).intersection(there)),
+            "feedback": {"regression_tests": regression_tests.IMPLEMENT_AGAIN}, "candidate_diff": repo.diff("--cached", cwd=checkout), "replan_available": False,
+        }, explorer, validate) or {}
+        if not reply.get("edits"):
+            state["guard_declined"] = reply.get("summary", "")
+            return False
+        added = [path for path in dict.fromkeys(item["path"] for item in reply["edits"]) if path not in plan["paths"]]
+        extended = dict(plan, paths=type(plan["paths"])((*plan["paths"], *added)))
         try:
-            found = self._ask("plan", {
-                **shared, **self._behavior_context(), "repository": explorer.overview(), "write_scope": self.cfg.write, "checks": catalog,
-                "required_checks": state["forced_checks"], "previous_plan": plan, "revision_reason": regression_tests.PLAN_AGAIN,
-            }, explorer, record, lambda value: self._plan(value, state["forced_checks"]), look=self._looked(explorer), inspect=True)
+            edit(repo, checkout, reply["edits"], extended["paths"], self.cfg.write)
         except Stop as exc:
-            if exc.category in ("temporary_failure", "rate_limit", "quota_exhausted", "integrity", "git_tool", "abandoned"):
+            if getattr(exc, "mid_write", False) or exc.category == "git_tool":
                 raise
-            record.note("plan_kept", reason=str(exc)[:400])
-            return plan
-        if "no_change" in found:
-            return plan
-        if "question" not in found:
-            state["plan"] = found
-            self._keep_windows(state, explorer)
-            if not self._states_tests(found["paths"]):
-                state["guard_declined"] = found["summary"]
-            record.note("planned", plan=found)
-        return found
+            record.note("regression_test_not_written", role="implement", reason=str(exc)[:400])
+            return False
+        state["plan"] = extended
+        record.note("regression_test_written", paths=[item["path"] for item in reply["edits"]], summary=reply["summary"])
+        return True
 
     def _new_test_module(self, selected, base_files):
         """A path for a new test module that a selected unittest check discovers and the write scope allows, or None.

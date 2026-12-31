@@ -264,7 +264,7 @@ with a value, also a time such as "Last refresh 10:40", or adding, moving or cro
 
 **A new feature** leaves a regression test in the project's own suite, so a later change that breaks it is caught before you can accept
 it. You do not have to ask for one. The line **Regression test** beside the change says in plain words what it checks. When no
-useful test can be written, the change can still be Ready, and that line says that nothing guards it.
+useful test could be written, the change can still be Ready, and that line says so.
 
 The bar at the top is the same on every page: RockFlow opens the board, the folder menu switches
 projects and opens the read-only project notes, then **Chats**, **New chat**
